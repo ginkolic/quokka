@@ -951,8 +951,8 @@ test('main assistant creates PR/issue on confirm-floor cards (with editable body
     running.assistant
       .view()
       .messages.find((m) =>
-        Array.from(m.text.matchAll(/https:\/\/[^\s)>]+/g), (match) => match[0]).includes(
-          'https://github.com/me/quokka/pull/51',
+        Array.from(m.text.matchAll(/https:\/\/[^\s)>]+/g), (match) => match[0]).some(
+          (url) => url === 'https://github.com/me/quokka/pull/51',
         ),
       ),
   );
@@ -984,8 +984,8 @@ test('main assistant creates PR/issue on confirm-floor cards (with editable body
     running.assistant
       .view()
       .messages.find((m) =>
-        Array.from(m.text.matchAll(/https:\/\/[^\s)>]+/g), (match) => match[0]).includes(
-          'https://github.com/me/quokka/issues/52',
+        Array.from(m.text.matchAll(/https:\/\/[^\s)>]+/g), (match) => match[0]).some(
+          (url) => url === 'https://github.com/me/quokka/issues/52',
         ),
       ),
   );
