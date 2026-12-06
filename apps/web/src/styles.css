@@ -1,0 +1,829 @@
+@import 'tailwindcss';
+@import '@quokka/tokens/tokens.css';
+@import '@quokka/tokens/tailwind.css';
+@import '@fontsource-variable/instrument-sans';
+@import '@fontsource/ibm-plex-mono/400.css';
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+  }
+  html {
+    font-family: var(--qk-font-sans);
+    font-size: var(--qk-text-body);
+    line-height: var(--qk-leading-body);
+    background: var(--qk-color-surface-page);
+    color: var(--qk-color-text-primary);
+    -webkit-text-size-adjust: 100%;
+  }
+  /* Thin scrollbars on a clear track, so two columns never show two heavy bars. High contrast keeps
+     the system's own (DESIGN 1.1, 14). */
+  @media (forced-colors: none) {
+    * {
+      scrollbar-color: color-mix(in srgb, var(--qk-color-text-muted) 75%, transparent) transparent;
+      scrollbar-width: thin;
+    }
+  }
+  :focus-visible {
+    outline: 2px solid var(--qk-color-accent);
+    outline-offset: 2px;
+  }
+}
+
+@keyframes qk-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes qk-working-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.qk-working-ring {
+  animation: qk-working-pulse 2s ease-in-out infinite;
+}
+
+.qk-working-ring-slow {
+  animation: qk-working-pulse 3.2s ease-in-out infinite;
+}
+
+@keyframes qk-caret-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.qk-caret-pulse {
+  animation: qk-caret-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes qk-skeleton-breath {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.qk-skeleton-breath {
+  animation: qk-skeleton-breath 1.8s ease-in-out infinite;
+}
+
+@keyframes qk-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.qk-indeterminate-bar {
+  animation: qk-indeterminate 1.4s ease-in-out infinite;
+}
+
+/* Quiet Ink micro-interactions (DESIGN 11): transform and opacity only, <= 240ms. */
+@keyframes qk-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.qk-pop {
+  animation: qk-pop var(--qk-motion-small) var(--qk-ease-snappy) both;
+}
+
+@keyframes qk-badge-bump {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.qk-badge-bump {
+  animation: qk-badge-bump var(--qk-motion-panel) var(--qk-ease-snappy);
+}
+
+@keyframes qk-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-4px);
+  }
+  40% {
+    transform: translateX(4px);
+  }
+  65% {
+    transform: translateX(-3px);
+  }
+  85% {
+    transform: translateX(2px);
+  }
+}
+
+.qk-shake {
+  animation: qk-shake 240ms var(--qk-ease-standard);
+}
+
+@keyframes qk-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.qk-enter {
+  animation: qk-enter var(--qk-motion-small) var(--qk-ease-standard) both;
+}
+
+/* Quokka eating-leaf live reply indicator (DESIGN 5, 9, 11): transform and opacity only. */
+@keyframes qk-eating-head-k {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  13% {
+    transform: translateY(-0.35px) rotate(-1deg);
+  }
+  19% {
+    transform: translateY(0.55px) rotate(1.6deg);
+  }
+  27% {
+    transform: translateY(0.1px) rotate(0.4deg);
+  }
+  43% {
+    transform: translateY(-0.35px) rotate(-1deg);
+  }
+  49% {
+    transform: translateY(0.6px) rotate(1.8deg);
+  }
+  57% {
+    transform: translateY(0.1px) rotate(0.4deg);
+  }
+  71% {
+    transform: translateY(-0.3px) rotate(-0.8deg);
+  }
+  77% {
+    transform: translateY(0.55px) rotate(1.5deg);
+  }
+  86% {
+    transform: translateY(-0.2px) rotate(-0.4deg);
+  }
+}
+
+@keyframes qk-eating-leaf-k {
+  0%,
+  14% {
+    transform: translate(0, 0) rotate(0deg) scale(1);
+    opacity: 1;
+  }
+  19% {
+    transform: translate(-0.25px, -0.55px) rotate(-5deg) scale(1);
+    opacity: 1;
+  }
+  27%,
+  43% {
+    transform: translate(-0.15px, -0.35px) rotate(-2deg) scale(1);
+    opacity: 1;
+  }
+  49% {
+    transform: translate(-0.35px, -0.95px) rotate(-7deg) scale(1);
+    opacity: 1;
+  }
+  57%,
+  70% {
+    transform: translate(-0.2px, -0.7px) rotate(-3deg) scale(1);
+    opacity: 1;
+  }
+  77% {
+    transform: translate(-0.3px, -1.15px) rotate(-6deg) scale(1);
+    opacity: 1;
+  }
+  88% {
+    transform: translate(0, -0.3px) rotate(0deg) scale(1);
+    opacity: 1;
+  }
+  91% {
+    transform: translate(0, 0.8px) scale(0.45);
+    opacity: 0;
+  }
+  98%,
+  100% {
+    transform: translate(0, 0) rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes qk-eating-stage-0-k {
+  0%,
+  18% {
+    opacity: 1;
+  }
+  19%,
+  91% {
+    opacity: 0;
+  }
+  92%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes qk-eating-stage-1-k {
+  0%,
+  18% {
+    opacity: 0;
+  }
+  19%,
+  48% {
+    opacity: 1;
+  }
+  49%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes qk-eating-stage-2-k {
+  0%,
+  48% {
+    opacity: 0;
+  }
+  49%,
+  76% {
+    opacity: 1;
+  }
+  77%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes qk-eating-stage-3-k {
+  0%,
+  76% {
+    opacity: 0;
+  }
+  77%,
+  91% {
+    opacity: 1;
+  }
+  92%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes qk-eating-chomp-k {
+  0%,
+  9% {
+    opacity: 0;
+    transform: scale(0.3, 0.2);
+  }
+  14% {
+    opacity: 1;
+    transform: scale(1.05, 1.15);
+  }
+  19% {
+    opacity: 0.95;
+    transform: scale(1.1, 0.28);
+  }
+  26% {
+    opacity: 0.85;
+    transform: scale(0.95, 0.68);
+  }
+  33% {
+    opacity: 0;
+    transform: scale(0.4, 0.2);
+  }
+  43% {
+    opacity: 1;
+    transform: scale(1.05, 1.15);
+  }
+  49% {
+    opacity: 0.95;
+    transform: scale(1.1, 0.28);
+  }
+  56% {
+    opacity: 0.85;
+    transform: scale(0.95, 0.68);
+  }
+  63% {
+    opacity: 0;
+    transform: scale(0.4, 0.2);
+  }
+  71% {
+    opacity: 1;
+    transform: scale(1, 1.1);
+  }
+  77% {
+    opacity: 0.95;
+    transform: scale(1.05, 0.26);
+  }
+  83% {
+    opacity: 0.75;
+    transform: scale(0.85, 0.6);
+  }
+  89%,
+  100% {
+    opacity: 0;
+    transform: scale(0.3, 0.2);
+  }
+}
+
+@keyframes qk-eating-eyes-open-k {
+  0%,
+  17% {
+    opacity: 1;
+  }
+  18%,
+  34% {
+    opacity: 0;
+  }
+  35%,
+  47% {
+    opacity: 1;
+  }
+  48%,
+  63% {
+    opacity: 0;
+  }
+  64%,
+  75% {
+    opacity: 1;
+  }
+  76%,
+  89% {
+    opacity: 0;
+  }
+  90%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes qk-eating-eyes-squint-k {
+  0%,
+  17% {
+    opacity: 0;
+  }
+  18%,
+  34% {
+    opacity: 1;
+  }
+  35%,
+  47% {
+    opacity: 0;
+  }
+  48%,
+  63% {
+    opacity: 1;
+  }
+  64%,
+  75% {
+    opacity: 0;
+  }
+  76%,
+  89% {
+    opacity: 1;
+  }
+  90%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes qk-eating-crumb-1-k {
+  0%,
+  17%,
+  47%,
+  75%,
+  100% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.35);
+  }
+  20%,
+  50%,
+  78% {
+    opacity: 1;
+    transform: translate(1px, -1.5px) scale(1);
+  }
+  32%,
+  62%,
+  88% {
+    opacity: 0;
+    transform: translate(2.3px, 1px) scale(0.35);
+  }
+}
+
+@keyframes qk-eating-crumb-2-k {
+  0%,
+  18%,
+  48%,
+  76%,
+  100% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.35);
+  }
+  22%,
+  52%,
+  80% {
+    opacity: 1;
+    transform: translate(-1.1px, -1.1px) scale(0.9);
+  }
+  34%,
+  64%,
+  89% {
+    opacity: 0;
+    transform: translate(-2.2px, 1.2px) scale(0.35);
+  }
+}
+
+@keyframes qk-breath-label-k {
+  0%,
+  100% {
+    opacity: 0.92;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.qk-eating-head {
+  transform-box: view-box;
+  transform-origin: 11px 21px;
+  animation: qk-eating-head-k 3s ease-in-out infinite;
+}
+
+.qk-eating-leaf {
+  transform-box: view-box;
+  transform-origin: 12.4px 20px;
+  animation: qk-eating-leaf-k 3s ease-in-out infinite;
+}
+
+.qk-eating-stage-0 {
+  animation: qk-eating-stage-0-k 3s steps(1, end) infinite;
+}
+
+.qk-eating-stage-1 {
+  animation: qk-eating-stage-1-k 3s steps(1, end) infinite;
+}
+
+.qk-eating-stage-2 {
+  animation: qk-eating-stage-2-k 3s steps(1, end) infinite;
+}
+
+.qk-eating-stage-3 {
+  animation: qk-eating-stage-3-k 3s steps(1, end) infinite;
+}
+
+.qk-eating-chomp {
+  transform-box: view-box;
+  transform-origin: 12.6px 14px;
+  animation: qk-eating-chomp-k 3s ease-in-out infinite;
+}
+
+.qk-eating-eyes-open {
+  animation: qk-eating-eyes-open-k 3s linear infinite;
+}
+
+.qk-eating-eyes-squint {
+  animation: qk-eating-eyes-squint-k 3s linear infinite;
+}
+
+.qk-eating-crumb-1 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: qk-eating-crumb-1-k 3s ease-out infinite;
+}
+
+.qk-eating-crumb-2 {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: qk-eating-crumb-2-k 3s ease-out infinite;
+}
+
+.qk-breath-label {
+  animation: qk-breath-label-k 2.2s ease-in-out infinite;
+}
+
+/* Reduced motion (DESIGN 11, 14; #119): replace slide/scale movement with calm opacity fades and
+   remove horizontal shake, scale bump, and looping pulse. */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .qk-enter,
+  .qk-pop {
+    animation: qk-fade-in var(--qk-motion-small) var(--qk-ease-standard) both;
+  }
+  .qk-shake,
+  .qk-badge-bump,
+  .qk-working-ring {
+    animation: none;
+  }
+  .qk-working-ring-slow,
+  .qk-caret-pulse,
+  .qk-skeleton-breath,
+  .qk-indeterminate-bar,
+  .qk-breath-label,
+  .qk-eating-head,
+  .qk-eating-leaf,
+  .qk-eating-stage-0,
+  .qk-eating-stage-1,
+  .qk-eating-stage-2,
+  .qk-eating-stage-3,
+  .qk-eating-chomp,
+  .qk-eating-eyes-open,
+  .qk-eating-eyes-squint,
+  .qk-eating-crumb-1,
+  .qk-eating-crumb-2 {
+    animation: none;
+  }
+  .qk-eating-stage-1,
+  .qk-eating-stage-2,
+  .qk-eating-stage-3,
+  .qk-eating-chomp,
+  .qk-eating-eyes-squint,
+  .qk-eating-crumb-1,
+  .qk-eating-crumb-2 {
+    opacity: 0;
+  }
+  .qk-indeterminate-bar {
+    transform: translateX(75%);
+  }
+  .qk-scrollbar-on-demand {
+    transition: none;
+  }
+}
+
+/* Compact icon-only message actions: 32x32 visual controls with extended hit area, expanding to
+   non-overlapping 44x44 touch targets on coarse pointers (DESIGN 7, 9). */
+.qk-message-actions {
+  gap: 4px;
+}
+.qk-message-action {
+  position: relative;
+}
+.qk-message-action::after {
+  content: '';
+  position: absolute;
+  inset: -6px -2px;
+}
+@media (pointer: coarse) {
+  .qk-message-actions {
+    gap: 12px;
+  }
+  .qk-message-action::after {
+    inset: -6px;
+  }
+}
+
+/* User message timestamps stay hidden by default and reveal quietly on hover or keyboard focus. */
+.qk-user-time {
+  opacity: 0;
+  transition: opacity var(--qk-motion-small) var(--qk-ease-standard);
+}
+@media (hover: hover) and (pointer: fine) {
+  .qk-user-message:hover .qk-user-time {
+    opacity: 1;
+  }
+}
+.qk-user-message:has(:focus-visible) .qk-user-time {
+  opacity: 1;
+}
+
+/* Copy and reply on older messages wait for the mouse or the keyboard. They stay in the page for
+   screen readers, and stay in view on the newest message, while copied feedback shows, and on
+   touch devices. On a laptop that also has a touchscreen, tapping the message shows them (DESIGN 14). */
+@media (hover: hover) and (pointer: fine) {
+  .qk-message:not([data-latest]) .qk-message-actions {
+    opacity: 0;
+    transition: opacity var(--qk-motion-small) var(--qk-ease-standard);
+  }
+  .qk-message:not([data-latest]):is(:hover, :has(:focus-visible), :has([data-copied]))
+    .qk-message-actions {
+    opacity: 1;
+  }
+}
+
+/* Room for the scrollbar whether or not it shows, so content never shifts sideways and lines up
+   with the bars above and below it that do not scroll (DESIGN 7). */
+.qk-gutter {
+  scrollbar-gutter: stable;
+}
+.qk-gutter-match {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
+/* A sideways strip that scrolls by touch or trackpad without showing a bar. */
+.pa-no-scrollbar {
+  scrollbar-width: none;
+}
+.pa-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* On-demand thin scrollbar (DESIGN 1.1, 7, 8, 11, 14): hidden at rest, revealed on pointer enter
+   or active scroll via .qk-scrollbar-visible, with stable gutter to prevent horizontal layout
+   shift. High contrast keeps the system's own scrollbar. */
+@property --qk-scrollbar-alpha {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.qk-scrollbar-on-demand {
+  scrollbar-gutter: stable;
+}
+
+@media (forced-colors: none) {
+  .qk-scrollbar-on-demand {
+    --qk-scrollbar-alpha: 0;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(
+        in srgb,
+        var(--qk-color-text-muted) calc(var(--qk-scrollbar-alpha) * 100%),
+        transparent
+      )
+      transparent;
+    transition: --qk-scrollbar-alpha var(--qk-motion-panel) var(--qk-ease-standard);
+  }
+  .qk-scrollbar-on-demand.qk-scrollbar-visible {
+    --qk-scrollbar-alpha: 0.42;
+  }
+  @supports selector(::-webkit-scrollbar) {
+    .qk-scrollbar-on-demand {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+    }
+    .qk-scrollbar-on-demand::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .qk-scrollbar-on-demand::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .qk-scrollbar-on-demand::-webkit-scrollbar-thumb {
+      border-radius: var(--qk-radius-full);
+      background-color: color-mix(
+        in srgb,
+        var(--qk-color-text-muted) calc(var(--qk-scrollbar-alpha) * 100%),
+        transparent
+      );
+    }
+    .qk-scrollbar-on-demand.qk-scrollbar-visible::-webkit-scrollbar-thumb:hover {
+      background-color: color-mix(in srgb, var(--qk-color-text-muted) 75%, transparent);
+    }
+  }
+}
+
+/* Frameless desktop title bar drag regions (DESIGN 7: safe areas in desktop windows). */
+.qk-drag {
+  -webkit-app-region: drag;
+}
+.qk-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Defer off-screen markdown layout/paint for older conversation entries above the initial viewport
+   while isolating reflows on browsers without content-visibility support. */
+.qk-chat-body-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 160px;
+}
+@supports not (content-visibility: auto) {
+  .qk-chat-body-deferred {
+    contain: layout style paint;
+  }
+}
+
+/* Keep the Conversation view mounted across tab switches with zero layout/paint cost when hidden. */
+.qk-keep-alive-hidden {
+  display: none;
+}
+@supports (content-visibility: hidden) {
+  .qk-keep-alive-hidden {
+    display: flex;
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    visibility: hidden;
+    content-visibility: hidden;
+  }
+}
+
+/* Container-query responsive task detail layout (DESIGN 2, 4, 7): adapts to container width so
+   full desktop pages (>=920px) get a reading-width timeline + sticky context rail, while tablet,
+   phone, and the 420px embedded side panel stack cleanly without viewport-breakpoint collisions. */
+.qk-task-container {
+  container-type: inline-size;
+  container-name: task;
+}
+.qk-task-scroll {
+  scroll-padding-top: 64px;
+}
+.qk-task-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.qk-task-main {
+  min-width: 0;
+  width: 100%;
+  max-width: var(--qk-reading-width);
+  margin-inline: auto;
+}
+.qk-task-rail {
+  min-width: 0;
+  width: 100%;
+  max-width: var(--qk-reading-width);
+  margin-inline: auto;
+}
+.qk-task-dock-spacer {
+  display: none;
+}
+@container task (min-width: 57.5rem) {
+  .qk-task-layout {
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 40px;
+  }
+  .qk-task-main {
+    flex: 1 1 0;
+    margin-inline: 0;
+  }
+  .qk-task-rail {
+    width: 280px;
+    flex-shrink: 0;
+    margin-inline: 0;
+    position: sticky;
+    top: 24px;
+    max-height: calc(100dvh - 120px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* Room between the rail's content and its own scrollbar, so values and diff counts never sit
+       against it, and the row buttons' negative right margins stay inside (DESIGN 7). */
+    padding-right: 12px;
+  }
+  /* Start the rail level with the title, under the Back row (44px) and its 16px gap, so the two
+     columns read as one page (DESIGN 7). */
+  .qk-task-rail[data-align='title'] {
+    margin-top: 60px;
+  }
+  .qk-task-dock-spacer {
+    display: block;
+    width: 280px;
+    flex-shrink: 0;
+  }
+}
+@container task (min-width: 66rem) {
+  .qk-task-layout {
+    gap: 48px;
+  }
+  .qk-task-rail {
+    width: 304px;
+  }
+  .qk-task-dock-spacer {
+    width: 304px;
+  }
+}

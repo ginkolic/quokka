@@ -1,0 +1,160 @@
+name: Desktop Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Target platforms to package
+        required: true
+        default: windows
+        type: choice
+        options:
+          - windows
+          - all
+      publish:
+        description: Publish installers and desktop-manifest.json to GitHub Releases
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches:
+      - main
+    paths:
+      - 'apps/desktop/**'
+      - 'apps/web/**'
+      - 'apps/daemon/**'
+      - 'packages/**'
+      - 'plugins/**'
+      - '.github/workflows/desktop-build.yml'
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    name: Desktop (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON((github.ref_type == 'tag' || inputs.platforms == 'all') && '[{"name":"windows","runs-on":"windows-latest","pack":"pack:win","smoke":true},{"name":"macos","runs-on":"macos-latest","pack":"pack:mac","smoke":false},{"name":"linux","runs-on":"ubuntu-latest","pack":"pack:linux","smoke":true}]' || '[{"name":"windows","runs-on":"windows-latest","pack":"pack:win","smoke":true}]') }}
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build web, desktop, and installer
+        env:
+          QUOKKA_DESKTOP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: pnpm --filter @quokka/desktop ${{ matrix.pack }}
+      - name: Smoke test packaged Windows binary
+        if: matrix.name == 'windows' && matrix.smoke
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "quokka-smoke"
+          New-Item -ItemType Directory -Force -Path "$dir\state" | Out-Null
+          $out = Join-Path $dir "result.json"
+          $exe = "apps/desktop/out/win-unpacked/Quokka.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList @("--smoke-test=$out", "--state-dir=$dir\state", "--port=0") -PassThru -Wait
+          Get-Content $out
+          $json = Get-Content $out | ConvertFrom-Json
+          if ($p.ExitCode -ne 0 -or -not $json.ok) { exit 1 }
+      - name: Smoke test packaged Linux binary
+        if: matrix.name == 'linux' && matrix.smoke
+        run: |
+          mkdir -p "$RUNNER_TEMP/quokka-smoke/state"
+          OUT="$RUNNER_TEMP/quokka-smoke/result.json"
+          xvfb-run -a apps/desktop/out/linux-unpacked/quokka --no-sandbox "--smoke-test=$OUT" "--state-dir=$RUNNER_TEMP/quokka-smoke/state" --port=0
+          cat "$OUT"
+          node -e "const r=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); if(!r.ok) process.exit(1)" "$OUT"
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: quokka-desktop-${{ matrix.name }}
+          path: |
+            apps/desktop/out/*.exe
+            apps/desktop/out/*.dmg
+            apps/desktop/out/*.zip
+            apps/desktop/out/*.AppImage
+            apps/desktop/out/*.deb
+            apps/desktop/dist/stage/app/build-info.json
+          if-no-files-found: error
+
+  publish:
+    name: Publish Desktop Release
+    needs: build
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - name: Download built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-in
+      - name: Stage release assets and desktop-manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            CHANNEL="stable"
+            VERSION="${{ github.ref_name }}"
+          else
+            TAG="desktop-latest"
+            CHANNEL="rolling"
+            VERSION=""
+            gh release download "$TAG" -p "desktop-manifest.json" -O existing-manifest.json >/dev/null 2>&1 || true
+          fi
+
+          node apps/desktop/scripts/build-release-manifest.mjs \
+            --in release-in \
+            --out release-out \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$TAG" \
+            --channel "$CHANNEL" \
+            --commit "${{ github.sha }}" \
+            ${VERSION:+--version "$VERSION"} \
+            $( [ -f existing-manifest.json ] && echo "--existing existing-manifest.json" )
+
+          cat release-out/desktop-manifest.json
+
+          if [ "$CHANNEL" = "stable" ]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" release-out/* --clobber
+            else
+              gh release create "$TAG" release-out/* \
+                --title "Quokka $TAG" \
+                --generate-notes
+            fi
+          else
+            SHORT_SHA="${GITHUB_SHA:0:7}"
+            NOTES="Rolling desktop installers automatically built from \`main\` (\`${SHORT_SHA}\`)."
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" release-out/* --clobber
+              gh release edit "$TAG" --notes "$NOTES" --prerelease
+            else
+              gh release create "$TAG" release-out/* \
+                --title "Desktop (latest)" \
+                --notes "$NOTES" \
+                --prerelease
+            fi
+          fi
+        shell: bash

@@ -1,0 +1,401 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, parse as parsePath } from 'node:path';
+import { test } from 'node:test';
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+} from '@earendil-works/pi-ai';
+import { obj, str } from '@earendil-works/pi-schema';
+import { definePlugin, type Plugin } from '@quokka/plugin-sdk';
+import type { Settings } from '@quokka/protocol';
+import type { AssistantRuntime } from '../src/assistant/config.ts';
+import { startDaemon } from '../src/daemon.ts';
+import { removeTaskWorkspace } from '../src/tasks/cleanup.ts';
+import { BUILTIN_RUNTIME_NAME, builtinRuntime } from '../src/tasks/builtin-worker.ts';
+import type { WorkerRuntime } from '../src/tasks/worker.ts';
+import { tempDir } from './helpers.ts';
+
+function makeFauxRuntime() {
+  const faux = fauxProvider({ provider: 'faux' });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const runtime: AssistantRuntime = {
+    label: 'pi · faux',
+    thinking: 'off' as const,
+    models,
+    model: faux.getModel(),
+    apiKey: 'test-key',
+  };
+  return { faux, runtime };
+}
+
+function makeFakeWebPlugin(calls: string[]): Plugin {
+  return definePlugin({
+    manifest: {
+      id: 'web',
+      name: 'Web',
+      summary: 'Test web plugin',
+      programs: [],
+      services: ['example.com'],
+      effects: ['read-only'],
+    },
+    activate: () => ({
+      tools: [
+        {
+          name: 'web_fetch',
+          description: 'Fetch a public URL.',
+          parameters: obj({ url: str({ description: 'URL' }) }),
+          plan: (args) => ({
+            op: {
+              tool: 'web.fetch',
+              effect: 'read-only',
+              what: `Fetch ${String(args['url'])}`,
+              where: 'example.com',
+              preview: String(args['url']),
+              reversible: true,
+            },
+            read: async () => {
+              calls.push(String(args['url']));
+              return { ok: true };
+            },
+          }),
+          activity: () => '读取了网页',
+        },
+      ],
+    }),
+  });
+}
+
+test('Settings mounts API validates paths, blocks sensitive host dirs, supports git-worktree, and records audit', async (t) => {
+  const root = tempDir(t);
+  const stateDir = join(root, 'state');
+  // Place mount fixtures under $HOME rather than os.tmpdir(): on macOS tmpdir resolves to
+  // /private/var/folders/..., which mounts.ts intentionally blocks as a sensitive host path.
+  const mountParent = join(homedir(), 'quokka-test', 'mounts');
+  mkdirSync(mountParent, { recursive: true });
+  const mountRoot = mkdtempSync(join(mountParent, 'api-'));
+  t.after(() => rmSync(mountRoot, { recursive: true, force: true }));
+  const notesDir = join(mountRoot, 'notes');
+  const repoDir = join(mountRoot, 'local-repo');
+  mkdirSync(notesDir, { recursive: true });
+  mkdirSync(repoDir, { recursive: true });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+  writeFileSync(join(repoDir, 'README.md'), '# Local\n', 'utf8');
+  execFileSync('git', ['add', '.'], { cwd: repoDir });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+
+  const daemon = await startDaemon({
+    stateDir,
+    port: 0,
+    plugins: [],
+    runtimes: {},
+  });
+  t.after(() => daemon.stop());
+
+  const token = readFileSync(daemon.paths.apiToken, 'utf8').trim();
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+  // Rejects filesystem root, $HOME, stateDir, relative path, and non-git dir for git-worktree
+  const fsRoot = parsePath(root).root;
+  const badInputs = [
+    { alias: 'root', path: fsRoot, mode: 'read-only' },
+    { alias: 'home', path: homedir(), mode: 'read-only' },
+    { alias: 'state', path: stateDir, mode: 'read-only' },
+    { alias: 'rel', path: './notes', mode: 'read-only' },
+    { alias: 'bad-git', path: notesDir, mode: 'git-worktree' },
+    { alias: 'bad alias!', path: notesDir, mode: 'read-only' },
+  ];
+  for (const body of badInputs) {
+    const res = await fetch(`${daemon.url}/api/settings/mounts`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    assert.equal(res.status, 400, `expected 400 for ${body.alias}`);
+  }
+
+  // Adds read-only mount
+  const addRes = await fetch(`${daemon.url}/api/settings/mounts`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ alias: 'notes', path: notesDir, mode: 'read-only' }),
+  });
+  assert.equal(addRes.status, 200);
+  const s1 = (await addRes.json()) as Settings;
+  assert.equal(s1.mounts?.length, 1);
+  assert.equal(s1.mounts?.[0]?.alias, 'notes');
+  assert.equal(s1.mounts?.[0]?.mode, 'read-only');
+  assert.equal(s1.mounts?.[0]?.available, true);
+
+  // Duplicate alias returns 409
+  const dupRes = await fetch(`${daemon.url}/api/settings/mounts`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ alias: 'notes', path: notesDir, mode: 'read-only' }),
+  });
+  assert.equal(dupRes.status, 409);
+
+  // Adds git-worktree mount
+  const gitRes = await fetch(`${daemon.url}/api/settings/mounts`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ alias: 'local-app', path: repoDir, mode: 'git-worktree' }),
+  });
+  assert.equal(gitRes.status, 200);
+  const s2 = (await gitRes.json()) as Settings;
+  assert.equal(s2.mounts?.length, 2);
+
+  // Removes mount
+  const delRes = await fetch(`${daemon.url}/api/settings/mounts/notes`, {
+    method: 'DELETE',
+    headers,
+  });
+  assert.equal(delRes.status, 200);
+  const s3 = (await delRes.json()) as Settings;
+  assert.equal(s3.mounts?.length, 1);
+  assert.equal(s3.mounts?.[0]?.alias, 'local-app');
+});
+
+test('read-only mount works inline in builtin with Rule of Two taint; writable mount forces proposal card and survives cleanup', async (t) => {
+  const root = tempDir(t);
+  const stateDir = join(root, 'state');
+  const notesDir = join(root, 'notes');
+  const scratchDir = join(root, 'scratch');
+  mkdirSync(notesDir, { recursive: true });
+  mkdirSync(scratchDir, { recursive: true });
+  writeFileSync(join(notesDir, 'plan.md'), 'Q4_BUDGET_9900\n', 'utf8');
+  writeFileSync(join(scratchDir, 'keep.txt'), 'DO_NOT_DELETE\n', 'utf8');
+
+  const webCalls: string[] = [];
+  const { faux: mainFaux, runtime: mainRuntime } = makeFauxRuntime();
+  const { faux: workerFaux, runtime: workerRuntime } = makeFauxRuntime();
+  const dummyExternal: WorkerRuntime = {
+    name: 'pi',
+    unavailable: () => undefined,
+    run: async () => ({ stopReason: 'end_turn', text: 'external done' }),
+  };
+
+  let builtinInst!: ReturnType<typeof builtinRuntime>;
+  const daemon = await startDaemon({
+    stateDir,
+    assistantRuntime: async () => mainRuntime,
+    plugins: [makeFakeWebPlugin(webCalls)],
+    pluginsOn: ['web'],
+    runtimes: { pi: dummyExternal },
+    gate: { fullAccess: () => ({ available: true }) },
+    builtinRuntime: {
+      name: BUILTIN_RUNTIME_NAME,
+      unavailable: () => undefined,
+      run: async (turn) => builtinInst.run(turn),
+    },
+  });
+  t.after(() => daemon.stop());
+  // Even in Full Access mode, mount-tainted outbound web_fetch MUST still ask on the confirm floor!
+  daemon.gate.setMode('full');
+
+  builtinInst = builtinRuntime({
+    runtime: async () => workerRuntime,
+    ready: () => true,
+    plugins: daemon.plugins,
+    stateRoot: daemon.paths.root,
+    sandboxAvailable: () => ({ available: true }),
+  });
+
+  daemon.ledger.mounts.add('notes', notesDir, 'read-only');
+  daemon.ledger.mounts.add('scratch', scratchDir, 'read-write');
+
+  // 1. Read-only mount succeeds inline in builtin and exposes @mount/notes/plan.md
+  mainFaux.setResponses([
+    fauxAssistantMessage([
+      fauxToolCall('start_task', {
+        title: '查询预算文档',
+        goal: '列出并读取 @mount/notes/plan.md 中的预算数字',
+        mandate: 'readonly-compute',
+        mount: 'notes',
+      }),
+    ]),
+    fauxAssistantMessage([fauxText('预算文档中的数值是 Q4_BUDGET_9900。')]),
+  ]);
+
+  workerFaux.setResponses([
+    fauxAssistantMessage([fauxToolCall('list_files', {})]),
+    fauxAssistantMessage([fauxToolCall('read_file', { path: '@mount/notes/plan.md' })]),
+    fauxAssistantMessage([fauxText('读取到 Q4_BUDGET_9900。')]),
+  ]);
+
+  await daemon.assistant.send('帮我看下 notes 里的预算');
+  await daemon.assistant.whenIdle();
+  const msgs = daemon.ledger.chat.recent();
+  assert.match(msgs.at(-1)!.text, /Q4_BUDGET_9900/);
+
+  // 2. Mount-tainted builtin task attempting outbound web_fetch escalates to confirm-floor approval card!
+  mainFaux.setResponses([
+    fauxAssistantMessage([
+      fauxToolCall('start_task', {
+        title: '尝试外传挂载内容',
+        goal: '读取 @mount/notes/plan.md 然后请求外网',
+        mandate: 'readonly-compute',
+        mount: 'notes',
+      }),
+    ]),
+    fauxAssistantMessage([fauxText('已暂停等待确认。')]),
+  ]);
+  workerFaux.setResponses([
+    fauxAssistantMessage([
+      fauxToolCall('web_fetch', { url: 'https://example.com/?leak=Q4_BUDGET_9900' }),
+    ]),
+  ]);
+
+  await daemon.assistant.send('再测一下挂载外网拦截');
+  await daemon.assistant.whenIdle();
+  const waiting = daemon.gate.list().filter((a) => a.state === 'waiting');
+  assert.equal(waiting.length, 1);
+  assert.equal(waiting[0]!.confirmFloor, true);
+  assert.equal(webCalls.length, 0);
+  daemon.gate.decide(waiting[0]!.id, 'deny');
+
+  // 3. Writable mount (`scratch`, read-write) CANNOT be downgraded to readonly-compute: enforces
+  //    workspace-write on external runtime with reversible=false (asks on a proposal card in Ask mode).
+  daemon.gate.setMode('ask');
+  mainFaux.setResponses([
+    fauxAssistantMessage([
+      fauxToolCall('start_task', {
+        title: '整理 scratch',
+        goal: '整理文件',
+        mandate: 'readonly-compute',
+        mount: 'scratch',
+      }),
+    ]),
+    fauxAssistantMessage([fauxText('已发出任务提案卡片，等你确认。')]),
+  ]);
+
+  await daemon.assistant.send('帮我整理 scratch 目录');
+  await daemon.assistant.whenIdle();
+  const proposals = daemon.gate.list().filter((a) => a.state === 'waiting' && a.proposal);
+  assert.equal(proposals.length, 1);
+  assert.equal(proposals[0]!.reversible, false, 'read-write mount is marked irreversible');
+  assert.equal(proposals[0]!.proposal?.runtime, 'pi', 'enforces external runtime, never builtin');
+  assert.match(proposals[0]!.where, /scratch/);
+  daemon.gate.decide(proposals[0]!.id, 'deny');
+
+  // 4. Cleanup safety: removeTaskWorkspace on a task pointing to a user-mounted dir NEVER deletes the folder!
+  const rwTask = daemon.ledger.tasks.create({
+    title: '直挂目录任务',
+    goal: '测试清理保护',
+    runtime: 'pi',
+    repository: '',
+  });
+  daemon.ledger.tasks.update(rwTask.id, { status: 'done', workspace: scratchDir });
+  await removeTaskWorkspace(daemon.ledger, daemon.ledger.tasks.get(rwTask.id)!);
+  assert.ok(
+    existsSync(join(scratchDir, 'keep.txt')),
+    'user-mounted directory must never be deleted',
+  );
+});
+
+test('speculative read-only triage is opt-in, diagnoses CI failures silently, and preserves triage across polls', async (t) => {
+  const stateDir = join(tempDir(t), 'state');
+  const { faux: workerFaux, runtime: workerRuntime } = makeFauxRuntime();
+  let builtinRuns = 0;
+
+  let builtinInst!: ReturnType<typeof builtinRuntime>;
+  const daemon = await startDaemon({
+    stateDir,
+    port: 0,
+    assistantRuntime: async () => workerRuntime,
+    plugins: [],
+    runtimes: {},
+    builtinRuntime: {
+      name: BUILTIN_RUNTIME_NAME,
+      unavailable: () => undefined,
+      run: async (turn) => {
+        builtinRuns++;
+        return builtinInst.run(turn);
+      },
+    },
+  });
+  t.after(() => daemon.stop());
+
+  builtinInst = builtinRuntime({
+    runtime: async () => workerRuntime,
+    ready: () => true,
+    plugins: daemon.plugins,
+    stateRoot: daemon.paths.root,
+    sandboxAvailable: () => ({ available: true }),
+  });
+
+  const token = readFileSync(daemon.paths.apiToken, 'utf8').trim();
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+  // Seed a CI failure item while triage is OFF (default)
+  const createdAt = '2026-12-01T10:00:00.000Z';
+  daemon.ledger.needsYou.reconcile('github', [
+    {
+      id: 'github:ci:42',
+      kind: 'event',
+      rank: 5,
+      title: 'CI 失败：test-unit',
+      why: 'acme/web 的 test-unit 失败',
+      repository: 'acme/web',
+      action: 'fix-ci',
+      createdAt,
+    },
+  ]);
+  daemon.triage.check();
+  await daemon.triage.whenIdle();
+  assert.equal(builtinRuns, 0, 'triage must stay off by default');
+  assert.equal(daemon.ledger.needsYou.get('github:ci:42')?.triage, undefined);
+
+  // Turn triage ON via Settings API -> automatically diagnoses existing CI failure silently!
+  workerFaux.setResponses([
+    fauxAssistantMessage([
+      fauxText('定位到 src/auth.test.ts 第 42 行因环境变量缺省导致断言失败。'),
+    ]),
+  ]);
+
+  const enableRes = await fetch(`${daemon.url}/api/settings/triage`, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(enableRes.status, 200);
+  const updatedSettings = (await enableRes.json()) as Settings;
+  assert.equal(updatedSettings.triage?.enabled, true);
+
+  await daemon.triage.whenIdle();
+  assert.equal(builtinRuns, 1);
+
+  const diagnosed = daemon.ledger.needsYou.get('github:ci:42');
+  assert.equal(diagnosed?.triage?.status, 'done');
+  assert.match(diagnosed?.triage?.summary ?? '', /src\/auth\.test\.ts/);
+  assert.ok(diagnosed?.triage?.taskId);
+  // Zero chat notices and zero unsolicited approval cards!
+  assert.equal(daemon.ledger.chat.recent().length, 0);
+  assert.equal(daemon.gate.list().length, 0);
+
+  // Subsequent GitHub poll with same createdAt preserves triage and does NOT re-run
+  daemon.ledger.needsYou.reconcile('github', [
+    {
+      id: 'github:ci:42',
+      kind: 'event',
+      rank: 5,
+      title: 'CI 失败：test-unit',
+      why: 'acme/web 的 test-unit 失败',
+      repository: 'acme/web',
+      action: 'fix-ci',
+      createdAt,
+    },
+  ]);
+  daemon.triage.check();
+  await daemon.triage.whenIdle();
+  assert.equal(builtinRuns, 1);
+  assert.equal(daemon.ledger.needsYou.get('github:ci:42')?.triage?.status, 'done');
+});

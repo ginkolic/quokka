@@ -1,0 +1,2696 @@
+// Pure view-model helpers shared by web and mobile so both surfaces rank, group and label state the
+// exact same way (DESIGN 3, 4, 15).
+import {
+  extractStructuredConclusion,
+  sanitizeTaskConclusion,
+  validateTaskResultSummary,
+  type Approval,
+  type ChatAbout,
+  type ChatActivity,
+  type ChatMessage,
+  type NeedsYouItem,
+  type NewChatMessage,
+  type Routine,
+  type RoutineKind,
+  type Task,
+  type TaskDiff,
+  type TaskFile,
+  type TaskProposal,
+  type TaskResearchPlanStep,
+  type TaskResearchSource,
+  type TaskResultSummary,
+  type TaskStep,
+  type TaskTurn,
+} from '@quokka/protocol';
+import { t } from '@quokka/strings';
+import type { ConversationState, NeedsYouState } from './needs-you.ts';
+import { clockTime, duration, relativeTime } from './time.ts';
+
+/** The item that asks to confirm the brief's time, as the daemon names it. */
+export const BRIEF_CONFIRM_ID = 'routine:confirm-brief';
+
+const GITHUB_THREAD = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull|issues)\/\d+$/;
+const GITHUB_REPO = /^[\w.-]+\/[\w.-]+$/;
+
+/** Whether a task is no longer running or waiting. */
+export const ended = (task: Task): boolean =>
+  task.status === 'done' || task.status === 'failed' || task.status === 'stopped';
+
+/** True when a task's turn finished and is paused in `waiting` awaiting the user's next step. */
+export const isPendingNextTask = (task: Pick<Task, 'status' | 'closure'>): boolean =>
+  task.status === 'waiting' && task.closure?.stage === 'pending-next';
+
+/** True when a task is quietly watching an external condition outside `Needs you`. */
+export const isWatchingTask = (task: Pick<Task, 'closure'>): boolean =>
+  task.closure?.stage === 'watching' && Boolean(task.closure.watch);
+
+/** Plain-text view model for an approval's `replyTo` bubble, or undefined when absent/blank. */
+export function approvalReplyToView(
+  approval: Pick<Approval, 'replyTo'>,
+): { author: string; text: string; url?: string } | undefined {
+  const raw = approval.replyTo;
+  if (!raw || typeof raw.text !== 'string' || !raw.text.trim()) return undefined;
+  const author = raw.author?.trim() || t('approval.replyToDefaultAuthor');
+  return {
+    author,
+    text: raw.text,
+    ...(raw.url ? { url: raw.url } : {}),
+  };
+}
+
+export interface ApprovalPreviewMeta {
+  /** Full exact preview text (never rewritten or summarized). */
+  text: string;
+  /** Compact leading excerpt shown by default when `collapsible` is true. */
+  compact: string;
+  /** Total line count of `text`. */
+  lineCount: number;
+  /** True when `text` exceeds compact bounds and should show an expand/collapse toggle. */
+  collapsible: boolean;
+}
+
+/**
+ * Compute compact-by-default preview metadata for an approval card so long payloads stay calm and
+ * keep action buttons above the fold while the exact full text remains one tap away (DESIGN 3).
+ */
+export function approvalPreviewMeta(
+  preview: string,
+  options: { maxLines?: number; maxChars?: number } = {},
+): ApprovalPreviewMeta {
+  const maxLines = options.maxLines ?? 5;
+  const maxChars = options.maxChars ?? 240;
+  const lines = preview.split(/\r?\n/);
+  const lineCount = lines.length;
+  const chars = Array.from(preview);
+  if (lineCount <= maxLines && chars.length <= maxChars) {
+    return { text: preview, compact: preview, lineCount, collapsible: false };
+  }
+  const head = lines.slice(0, maxLines).join('\n');
+  const headChars = Array.from(head);
+  const clipped = (
+    headChars.length > maxChars ? headChars.slice(0, maxChars).join('') : head
+  ).trimEnd();
+  return {
+    text: preview,
+    compact: `${clipped}…`,
+    lineCount,
+    collapsible: true,
+  };
+}
+
+/** Pre-filled PR title and body for the inline task-page PR composer. */
+export function defaultTaskPrDraft(task: Pick<Task, 'title' | 'summary' | 'goal'>): {
+  title: string;
+  body: string;
+} {
+  const title = task.title
+    .replace(/\s*\r?\n\s*/g, ' ')
+    .trim()
+    .slice(0, 120);
+  const body = (task.summary?.trim() || task.goal.trim()).slice(0, 10_000);
+  return { title, body };
+}
+
+/** Whether an empty Needs you should point to the GitHub plugin: only when it is known to be off. */
+export const needsGithubHint = (state: Pick<NeedsYouState, 'settings'>): boolean =>
+  state.settings !== undefined && !state.settings.plugins.some((p) => p.id === 'github' && p.on);
+
+/** Whether `repository` looks like a GitHub `owner/name` slug. */
+export const isGithubRepo = (repository: string | undefined): boolean =>
+  repository !== undefined && GITHUB_REPO.test(repository);
+
+/** Elapsed active time in ms for a running/waiting task (uses the current turn's start when set). */
+export const taskElapsedMs = (task: Task, now: number): number =>
+  Math.max(0, now - Date.parse(task.startedAt ?? task.createdAt));
+
+/** A turn's tool steps, without the instruction and reply the turn already shows as messages. */
+export function filterToolSteps(steps: TaskStep[]): TaskStep[] {
+  const shown: string[] = [
+    t('task.step.instruction'),
+    t('task.step.reply'),
+    t('task.step.replyBefore'),
+  ];
+  return steps.filter((step) => !(step.kind === 'message' && shown.includes(step.title)));
+}
+
+const WORKSPACE_PATH_PREFIX =
+  /(?:\/?[A-Za-z]:)?(?:[\\/][^\\/\s"'`]+)*?[\\/]\.quokka[\\/]workspaces[\\/][^\\/\s"'`]+[\\/]/g;
+
+/** Clean raw worker step titles: collapse newlines, unwrap single quoted strings, strip internal workspace paths, unescape `\"`. */
+export function cleanStepTitle(title: string): string {
+  let s = title.replace(/\s+/g, ' ').trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    const inner = s.slice(1, -1);
+    if (!/(?<!\\)"/.test(inner)) s = inner;
+  }
+  s = s.replaceAll('\\"', '"').replaceAll('\\\\', '\\').trim();
+  // Strip internal `.quokka/workspaces/<id>/` absolute paths (including Windows `/C:/...` URIs).
+  s = s.replace(WORKSPACE_PATH_PREFIX, '');
+  // Normalize Windows file-URI leading slash (`/C:/foo` -> `C:/foo`).
+  s = s.replace(/(^|\s)\/([A-Za-z]:\/)/g, '$1$2');
+  // Strip noisy ACP `File ` prefix at start or right after a localized verb prefix (`读取 · File ...`).
+  s = s.replace(/(^| · )File\s+(?=\S)/, '$1');
+  return s.trim();
+}
+
+const GENERIC_PARENT_DIRS = new Set(['src', 'lib', 'app', 'dist', 'build', 'pkg', 'internal']);
+const SHELL_WRAPPER_PREFIX =
+  /^(?:(?:pwsh|powershell)(?:\.exe)?(?:\s+-\w+)*\s+-(?:Command|c)|(?:bash|sh|zsh)(?:\s+-\w+)*\s+-[a-z]*c|cmd(?:\.exe)?\s+\/c)\s+/i;
+const DEEP_PATH_IN_CMD =
+  /(^|[\s"'`=:(])((?:(?:[A-Za-z]:|[.~]?)[\\/])(?:[\w.@+-]+[\\/]){2,}[\w.@+-]+|(?:[\w.@+-]+[\\/]){2,}[\w.@+-]+\.[A-Za-z0-9]{1,10})(?=$|[\s"'`,;):])/g;
+
+function shortenFilePath(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length <= 2) return normalized;
+  const parent = parts.at(-2) ?? '';
+  const keep = GENERIC_PARENT_DIRS.has(parent) && parts.length >= 3 ? 3 : 2;
+  return parts.slice(-keep).join('/');
+}
+
+/**
+ * Compact a cleaned worker step title for narrow surfaces such as Today's right column:
+ * - Shortens deep file paths (`apps/web/src/pages/chat.tsx` -> `pages/chat.tsx`,
+ *   `packages/client-core/src/index.ts` -> `client-core/src/index.ts`).
+ * - Strips redundant shell launcher wrappers and collapses deep embedded file paths inside commands.
+ * - Drops `https://` on fetched URLs so the domain stays visible in narrow columns.
+ * Plain human-readable steps (e.g. research plan items) pass through untouched.
+ */
+export function compactStepTitle(title: string): string {
+  const cleaned = cleanStepTitle(title);
+  if (!cleaned) return cleaned;
+
+  const sepIdx = cleaned.indexOf(' · ');
+  const prefix = sepIdx >= 0 ? cleaned.slice(0, sepIdx + 3) : '';
+  const body = sepIdx >= 0 ? cleaned.slice(sepIdx + 3).trim() : cleaned;
+  if (!body) return cleaned;
+
+  // Fetched URLs: omit scheme so the host/path starts immediately.
+  if (/^https?:\/\/\S+$/i.test(body)) {
+    return `${prefix}${body.replace(/^https?:\/\//i, '')}`;
+  }
+
+  // File-path steps (with optional ` (+N)` multi-file suffix from Codex).
+  const pathMatch = body.match(/^([^\s"'`]+?)(\s*\(\+\d+\))?$/);
+  if (pathMatch?.[1] && /[\\/]/.test(pathMatch[1])) {
+    const short = shortenFilePath(pathMatch[1]);
+    return `${prefix}${short}${pathMatch[2] ?? ''}`;
+  }
+
+  // Shell command steps: drop launcher wrapper and collapse deep embedded file paths to basename.
+  if (prefix === `${t('worker.step.execute', { title: '' })}`) {
+    let cmd = body.replace(SHELL_WRAPPER_PREFIX, '');
+    if (
+      cmd.length >= 2 &&
+      ((cmd.startsWith('"') && cmd.endsWith('"')) || (cmd.startsWith("'") && cmd.endsWith("'")))
+    ) {
+      cmd = cmd.slice(1, -1).trim();
+    }
+    cmd = cmd.replace(DEEP_PATH_IN_CMD, (_match, lead: string, pathToken: string) => {
+      const normalized = pathToken.replace(/\\/g, '/');
+      const base = normalized.split('/').filter(Boolean).at(-1);
+      return base ? `${lead}${base}` : `${lead}${pathToken}`;
+    });
+    return `${prefix}${cmd}`;
+  }
+
+  return cleaned;
+}
+
+export interface RunningTimelineItem {
+  key: string;
+  status: 'done' | 'running' | 'failed' | 'queued';
+  /** Compact label for narrow timelines (Today aside / phone). */
+  label: string;
+  /** Full cleaned step title for hover tooltips. */
+  fullLabel: string;
+}
+
+/**
+ * Build the mini-timeline shown for a running or queued task on Today (DESIGN 4):
+ * - Scopes to the active turn on multi-turn tasks so earlier turns' steps never leak in.
+ * - For `queued` tasks, shows a single quiet queued entry rather than a running ring.
+ * - For `running` tasks whose recent tool steps have all settled (e.g. worker is thinking or
+ *   writing between tool calls), keeps up to `maxItems - 1` completed steps and appends one live
+ *   working row so the active ring stays visible.
+ */
+export function selectRunningTaskTimeline(
+  task: Task,
+  steps: readonly TaskStep[] | undefined,
+  maxItems = 3,
+): RunningTimelineItem[] {
+  const limit = Math.max(1, maxItems);
+
+  if (task.status === 'queued') {
+    const raw = task.currentStep?.trim() || t('task.status.queued');
+    return [
+      {
+        key: 'queued',
+        status: 'queued',
+        label: compactStepTitle(raw),
+        fullLabel: cleanStepTitle(raw),
+      },
+    ];
+  }
+
+  const toolSteps = filterToolSteps([...(steps ?? [])]);
+  const activeTurn = task.turnCount ?? 1;
+  const scopedSteps =
+    activeTurn > 1 && toolSteps.some((s) => s.turn !== undefined)
+      ? toolSteps.filter((s) => s.turn === activeTurn)
+      : toolSteps;
+
+  const toItem = (step: TaskStep): RunningTimelineItem => ({
+    key: String(step.id),
+    status: step.status,
+    label: compactStepTitle(step.title),
+    fullLabel: cleanStepTitle(step.title),
+  });
+
+  if (scopedSteps.length === 0) {
+    const raw = task.currentStep?.trim() || t('task.step.working');
+    return [
+      {
+        key: 'live',
+        status: 'running',
+        label: compactStepTitle(raw),
+        fullLabel: cleanStepTitle(raw),
+      },
+    ];
+  }
+
+  const tail = scopedSteps.slice(-limit);
+  if (tail.some((step) => step.status === 'running')) {
+    return tail.map(toItem);
+  }
+
+  // All recent tool steps have finished while the task is still running: append one live row.
+  const lastStepClean = cleanStepTitle(scopedSteps.at(-1)!.title);
+  const currentClean = task.currentStep ? cleanStepTitle(task.currentStep) : '';
+  const liveRaw =
+    currentClean && currentClean !== lastStepClean ? task.currentStep! : t('task.step.working');
+  const liveItem: RunningTimelineItem = {
+    key: 'live',
+    status: 'running',
+    label: compactStepTitle(liveRaw),
+    fullLabel: cleanStepTitle(liveRaw),
+  };
+
+  if (limit === 1) return [liveItem];
+  return [...scopedSteps.slice(-(limit - 1)).map(toItem), liveItem];
+}
+
+const TASK_META_LINE =
+  /^(?:分支名?|提交|工作区|仓库|路径|branch|commit|workspace|repo(?:sitory)?|path)\s*[:：]/i;
+const MARKDOWN_RULE = /^(?:[-*_]\s*){3,}$/;
+const MARKDOWN_HEADING = /^#{1,6}\s/;
+
+function cleanSummaryLine(line: string): string {
+  return line
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^(?:>\s*)+/, '')
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
+    .replace(/^\[[ xX]\]\s+/, '')
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** The one line under a task's title: what it is doing now, or how it ended. */
+export function taskLine(task: Task): string | undefined {
+  if (isPendingNextTask(task)) {
+    return task.closure?.headline?.trim() || t('task.closure.headlineStage');
+  }
+  if (isWatchingTask(task)) {
+    return task.closure?.watch?.summary?.trim() || task.closure?.headline?.trim();
+  }
+  if (!ended(task)) return task.currentStep ? cleanStepTitle(task.currentStep) : undefined;
+  // The ledger's one-sentence conclusion is how the task ended; `summary` is everything the worker
+  // wrote, often starting mid-run ("正在等待…"). The result card leads with the same conclusion.
+  const conclusion = validateTaskResultSummary(task.resultSummary, {
+    noSummarySentinel: t('task.noSummary'),
+  })?.conclusion;
+  if (conclusion) return conclusion;
+  if (task.error) return task.error;
+  if (!task.summary) return undefined;
+  // A heading such as "结论" says little by itself, so the first line of text comes first; then a
+  // heading, then whatever else there is.
+  let heading: string | undefined;
+  let fallback: string | undefined;
+  let inFence = false;
+  for (const raw of task.summary.split('\n')) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || MARKDOWN_RULE.test(trimmed)) continue;
+    const cleaned = cleanSummaryLine(trimmed);
+    if (!cleaned) continue;
+    fallback ??= cleaned;
+    if (TASK_META_LINE.test(cleaned) || trimmed.startsWith('|')) continue;
+    if (!MARKDOWN_HEADING.test(trimmed)) return cleaned;
+    heading ??= cleaned;
+  }
+  return heading ?? fallback;
+}
+
+/**
+ * The time beside a task's title in lists: `short` is shown, `full` says what it means (how long
+ * the turn has run, or when the task ended and how long it took) for tooltips and screen readers.
+ */
+export function taskRowTime(task: Task, now: number): { short: string; full: string } {
+  if (!ended(task) && !isPendingNextTask(task)) {
+    const time = duration(taskElapsedMs(task, now));
+    const multi = (task.turnCount ?? 1) > 1;
+    return { short: time, full: t(multi ? 'task.elapsedTurn' : 'task.elapsed', { time }) };
+  }
+  const when = relativeTime(task.updatedAt, now);
+  const end = isPendingNextTask(task)
+    ? t('task.closure.turnEndedAt', { when })
+    : t('task.endedAt', { when });
+  const full =
+    task.durationMs !== undefined && task.durationMs >= 1000
+      ? `${end} · ${t('task.duration', { time: duration(task.durationMs) })}`
+      : end;
+  return { short: when, full };
+}
+
+/**
+ * Whether a task's line already says its status in words. A waiting task's line always starts with
+ * what it waits for you to approve, so its row does not say "needs you" again.
+ */
+export const taskLineSaysStatus = (task: Task): boolean =>
+  task.status === 'waiting' && taskLine(task) !== undefined;
+
+/** Tasks waiting on the person first (DESIGN 1.2), then the newest. */
+export function sidebarOrder(a: Task, b: Task): number {
+  const waiting = Number(b.status === 'waiting') - Number(a.status === 'waiting');
+  return waiting || Date.parse(b.createdAt) - Date.parse(a.createdAt);
+}
+
+/** Ended tasks by when they ended (`updatedAt`, the time their rows show), newest first. */
+export function endedOrder(a: Task, b: Task): number {
+  return (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0);
+}
+
+/**
+ * Split tasks into active (waiting first, then newest) and ended (most recently ended first, so
+ * the list reads in the order of the end times it shows, DESIGN 4).
+ */
+export function groupTasks(tasks: Task[]): { active: Task[]; ended: Task[] } {
+  const active: Task[] = [];
+  const done: Task[] = [];
+  for (const task of tasks) {
+    if (ended(task)) done.push(task);
+    else active.push(task);
+  }
+  active.sort(sidebarOrder);
+  done.sort(endedOrder);
+  return { active, ended: done };
+}
+
+/**
+ * The conversation message that started a task, for its "opened from the conversation" link
+ * (DESIGN 2: tasks open in context). Only a task the assistant started has one: a task started from
+ * Needs you, a routine or by hand is never labelled as coming from the conversation, even though
+ * its result notice lands there later. The starting message is the assistant turn whose proposal
+ * became this task, or whose tools started it directly; result and watchdog notices also carry
+ * the task id but are not where it began.
+ */
+export function taskOriginMessage(
+  task: Pick<Task, 'id' | 'origin'>,
+  messages: readonly ChatMessage[] | undefined,
+): ChatMessage | undefined {
+  if (task.origin?.kind !== 'assistant' || !messages) return undefined;
+  return messages.find(
+    (m) =>
+      m.role === 'assistant' &&
+      (m.proposals?.some((p) => p.taskId === task.id) || m.taskIds?.includes(task.id)),
+  );
+}
+
+/** Merge fetched step records with live SSE step updates without duplicating or losing order. */
+export function mergeTaskSteps(
+  fetched: TaskStep[] | undefined,
+  live: TaskStep[] | undefined,
+): TaskStep[] | undefined {
+  if (!fetched && !live) return undefined;
+  const byId = new Map<number, TaskStep>();
+  for (const s of fetched ?? []) byId.set(s.id, s);
+  for (const s of live ?? []) byId.set(s.id, s);
+  return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+export type DiffFileStatus = 'added' | 'deleted' | 'modified';
+
+export interface DiffFile {
+  path: string;
+  added: number;
+  removed: number;
+  lines: string[];
+  status?: DiffFileStatus;
+}
+
+export interface DiffLine {
+  kind: 'add' | 'remove' | 'hunk' | 'context';
+  oldNum?: number;
+  newNum?: number;
+  text: string;
+}
+
+export interface ParsedDiff {
+  files: DiffFile[];
+  added: number;
+  removed: number;
+}
+
+/** Parse a unified git patch into per-file sections with line counts for both web and mobile. */
+export function parseDiffFiles(diff: TaskDiff): ParsedDiff {
+  const files: DiffFile[] = [];
+  if (!diff.patch) return { files, added: 0, removed: 0 };
+  const rawLines = diff.patch.split('\n');
+  let current: DiffFile | undefined;
+  let totalAdded = 0;
+  let totalRemoved = 0;
+
+  for (const line of rawLines) {
+    if (line.startsWith('diff --git ')) {
+      const match = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      current = {
+        path: match?.[2] ?? line.slice('diff --git '.length),
+        added: 0,
+        removed: 0,
+        lines: [],
+        status: 'modified',
+      };
+      files.push(current);
+      continue;
+    }
+    if (!current) {
+      if (line.startsWith('+++ b/')) {
+        current = { path: line.slice(6), added: 0, removed: 0, lines: [], status: 'modified' };
+        files.push(current);
+      }
+      continue;
+    }
+    if (line.startsWith('new file mode ')) {
+      current.status = 'added';
+      continue;
+    }
+    if (line.startsWith('deleted file mode ')) {
+      current.status = 'deleted';
+      continue;
+    }
+    if (
+      line.startsWith('index ') ||
+      line.startsWith('--- ') ||
+      line.startsWith('+++ ') ||
+      line.startsWith('old mode ') ||
+      line.startsWith('new mode ')
+    ) {
+      continue;
+    }
+    if (line.startsWith('+') && !line.startsWith('+++')) {
+      current.added++;
+      totalAdded++;
+    } else if (line.startsWith('-') && !line.startsWith('---')) {
+      current.removed++;
+      totalRemoved++;
+    }
+    current.lines.push(line);
+  }
+  return { files, added: totalAdded, removed: totalRemoved };
+}
+
+/** Parse unified patch lines of a single file into structured lines with old/new line numbers. */
+export function parseDiffLines(lines: string[]): DiffLine[] {
+  const out: DiffLine[] = [];
+  let oldLine: number | undefined;
+  let newLine: number | undefined;
+
+  for (const text of lines) {
+    if (text.startsWith('@@')) {
+      const m = text.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (m) {
+        oldLine = Number(m[1]);
+        newLine = Number(m[2]);
+      }
+      out.push({ kind: 'hunk', text });
+      continue;
+    }
+    if (text.startsWith('\\')) {
+      out.push({ kind: 'hunk', text });
+      continue;
+    }
+    if (text.startsWith('+') && !text.startsWith('+++')) {
+      const num = newLine;
+      if (newLine !== undefined) newLine++;
+      out.push({ kind: 'add', ...(num !== undefined ? { newNum: num } : {}), text });
+      continue;
+    }
+    if (text.startsWith('-') && !text.startsWith('---')) {
+      const num = oldLine;
+      if (oldLine !== undefined) oldLine++;
+      out.push({ kind: 'remove', ...(num !== undefined ? { oldNum: num } : {}), text });
+      continue;
+    }
+    const o = oldLine;
+    const n = newLine;
+    if (oldLine !== undefined) oldLine++;
+    if (newLine !== undefined) newLine++;
+    out.push({
+      kind: 'context',
+      ...(o !== undefined ? { oldNum: o } : {}),
+      ...(n !== undefined ? { newNum: n } : {}),
+      text,
+    });
+  }
+  return out;
+}
+
+/** Answered by a person, as opposed to running out of time or being voided. */
+export const answered = (approval: Approval): boolean =>
+  approval.state === 'approved' || approval.state === 'denied';
+
+export type NeedsYouSegment =
+  | { kind: 'approval'; item: NeedsYouItem; approval: Approval }
+  | { kind: 'rows'; items: NeedsYouItem[] };
+
+/** Preserve exact item order while giving approval cards standalone frames and grouping rows. */
+export function segmentItems(
+  items: NeedsYouItem[],
+  approvals: Record<string, Approval>,
+): NeedsYouSegment[] {
+  const segments: NeedsYouSegment[] = [];
+  for (const item of items) {
+    const approval = item.approvalId ? approvals[item.approvalId] : undefined;
+    if (approval) {
+      segments.push({ kind: 'approval', item, approval });
+    } else {
+      const prev = segments.at(-1);
+      if (prev?.kind === 'rows') prev.items.push(item);
+      else segments.push({ kind: 'rows', items: [item] });
+    }
+  }
+  return segments;
+}
+
+export interface PhoneNeedsPreview {
+  heroApproval: Approval | undefined;
+  secondaryApprovals: Approval[];
+  previewEvents: NeedsYouItem[];
+  showViewAll: boolean;
+}
+
+const PHONE_EVENT_PREVIEW_MAX = 3;
+
+/**
+ * Pick what phone Today shows under "N 件事需要你" (DESIGN 2, 15; Today redesign §5.2):
+ * - With waiting approvals: first approval as hero card, plus up to 1 secondary row (second
+ *   approval if any, else first event item).
+ * - With only event items (no waiting approvals): up to 3 event items directly on Today so the
+ *   screen is never reduced to a lone "查看全部 N 件" link.
+ * - Shows "查看全部 N 件" whenever more items remain hidden behind the preview.
+ */
+export function selectPhoneNeedsPreview(
+  waitingApprovals: readonly Approval[],
+  eventItems: readonly NeedsYouItem[],
+): PhoneNeedsPreview {
+  const totalCount = waitingApprovals.length + eventItems.length;
+  const heroApproval = waitingApprovals[0];
+  const secondaryApprovals = waitingApprovals.slice(1, 2);
+  const previewEvents = heroApproval
+    ? secondaryApprovals.length === 0
+      ? eventItems.slice(0, 1)
+      : []
+    : eventItems.slice(0, PHONE_EVENT_PREVIEW_MAX);
+  const shownCount = (heroApproval ? 1 : 0) + secondaryApprovals.length + previewEvents.length;
+  return {
+    heroApproval,
+    secondaryApprovals,
+    previewEvents,
+    showViewAll: totalCount > shownCount || eventItems.length > 0,
+  };
+}
+
+const GITHUB_NOTIFICATION_ID = /^github:\d{1,20}$/;
+
+/** A GitHub pull request or issue, which the assistant can read and reply on. */
+export const isGithubThread = (item: NeedsYouItem): boolean =>
+  item.source === 'github' && item.url !== undefined && GITHUB_THREAD.test(item.url);
+
+/**
+ * Whether a Needs you item can be marked done at its source (e.g. a GitHub notification thread
+ * that can be marked read). Assigned open issues without a notification thread use Dismiss only.
+ */
+export const canMarkItemDone = (item: Pick<NeedsYouItem, 'id' | 'source'>): boolean =>
+  item.source === 'github' && GITHUB_NOTIFICATION_ID.test(item.id);
+
+/** The one suggested action a Needs you row shows, by what the item is. */
+export type SuggestedAction = 'view-fix' | 'fix-ci' | 'keep-brief' | 'ask';
+
+export function suggestedAction(
+  item: NeedsYouItem,
+  task: Task | undefined,
+  brief: Routine | undefined,
+  canAsk: boolean,
+): SuggestedAction | undefined {
+  if (task && !ended(task)) return 'view-fix';
+  if (item.action === 'fix-ci') return 'fix-ci';
+  if (brief) return 'keep-brief';
+  if (item.source === 'github' && canAsk) return 'ask';
+  return undefined;
+}
+
+/** The latest question about an approval card, and what the assistant said after it. */
+export function cardQuestionThread(
+  conversation: ConversationState | undefined,
+  approvalId: string,
+): { question: ChatMessage; answer: string | undefined; latest: boolean } | undefined {
+  if (!conversation) return undefined;
+  const { messages } = conversation;
+  const at = messages.findLastIndex(
+    (m) => m.role === 'user' && m.about?.kind === 'approval' && m.about.id === approvalId,
+  );
+  if (at < 0) return undefined;
+  const after = messages.slice(at + 1);
+  const next = after.findIndex((m) => m.role === 'user');
+  const replies = (next < 0 ? after : after.slice(0, next)).filter(
+    (m) => m.role === 'assistant' && m.text,
+  );
+  return { question: messages[at]!, answer: replies.at(-1)?.text, latest: next < 0 };
+}
+
+/** Whether the person can ask the assistant now: it has a model set up. */
+export const canAskAssistant = (conversation: ConversationState | undefined): boolean =>
+  conversation?.runtime !== undefined;
+
+export interface AssistantSegment {
+  /** Underlying ChatMessage id for this segment (last merged id when consecutive text blocks combine). */
+  id: number;
+  /** Reply text emitted in this segment. */
+  text: string;
+  /** Tool calls emitted after this segment's text (including immediately following pure-activity turns). */
+  activity: ChatActivity[];
+}
+
+export type ConversationEntry =
+  | { kind: 'message'; message: ChatMessage }
+  | {
+      kind: 'assistant';
+      /** Stable key: id of the primary (last) message in this grouped assistant response. */
+      id: number;
+      /** All underlying ChatMessage ids merged into this grouped assistant entry. */
+      messageIds: number[];
+      /** ISO timestamp of the primary (last) message in this grouped assistant response. */
+      at: string;
+      /** Tool calls that ran before the reply text (from preceding pure-activity turns). */
+      leadingActivity: ChatActivity[];
+      /** The assistant's combined reply text across all merged segments, if any. */
+      text: string;
+      /** Ordered text + tool-activity segments within this single assistant response. */
+      segments: AssistantSegment[];
+      /** Tool calls emitted alongside or after text across the merged turns, if any. */
+      trailingActivity: ChatActivity[];
+      /** Failure message, if this turn failed. */
+      error?: string;
+      /** Deduplicated task ids referenced or started across the merged turns. */
+      taskIds: string[];
+    };
+
+/** ISO timestamp of any grouped conversation entry (for day dividers and quiet timestamps). */
+export function entryAt(entry: ConversationEntry): string {
+  return entry.kind === 'message' ? entry.message.at : entry.at;
+}
+
+export interface GroupedConversation {
+  entries: ConversationEntry[];
+  /**
+   * Completed tool calls from trailing pure-activity messages while the assistant is still
+   * replying, so the live streaming view merges them smoothly with the active draft step.
+   */
+  livePrefixActivity: ChatActivity[];
+  /** Any taskIds from those trailing pure-activity messages while still replying. */
+  livePrefixTaskIds: string[];
+}
+
+const dedupe = (ids: string[]): string[] => [...new Set(ids)];
+
+/**
+ * Group consecutive assistant turns (including multi-segment text + tool-call chains and leading
+ * pure-activity turns) into one calm conversation entry so web and mobile render a single action
+ * bar at the end of the assistant's reply instead of repeating actions under every paragraph
+ * (DESIGN 4, 15).
+ */
+export function groupConversation(messages: ChatMessage[], replying = false): GroupedConversation {
+  const entries: ConversationEntry[] = [];
+
+  type ActiveAssistant = {
+    id: number | undefined;
+    at: string | undefined;
+    messageIds: number[];
+    leadingActivity: ChatActivity[];
+    segments: AssistantSegment[];
+    trailingPendingActivity: ChatActivity[];
+    trailingPendingTaskIds: string[];
+    trailingPendingMessageIds: number[];
+    trailingPendingId: number | undefined;
+    trailingPendingAt: string | undefined;
+    error: string | undefined;
+    taskIds: string[];
+  };
+
+  let current: ActiveAssistant | undefined;
+
+  const absorbPending = (group: ActiveAssistant) => {
+    if (group.trailingPendingActivity.length === 0) return;
+    if (group.segments.length === 0) {
+      group.leadingActivity.push(...group.trailingPendingActivity);
+    } else {
+      group.segments[group.segments.length - 1]!.activity.push(...group.trailingPendingActivity);
+    }
+    group.messageIds.push(...group.trailingPendingMessageIds);
+    group.taskIds.push(...group.trailingPendingTaskIds);
+    if (group.id === undefined) group.id = group.trailingPendingId;
+    if (group.at === undefined || group.segments.length === 0) {
+      group.at = group.trailingPendingAt ?? group.at;
+    }
+    group.trailingPendingActivity = [];
+    group.trailingPendingTaskIds = [];
+    group.trailingPendingMessageIds = [];
+    group.trailingPendingId = undefined;
+    group.trailingPendingAt = undefined;
+  };
+
+  const emitGroup = (group: ActiveAssistant) => {
+    if (group.id === undefined || group.at === undefined) return;
+    const text = group.segments
+      .map((seg) => seg.text)
+      .filter((part) => part.trim().length > 0)
+      .join('\n\n');
+    const trailingActivity = group.segments.flatMap((seg) => seg.activity);
+    entries.push({
+      kind: 'assistant',
+      id: group.id,
+      messageIds: group.messageIds,
+      at: group.at,
+      leadingActivity: group.leadingActivity,
+      text,
+      segments: group.segments,
+      trailingActivity,
+      ...(group.error ? { error: group.error } : {}),
+      taskIds: dedupe(group.taskIds),
+    });
+  };
+
+  const flushCurrent = () => {
+    if (!current) return;
+    absorbPending(current);
+    emitGroup(current);
+    current = undefined;
+  };
+
+  for (const message of messages) {
+    if (message.role !== 'assistant') {
+      flushCurrent();
+      entries.push({ kind: 'message', message });
+      continue;
+    }
+    current ??= {
+      id: undefined,
+      at: undefined,
+      messageIds: [],
+      leadingActivity: [],
+      segments: [],
+      trailingPendingActivity: [],
+      trailingPendingTaskIds: [],
+      trailingPendingMessageIds: [],
+      trailingPendingId: undefined,
+      trailingPendingAt: undefined,
+      error: undefined,
+      taskIds: [],
+    };
+    const hasText = Boolean(message.text.trim());
+    const hasError = Boolean(message.error);
+    const acts = message.activity ?? [];
+    const tids = message.taskIds ?? [];
+    if (!hasText && !hasError && acts.length > 0) {
+      current.trailingPendingActivity.push(...acts);
+      current.trailingPendingTaskIds.push(...tids);
+      current.trailingPendingMessageIds.push(message.id);
+      current.trailingPendingId ??= message.id;
+      current.trailingPendingAt = message.at;
+      continue;
+    }
+    absorbPending(current);
+    current.id = message.id;
+    current.at = message.at;
+    current.messageIds.push(message.id);
+    current.taskIds.push(...tids);
+    if (hasError) current.error = message.error;
+    if (hasText) {
+      const prevSeg = current.segments.at(-1);
+      if (prevSeg && prevSeg.activity.length === 0) {
+        prevSeg.id = message.id;
+        prevSeg.text = `${prevSeg.text}\n\n${message.text}`;
+        prevSeg.activity.push(...acts);
+      } else {
+        current.segments.push({ id: message.id, text: message.text, activity: [...acts] });
+      }
+    } else if (acts.length > 0) {
+      if (current.segments.length > 0) {
+        current.segments[current.segments.length - 1]!.activity.push(...acts);
+      } else {
+        current.leadingActivity.push(...acts);
+      }
+    }
+  }
+
+  if (current) {
+    if (replying && current.trailingPendingActivity.length > 0) {
+      const livePrefixActivity = current.trailingPendingActivity;
+      const livePrefixTaskIds = dedupe(current.trailingPendingTaskIds);
+      current.trailingPendingActivity = [];
+      current.trailingPendingTaskIds = [];
+      current.trailingPendingMessageIds = [];
+      current.trailingPendingId = undefined;
+      current.trailingPendingAt = undefined;
+      emitGroup(current);
+      return { entries, livePrefixActivity, livePrefixTaskIds };
+    }
+    flushCurrent();
+  }
+  return { entries, livePrefixActivity: [], livePrefixTaskIds: [] };
+}
+
+const LOW_SIGNAL_TOOLS = new Set(['list_tasks', 'list_needs_you', 'list_routines']);
+
+export interface ActivitySummary {
+  total: number;
+  failedCount: number;
+  waitingCount: number;
+  runningCount: number;
+  state: 'running' | 'failed' | 'waiting' | 'done';
+  highlight: ChatActivity;
+  totalDurationMs?: number;
+}
+
+/** Pick the overall status, key step label and total duration for a collapsed activity group. */
+export function summarizeActivity(activities: ChatActivity[]): ActivitySummary | undefined {
+  if (activities.length === 0) return undefined;
+  const running = activities.filter((a) => a.status === 'running');
+  const failed = activities.filter((a) => a.status === 'failed');
+  const waiting = activities.filter((a) => a.status === 'waiting');
+  const state: ActivitySummary['state'] =
+    running.length > 0
+      ? 'running'
+      : failed.length > 0
+        ? 'failed'
+        : waiting.length > 0
+          ? 'waiting'
+          : 'done';
+
+  let highlight: ChatActivity;
+  if (running.length > 0) highlight = running.at(-1)!;
+  else if (failed.length > 0) highlight = failed.at(-1)!;
+  else if (waiting.length > 0) highlight = waiting.at(-1)!;
+  else {
+    const specific = [...activities].reverse().find((a) => !LOW_SIGNAL_TOOLS.has(a.tool));
+    highlight = specific ?? activities.at(-1)!;
+  }
+
+  let sum = 0;
+  let hasDuration = false;
+  for (const a of activities) {
+    if (typeof a.durationMs === 'number' && Number.isFinite(a.durationMs) && a.durationMs >= 0) {
+      sum += a.durationMs;
+      hasDuration = true;
+    }
+  }
+  return {
+    total: activities.length,
+    failedCount: failed.length,
+    waitingCount: waiting.length,
+    runningCount: running.length,
+    state,
+    highlight,
+    ...(hasDuration ? { totalDurationMs: sum } : {}),
+  };
+}
+
+const SEARCH_PHASE_TOOLS = new Set([
+  'web_search',
+  'web_fetch',
+  'read_github_item',
+  'read_github_file',
+  'search_github_issues',
+  'search_github_code',
+  'list_github_repos',
+  'list_github_runs',
+  'search_history',
+  'read_history',
+  'read_task',
+  'list_task_files',
+  'read_task_file',
+  'read_task_diff',
+]);
+
+const COMPUTE_PHASE_TOOLS = new Set(['start_task']);
+
+const THINKING_PHASE_TOOLS = new Set([
+  'get_status',
+  'list_needs_you',
+  'list_tasks',
+  'list_routines',
+  'list_audit',
+  'list_grants',
+  'read_memory',
+  'list_skills',
+  'read_skill',
+]);
+
+export type LiveReplyPhaseKind = 'thinking' | 'searching' | 'computing' | 'working';
+
+export interface LiveReplyPhase {
+  kind: LiveReplyPhaseKind;
+  /** Calm, plain-language phase label shown only after the initial pure-motion window. */
+  label: string;
+  /** True while a tool call is actively executing (even if partial draft text already streamed). */
+  hasRunningTool: boolean;
+  /** ISO start timestamp of the active running tool, when present. */
+  startedAt?: string;
+}
+
+/**
+ * Derive a calm, tool-agnostic live reply phase for the conversation eating-leaf indicator
+ * (DESIGN 1.1, 4, 11, 15). Never exposes internal tool names or rapid lookup churn.
+ */
+export function resolveLiveReplyPhase(
+  activities: readonly ChatActivity[] | undefined,
+): LiveReplyPhase {
+  const running = activities
+    ? [...activities].reverse().find((step) => step.status === 'running')
+    : undefined;
+  if (!running) {
+    return {
+      kind: 'thinking',
+      label: t('assistant.livePhase.thinking'),
+      hasRunningTool: false,
+    };
+  }
+  const tool = running.tool;
+  let kind: LiveReplyPhaseKind;
+  if (COMPUTE_PHASE_TOOLS.has(tool)) {
+    kind = 'computing';
+  } else if (
+    SEARCH_PHASE_TOOLS.has(tool) ||
+    /^(?:web_|search_|fetch_|github_(?:get|list|search)_)/.test(tool)
+  ) {
+    kind = 'searching';
+  } else if (THINKING_PHASE_TOOLS.has(tool)) {
+    kind = 'thinking';
+  } else {
+    kind = 'working';
+  }
+  return {
+    kind,
+    label: t(`assistant.livePhase.${kind}`),
+    hasRunningTool: true,
+    ...(running.startedAt ? { startedAt: running.startedAt } : {}),
+  };
+}
+
+/**
+ * Resolve tool-activity rows shown on a settled assistant conversation entry (DESIGN 1.1, 4, 17.4):
+ * - Settled conversation replies never show routine tool-call trees (internal lookups, reads, task
+ *   starts, or approval-gated actions that already have first-class cards/audit records).
+ * - Only failed tool calls remain visible so tool errors are never silently swallowed.
+ */
+export function resolveConversationActivities(
+  activities: readonly ChatActivity[],
+  _options: {
+    proposals?: readonly TaskProposal[] | undefined;
+    taskIds?: readonly string[] | undefined;
+    approvals?: Readonly<Record<string, Approval>> | undefined;
+  } = {},
+): ChatActivity[] {
+  if (activities.length === 0) return [];
+  return activities.filter((step) => step.status === 'failed');
+}
+
+/** Compact duration for tool execution rows; omits sub-50ms local reads to stay quiet. */
+export function formatActivityDuration(ms: number | undefined): string | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 50) return undefined;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const totalSeconds = Math.round(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}
+
+/** Split routines into enabled (in scheduled order) and paused, matching Tasks grouping. */
+export function groupRoutines(routines: Routine[]): { active: Routine[]; paused: Routine[] } {
+  const active: Routine[] = [];
+  const paused: Routine[] = [];
+  for (const routine of routines) {
+    if (routine.enabled) active.push(routine);
+    else paused.push(routine);
+  }
+  return { active, paused };
+}
+
+/**
+ * Turn potentially long Markdown routine text or lastResult into a calm single-paragraph preview
+ * suitable for 2-line clamping in the Routines list (DESIGN 1.1, 15).
+ */
+export function routinePreview(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/```[\s\S]*?```/g, (block) =>
+      block
+        .replace(/^```[^\n]*\n?/, '')
+        .replace(/\n?```$/, '')
+        .trim(),
+    )
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || undefined;
+}
+
+const EXPANDABLE_CHARS = 72;
+
+/** Whether a routine's instruction or last run output benefits from an expanded detail view. */
+export function hasExpandableRoutineContent(routine: Routine): boolean {
+  const fields = [routine.text, routine.lastResult].filter((v): v is string => Boolean(v?.trim()));
+  return fields.some((field) => field.includes('\n') || field.trim().length > EXPANDABLE_CHARS);
+}
+
+/**
+ * Resolve the routine kind for a conversation notice message (preferring the persisted
+ * `routineKind` field and falling back to the current routines list for older messages).
+ */
+export function routineMessageKind(
+  message: ChatMessage,
+  routines?: readonly Routine[],
+): RoutineKind | undefined {
+  if (!message.routineId) return undefined;
+  if (message.routineKind) return message.routineKind;
+  return routines?.find((r) => r.id === message.routineId)?.kind;
+}
+
+const MESSAGE_QUOTE_MAX = 72;
+
+/** Convert a UI `ChatAbout` reference into the wire shape accepted by `POST /assistant/messages`. */
+export function chatAboutRef(about: ChatAbout): NonNullable<NewChatMessage['about']> {
+  if (about.kind === 'approval') return { approvalId: about.id };
+  if (about.kind === 'task') return { taskId: about.id };
+  if (about.kind === 'message') return { messageId: Number(about.id) };
+  return { itemId: about.id };
+}
+
+/** Calm single-line summary for a quoted message in the composer and above sent replies. */
+export function messageQuoteTitle(
+  input: { text?: string; routineTitle?: string },
+  fallback: string,
+  max = MESSAGE_QUOTE_MAX,
+): string {
+  const preview = routinePreview(input.text);
+  const raw = input.routineTitle
+    ? preview && preview !== input.routineTitle
+      ? `${input.routineTitle} · ${preview}`
+      : input.routineTitle
+    : (preview ?? fallback);
+  if (raw.length <= max) return raw;
+  return `${raw.slice(0, max - 1).trimEnd()}…`;
+}
+
+export interface TaskTurnEntry {
+  turn: TaskTurn;
+  /** Tool steps scoped strictly to this turn (Turn 1 absorbs legacy steps without `turn`). */
+  toolSteps: TaskStep[];
+  /** True for the latest turn in this task. */
+  isLatest: boolean;
+  /** True when this turn is currently queued or running without a reply yet. */
+  isInFlight: boolean;
+  /** True when this turn is the latest turn and the task is waiting on an approval. */
+  isWaiting: boolean;
+}
+
+export interface TaskTurnView {
+  /** Chronological turns (synthesizing Turn 1 for legacy tasks with no turn rows). */
+  turns: TaskTurn[];
+  /** Chronological turn entries paired with per-turn tool steps and live flags. */
+  turnEntries: TaskTurnEntry[];
+  /** Follow-up turns after Turn 1, strictly chronological. */
+  followUps: TaskTurn[];
+  /** Turn 1's reply shown in the top Conclusion card (never overwritten by later follow-ups). */
+  initialReply: string | undefined;
+  /** Whether this task has follow-up turns beyond Turn 1. */
+  isMultiTurn: boolean;
+  /** 1-based number of the latest turn. */
+  activeTurnNum: number;
+  /** Steps belonging to the active turn (multi-turn) or all steps (single-turn). */
+  activeTurnSteps: TaskStep[];
+  /** Whether the latest follow-up turn is queued or running without a reply yet. */
+  activeFollowUpInFlight: boolean;
+  /** Live step label to display beneath an active follow-up turn while queued or working. */
+  activeStepLabel: string | undefined;
+}
+
+/**
+ * Shared chronological turn view-model for Web and Mobile task detail screens (DESIGN 4, 15).
+ * Keeps Turn 1 at the top, preserves every follow-up turn's prompt, reply and per-turn tool steps
+ * in chronological order below, and anchors live progress beneath the active turn.
+ */
+export function taskTurnView(
+  task: Task,
+  turns: readonly TaskTurn[] | undefined,
+  steps: readonly TaskStep[] | undefined,
+): TaskTurnView {
+  const over = ended(task);
+  const baseTurns: TaskTurn[] =
+    turns && turns.length > 0
+      ? [...turns]
+      : [
+          {
+            num: 1,
+            at: task.createdAt,
+            prompt: task.goal,
+            ...(task.summary ? { reply: task.summary } : {}),
+            ...(over ? { finishedAt: task.updatedAt } : {}),
+          },
+        ];
+
+  // If the task just finished and SSE delivered the new summary before GET /turns resolved,
+  // surface that summary directly beneath the latest follow-up bubble with zero blank gap.
+  const first = baseTurns[0];
+  const last = baseTurns.at(-1);
+  const resolvedTurns =
+    baseTurns.length > 1 &&
+    task.status === 'done' &&
+    last &&
+    !last.reply &&
+    task.summary &&
+    task.summary !== first?.reply
+      ? [...baseTurns.slice(0, -1), { ...last, reply: task.summary }]
+      : baseTurns;
+
+  const isMultiTurn = resolvedTurns.length > 1;
+  const latestReply = resolvedTurns.at(-1)?.reply ?? task.summary;
+  const initialReply = isMultiTurn ? resolvedTurns[0]?.reply : latestReply;
+  const activeTurnNum = resolvedTurns.at(-1)?.num ?? 1;
+  const allToolSteps = filterToolSteps([...(steps ?? [])]);
+  const firstTurnNum = resolvedTurns[0]?.num ?? 1;
+
+  const stepsByTurn = new Map<number, TaskStep[]>();
+  for (const step of allToolSteps) {
+    const bucket = isMultiTurn ? (step.turn ?? firstTurnNum) : firstTurnNum;
+    const list = stepsByTurn.get(bucket);
+    if (list) list.push(step);
+    else stepsByTurn.set(bucket, [step]);
+  }
+
+  const activeTurnSteps = isMultiTurn
+    ? (steps ?? []).filter((step) => step.turn === activeTurnNum)
+    : [...(steps ?? [])];
+  const lastResolved = resolvedTurns.at(-1);
+  const activeFollowUpInFlight =
+    isMultiTurn && (task.status === 'queued' || task.status === 'running') && !lastResolved?.reply;
+  const activeStepLabel =
+    task.currentStep ??
+    (task.status === 'queued'
+      ? t('task.status.queued')
+      : task.status === 'running'
+        ? t('task.step.working')
+        : undefined);
+
+  const turnEntries: TaskTurnEntry[] = resolvedTurns.map((turn) => {
+    const isLatest = turn.num === activeTurnNum;
+    return {
+      turn,
+      toolSteps: stepsByTurn.get(turn.num) ?? [],
+      isLatest,
+      isInFlight:
+        isLatest && (task.status === 'queued' || task.status === 'running') && !turn.reply,
+      isWaiting: isLatest && task.status === 'waiting',
+    };
+  });
+
+  return {
+    turns: resolvedTurns,
+    turnEntries,
+    followUps: resolvedTurns.slice(1),
+    initialReply,
+    isMultiTurn,
+    activeTurnNum,
+    activeTurnSteps,
+    activeFollowUpInFlight,
+    activeStepLabel,
+  };
+}
+
+/** Maximum number of recent tool steps shown inline while a task is active before folding earlier ones. */
+export const TASK_RECENT_STEPS_LIMIT = 3;
+
+export interface TaskStepsSummaryView {
+  /** Total step count including any synthetic current step row. */
+  totalCount: number;
+  /** Steps rendered right now (empty when collapsed in ended mode; last N when folded in active mode). */
+  visibleSteps: TaskStep[];
+  /** Number of steps currently folded away behind the summary toggle. */
+  hiddenCount: number;
+  /** Whether the user can toggle between folded and full views. */
+  canToggle: boolean;
+  /** Whether the synthetic currentStep row should be rendered after visibleSteps. */
+  showSyntheticCurrent: boolean;
+}
+
+/**
+ * Pure folding view-model shared by Web and Mobile `ProgressStepsCard` (DESIGN 4, 15):
+ * - While active (`defaultCollapsed = false`), shows a summary plus at most the latest
+ *   `recentLimit` steps by default, folding earlier steps behind an expand toggle so streaming tool
+ *   steps never flood the page.
+ * - Once ended (`defaultCollapsed = true`), hides the entire step list behind a collapsed summary
+ *   disclosure by default so the result summary leads the page.
+ */
+export function selectVisibleTaskSteps(options: {
+  toolSteps: readonly TaskStep[];
+  currentStep?: string | undefined;
+  running: boolean;
+  defaultCollapsed: boolean;
+  expandedAll: boolean;
+  recentLimit?: number;
+}): TaskStepsSummaryView {
+  const {
+    toolSteps,
+    currentStep,
+    running,
+    defaultCollapsed,
+    expandedAll,
+    recentLimit = TASK_RECENT_STEPS_LIMIT,
+  } = options;
+  const cleanCurrent = currentStep ? cleanStepTitle(currentStep) : undefined;
+  const hasRunningStep = toolSteps.some((s) => s.status === 'running');
+  const showSyntheticCurrent = Boolean(
+    running &&
+    cleanCurrent &&
+    !hasRunningStep &&
+    cleanStepTitle(toolSteps.at(-1)?.title ?? '') !== cleanCurrent,
+  );
+  const totalCount = toolSteps.length + (showSyntheticCurrent ? 1 : 0);
+
+  if (defaultCollapsed) {
+    const canToggle = totalCount > 0;
+    if (!expandedAll) {
+      return {
+        totalCount,
+        visibleSteps: [],
+        hiddenCount: totalCount,
+        canToggle,
+        showSyntheticCurrent: false,
+      };
+    }
+    return {
+      totalCount,
+      visibleSteps: [...toolSteps],
+      hiddenCount: 0,
+      canToggle,
+      showSyntheticCurrent,
+    };
+  }
+
+  const recentSlots = showSyntheticCurrent ? Math.max(1, recentLimit - 1) : recentLimit;
+  const canToggle = toolSteps.length > recentSlots;
+  if (!canToggle || expandedAll) {
+    return {
+      totalCount,
+      visibleSteps: [...toolSteps],
+      hiddenCount: 0,
+      canToggle,
+      showSyntheticCurrent,
+    };
+  }
+  const visibleSteps = toolSteps.slice(-recentSlots);
+  return {
+    totalCount,
+    visibleSteps,
+    hiddenCount: toolSteps.length - visibleSteps.length,
+    canToggle: true,
+    showSyntheticCurrent,
+  };
+}
+
+/** Active watchdog NeedsYou alert targeting this task while it is running or queued. */
+export function selectTaskWatchdogAlert(
+  task: Pick<Task, 'id' | 'status'> | undefined,
+  items: readonly NeedsYouItem[] | undefined,
+): NeedsYouItem | undefined {
+  if (!task || !items) return undefined;
+  if (task.status !== 'running' && task.status !== 'queued') return undefined;
+  return items.find((item) => item.source === 'watchdog' && item.taskId === task.id);
+}
+
+/** Runtimes whose own sandbox can read files outside the workspace without asking Quokka (#205). */
+const READS_OUTSIDE_WITHOUT_ASKING = new Set(['agy', 'codex']);
+
+/** Accurate plain-language permission label derived from task mandate (#249). */
+export function taskMandateLabel(task: Pick<Task, 'mandate'>): string {
+  if (task.mandate === 'readonly-compute') return t('task.p4.mandateReadonly');
+  if (task.mandate === 'readonly-inspect') return t('task.p4.mandateInspect');
+  return t('task.p4.mandateWorkspaceWrite');
+}
+
+/** Accurate plain-language boundary note derived from task mandate and repository scope. */
+export function taskBoundaryMessage(task: Pick<Task, 'mandate' | 'repository'>): string {
+  if (task.mandate === 'readonly-compute') return t('task.p4.boundaryReadonly');
+  if (task.mandate === 'readonly-inspect') {
+    return task.repository
+      ? t('task.p4.boundaryInspectRepo')
+      : t('task.p4.boundaryInspectStandalone');
+  }
+  if (task.repository) return t('task.p4.boundaryRepo');
+  return t('task.p4.boundaryStandalone');
+}
+
+/** What the task's runtime cannot enforce, shown behind the mandate info toggle (#205, #249). */
+export function runtimeLimitNote(task: Pick<Task, 'runtime' | 'mandate'>): string | undefined {
+  if (task.mandate === 'readonly-compute' || !READS_OUTSIDE_WITHOUT_ASKING.has(task.runtime)) {
+    return undefined;
+  }
+  return t('task.p4.boundaryOwnSandbox', { runtime: task.runtime });
+}
+
+/**
+ * Whether the task info section should display the workspace retention/cleanup row (#249).
+ * Clean read-only tasks (`readonly-compute` / `readonly-inspect`) with no branch, no uncommitted
+ * changes, and no exported files hide internal scratchpad chrome.
+ */
+export function shouldShowWorkspaceRow(
+  task: Pick<Task, 'mandate' | 'branch' | 'workspaceState'>,
+  opts?: { hasChanges?: boolean; hasFiles?: boolean },
+): boolean {
+  const isReadonly = task.mandate === 'readonly-compute' || task.mandate === 'readonly-inspect';
+  if (!isReadonly) return true;
+  if (task.branch) return true;
+  if (task.workspaceState === 'kept-dirty' || task.workspaceState === 'kept-unpushed') return true;
+  if (opts?.hasChanges || opts?.hasFiles) return true;
+  return false;
+}
+
+/** Strip Markdown syntax into a clean single-line preview for collapsed initial goals (#249). */
+export function plainGoalPreview(goal: string): string {
+  return goal
+    .replace(/```[\s\S]*?```/g, (block) =>
+      block
+        .replace(/^```[^\n]*\n?/, '')
+        .replace(/\n?```$/, '')
+        .trim(),
+    )
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, '')
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const PROSE_DIFF_EXTS = new Set(['.md', '.markdown', '.mdx', '.txt', '.rst']);
+
+/** True when a file path is human-readable prose whose diff lines should wrap cleanly (#249). */
+export function isProseFile(path: string): boolean {
+  const dot = path.lastIndexOf('.');
+  if (dot < 0) return false;
+  return PROSE_DIFF_EXTS.has(path.slice(dot).toLowerCase());
+}
+
+/** Newly added Markdown files default to rendered preview in DiffView; modified files default to diff (#249). */
+export function defaultDiffPreviewMode(file: Pick<DiffFile, 'path' | 'status'>): boolean {
+  if (file.status !== 'added') return false;
+  const lower = file.path.toLowerCase();
+  return lower.endsWith('.md') || lower.endsWith('.markdown');
+}
+
+/** Contextual placeholder for the task follow-up composer, disclosing reclaimed read-only copies (#249). */
+export function composerPlaceholder(
+  task: Pick<Task, 'status' | 'mandate' | 'repository' | 'workspaceState' | 'closure'>,
+  opts?: { phone?: boolean },
+): string {
+  const over =
+    task.status === 'done' ||
+    task.status === 'failed' ||
+    task.status === 'stopped' ||
+    isPendingNextTask(task);
+  if (
+    over &&
+    (task.mandate === 'readonly-inspect' || task.mandate === 'readonly-compute') &&
+    Boolean(task.repository) &&
+    task.workspaceState === 'cleaned'
+  ) {
+    return t('task.p4.composerReclaimed');
+  }
+  if (opts?.phone) return t('task.p4.composerPhone');
+  return t(over ? 'task.p4.composerEnded' : 'task.p4.composerActive');
+}
+
+/** Default folding thresholds for task workspace files list. */
+export const TASK_FILES_FOLD_THRESHOLD = 5;
+export const TASK_FILES_COLLAPSED_COUNT = 4;
+
+/** Decide how many workspace files to fold when a standalone task produces many artifacts. */
+export function selectWorkspaceFilesWindow(
+  fileCount: number,
+  threshold = TASK_FILES_FOLD_THRESHOLD,
+  collapsedCount = TASK_FILES_COLLAPSED_COUNT,
+): TaskSourcesWindow {
+  return selectTaskSourcesWindow(fileCount, threshold, collapsedCount);
+}
+
+/** Default folding thresholds for task detail Progress and Read Materials sections (DESIGN 4, 13, 15). */
+export const TASK_PROGRESS_FOLD_THRESHOLD = 5;
+export const TASK_PROGRESS_COLLAPSED_COUNT = 4;
+export const TASK_SOURCES_FOLD_THRESHOLD = 4;
+export const TASK_SOURCES_COLLAPSED_COUNT = 3;
+
+export interface TaskProgressWindow {
+  /** Number of earlier tool steps hidden above the visible recent slice when collapsed. */
+  hiddenCount: number;
+  /** True when the list exceeds the fold threshold and offers an expand/collapse toggle. */
+  foldable: boolean;
+}
+
+/**
+ * Decide how many earlier tool steps to fold in ProgressStepsCard when collapsed.
+ * Keeps trailing live/waiting items plus the most recent tool steps visible so live status never
+ * hides behind a disclosure, and only folds when at least 2 earlier steps would be collapsed.
+ */
+export function selectTaskProgressWindow(
+  toolStepCount: number,
+  trailingCount = 0,
+  threshold = TASK_PROGRESS_FOLD_THRESHOLD,
+  collapsedCount = TASK_PROGRESS_COLLAPSED_COUNT,
+): TaskProgressWindow {
+  const total = toolStepCount + trailingCount;
+  if (total <= threshold) return { hiddenCount: 0, foldable: false };
+  const visibleTools = Math.max(0, collapsedCount - trailingCount);
+  const hiddenCount = Math.max(0, toolStepCount - visibleTools);
+  if (hiddenCount < 2) return { hiddenCount: 0, foldable: false };
+  return { hiddenCount, foldable: true };
+}
+
+export interface TaskPlanWindow {
+  /** Inclusive start index of the focused slice shown while collapsed. */
+  start: number;
+  /** Exclusive end index of the focused slice shown while collapsed. */
+  end: number;
+  hiddenBefore: number;
+  hiddenAfter: number;
+  foldable: boolean;
+}
+
+/**
+ * Pick a focused slice of structured research plan steps around the active step (`current`,
+ * otherwise the first `planned` boundary, otherwise the tail when all steps are done).
+ */
+export function selectTaskPlanWindow(
+  plan: readonly Pick<TaskResearchPlanStep, 'status'>[],
+  threshold = TASK_PROGRESS_FOLD_THRESHOLD,
+  collapsedCount = TASK_PROGRESS_COLLAPSED_COUNT,
+): TaskPlanWindow {
+  const len = plan.length;
+  if (len <= threshold || len - collapsedCount < 2) {
+    return { start: 0, end: len, hiddenBefore: 0, hiddenAfter: 0, foldable: false };
+  }
+  const currentIdx = plan.findIndex((s) => s.status === 'current');
+  let start: number;
+  if (currentIdx >= 0) {
+    start = Math.max(0, currentIdx - 1);
+  } else {
+    const firstPlannedIdx = plan.findIndex((s) => s.status === 'planned');
+    if (firstPlannedIdx > 0) {
+      start = Math.max(0, firstPlannedIdx - 1);
+    } else if (firstPlannedIdx === 0) {
+      start = 0;
+    } else {
+      start = len - collapsedCount;
+    }
+  }
+  start = Math.min(start, len - collapsedCount);
+  const end = start + collapsedCount;
+  return {
+    start,
+    end,
+    hiddenBefore: start,
+    hiddenAfter: len - end,
+    foldable: true,
+  };
+}
+
+export interface TaskSourcesWindow {
+  /** Number of sources shown while collapsed. */
+  visibleCount: number;
+  /** Number of remaining sources hidden while collapsed. */
+  hiddenCount: number;
+  foldable: boolean;
+}
+
+/**
+ * Decide how many read sources to fold in the "读过的资料" section when collapsed.
+ * Shows all items up to the threshold (4) and folds to 3 items once 5+ sources exist so folding
+ * always reclaims vertical space rather than replacing 1 row with a 1-row toggle.
+ */
+export function selectTaskSourcesWindow(
+  sourceCount: number,
+  threshold = TASK_SOURCES_FOLD_THRESHOLD,
+  collapsedCount = TASK_SOURCES_COLLAPSED_COUNT,
+): TaskSourcesWindow {
+  if (sourceCount <= threshold) {
+    return { visibleCount: sourceCount, hiddenCount: 0, foldable: false };
+  }
+  const visibleCount = Math.min(collapsedCount, sourceCount);
+  const hiddenCount = sourceCount - visibleCount;
+  if (hiddenCount < 2) {
+    return { visibleCount: sourceCount, hiddenCount: 0, foldable: false };
+  }
+  return { visibleCount, hiddenCount, foldable: true };
+}
+
+const SOURCE_WEB_TLDS = new Set([
+  'com',
+  'org',
+  'net',
+  'io',
+  'dev',
+  'ai',
+  'app',
+  'gov',
+  'edu',
+  'info',
+  'biz',
+  'xyz',
+  'site',
+  'tech',
+  'cloud',
+  'wiki',
+  'cn',
+  'uk',
+  'jp',
+  'de',
+  'fr',
+  'au',
+  'ca',
+  'eu',
+  'me',
+  'tv',
+  'gg',
+  'so',
+  'to',
+  'co',
+]);
+
+function looksLikeBareWebHostRef(ref: string): boolean {
+  const firstSegment = (ref.split('/', 1)[0] ?? '').replace(/:\d+$/, '').toLowerCase();
+  if (!firstSegment || !firstSegment.includes('.') || firstSegment.includes('..')) return false;
+  if (!/^[a-z0-9.-]+$/i.test(firstSegment)) return false;
+  if (firstSegment.startsWith('.') || firstSegment.endsWith('.')) return false;
+  const lastLabel = firstSegment.split('.').at(-1) ?? '';
+  return SOURCE_WEB_TLDS.has(lastLabel);
+}
+
+/** Return a validated `http://` or `https://` URL for a task research source, or undefined when absent/unsafe. */
+export function safeSourceExternalUrl(url: string | undefined): string | undefined {
+  if (typeof url !== 'string') return undefined;
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    if (!parsed.host || parsed.username || parsed.password) return undefined;
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolve a safe relative workspace path when a research source can be previewed via
+ * `GET /tasks/{id}/file`, or undefined for external URLs, mounts, cleaned workspaces, or web refs.
+ */
+export function previewableSourceFilePath(
+  source: Pick<TaskResearchSource, 'ref' | 'url' | 'kind'>,
+  options: {
+    canPreviewWorkspace: boolean;
+    workspaceFiles?: readonly Pick<TaskFile, 'path'>[] | undefined;
+    hasRepository: boolean;
+  },
+): string | undefined {
+  if (!options.canPreviewWorkspace) return undefined;
+  if (safeSourceExternalUrl(source.url)) return undefined;
+  const ref = source.ref.trim().replaceAll('\\', '/');
+  if (
+    !ref ||
+    ref.startsWith('/') ||
+    ref.startsWith('~') ||
+    ref.startsWith('@mount/') ||
+    ref.includes('\0') ||
+    /^https?:\/\//i.test(ref) ||
+    ref.split('/').includes('..')
+  ) {
+    return undefined;
+  }
+  if (options.workspaceFiles !== undefined) {
+    return options.workspaceFiles.some((f) => f.path === ref) ? ref : undefined;
+  }
+  if (!options.hasRepository) return undefined;
+  if (source.kind !== 'file' && source.kind !== 'readme') return undefined;
+  if (looksLikeBareWebHostRef(ref)) return undefined;
+  return ref;
+}
+
+const TEMPLATE_SENTINEL = '\0';
+
+function splitTemplate(rendered: string): string[] {
+  return rendered.split(TEMPLATE_SENTINEL);
+}
+
+function isTaskEndedNoticeText(text: string, title: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed === t('assistant.notice.taskDoneNoSummary', { title })) return true;
+  if (trimmed === t('assistant.notice.taskStopped', { title })) return true;
+  const donePrefix = t('assistant.notice.taskDone', { title, summary: '' });
+  if (donePrefix && trimmed.startsWith(donePrefix)) return true;
+  const failedPrefix = t('assistant.notice.taskFailed', { title, reason: '' });
+  if (failedPrefix && trimmed.startsWith(failedPrefix)) return true;
+  const pendingPrefix = t('assistant.notice.taskPendingNext', { title, headline: '' });
+  if (pendingPrefix && trimmed.startsWith(pendingPrefix)) return true;
+  return false;
+}
+
+function isOperationalTaskNoticeText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const prefixes = [
+    splitTemplate(t('assistant.notice.started', { title: TEMPLATE_SENTINEL }))[0],
+    splitTemplate(t('assistant.notice.instructed', { title: TEMPLATE_SENTINEL }))[0],
+    splitTemplate(t('assistant.notice.instructedQueued', { title: TEMPLATE_SENTINEL }))[0],
+    splitTemplate(t('assistant.notice.instructedInterrupt', { title: TEMPLATE_SENTINEL }))[0],
+    splitTemplate(t('assistant.notice.pushed', { title: TEMPLATE_SENTINEL, branch: '' }))[0],
+    splitTemplate(t('assistant.notice.stopped', { title: TEMPLATE_SENTINEL }))[0],
+    splitTemplate(t('assistant.notice.denied', { what: TEMPLATE_SENTINEL }))[0],
+    splitTemplate(t('taskProposal.notice.skipped', { title: TEMPLATE_SENTINEL }))[0],
+    splitTemplate(t('assistant.notice.done', { title: TEMPLATE_SENTINEL }))[0],
+    splitTemplate(t('assistant.notice.dismissed', { title: TEMPLATE_SENTINEL }))[0],
+  ].filter((part): part is string => Boolean(part));
+  if (prefixes.some((prefix) => trimmed.startsWith(prefix))) return true;
+
+  const suffixes = [
+    splitTemplate(t('assistant.notice.expired', { what: TEMPLATE_SENTINEL }))[1],
+    splitTemplate(t('assistant.notice.notRun', { what: TEMPLATE_SENTINEL }))[1],
+  ].filter((part): part is string => Boolean(part));
+  if (suffixes.some((suffix) => trimmed.endsWith(suffix))) return true;
+
+  const infixes = [
+    splitTemplate(
+      t('assistant.notice.watchdog', { title: TEMPLATE_SENTINEL, reason: TEMPLATE_SENTINEL }),
+    )[1],
+    splitTemplate(
+      t('assistant.notice.failed', { what: TEMPLATE_SENTINEL, reason: TEMPLATE_SENTINEL }),
+    )[1],
+  ].filter((part): part is string => Boolean(part));
+  return infixes.some((infix) => trimmed.includes(infix));
+}
+
+/**
+ * The ended task a conversation notice represents as a Task Result Card, or `undefined` when the
+ * notice is an operational notice (started, instructed, pushed, watchdog, stop-command, etc.) or
+ * its task is still active.
+ */
+export function taskResultNoticeTask(
+  message: ChatMessage,
+  tasks: readonly Task[],
+): Task | undefined {
+  if (message.role !== 'notice' || message.routineId || message.taskIds?.length !== 1) {
+    return undefined;
+  }
+  const task = tasks.find(
+    (tk) => tk.id === message.taskIds![0] && (ended(tk) || isPendingNextTask(tk)),
+  );
+  if (!task) return undefined;
+  if (isTaskEndedNoticeText(message.text, task.title)) return task;
+  if (isOperationalTaskNoticeText(message.text)) return undefined;
+  return task;
+}
+
+/** Stable composite deduplication key for one task result card (`taskId::resultId`). */
+export function taskResultKey(taskId: string, resultId: string | number): string {
+  return `${taskId}::${resultId}`;
+}
+
+export interface ResolvedTaskResult {
+  /** The ended task represented by this result card. */
+  task: Task;
+  /** Stable identifier of this specific result within the task (e.g. explicit resultId or turn slot). */
+  resultId: string;
+  /** Stable composite key (`taskId::resultId`) used for deduplication and rendering keys. */
+  resultKey: string;
+}
+
+export interface TaskResultResolution {
+  /** Winning task result cards keyed by their ChatMessage id. */
+  cardsByMessageId: Map<number, ResolvedTaskResult>;
+  /** Duplicate task-result notice message ids to omit from rendering and the outline. */
+  duplicateMessageIds: Set<number>;
+}
+
+interface TaskResultCandidate {
+  message: ChatMessage;
+  task: Task;
+  entryIndex: number;
+  canonicalEnded: boolean;
+  explicitResultId?: string;
+}
+
+function pickCanonicalWinner(bucket: readonly TaskResultCandidate[]): TaskResultCandidate {
+  let best = bucket[0]!;
+  for (let i = 1; i < bucket.length; i++) {
+    const candidate = bucket[i]!;
+    if (candidate.canonicalEnded !== best.canonicalEnded) {
+      if (candidate.canonicalEnded) best = candidate;
+      continue;
+    }
+    if (candidate.message.id > best.message.id) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+/**
+ * Resolve task result cards across conversation entries so each task renders at most ONE
+ * result card in the main conversation — always its latest result notice:
+ * - Duplicate notices from reconnect/replay overlap (same `message.id`) or event + history
+ *   backfill collapse into the canonical winner.
+ * - Multi-turn follow-ups (`task.turnCount > 1`) also collapse to the task's latest result
+ *   notice (earlier turn details remain on the task's detail page), avoiding stacked cards
+ *   that repeat the latest task summary.
+ */
+export function resolveTaskResultCards(
+  entries: readonly ConversationEntry[],
+  tasks: readonly Task[],
+): TaskResultResolution {
+  const cardsByMessageId = new Map<number, ResolvedTaskResult>();
+  const duplicateMessageIds = new Set<number>();
+  const byTask = new Map<string, TaskResultCandidate[]>();
+
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.kind !== 'message') continue;
+    const task = taskResultNoticeTask(entry.message, tasks);
+    if (!task) continue;
+    const rawResultId = (entry.message as ChatMessage & { resultId?: unknown }).resultId;
+    const explicitResultId =
+      typeof rawResultId === 'string' && rawResultId.trim() ? rawResultId.trim() : undefined;
+    const list = byTask.get(task.id) ?? [];
+    list.push({
+      message: entry.message,
+      task,
+      entryIndex: i,
+      canonicalEnded: isTaskEndedNoticeText(entry.message.text, task.title),
+      ...(explicitResultId ? { explicitResultId } : {}),
+    });
+    byTask.set(task.id, list);
+  }
+
+  for (const [taskId, rawCandidates] of byTask) {
+    // 1. Deduplicate any repeated message.id first (e.g. reconnect/replay overlap).
+    const seenMsgIds = new Set<number>();
+    const uniqueByMsg: TaskResultCandidate[] = [];
+    for (const candidate of rawCandidates) {
+      if (seenMsgIds.has(candidate.message.id)) continue;
+      seenMsgIds.add(candidate.message.id);
+      uniqueByMsg.push(candidate);
+    }
+    if (uniqueByMsg.length === 0) continue;
+
+    // 2. Keep only the latest canonical result notice for this task in the main conversation.
+    const winner = pickCanonicalWinner(uniqueByMsg);
+    const resultId = winner.explicitResultId ?? `turn:${Math.max(1, winner.task.turnCount ?? 1)}`;
+    cardsByMessageId.set(winner.message.id, {
+      task: winner.task,
+      resultId,
+      resultKey: taskResultKey(taskId, resultId),
+    });
+    for (const item of uniqueByMsg) {
+      if (item.message.id !== winner.message.id) duplicateMessageIds.add(item.message.id);
+    }
+  }
+
+  return { cardsByMessageId, duplicateMessageIds };
+}
+
+function isTaskStartedNoticeText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const [prefix, suffix] = splitTemplate(
+    t('assistant.notice.started', { title: TEMPLATE_SENTINEL }),
+  );
+  return Boolean(prefix && trimmed.startsWith(prefix) && (!suffix || trimmed.endsWith(suffix)));
+}
+
+function isTaskInstructedNoticeText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const templates = [
+    t('assistant.notice.instructed', { title: TEMPLATE_SENTINEL }),
+    t('assistant.notice.instructedQueued', { title: TEMPLATE_SENTINEL }),
+    t('assistant.notice.instructedInterrupt', { title: TEMPLATE_SENTINEL }),
+  ];
+  return templates.some((tpl) => {
+    const [prefix, suffix] = splitTemplate(tpl);
+    return Boolean(prefix && trimmed.startsWith(prefix) && (!suffix || trimmed.endsWith(suffix)));
+  });
+}
+
+function isWatchdogNoticeText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const infix = splitTemplate(
+    t('assistant.notice.watchdog', { title: TEMPLATE_SENTINEL, reason: TEMPLATE_SENTINEL }),
+  )[1];
+  return Boolean(infix && trimmed.includes(infix));
+}
+
+/**
+ * Match a task-ended completion notice for any known task — even when that task has since been
+ * continued for a follow-up turn (`!ended(task)`), so earlier turn-ended notices never leak back
+ * into the timeline as stale raw text alongside the active card.
+ */
+function taskEndedNoticeTask(
+  message: ChatMessage,
+  tasksById: ReadonlyMap<string, Task>,
+): Task | undefined {
+  if (message.role !== 'notice' || message.routineId || message.taskIds?.length !== 1) {
+    return undefined;
+  }
+  const task = tasksById.get(message.taskIds[0]!);
+  if (!task) return undefined;
+  if (isTaskEndedNoticeText(message.text, task.title)) return task;
+  if (isOperationalTaskNoticeText(message.text)) return undefined;
+  return ended(task) || isPendingNextTask(task) ? task : undefined;
+}
+
+function mergeProposalSnapshot(
+  persisted: TaskProposal,
+  approvals?: Readonly<Record<string, Approval>>,
+  settled?: Readonly<Record<string, Approval>>,
+): TaskProposal {
+  const candidates = [
+    settled?.[persisted.approvalId]?.proposal,
+    approvals?.[persisted.approvalId]?.proposal,
+    persisted,
+  ].filter((item): item is TaskProposal => item !== undefined);
+  return (
+    candidates.find((item) => item.state === 'started' && Boolean(item.taskId)) ??
+    candidates.find((item) => item.state !== 'waiting') ??
+    candidates[0] ??
+    persisted
+  );
+}
+
+export interface ConversationTaskCards {
+  /**
+   * Winning task cards anchored to a notice message (for external-origin tasks without a
+   * conversation handoff proposal or direct assistant start entry), keyed by ChatMessage id.
+   * Stays anchored in-place across follow-up turns (`task.status` may be active or ended).
+   */
+  cardsByMessageId: Map<number, ResolvedTaskResult>;
+  /** Ended task ids currently represented by a notice-anchored Task Result Card. */
+  resultCardTaskIds: ReadonlySet<string>;
+  /**
+   * Notice message ids to omit from rendering and the outline:
+   * - duplicate, superseded, or origin-anchored task-ended notices (including across follow-up
+   *   turns when the task is active again),
+   * - `已开始任务「...」` notices whose task already has a started TaskHandoffCard,
+   * - `已继续任务` / queued / interrupt notices whose task already has an in-place timeline card,
+   * - `没开任务：「...」` notices whose proposal already has a skipped TaskHandoffCard.
+   */
+  omittedMessageIds: Set<number>;
+  /**
+   * Deduplicated task ids for inline `<Tasks>` / `<TaskLinks>` cards, keyed by conversation entry id
+   * (`entry.id` for grouped assistant entries, `entry.message.id` for message entries).
+   */
+  taskLinkIdsByEntryId: Map<number, string[]>;
+  /** Filter streaming `livePrefixTaskIds` against tasks already shown by a handoff or result card. */
+  filterLiveTaskIds: (taskIds: readonly string[]) => string[];
+}
+
+/**
+ * Coordinate all task cards and notices across a conversation so every task occupies at most ONE
+ * stable timeline slot across its entire lifecycle (DESIGN 4, 15, 17.4):
+ * - Tasks started from a Task Handoff Proposal stay anchored in-place on their `TaskHandoffCard`
+ *   (live while active, `TaskResultCard` when ended, updating in-place on follow-up turns).
+ * - Tasks started directly by an assistant turn stay anchored in-place on their originating
+ *   assistant entry (never jumping to later notices or follow-up assistant turns).
+ * - External-origin tasks (Needs you / Routine / legacy) stay anchored in-place on their single
+ *   canonical notice entry (swapping between `TaskResultCard` and live card on follow-up turns).
+ * - All redundant turn-ended, started, instructed, and skipped notices are omitted deterministically
+ *   across refresh, reconnect, and history replay.
+ */
+export function resolveConversationTaskCards(input: {
+  entries: readonly ConversationEntry[];
+  messages: readonly ChatMessage[];
+  tasks: readonly Task[];
+  approvals?: Readonly<Record<string, Approval>> | undefined;
+  settled?: Readonly<Record<string, Approval>> | undefined;
+}): ConversationTaskCards {
+  const { entries, messages, tasks, approvals, settled } = input;
+  const tasksById = new Map<string, Task>();
+  for (const task of tasks) tasksById.set(task.id, task);
+
+  const cardsByMessageId = new Map<number, ResolvedTaskResult>();
+  const resultCardTaskIds = new Set<string>();
+  const cardAnchoredTaskIds = new Set<string>();
+  const omittedMessageIds = new Set<number>();
+
+  // 1. Collect all live-resolved task proposals rendered in the conversation (attached + orphan).
+  const startedProposalTaskIds = new Set<string>();
+  const skippedProposalTitles = new Set<string>();
+  const seenProposalIds = new Set<string>();
+
+  const recordProposal = (persisted: TaskProposal) => {
+    if (seenProposalIds.has(persisted.approvalId)) return;
+    seenProposalIds.add(persisted.approvalId);
+    const live = mergeProposalSnapshot(persisted, approvals, settled);
+    if (live.state === 'started' && live.taskId) {
+      startedProposalTaskIds.add(live.taskId);
+    } else if (live.state === 'skipped' && live.title.trim()) {
+      skippedProposalTitles.add(live.title.trim());
+    }
+  };
+
+  for (const msg of messages) {
+    for (const proposal of msg.proposals ?? []) recordProposal(proposal);
+  }
+  if (settled) {
+    for (const approval of Object.values(settled)) {
+      if (approval.taskId === 'assistant' && approval.proposal) recordProposal(approval.proposal);
+    }
+  }
+  if (approvals) {
+    for (const approval of Object.values(approvals)) {
+      if (approval.taskId === 'assistant' && approval.proposal) recordProposal(approval.proposal);
+    }
+  }
+
+  // 2. Find the earliest direct assistant entry anchor for tasks started without a proposal.
+  const assistantAnchorEntryIdByTask = new Map<string, number>();
+  for (const entry of entries) {
+    if (entry.kind === 'assistant') {
+      for (const tid of entry.taskIds) {
+        if (
+          !startedProposalTaskIds.has(tid) &&
+          tasksById.has(tid) &&
+          !assistantAnchorEntryIdByTask.has(tid)
+        ) {
+          assistantAnchorEntryIdByTask.set(tid, entry.id);
+        }
+      }
+      continue;
+    }
+    const msg = entry.message;
+    if (msg.role === 'assistant' && msg.taskIds?.length) {
+      for (const tid of msg.taskIds) {
+        if (
+          !startedProposalTaskIds.has(tid) &&
+          tasksById.has(tid) &&
+          !assistantAnchorEntryIdByTask.has(tid)
+        ) {
+          assistantAnchorEntryIdByTask.set(tid, msg.id);
+        }
+      }
+    }
+  }
+
+  // 3. Collect all task-ended notices across both ended AND re-running tasks.
+  const endedNoticesByTask = new Map<string, TaskResultCandidate[]>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!;
+    if (entry.kind !== 'message') continue;
+    const task = taskEndedNoticeTask(entry.message, tasksById);
+    if (!task) continue;
+    const rawResultId = (entry.message as ChatMessage & { resultId?: unknown }).resultId;
+    const explicitResultId =
+      typeof rawResultId === 'string' && rawResultId.trim() ? rawResultId.trim() : undefined;
+    const list = endedNoticesByTask.get(task.id) ?? [];
+    list.push({
+      message: entry.message,
+      task,
+      entryIndex: i,
+      canonicalEnded: isTaskEndedNoticeText(entry.message.text, task.title),
+      ...(explicitResultId ? { explicitResultId } : {}),
+    });
+    endedNoticesByTask.set(task.id, list);
+  }
+
+  for (const [taskId, rawCandidates] of endedNoticesByTask) {
+    const seenMsgIds = new Set<number>();
+    const uniqueByMsg: TaskResultCandidate[] = [];
+    for (const candidate of rawCandidates) {
+      if (seenMsgIds.has(candidate.message.id)) continue;
+      seenMsgIds.add(candidate.message.id);
+      uniqueByMsg.push(candidate);
+    }
+    if (uniqueByMsg.length === 0) continue;
+
+    // Tasks anchored in-place on their originating proposal or assistant entry omit all separate
+    // turn-ended notices so the single card updates in-place with zero position jumping.
+    if (startedProposalTaskIds.has(taskId) || assistantAnchorEntryIdByTask.has(taskId)) {
+      for (const item of uniqueByMsg) {
+        omittedMessageIds.add(item.message.id);
+      }
+      continue;
+    }
+
+    // External-origin task: keep exactly ONE canonical notice entry as its in-place anchor.
+    const winner = pickCanonicalWinner(uniqueByMsg);
+    const resultId = winner.explicitResultId ?? `turn:${Math.max(1, winner.task.turnCount ?? 1)}`;
+    cardsByMessageId.set(winner.message.id, {
+      task: winner.task,
+      resultId,
+      resultKey: taskResultKey(taskId, resultId),
+    });
+    cardAnchoredTaskIds.add(taskId);
+    if (ended(winner.task)) {
+      resultCardTaskIds.add(taskId);
+    }
+    for (const item of uniqueByMsg) {
+      if (item.message.id !== winner.message.id) omittedMessageIds.add(item.message.id);
+    }
+  }
+
+  // 4. Omit redundant proposal-settlement and task-continuation notices.
+  const anchoredTaskIds = new Set<string>([
+    ...startedProposalTaskIds,
+    ...assistantAnchorEntryIdByTask.keys(),
+    ...cardAnchoredTaskIds,
+  ]);
+
+  for (const entry of entries) {
+    if (entry.kind !== 'message') continue;
+    const msg = entry.message;
+    if (msg.role !== 'notice' || msg.routineId) continue;
+    if (omittedMessageIds.has(msg.id) || cardsByMessageId.has(msg.id)) continue;
+
+    if (msg.taskIds?.length === 1) {
+      const tid = msg.taskIds[0]!;
+      if (startedProposalTaskIds.has(tid) && isTaskStartedNoticeText(msg.text)) {
+        omittedMessageIds.add(msg.id);
+        continue;
+      }
+      if (anchoredTaskIds.has(tid) && isTaskInstructedNoticeText(msg.text)) {
+        omittedMessageIds.add(msg.id);
+        continue;
+      }
+    }
+
+    if ((!msg.taskIds || msg.taskIds.length === 0) && skippedProposalTitles.size > 0) {
+      const trimmed = msg.text.trim();
+      for (const title of skippedProposalTitles) {
+        if (trimmed === t('taskProposal.notice.skipped', { title })) {
+          omittedMessageIds.add(msg.id);
+          break;
+        }
+      }
+    }
+  }
+
+  // 5. Keep at most one inline `<Tasks>` / `<TaskLinks>` card per task at its single stable anchor:
+  //    - Assistant-started tasks stay pinned to `assistantAnchorEntryIdByTask`.
+  //    - Proposal-anchored and notice-card-anchored tasks emit NO extra link cards (except active
+  //      watchdog alerts so stuck tasks stay one tap away while stuck).
+  //    - Any remaining notice-only tasks stay pinned to their earliest notice entry.
+  interface LinkCandidate {
+    entryId: number;
+    taskIds: string[];
+    isWatchdog: boolean;
+  }
+  const linkCandidates: LinkCandidate[] = [];
+  const fallbackEntryIdForTask = new Map<string, number>();
+
+  for (const entry of entries) {
+    if (entry.kind === 'assistant') {
+      if (entry.taskIds.length === 0) continue;
+      linkCandidates.push({ entryId: entry.id, taskIds: entry.taskIds, isWatchdog: false });
+      continue;
+    }
+    const msg = entry.message;
+    if (msg.role === 'user' || omittedMessageIds.has(msg.id) || cardsByMessageId.has(msg.id)) {
+      continue;
+    }
+    if (msg.role === 'notice' && msg.routineId) continue;
+    const rawIds = msg.taskIds ?? [];
+    if (rawIds.length === 0) continue;
+    const isWatchdog = msg.role === 'notice' && isWatchdogNoticeText(msg.text);
+    linkCandidates.push({ entryId: msg.id, taskIds: rawIds, isWatchdog });
+    for (const tid of rawIds) {
+      if (assistantAnchorEntryIdByTask.has(tid)) continue;
+      if (cardAnchoredTaskIds.has(tid) || startedProposalTaskIds.has(tid)) {
+        if (isWatchdog) {
+          const task = tasksById.get(tid);
+          if (!task || !ended(task)) fallbackEntryIdForTask.set(tid, msg.id);
+        }
+        continue;
+      }
+      if (!fallbackEntryIdForTask.has(tid) || isWatchdog) {
+        fallbackEntryIdForTask.set(tid, msg.id);
+      }
+    }
+  }
+
+  const taskLinkIdsByEntryId = new Map<number, string[]>();
+  for (const candidate of linkCandidates) {
+    const kept = dedupe(candidate.taskIds).filter((tid) => {
+      if (assistantAnchorEntryIdByTask.has(tid)) {
+        return assistantAnchorEntryIdByTask.get(tid) === candidate.entryId;
+      }
+      if (cardAnchoredTaskIds.has(tid) || startedProposalTaskIds.has(tid)) {
+        if (!candidate.isWatchdog) return false;
+        const task = tasksById.get(tid);
+        if (task && ended(task)) return false;
+        return fallbackEntryIdForTask.get(tid) === candidate.entryId;
+      }
+      return fallbackEntryIdForTask.get(tid) === candidate.entryId;
+    });
+    if (kept.length > 0) taskLinkIdsByEntryId.set(candidate.entryId, kept);
+  }
+
+  const filterLiveTaskIds = (taskIds: readonly string[]): string[] =>
+    dedupe([...taskIds]).filter(
+      (tid) =>
+        !resultCardTaskIds.has(tid) &&
+        !cardAnchoredTaskIds.has(tid) &&
+        !startedProposalTaskIds.has(tid),
+    );
+
+  return {
+    cardsByMessageId,
+    resultCardTaskIds,
+    omittedMessageIds,
+    taskLinkIdsByEntryId,
+    filterLiveTaskIds,
+  };
+}
+
+/** Format a task's local start clock time as quiet card metadata, e.g. "02:25 开始". */
+export function formatTaskStartedAt(iso: string | undefined): string | undefined {
+  if (!iso) return undefined;
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return undefined;
+  return t('task.startedAt', { time: clockTime(iso) });
+}
+
+export interface ComposerActionInput {
+  replying: boolean;
+  stopRequested: boolean;
+  hasContent: boolean;
+  busy?: boolean;
+  offline?: boolean;
+  instructMode?: boolean;
+}
+
+export interface ComposerActionState {
+  /** Single button mode: 'stop' while assistant is generating (until Stop is clicked), else 'send'. */
+  mode: 'send' | 'stop';
+  /** Distinct icon silhouette: 'plane' (paper plane) for send, 'square' (filled square) for stop. */
+  icon: 'plane' | 'square';
+  /** Localized accessible label for the single button ("发送" / "停止生成", etc.). */
+  label: string;
+  /** Disabled only when in send mode and either busy or input has no content. */
+  disabled: boolean;
+}
+
+/**
+ * Shared state machine for the unified Send/Stop composer button across web, desktop, and mobile:
+ * - Idle: paper-plane send button, disabled when empty, enabled when content is present.
+ * - Generating (`replying && !stopRequested && !instructMode`): solid square stop button, always enabled.
+ * - Immediately after clicking Stop (`stopRequested = true`): optimistically returns to send mode
+ *   without waiting for the stop request to settle.
+ */
+export function resolveComposerAction(input: ComposerActionInput): ComposerActionState {
+  const {
+    replying,
+    stopRequested,
+    hasContent,
+    busy = false,
+    offline = false,
+    instructMode = false,
+  } = input;
+  if (replying && !stopRequested && !instructMode) {
+    return {
+      mode: 'stop',
+      icon: 'square',
+      label: t('assistant.stopGenerate'),
+      disabled: false,
+    };
+  }
+  const label = busy
+    ? t('assistant.sending')
+    : instructMode
+      ? t('assistant.taskCard.instructSend')
+      : offline
+        ? t('chat.composer.sendOffline')
+        : t('assistant.send');
+  return {
+    mode: 'send',
+    icon: 'plane',
+    label,
+    disabled: busy || !hasContent,
+  };
+}
+
+export const STOP_REPLY_TIMEOUT_MS = 10_000;
+
+export type StopReplyOutcome =
+  { ok: true } | { ok: false; reason: 'timeout' | 'failed'; message: string };
+
+/**
+ * Call `stopReply` with a bounded timeout and map network, HTTP, or timeout failures into clear
+ * user-facing messages (DESIGN 12).
+ */
+export async function requestStopReply(
+  callStop: (options: {
+    signal?: AbortSignal;
+  }) => Promise<{ ok: boolean; status?: number; message?: string }>,
+  timeoutMs = STOP_REPLY_TIMEOUT_MS,
+): Promise<StopReplyOutcome> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    const res = await callStop({ signal: controller.signal });
+    if (res.ok) return { ok: true };
+    if (timedOut) {
+      return { ok: false, reason: 'timeout', message: t('assistant.stopTimeout') };
+    }
+    return {
+      ok: false,
+      reason: 'failed',
+      message:
+        res.status === 0 ? t('assistant.stopFailed') : res.message || t('assistant.stopFailed'),
+    };
+  } catch {
+    return timedOut
+      ? { ok: false, reason: 'timeout', message: t('assistant.stopTimeout') }
+      : { ok: false, reason: 'failed', message: t('assistant.stopFailed') };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Meaningful summary text for a Task Result Card (omits bare redundant "任务被停止了"). */
+export function taskResultSummary(task: Pick<Task, 'status' | 'summary'>): string {
+  const raw = task.summary?.trim() ?? '';
+  if (!raw) return '';
+  if (task.status === 'stopped' && (raw === t('task.stopped') || raw === '任务被停止了')) return '';
+  return raw;
+}
+
+/** Failure error line for a Task Result Card; stopped tasks are never rendered as red errors. */
+export function taskResultError(task: Pick<Task, 'status' | 'error'>): string | undefined {
+  if (task.status === 'stopped') return undefined;
+  const raw = task.error?.trim();
+  return raw || undefined;
+}
+
+/** Non-redundant note for a stopped task (calm secondary text, never red; omits bare `task.stopped`). */
+export function taskResultStoppedNote(task: Pick<Task, 'status' | 'error'>): string | undefined {
+  if (task.status !== 'stopped') return undefined;
+  const raw = task.error?.trim();
+  if (!raw || raw === t('task.stopped') || raw === '任务被停止了') return undefined;
+  return raw;
+}
+
+/** Whether a Task Result Card or task composer can offer direct follow-up instructions. */
+export function canContinueTaskResult(
+  task: Pick<Task, 'workspaceState' | 'canRunAgain' | 'mandate'>,
+): boolean {
+  const isReadonly = task.mandate === 'readonly-compute' || task.mandate === 'readonly-inspect';
+  if (isReadonly) return task.canRunAgain !== false;
+  return task.workspaceState !== 'cleaned' && task.canRunAgain !== false;
+}
+
+export type TaskFilePreviewKind = 'markdown' | 'image' | 'text' | 'binary';
+
+const MARKDOWN_PREVIEW_EXTS = new Set(['.md', '.markdown', '.mdx']);
+const IMAGE_PREVIEW_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const BINARY_DOWNLOAD_EXTS = new Set([
+  '.pdf',
+  '.zip',
+  '.gz',
+  '.tar',
+  '.tgz',
+  '.bz2',
+  '.xz',
+  '.7z',
+  '.rar',
+  '.xlsx',
+  '.xls',
+  '.docx',
+  '.doc',
+  '.pptx',
+  '.ppt',
+  '.exe',
+  '.dll',
+  '.so',
+  '.dylib',
+  '.dmg',
+  '.pkg',
+  '.msi',
+  '.apk',
+  '.ipa',
+  '.bin',
+  '.wasm',
+  '.mp3',
+  '.mp4',
+  '.mov',
+  '.avi',
+  '.mkv',
+  '.wav',
+  '.flac',
+  '.ico',
+  '.ttf',
+  '.otf',
+  '.woff',
+  '.woff2',
+  '.sqlite',
+  '.db',
+]);
+
+/**
+ * Decide how clicking a task workspace file should behave (Issue #176):
+ * - markdown / text / image open in-app preview first;
+ * - binary files fall back to download.
+ */
+export function classifyTaskFilePreview(filePath: string): TaskFilePreviewKind {
+  const clean = filePath.replaceAll('\\', '/').trim();
+  const base = clean.split('/').pop() ?? '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0) return 'text';
+  const ext = base.slice(dot).toLowerCase();
+  if (MARKDOWN_PREVIEW_EXTS.has(ext)) return 'markdown';
+  if (IMAGE_PREVIEW_EXTS.has(ext)) return 'image';
+  if (BINARY_DOWNLOAD_EXTS.has(ext)) return 'binary';
+  return 'text';
+}
+
+export interface TaskCardSummaryView {
+  /** One-sentence structured conclusion (omitted if empty or too short; never truncated prose). */
+  conclusion?: string;
+  /** Localized status label (`task.status.<status>`). */
+  statusLabel: string;
+  /** Formatted duration text (`耗时 ...`), when `durationMs >= 1000`. */
+  durationText?: string;
+  /** Short output count label (`产出 N 个文件` or `改动 N 个文件`), when known. */
+  outputText?: string;
+  /** Repository branch name, when present. */
+  branch?: string;
+  /** Associated pull request URL, when present. */
+  prUrl?: string;
+  /** Short PR label (`PR #123` or `已开 PR`), when `prUrl` is present. */
+  prLabel?: string;
+  /** True when a valid structured conclusion is present. */
+  hasConclusion: boolean;
+  /** Validated structured summary object, when present on the task. */
+  structured?: TaskResultSummary;
+}
+
+const PR_NUMBER_RE = /\/pull\/(\d+)(?:[/?#]|$)/i;
+
+function formatTaskPrLabel(prUrl: string): string {
+  const match = PR_NUMBER_RE.exec(prUrl.trim());
+  if (match?.[1]) {
+    return t('task.result.prLabel', { number: match[1] });
+  }
+  return t('task.result.prCreated');
+}
+
+/**
+ * Build the structured compact summary view-model shared by Today's Results cards and
+ * Conversation Task Result Cards (Issue #176):
+ * - Prefers validated `task.resultSummary` structured fields.
+ * - Gracefully degrades for historical tasks without `resultSummary` using existing structured
+ *   fields (`research.findings`, `error`, `prUrl`, `branch`, `durationMs`) and short 1-sentence
+ *   replies, without blindly truncating multi-section markdown prose.
+ * - Omits empty or too-short conclusions so callers never render an empty shell.
+ */
+export function buildTaskCardSummary(
+  task: Pick<
+    Task,
+    | 'status'
+    | 'summary'
+    | 'error'
+    | 'durationMs'
+    | 'branch'
+    | 'prUrl'
+    | 'research'
+    | 'resultSummary'
+  >,
+): TaskCardSummaryView {
+  const noSummarySentinel = t('task.noSummary');
+  const structured = validateTaskResultSummary(task.resultSummary, { noSummarySentinel });
+
+  let conclusion = structured?.conclusion;
+  if (!conclusion) {
+    if (task.status === 'failed') {
+      conclusion = sanitizeTaskConclusion(task.error, { noSummarySentinel });
+    } else if (task.status === 'stopped') {
+      conclusion = sanitizeTaskConclusion(taskResultStoppedNote(task), { noSummarySentinel });
+    } else {
+      conclusion = extractStructuredConclusion({
+        findings: task.research?.findings,
+        replyText: task.summary,
+        noSummarySentinel,
+      });
+    }
+  }
+
+  let outputText: string | undefined;
+  if (structured?.outputFilesCount !== undefined && structured.outputFilesCount > 0) {
+    outputText = t('task.result.outputFiles', { count: structured.outputFilesCount });
+  } else if (structured?.changedFilesCount !== undefined && structured.changedFilesCount > 0) {
+    outputText = t('task.result.changedFiles', { count: structured.changedFilesCount });
+  }
+
+  const prUrl = typeof task.prUrl === 'string' && task.prUrl.trim() ? task.prUrl.trim() : undefined;
+  const prLabel = prUrl ? formatTaskPrLabel(prUrl) : undefined;
+  const branch =
+    typeof task.branch === 'string' && task.branch.trim() ? task.branch.trim() : undefined;
+  const durationText =
+    typeof task.durationMs === 'number' &&
+    Number.isFinite(task.durationMs) &&
+    task.durationMs >= 1000
+      ? t('task.result.duration', { time: duration(task.durationMs) })
+      : undefined;
+
+  return {
+    ...(conclusion ? { conclusion } : {}),
+    statusLabel: t(`task.status.${task.status}`),
+    ...(durationText ? { durationText } : {}),
+    ...(outputText ? { outputText } : {}),
+    ...(branch ? { branch } : {}),
+    ...(prUrl ? { prUrl } : {}),
+    ...(prLabel ? { prLabel } : {}),
+    hasConclusion: Boolean(conclusion),
+    ...(structured ? { structured } : {}),
+  };
+}
+
+/** Max entries shown in Today's "你上次离开之后" card to keep Today calm (DESIGN 1.1). */
+export const SINCE_LEFT_LIMIT = 3;
+
+export interface ConcisePreview {
+  headline: string;
+  detail?: string;
+}
+
+export interface SinceLeftSeenState {
+  /** Timestamp (ms) when the user last left Today on this device. */
+  today?: number;
+  /** Timestamp (ms) when the user last viewed completed messages in Chat on this device. */
+  chat?: number;
+  /** Timestamp (ms) when the user last viewed Routines or a Routine Report on this device. */
+  routines?: number;
+}
+
+const PREVIEW_TABLE_LINE = /^\|/;
+const PREVIEW_RULE_LINE = /^(?:[-*_]\s*){3,}$/;
+const PREVIEW_FENCE_LINE = /^```/;
+const LEAD_SENTENCE_RE = /^(.{6,72}?(?:[\u3002\uff01\uff1f]|[.!?](?=\s)))\s*(.+)$/u;
+
+function stripTrailingZhPeriod(text: string): string {
+  return text.trim().replace(/\u3002+$/u, '');
+}
+
+/**
+ * Distill a potentially long Markdown routine result or assistant reply into a crisp 1-line
+ * headline plus an optional 1-line muted detail preview for Today cards (DESIGN 1.1, 13).
+ */
+export function concisePreview(raw: string | undefined): ConcisePreview | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  const lines = raw.split(/\r?\n/);
+
+  let firstLine: string | undefined;
+  let firstIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed || PREVIEW_FENCE_LINE.test(trimmed) || PREVIEW_RULE_LINE.test(trimmed)) continue;
+    const cleaned = routinePreview(trimmed);
+    if (cleaned) {
+      firstLine = cleaned;
+      firstIdx = i;
+      break;
+    }
+  }
+  if (!firstLine) {
+    const fallback = routinePreview(raw);
+    return fallback ? { headline: stripTrailingZhPeriod(fallback) } : undefined;
+  }
+
+  let nextDetail: string | undefined;
+  for (let i = firstIdx + 1; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed) continue;
+    if (
+      PREVIEW_TABLE_LINE.test(trimmed) ||
+      PREVIEW_RULE_LINE.test(trimmed) ||
+      PREVIEW_FENCE_LINE.test(trimmed)
+    ) {
+      continue;
+    }
+    if (trimmed.startsWith('#')) break;
+    const cleaned = routinePreview(trimmed);
+    if (cleaned) {
+      nextDetail = stripTrailingZhPeriod(cleaned);
+      break;
+    }
+  }
+
+  const sentenceMatch = firstLine.length > 32 ? firstLine.match(LEAD_SENTENCE_RE) : null;
+  if (sentenceMatch?.[1] && sentenceMatch[2]) {
+    const headline = stripTrailingZhPeriod(sentenceMatch[1]);
+    const detail = stripTrailingZhPeriod(sentenceMatch[2]);
+    return {
+      headline,
+      ...(detail && detail !== headline ? { detail } : {}),
+    };
+  }
+
+  const headline = stripTrailingZhPeriod(firstLine);
+  return {
+    headline,
+    ...(nextDetail && nextDetail !== headline ? { detail: nextDetail } : {}),
+  };
+}
+
+function maxDefined(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return Math.max(a, b);
+}
+
+/**
+ * Effective per-device cutoff (ms) for an entry in "你上次离开之后":
+ * leaving Today advances `today`; viewing Chat advances `chat` so answers already read in Chat
+ * never reappear on Today; viewing Routines advances `routines`.
+ */
+export function effectiveSinceLeftCutoff(
+  kind: 'chat' | 'routine',
+  seen?: SinceLeftSeenState,
+): number | undefined {
+  if (!seen) return undefined;
+  return kind === 'chat'
+    ? maxDefined(seen.today, seen.chat)
+    : maxDefined(seen.today, seen.routines);
+}
+
+/** Whether an ISO timestamp is newer than `cutoff` (always true on a fresh device with no cutoff). */
+export function isAfterSinceLeftCutoff(at: string, cutoff: number | undefined): boolean {
+  if (cutoff === undefined) return true;
+  const ms = Date.parse(at);
+  return Number.isFinite(ms) && ms > cutoff;
+}
+
+/**
+ * Whether a completed routine run was already read (cross-device via daemon `hasUnreadRun`, or
+ * locally via the device's routine read map).
+ */
+export function isRoutineAlreadyRead(
+  routine: Pick<Routine, 'id' | 'lastStatus' | 'lastRunAt' | 'lastRunId' | 'hasUnreadRun'>,
+  readMap?: Readonly<Record<string, string>>,
+): boolean {
+  if (routine.lastStatus !== 'done') return false;
+  if (routine.hasUnreadRun === false) return true;
+  if (routine.lastRunId && routine.hasUnreadRun !== true) return true;
+  return Boolean(routine.lastRunAt && readMap?.[routine.id] === routine.lastRunAt);
+}
+
+/** Latest completed non-routine assistant reply timestamp (ms), if any. */
+export function latestCompletedAssistantReplyMs(
+  messages?: readonly ChatMessage[],
+): number | undefined {
+  if (!messages || messages.length === 0) return undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!;
+    if (msg.role !== 'assistant' || msg.routineId || !msg.text.trim()) continue;
+    const ms = Date.parse(msg.at);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return undefined;
+}
+
+/** Latest routine `lastRunAt` timestamp (ms) across routines, if any. */
+export function latestRoutineRunMs(routines?: readonly Routine[]): number | undefined {
+  if (!routines || routines.length === 0) return undefined;
+  let max: number | undefined;
+  for (const routine of routines) {
+    if (!routine.lastRunAt) continue;
+    const ms = Date.parse(routine.lastRunAt);
+    if (Number.isFinite(ms) && (max === undefined || ms > max)) max = ms;
+  }
+  return max;
+}
+
+/**
+ * The repositories of a push on several repositories: the daemon writes one `## <repo>` section
+ * per repository, starting with the exact push command (PRODUCT 3.2).
+ */
+export function parsePushRepos(preview: string) {
+  const repos: { name: string; command: string; summary?: string }[] = [];
+  for (const section of preview.split(/^## /m).slice(1)) {
+    const lines = section
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const name = lines[0];
+    const command = lines.find((line) => line.startsWith('git push '));
+    if (!name || !command) continue;
+    const summary = lines.findLast((line) => /\d+\s+files?\s+changed/.test(line));
+    repos.push({ name, command, ...(summary && { summary }) });
+  }
+  return repos.length > 1 ? repos : [];
+}

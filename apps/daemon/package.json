@@ -1,0 +1,39 @@
+{
+  "name": "@quokka/daemon",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./daemon": "./src/daemon.ts",
+    "./state": "./src/platform/state.ts",
+    "./state-lock": "./src/platform/state-lock.ts",
+    "./web-session": "./src/api/web-session.ts",
+    "./sandbox-availability": "./src/sandbox/availability.ts"
+  },
+  "bin": {
+    "quokka": "./src/cli.ts"
+  },
+  "scripts": {
+    "start": "node src/cli.ts start",
+    "typecheck": "tsc -p .",
+    "test": "node --test --test-timeout=120000 \"test/**/*.test.ts\"",
+    "check:catalog": "node scripts/check-catalog.ts",
+    "seed:preview": "node scripts/seed-preview.ts"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.9.1",
+    "@anthropic-ai/sandbox-runtime": "0.0.81",
+    "@earendil-works/pi-agent-core": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-schema": "1.7.0",
+    "@quokka/plugin-feishu": "workspace:*",
+    "@quokka/plugin-github": "workspace:*",
+    "@quokka/plugin-sdk": "workspace:*",
+    "@quokka/plugin-web": "workspace:*",
+    "@quokka/protocol": "workspace:*",
+    "@quokka/strings": "workspace:*"
+  },
+  "optionalDependencies": {
+    "@microsoft/mxc-sdk": "1.0.1"
+  }
+}

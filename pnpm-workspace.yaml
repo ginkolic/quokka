@@ -1,0 +1,21 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+  - 'plugins/*'
+
+# Dependencies of @microsoft/mxc-sdk. Their install scripts never run; DevBot installed with
+# --ignore-scripts too, and both ship what the Windows sandbox needs.
+allowBuilds:
+  koffi: false
+  node-pty: false
+  # Dependencies of pi's Google provider. Their install scripts never run; the main assistant
+  # calls providers over HTTP and needs nothing built.
+  '@google/genai': false
+  protobufjs: false
+  # Electron's binary (~120MB) is downloaded on demand by apps/desktop/scripts/ensure-electron.mjs
+  # so `pnpm install` and `pnpm check` stay fast without downloading Electron in headless CI.
+  electron: false
+  # esbuild ships prebuilt platform binaries via optionalDependencies and needs no install script.
+  esbuild: false
+  # Transitive dependency of electron-builder's Squirrel.Windows target (unused; desktop packs NSIS/portable).
+  electron-winstaller: false

@@ -1,0 +1,240 @@
+// Pure search indexing and filtering over real daemon data: tasks, assistant messages, routine
+// reports (latest run results), and routines (Today redesign §5.1 Search).
+import { ended, groupTasks, routinePreview, taskLine, taskRowTime } from '@quokka/client-core';
+import type { ChatMessage, Routine, Task } from '@quokka/protocol';
+import { t } from '@quokka/strings';
+import { PATHS, routineReportPath, taskPath } from './router.ts';
+import { dayAndTime, relativeTime } from './time.ts';
+
+export type SearchGroupKind = 'tasks' | 'chat' | 'reports' | 'routines';
+
+export interface SearchItem {
+  id: string;
+  kind: SearchGroupKind;
+  title: string;
+  detail: string;
+  when: string;
+  targetPath: string;
+  searchText: string;
+}
+
+export interface SearchGroup {
+  kind: SearchGroupKind;
+  label: string;
+  items: SearchItem[];
+}
+
+const MAX_RESULTS_PER_GROUP = 6;
+
+function firstLine(text: string): string {
+  const line = text
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .find(Boolean);
+  return line ?? '';
+}
+
+/** Strip trailing Chinese period ("。") on single-line search titles and summaries. */
+function stripTrailingPeriod(text: string): string {
+  return text.trim().replace(/\u3002+$/u, '');
+}
+
+function buildTaskItems(tasks: readonly Task[], now: number): SearchItem[] {
+  const { active, ended: done } = groupTasks([...tasks]);
+  const sortedDone = [...done].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return [...active, ...sortedDone].map((task) => {
+    const statusLabel = t(`task.status.${task.status}`);
+    const line = taskLine(task);
+    const detail = line && line.trim() !== statusLabel ? line : statusLabel;
+    const when = !ended(task)
+      ? task.status === 'running' && !task.startedAt
+        ? statusLabel
+        : taskRowTime(task, now).short
+      : relativeTime(task.updatedAt, now);
+    return {
+      id: `task:${task.id}`,
+      kind: 'tasks',
+      title: task.title,
+      detail,
+      when,
+      targetPath: taskPath(task.id),
+      searchText: [
+        task.title,
+        detail,
+        task.repository,
+        task.branch,
+        task.summary,
+        task.currentStep,
+        task.error,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    };
+  });
+}
+
+function buildChatItems(messages: readonly ChatMessage[], now: number): SearchItem[] {
+  const items: SearchItem[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]!;
+    if (msg.role !== 'user' || msg.routineId) continue;
+    const title = firstLine(msg.text);
+    if (!title) continue;
+    let reply: ChatMessage | undefined;
+    for (let j = i + 1; j < messages.length; j++) {
+      const next = messages[j]!;
+      if (next.role === 'user') break;
+      if (next.role === 'assistant' && !next.routineId && next.text.trim()) {
+        reply = next;
+        break;
+      }
+    }
+    const replyLine = reply ? firstLine(reply.text) : '';
+    items.push({
+      id: `chat:${msg.id}`,
+      kind: 'chat',
+      title,
+      detail: replyLine ? t('command.assistantPrefix', { text: replyLine }) : '',
+      when: dayAndTime(msg.at, now),
+      targetPath: PATHS.chat,
+      searchText: [msg.text, reply?.text ?? ''].join(' '),
+    });
+  }
+  return items.reverse();
+}
+
+function buildReportItems(routines: readonly Routine[], now: number): SearchItem[] {
+  return [...routines]
+    .filter((routine) => Boolean(routine.lastResult && routine.lastResult.trim()))
+    .sort((a, b) => (b.lastRunAt ?? b.createdAt).localeCompare(a.lastRunAt ?? a.createdAt))
+    .map((routine) => {
+      const result = routine.lastResult ?? '';
+      const rawLine = firstLine(result);
+      const headline = stripTrailingPeriod(
+        (rawLine ? routinePreview(rawLine) : undefined) ?? (rawLine || routine.title),
+      );
+      return {
+        id: `report:${routine.id}`,
+        kind: 'reports',
+        title: headline,
+        detail: routine.title,
+        when: routine.lastRunAt ? dayAndTime(routine.lastRunAt, now) : '',
+        targetPath: routineReportPath(
+          routine.id,
+          routine.lastRunId ?? routine.lastRunAt ?? 'latest',
+        ),
+        searchText: [routine.title, result].join(' '),
+      };
+    });
+}
+
+function buildRoutineItems(routines: readonly Routine[], now: number): SearchItem[] {
+  return [...routines]
+    .sort((a, b) => {
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      const aKey = a.nextRunAt ?? '9999';
+      const bKey = b.nextRunAt ?? '9999';
+      return aKey.localeCompare(bKey);
+    })
+    .map((routine) => {
+      const scheduleWhen =
+        routine.schedule.type === 'every' &&
+        routine.schedule.minutes >= 60 &&
+        routine.schedule.minutes % 60 === 0
+          ? routine.schedule.minutes >= 1440 && routine.schedule.minutes % 1440 === 0
+            ? t('routines.p5.everyDays', { days: routine.schedule.minutes / 1440 })
+            : t('routines.p5.everyHours', { hours: routine.schedule.minutes / 60 })
+          : routine.when;
+      const failedLine = routine.lastResult ? firstLine(routine.lastResult) : '';
+      const textLine = routine.text ? firstLine(routine.text) : '';
+      const detail =
+        routine.lastStatus === 'failed' && failedLine
+          ? stripTrailingPeriod(routinePreview(failedLine) ?? failedLine)
+          : [
+              scheduleWhen,
+              textLine ? stripTrailingPeriod(routinePreview(textLine) ?? textLine) : '',
+            ]
+              .filter(Boolean)
+              .join(' · ');
+      const when = routine.nextRunAt
+        ? dayAndTime(routine.nextRunAt, now)
+        : routine.enabled
+          ? scheduleWhen
+          : t('routines.groupPaused');
+      return {
+        id: `routine:${routine.id}`,
+        kind: 'routines',
+        title: routine.title,
+        detail,
+        when,
+        targetPath: PATHS.routines,
+        searchText: [
+          routine.title,
+          scheduleWhen,
+          routine.when,
+          routine.text,
+          routine.lastResult ?? '',
+        ].join(' '),
+      };
+    });
+}
+
+/**
+ * Build the 4 search groups (tasks, chat, reports, routines):
+ * - Empty query: latest 1 item of each non-empty category, prefixed with "最近的…".
+ * - Non-empty query: case-insensitive filter across each category.
+ */
+export function buildSearchGroups(params: {
+  tasks: readonly Task[];
+  routines: readonly Routine[];
+  messages: readonly ChatMessage[];
+  query: string;
+  now: number;
+}): SearchGroup[] {
+  const { tasks, routines, messages, query, now } = params;
+  const wanted = query.trim().toLowerCase();
+
+  const buckets: {
+    kind: SearchGroupKind;
+    recentLabel: string;
+    matchLabel: string;
+    items: SearchItem[];
+  }[] = [
+    {
+      kind: 'tasks',
+      recentLabel: t('command.recentTasks'),
+      matchLabel: t('command.tasks'),
+      items: buildTaskItems(tasks, now),
+    },
+    {
+      kind: 'chat',
+      recentLabel: t('command.recentChat'),
+      matchLabel: t('command.chat'),
+      items: buildChatItems(messages, now),
+    },
+    {
+      kind: 'reports',
+      recentLabel: t('command.recentReports'),
+      matchLabel: t('command.reports'),
+      items: buildReportItems(routines, now),
+    },
+    {
+      kind: 'routines',
+      recentLabel: t('command.recentRoutines'),
+      matchLabel: t('command.routines'),
+      items: buildRoutineItems(routines, now),
+    },
+  ];
+
+  return buckets
+    .map((bucket) => ({
+      kind: bucket.kind,
+      label: wanted ? bucket.matchLabel : bucket.recentLabel,
+      items: wanted
+        ? bucket.items
+            .filter((item) => item.searchText.toLowerCase().includes(wanted))
+            .slice(0, MAX_RESULTS_PER_GROUP)
+        : bucket.items.slice(0, 1),
+    }))
+    .filter((group) => group.items.length > 0);
+}

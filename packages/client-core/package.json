@@ -1,0 +1,17 @@
+{
+  "name": "@quokka/client-core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@quokka/protocol": "workspace:*",
+    "@quokka/strings": "workspace:*"
+  }
+}

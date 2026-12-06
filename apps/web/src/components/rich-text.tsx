@@ -1,0 +1,79 @@
+// Markdown, loaded on first use so the app's first load stays small; until then the text shows
+// as it is, with its line breaks. Calling `preloadMarkdown()` warms the chunk on idle or nav
+// intent so switching to Conversation never stalls or flashes plain text.
+import { lazy, memo, Suspense, type ComponentType } from 'react';
+import type { MarkdownProps } from './markdown.tsx';
+
+let loadedMarkdown: ComponentType<MarkdownProps> | undefined;
+let markdownPromise: Promise<{ default: ComponentType<MarkdownProps> }> | undefined;
+
+function loadMarkdown(): Promise<{ default: ComponentType<MarkdownProps> }> {
+  if (!markdownPromise) {
+    markdownPromise = import('./markdown.tsx').then((m) => {
+      loadedMarkdown = m.Markdown;
+      return { default: m.Markdown };
+    });
+  }
+  return markdownPromise;
+}
+
+/** Warm the Markdown/Streamdown chunk ahead of entering the Conversation tab. */
+export function preloadMarkdown(): void {
+  void loadMarkdown();
+}
+
+const LazyMarkdown = lazy(loadMarkdown);
+
+export const RichText = memo(function RichText({
+  children,
+  streaming = false,
+  reading = false,
+  nested = false,
+  compact = false,
+  surface = 'default',
+  sectionPrefix,
+  sectionOffset,
+}: MarkdownProps) {
+  if (loadedMarkdown) {
+    const Markdown = loadedMarkdown;
+    return (
+      <Markdown
+        streaming={streaming}
+        reading={reading}
+        nested={nested}
+        compact={compact}
+        surface={surface}
+        {...(sectionPrefix ? { sectionPrefix } : {})}
+        {...(sectionOffset !== undefined ? { sectionOffset } : {})}
+      >
+        {children}
+      </Markdown>
+    );
+  }
+  return (
+    <Suspense
+      fallback={
+        <p
+          className={
+            'min-w-0 max-w-full break-words whitespace-pre-wrap ' +
+            (compact ? 'text-secondary' : reading ? 'text-reading' : 'text-body')
+          }
+        >
+          {children}
+        </p>
+      }
+    >
+      <LazyMarkdown
+        streaming={streaming}
+        reading={reading}
+        nested={nested}
+        compact={compact}
+        surface={surface}
+        {...(sectionPrefix ? { sectionPrefix } : {})}
+        {...(sectionOffset !== undefined ? { sectionOffset } : {})}
+      >
+        {children}
+      </LazyMarkdown>
+    </Suspense>
+  );
+});

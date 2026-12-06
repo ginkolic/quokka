@@ -1,0 +1,528 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+  type FauxResponseStep,
+} from '@earendil-works/pi-ai';
+import type { Approval, AssistantState } from '@quokka/protocol';
+import type { AssistantRuntime } from '../src/assistant/config.ts';
+import {
+  inferProposalWillAsk,
+  isWorkspaceOnlyHint,
+  proposalIntent,
+  sanitizeBranchName,
+  summarizeGoal,
+} from '../src/assistant/proposal.ts';
+import { startDaemon } from '../src/daemon.ts';
+import { tempDir } from './helpers.ts';
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+    cwd,
+    encoding: 'utf8',
+  }).trim();
+
+async function setup(t: TestContext) {
+  const base = tempDir(t);
+  const origin = join(base, 'origin.git');
+  const seed = join(base, 'seed');
+  execFileSync('git', ['init', '-q', '--bare', origin]);
+  execFileSync('git', ['init', '-q', '-b', 'main', seed]);
+  writeFileSync(join(seed, 'README.md'), '# repo\n');
+  git(seed, 'add', '.');
+  git(seed, 'commit', '-qm', 'first');
+  git(seed, 'push', '-q', origin, 'main');
+  git(origin, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+
+  const faux = fauxProvider({ provider: 'faux' });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const runtime: AssistantRuntime = {
+    label: 'pi · faux',
+    thinking: 'off' as const,
+    models,
+    model: faux.getModel(),
+    apiKey: 'test-key',
+  };
+  const running = await startDaemon({
+    createBrief: false,
+    stateDir: join(base, 'state'),
+    gate: { fullAccess: () => ({ available: true }) },
+    assistantRuntime: async () => runtime,
+    runtimes: {
+      codex: {
+        name: 'codex',
+        async run() {
+          return { stopReason: 'end_turn', text: '已修复并补齐测试。' };
+        },
+      },
+      pi: {
+        name: 'pi',
+        async run() {
+          return { stopReason: 'end_turn', text: '已完成调研。' };
+        },
+      },
+    },
+    defaultRuntime: 'codex',
+    pluginsOn: ['github'],
+    github: {
+      run: async () => '[]',
+      clone: async (_repository, path) => {
+        execFileSync('git', ['clone', '-q', origin, path]);
+      },
+    },
+  });
+  t.after(() => running.stop());
+  const token = readFileSync(running.paths.apiToken, 'utf8').trim();
+  const api = (path: string, init: RequestInit = {}) =>
+    fetch(`${running.url}/api${path}`, {
+      ...init,
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        ...(init.headers as Record<string, string> | undefined),
+      },
+    });
+  const say = (text: string) =>
+    api('/assistant/messages', { method: 'POST', body: JSON.stringify({ text }) });
+  const idle = async () => {
+    for (let i = 0; i < 400 && running.assistant.view().replying; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(running.assistant.view().replying, false, 'the reply finished');
+  };
+  const script = (...steps: FauxResponseStep[]) => faux.setResponses(steps);
+  return { running, script, say, api, idle };
+}
+
+test('inferProposalWillAsk merges assistant hints with daemon runtime/repo/mode rules', () => {
+  // Never trusts an empty assistant list on a repository task.
+  const repoAuto = inferProposalWillAsk({
+    assistantWillAsk: [],
+    title: '修复窄屏下登录按钮错位（#140）',
+    goal: '在 360px 复现并修复按钮位置，随后创建 PR 并在 #140 回复进展。',
+    runtime: 'codex',
+    repository: 'acme/web',
+    approvalMode: 'auto',
+  });
+  assert.ok(repoAuto.includes('推送分支'));
+  assert.ok(repoAuto.includes('创建 PR'));
+  assert.ok(repoAuto.includes('在 #140 发评论'));
+
+  // Does not duplicate when the assistant already named pushing and commenting, and skips shell
+  // prompt when Codex is in a non-prompting native mode (`auto-review`).
+  const deduped = inferProposalWillAsk({
+    assistantWillAsk: ['推送分支', '在 #140 发评论'],
+    title: '修复窄屏下登录按钮错位（#140）',
+    goal: '修好后在 #140 评论说明原因。',
+    runtime: 'codex',
+    workerApprovalMode: 'auto-review',
+    repository: 'acme/web',
+    approvalMode: 'auto',
+  });
+  assert.deepEqual(deduped, ['推送分支', '在 #140 发评论']);
+
+  // Codex default (`on-request`) and agy `default`/`accept-edits` disclose terminal command prompts,
+  // while agy `auto` and `pi` do not.
+  const codexDefault = inferProposalWillAsk({
+    title: '修测试',
+    goal: '修好单测。',
+    runtime: 'codex',
+    repository: 'acme/web',
+    approvalMode: 'auto',
+  });
+  assert.ok(codexDefault.includes('推送分支'));
+  assert.ok(codexDefault.includes('运行终端命令'));
+
+  const agyDefault = inferProposalWillAsk({
+    title: '调研数据库',
+    goal: '对比本地向量数据库方案。',
+    runtime: 'agy',
+    workerApprovalMode: 'default',
+    approvalMode: 'auto',
+  });
+  assert.ok(agyDefault.includes('运行终端命令'));
+  assert.ok(agyDefault.includes('工作区外的读写或对外操作'));
+
+  const agyAuto = inferProposalWillAsk({
+    title: '调研数据库',
+    goal: '对比本地向量数据库方案。',
+    runtime: 'agy',
+    workerApprovalMode: 'auto',
+    approvalMode: 'auto',
+  });
+  assert.equal(agyAuto.includes('运行终端命令'), false);
+  assert.ok(agyAuto.includes('工作区外的读写或对外操作'));
+
+  // Repo `readonly-inspect` never claims it will push a branch.
+  const repoInspect = inferProposalWillAsk({
+    title: '评估仓库架构',
+    goal: '只读查看代码结构并给出建议。',
+    runtime: 'agy',
+    workerApprovalMode: 'auto',
+    repository: 'acme/web',
+    mandate: 'readonly-inspect',
+    approvalMode: 'auto',
+  });
+  assert.equal(repoInspect.includes('推送分支'), false);
+  assert.ok(repoInspect.includes('工作区外的读写或对外操作'));
+
+  // Standalone research task always discloses boundary crossings even when assistant omits willAsk.
+  const standalone = inferProposalWillAsk({
+    title: '调研本地向量库',
+    goal: '整理三款方案的优缺点。',
+    runtime: 'pi',
+    approvalMode: 'auto',
+  });
+  assert.deepEqual(standalone, ['工作区外的读写或对外操作']);
+
+  // Branch name sanitization and goal summarization.
+  assert.equal(sanitizeBranchName('fix-140-login'), 'fix-140-login');
+  assert.equal(sanitizeBranchName('refs/heads/feat/today'), 'feat/today');
+  assert.equal(sanitizeBranchName('../escape'), undefined);
+  assert.equal(sanitizeBranchName('bad branch'), undefined);
+
+  assert.equal(
+    proposalIntent({
+      title: '修复 #147 桌面端消息与任务界面展示问题',
+      runtime: 'agy',
+      repository: 'ginkolic/quokka',
+      branch: 'fix/147-message-and-task-rendering',
+      where: 'ginkolic/quokka',
+      summary: '修复消息气泡与任务卡片展示异常',
+      goal: '详细 goal 里可能引用的外部 Issue 正文',
+      willAsk: ['推送分支'],
+    }),
+    '修复 #147 桌面端消息与任务界面展示问题\nginkolic/quokka (fix/147-message-and-task-rendering)\n修复消息气泡与任务卡片展示异常',
+  );
+  assert.equal(
+    proposalIntent({
+      title: '调研向量库',
+      runtime: 'pi',
+      where: '只读资料',
+      summary: '调研向量库',
+      goal: '调研向量库并写报告',
+      willAsk: [],
+    }),
+    '调研向量库\n只读资料',
+  );
+  assert.equal(sanitizeBranchName('foo.lock'), undefined);
+  assert.equal(summarizeGoal('第一句结论。后面还有更多细节。'), '第一句结论。');
+});
+
+test('task proposal "开始" returns created taskId, uses planned branch, and persists on ChatMessage', async (t) => {
+  const { running, script, say, api, idle } = await setup(t);
+  script(
+    fauxAssistantMessage(
+      [
+        fauxToolCall('start_task', {
+          title: '修复窄屏下登录按钮错位（#140）',
+          summary: '在 360 像素宽复现，修好按钮的位置，补一条窄屏截图测试',
+          goal: '在 360 像素宽复现并修复按钮位置，补充窄屏截图测试，之后在 #140 回复。',
+          repository: 'acme/web',
+          branch: 'fix-140-login',
+          model: 'gpt-5',
+          willAsk: ['推送分支', '在 #140 发评论'],
+        }),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    // In Auto mode, the approval judge declines because the user only asked "#140 是什么情况？".
+    fauxAssistantMessage([fauxText('{"fits": false, "reason": "你只是在问情况，开工前请先确认"}')]),
+    fauxAssistantMessage([fauxText('要修的话，点开始后我再交给 codex 动手。')]),
+  );
+
+  await say('#140 是什么情况？');
+  await idle();
+
+  const [card] = running.gate.list();
+  assert.ok(card);
+  assert.deepEqual(card.answers, ['once', 'revise', 'deny']);
+  assert.equal(card.proposal?.title, '修复窄屏下登录按钮错位（#140）');
+  assert.equal(card.proposal?.runtime, 'codex');
+  assert.equal(card.proposal?.model, 'gpt-5');
+  assert.equal(card.proposal?.repository, 'acme/web');
+  assert.equal(card.proposal?.branch, 'fix-140-login');
+  assert.equal(card.proposal?.where, 'acme/web');
+  assert.equal(card.proposal?.summary, '在 360 像素宽复现，修好按钮的位置，补一条窄屏截图测试');
+  assert.deepEqual(card.proposal?.willAsk, ['推送分支', '在 #140 发评论', '运行终端命令']);
+  assert.equal(card.proposal?.state, 'waiting');
+
+  // Standing grants are refused on task proposals.
+  const badGrant = await api(`/approvals/${card.id}/decision`, {
+    method: 'POST',
+    body: JSON.stringify({ answer: 'always' }),
+  });
+  assert.equal(badGrant.status, 400);
+
+  // Proposal is attached to the assistant's ChatMessage so reloads render the card.
+  const before = (await (await api('/assistant')).json()) as AssistantState;
+  const msgWithProposal = before.messages.find((m) => m.proposals && m.proposals.length > 0);
+  assert.ok(msgWithProposal);
+  assert.equal(msgWithProposal.proposals![0]!.approvalId, card.id);
+  assert.equal(msgWithProposal.proposals![0]!.state, 'waiting');
+
+  // Press "开始" -> HTTP response immediately carries proposal.taskId and state 'started'.
+  const startRes = await api(`/approvals/${card.id}/decision`, {
+    method: 'POST',
+    body: JSON.stringify({ answer: 'once' }),
+  });
+  assert.equal(startRes.status, 200);
+  const startedApproval = (await startRes.json()) as Approval;
+  assert.equal(startedApproval.state, 'approved');
+  assert.equal(startedApproval.proposal?.state, 'started');
+  assert.ok(startedApproval.proposal?.taskId);
+  assert.ok(startedApproval.proposal?.settledAt);
+
+  const taskId = startedApproval.proposal!.taskId!;
+  const settledTask = await running.tasks.settled(taskId);
+  assert.equal(settledTask?.status, 'done');
+  assert.equal(settledTask?.branch, 'fix-140-login');
+
+  // Reloading /assistant returns the settled proposal so frontend swaps the card for the result row.
+  const after = (await (await api('/assistant')).json()) as AssistantState;
+  const reloaded = after.messages.find((m) => m.id === msgWithProposal.id);
+  assert.equal(reloaded?.proposals?.[0]?.state, 'started');
+  assert.equal(reloaded?.proposals?.[0]?.taskId, taskId);
+  assert.ok(reloaded?.proposals?.[0]?.settledAt);
+});
+
+test('task proposal "改一下" voids the old proposal and sends feedback back to the assistant to re-propose', async (t) => {
+  const { running, script, say, api, idle } = await setup(t);
+  running.gate.setMode('ask');
+  script(
+    fauxAssistantMessage(
+      [
+        fauxToolCall('start_task', {
+          title: '修复登录按钮',
+          goal: '修好登录按钮位置。',
+          repository: 'acme/web',
+          branch: 'fix-login',
+        }),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage([fauxText('你可以先确认这个提案。')]),
+  );
+
+  await say('修一下登录按钮');
+  await idle();
+  const [firstCard] = running.gate.list();
+  assert.ok(firstCard);
+
+  // Empty feedback is refused without voiding the card.
+  const emptyRes = await api(`/approvals/${firstCard.id}/decision`, {
+    method: 'POST',
+    body: JSON.stringify({ answer: 'revise', feedback: '   ' }),
+  });
+  assert.equal(emptyRes.status, 400);
+  assert.equal(running.gate.read(firstCard.id)?.state, 'waiting');
+
+  // Queue the assistant's re-proposal turn triggered by "改一下".
+  let sawRevisionContext = '';
+  script(
+    (context) => {
+      sawRevisionContext = JSON.stringify(context.messages);
+      return fauxAssistantMessage(
+        [
+          fauxToolCall('start_task', {
+            title: '修复登录按钮并补单测',
+            goal: '用 pi 修好登录按钮位置，并补一条单测。',
+            repository: 'acme/web',
+            branch: 'fix-login-v2',
+            runtime: 'pi',
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      );
+    },
+    fauxAssistantMessage([fauxText('已按你的意见改成 pi 并加上单测，请再确认。')]),
+  );
+
+  const reviseRes = await api(`/approvals/${firstCard.id}/decision`, {
+    method: 'POST',
+    body: JSON.stringify({
+      answer: 'revise',
+      feedback: '换用 pi，分支叫 fix-login-v2，顺便加单测',
+    }),
+  });
+  assert.equal(reviseRes.status, 200);
+  const revised = (await reviseRes.json()) as Approval;
+  assert.equal(revised.state, 'void');
+  assert.equal(revised.answer, 'revise');
+  assert.equal(revised.proposal?.state, 'revised');
+  assert.equal(revised.proposal?.feedback, '换用 pi，分支叫 fix-login-v2，顺便加单测');
+
+  await idle();
+  assert.match(sawRevisionContext, /改一下/);
+  assert.match(sawRevisionContext, /换用 pi，分支叫 fix-login-v2/);
+  assert.equal(running.ledger.tasks.list().length, 0, 'revising does not start a task');
+
+  // Old proposal is void; a new waiting proposal card replaced it.
+  assert.equal(running.gate.read(firstCard.id)?.state, 'void');
+  const waiting = running.gate.list();
+  assert.equal(waiting.length, 1);
+  assert.notEqual(waiting[0]!.id, firstCard.id);
+  assert.equal(waiting[0]!.proposal?.runtime, 'pi');
+  assert.equal(waiting[0]!.proposal?.branch, 'fix-login-v2');
+  assert.equal(waiting[0]!.proposal?.state, 'waiting');
+
+  // Calling revise on a non-proposal approval is refused with 400.
+  const other = running.gate.request(
+    {
+      taskId: 'task-1',
+      runtime: 'codex',
+      actor: 'worker:codex',
+      tool: 'git.push',
+      effect: 'external-write',
+      what: '推送分支',
+      where: 'acme/web',
+      preview: 'git push',
+      reversible: true,
+    },
+    { watched: true },
+  );
+  const nonProposal = running.gate.list().find((a) => !a.proposal);
+  assert.ok(nonProposal);
+  const badRevise = await api(`/approvals/${nonProposal.id}/decision`, {
+    method: 'POST',
+    body: JSON.stringify({ answer: 'revise', feedback: '改一下' }),
+  });
+  assert.equal(badRevise.status, 400);
+  running.gate.decide(nonProposal.id, 'deny');
+  await other;
+});
+
+test('task proposal "先不用" marks proposal skipped, records notice, and starts no task', async (t) => {
+  const { running, script, say, api, idle } = await setup(t);
+  running.gate.setMode('ask');
+  script(
+    fauxAssistantMessage(
+      [
+        fauxToolCall('start_task', {
+          title: '调研三种本地向量数据库',
+          goal: '对比 sqlite-vec、LanceDB、Qdrant 本地模式。',
+        }),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage([fauxText('要开始调研的话点开始就行。')]),
+  );
+
+  await say('帮我调研向量数据库');
+  await idle();
+
+  const [card] = running.gate.list();
+  assert.ok(card);
+  assert.equal(card.proposal?.where, '只读资料');
+  assert.equal(card.proposal?.repository, undefined);
+  assert.equal(card.proposal?.branch, undefined);
+
+  const denyRes = await api(`/approvals/${card.id}/decision`, {
+    method: 'POST',
+    body: JSON.stringify({ answer: 'deny' }),
+  });
+  assert.equal(denyRes.status, 200);
+  const denied = (await denyRes.json()) as Approval;
+  assert.equal(denied.state, 'denied');
+  assert.equal(denied.proposal?.state, 'skipped');
+  assert.ok(denied.proposal?.settledAt);
+  assert.equal(running.ledger.tasks.list().length, 0);
+
+  const view = (await (await api('/assistant')).json()) as AssistantState;
+  const skippedMsg = view.messages.find((m) => m.proposals?.[0]?.approvalId === card.id);
+  assert.equal(skippedMsg?.proposals?.[0]?.state, 'skipped');
+  assert.equal(
+    view.messages.some((m) => m.role === 'notice' && m.text.includes('没开任务')),
+    false,
+    'skipped proposal does not emit a duplicate visible notice row',
+  );
+  assert.ok(
+    running.ledger.chat
+      .mainContext()
+      .some((m) => m.role === 'notice' && m.text.includes('没开任务')),
+    'internal notice still records 没开任务 for assistant context',
+  );
+});
+
+test('task proposal "改一下" still re-proposes a card in Full access / Auto instead of auto-starting', async (t) => {
+  const { running, script, say, api, idle } = await setup(t);
+  running.gate.setMode('ask');
+  script(
+    fauxAssistantMessage(
+      [
+        fauxToolCall('start_task', {
+          title: '修复登录按钮',
+          goal: '修好登录按钮位置。',
+          repository: 'acme/web',
+          branch: 'fix-login',
+        }),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage([fauxText('你可以先确认这个提案。')]),
+  );
+  await say('修一下登录按钮');
+  await idle();
+  const [firstCard] = running.gate.list();
+  assert.ok(firstCard);
+
+  // Switch to Full access before pressing "改一下": the revision turn MUST still show the revised
+  // proposal card instead of silently launching the task.
+  running.gate.setMode('full');
+  script(
+    fauxAssistantMessage(
+      [
+        fauxToolCall('start_task', {
+          title: '修复登录按钮并补单测',
+          goal: '用 pi 修好登录按钮位置，并补一条单测。',
+          repository: 'acme/web',
+          branch: 'fix-login-v2',
+          runtime: 'pi',
+        }),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage([fauxText('已按意见更新提案，点开始再动手。')]),
+  );
+  const reviseRes = await api(`/approvals/${firstCard.id}/decision`, {
+    method: 'POST',
+    body: JSON.stringify({ answer: 'revise', feedback: '改用 pi 并补单测' }),
+  });
+  assert.equal(reviseRes.status, 200);
+  await idle();
+
+  assert.equal(running.ledger.tasks.list().length, 0, 'revising never auto-starts a task');
+  const waiting = running.gate.list();
+  assert.equal(waiting.length, 1);
+  assert.equal(waiting[0]!.proposal?.runtime, 'pi');
+  assert.equal(waiting[0]!.proposal?.branch, 'fix-login-v2');
+  assert.equal(waiting[0]!.proposal?.state, 'waiting');
+});
+
+test('the start-task card never promises to ask about steps inside the workspace (#219)', () => {
+  assert.equal(isWorkspaceOnlyHint('在工作区新建文件'), true);
+  assert.equal(isWorkspaceOnlyHint('修改文件'), true);
+  assert.equal(isWorkspaceOnlyHint('edit files'), true);
+  assert.equal(isWorkspaceOnlyHint('工作区外的读写'), false);
+  assert.equal(isWorkspaceOnlyHint('推送分支'), false);
+  const items = inferProposalWillAsk({
+    assistantWillAsk: ['在工作区新建文件', '调用 gh api', '推送分支'],
+    title: '探测审批',
+    goal: '新建一个临时文件，然后推送',
+    runtime: 'agy',
+    workerApprovalMode: 'default',
+    repository: 'acme/web',
+    approvalMode: 'ask',
+  });
+  assert.equal(items.includes('在工作区新建文件'), false);
+  assert.ok(items.includes('调用 gh api'));
+  assert.ok(items.includes('推送分支'));
+  assert.ok(items.includes('运行终端命令'));
+});

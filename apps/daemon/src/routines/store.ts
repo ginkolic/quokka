@@ -1,0 +1,510 @@
+// Routines in the ledger. Every change is a `routine.updated` or `routine.removed` event in the same
+// transaction, so clients following the event log see each routine as it is.
+import { randomUUID } from 'node:crypto';
+import type {
+  Routine,
+  RoutineKind,
+  RoutineRun,
+  RoutineRunPage,
+  RoutineRunStatus,
+  RoutineRunSummary,
+  RoutineSchedule,
+} from '@quokka/protocol';
+import type { Ledger } from '../platform/ledger.ts';
+import { describeSchedule, nextRun } from './schedule.ts';
+
+/** Maximum persisted runs kept per routine before oldest runs are trimmed. */
+export const ROUTINE_RUN_MAX_PER_ROUTINE = 90;
+const SUMMARY_MAX = 160;
+
+/** Extract a concise one-line conclusion ("先看结论") from a Markdown report body. */
+export function extractRunSummary(text: string): string {
+  const lines = text.split(/\r?\n/);
+  let inFence = false;
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || !trimmed) continue;
+    if (/^[-*_]{3,}$/.test(trimmed)) continue;
+    const cleaned = trimmed
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^[-*+]\s+/, '')
+      .replace(/^\d+\.\s+/, '')
+      .replace(/\*\*(.+?)\*\*/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .trim();
+    if (!cleaned) continue;
+    return cleaned.length > SUMMARY_MAX ? `${cleaned.slice(0, SUMMARY_MAX)}…` : cleaned;
+  }
+  const fallback = text.trim();
+  return fallback.length > SUMMARY_MAX ? `${fallback.slice(0, SUMMARY_MAX)}…` : fallback;
+}
+
+interface Row {
+  id: string;
+  title: string;
+  kind: RoutineKind;
+  schedule: string;
+  text: string;
+  enabled: number;
+  confirmed: number;
+  next_run_at: number | null;
+  last_run_at: number | null;
+  last_status: 'done' | 'failed' | 'missed' | null;
+  last_result: string | null;
+  last_run_id?: string | null;
+  last_run_status?: RoutineRunStatus | null;
+  last_run_read_at?: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface RunRow {
+  seq: number;
+  id: string;
+  routine_id: string;
+  started_at: number;
+  finished_at: number;
+  status: RoutineRunStatus;
+  summary: string;
+  content: string;
+  error: string | null;
+  read_at: number | null;
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+function toRunSummary(row: RunRow): RoutineRunSummary {
+  return {
+    id: row.id,
+    routineId: row.routine_id,
+    startedAt: iso(row.started_at),
+    finishedAt: iso(row.finished_at),
+    status: row.status,
+    summary: row.summary,
+    ...(row.error === null ? {} : { error: row.error }),
+    unread: row.status !== 'missed' && row.read_at === null,
+    ...(row.read_at === null ? {} : { readAt: iso(row.read_at) }),
+  };
+}
+
+function toRun(row: RunRow): RoutineRun {
+  return {
+    ...toRunSummary(row),
+    content: row.content,
+  };
+}
+
+function toRoutine(row: Row, runningSince?: number): Routine {
+  const schedule = JSON.parse(row.schedule) as RoutineSchedule;
+  const hasLatest = row.last_run_id !== undefined && row.last_run_id !== null;
+  const hasUnread =
+    hasLatest && row.last_run_status !== 'missed' && (row.last_run_read_at ?? null) === null;
+  return {
+    id: row.id,
+    title: row.title,
+    kind: row.kind,
+    schedule,
+    when: describeSchedule(schedule),
+    text: row.text,
+    enabled: row.enabled === 1,
+    confirmed: row.confirmed === 1,
+    ...(row.next_run_at === null ? {} : { nextRunAt: iso(row.next_run_at) }),
+    ...(row.last_run_at === null ? {} : { lastRunAt: iso(row.last_run_at) }),
+    ...(row.last_status === null ? {} : { lastStatus: row.last_status }),
+    ...(row.last_result === null ? {} : { lastResult: row.last_result }),
+    ...(hasLatest ? { lastRunId: row.last_run_id! } : {}),
+    ...(hasUnread ? { hasUnreadRun: true } : {}),
+    ...(runningSince === undefined ? {} : { running: true, runningSince: iso(runningSince) }),
+    createdAt: iso(row.created_at),
+  };
+}
+
+const ROUTINE_SELECT = `
+  SELECT r.*,
+    (SELECT rr.id FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_id,
+    (SELECT rr.status FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_status,
+    (SELECT rr.read_at FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_read_at
+  FROM routine r
+`;
+
+export const BRIEF_CONFIRM_ID = 'routine:confirm-brief';
+export const BRIEF_SEEDED_KEY = 'routine.brief.seeded';
+
+export interface NewRoutine {
+  title: string;
+  kind: RoutineKind;
+  schedule: RoutineSchedule;
+  text: string;
+  confirmed?: boolean;
+}
+
+export class RoutineStore {
+  private readonly ledger: Ledger;
+  /** In-memory active runs so restarts never leave stale running markers in SQLite. */
+  private readonly runningStartedAt = new Map<string, number>();
+
+  constructor(ledger: Ledger) {
+    this.ledger = ledger;
+  }
+
+  /** Mark a routine as currently executing and broadcast `routine.updated`. */
+  markRunning(id: string, startedAt = Date.now()): Routine | undefined {
+    this.runningStartedAt.set(id, startedAt);
+    const updated = this.changed(id, startedAt);
+    if (!updated) this.runningStartedAt.delete(id);
+    return updated;
+  }
+
+  /** Clear a routine's running marker (emitting `routine.updated` when requested). */
+  clearRunning(id: string, emit = true, now = Date.now()): void {
+    if (!this.runningStartedAt.delete(id)) return;
+    if (emit) this.changed(id, now);
+  }
+
+  create(input: NewRoutine, now = Date.now()): Routine {
+    const id = randomUUID();
+    return this.ledger.atomic(() => {
+      this.ledger.db
+        .prepare(
+          `INSERT INTO routine (id, title, kind, schedule, text, enabled, confirmed, next_run_at,
+             created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.title,
+          input.kind,
+          JSON.stringify(input.schedule),
+          input.text,
+          input.confirmed === false ? 0 : 1,
+          nextRun(input.schedule, now) ?? null,
+          now,
+          now,
+        );
+      return this.changed(id, now)!;
+    });
+  }
+
+  get(id: string): Routine | undefined {
+    const row = this.ledger.db.prepare(`${ROUTINE_SELECT} WHERE r.id = ?`).get(id) as
+      Row | undefined;
+    return row && toRoutine(row, this.runningStartedAt.get(row.id));
+  }
+
+  /** Enabled ones in the order they run, then paused ones. */
+  list(): Routine[] {
+    const rows = this.ledger.db
+      .prepare(
+        `${ROUTINE_SELECT}
+         ORDER BY r.enabled DESC, r.next_run_at IS NULL, r.next_run_at, r.created_at`,
+      )
+      .all() as unknown as Row[];
+    return rows.map((row) => toRoutine(row, this.runningStartedAt.get(row.id)));
+  }
+
+  /** Enabled routines whose time has come, oldest first. */
+  due(now = Date.now()): Routine[] {
+    const rows = this.ledger.db
+      .prepare(
+        `${ROUTINE_SELECT} WHERE r.enabled = 1 AND r.next_run_at IS NOT NULL AND r.next_run_at <= ?
+         ORDER BY r.next_run_at`,
+      )
+      .all(now) as unknown as Row[];
+    return rows.map((row) => toRoutine(row, this.runningStartedAt.get(row.id)));
+  }
+
+  /** Change what the user changes. A new schedule or resuming works out the next run again. */
+  update(
+    id: string,
+    change: {
+      enabled?: boolean;
+      schedule?: RoutineSchedule;
+      confirmed?: boolean;
+      title?: string;
+      text?: string;
+    },
+    now = Date.now(),
+  ): Routine | undefined {
+    return this.ledger.atomic(() => {
+      const routine = this.get(id);
+      if (!routine) return undefined;
+      const schedule = change.schedule ?? routine.schedule;
+      const enabled = change.enabled ?? routine.enabled;
+      const title = change.title ?? routine.title;
+      const text = change.text ?? routine.text;
+      const rescheduled =
+        change.schedule !== undefined || (change.enabled === true && !routine.enabled);
+      const next = rescheduled
+        ? (nextRun(schedule, now) ?? null)
+        : routine.nextRunAt === undefined
+          ? null
+          : Date.parse(routine.nextRunAt);
+      this.ledger.db
+        .prepare(
+          `UPDATE routine SET title = ?, text = ?, schedule = ?, enabled = ?, confirmed = ?,
+             next_run_at = ?, updated_at = ? WHERE id = ?`,
+        )
+        .run(
+          title,
+          text,
+          JSON.stringify(schedule),
+          enabled ? 1 : 0,
+          (change.confirmed ?? routine.confirmed) || change.schedule !== undefined ? 1 : 0,
+          next,
+          now,
+          id,
+        );
+      return this.changed(id, now);
+    });
+  }
+
+  /** Record a run, persist it to `routine_run`, and compute when the next one is; a one-off stops. */
+  ran(
+    id: string,
+    outcome: {
+      status: 'done' | 'failed';
+      result: string;
+      content?: string;
+      error?: string;
+      startedAt?: number;
+    },
+    now = Date.now(),
+  ): Routine | undefined {
+    return this.ledger.atomic(() => {
+      const routine = this.get(id);
+      if (!routine) return undefined;
+      const startedAt = outcome.startedAt ?? now;
+      const finishedAt = Math.max(startedAt, now);
+      const summary =
+        outcome.content !== undefined ? outcome.result : extractRunSummary(outcome.result);
+      const content = outcome.content ?? outcome.result;
+      const error = outcome.status === 'failed' ? (outcome.error ?? outcome.result) : null;
+      const runId = randomUUID();
+      this.ledger.db
+        .prepare(
+          `INSERT INTO routine_run
+             (id, routine_id, started_at, finished_at, status, summary, content, error, read_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        )
+        .run(runId, id, startedAt, finishedAt, outcome.status, summary, content, error);
+      this.pruneRoutine(id, undefined, 1, ROUTINE_RUN_MAX_PER_ROUTINE);
+      // A one-off has run, whenever that was.
+      const next =
+        routine.schedule.type === 'once' ? null : (nextRun(routine.schedule, now) ?? null);
+      this.ledger.db
+        .prepare(
+          `UPDATE routine SET last_run_at = ?, last_status = ?, last_result = ?, next_run_at = ?,
+             enabled = ?, updated_at = ? WHERE id = ?`,
+        )
+        .run(
+          now,
+          outcome.status,
+          outcome.result,
+          next,
+          next === null ? 0 : routine.enabled ? 1 : 0,
+          now,
+          id,
+        );
+      this.runningStartedAt.delete(id);
+      return this.changed(id, now);
+    });
+  }
+
+  /**
+   * Record a scheduled slot that passed outside its catch-up grace window while Quokka was off.
+   * Keeps `last_run_at` at `scheduledAt` so the UI shows when it was missed and the daily brief
+   * does not skip events that happened between the missed slot and startup.
+   */
+  missed(id: string, scheduledAt: number, result: string, now = Date.now()): Routine | undefined {
+    return this.ledger.atomic(() => {
+      const routine = this.get(id);
+      if (!routine) return undefined;
+      const runId = randomUUID();
+      this.ledger.db
+        .prepare(
+          `INSERT INTO routine_run
+             (id, routine_id, started_at, finished_at, status, summary, content, error, read_at)
+           VALUES (?, ?, ?, ?, 'missed', ?, ?, NULL, ?)`,
+        )
+        .run(runId, id, scheduledAt, scheduledAt, result, result, now);
+      this.pruneRoutine(id, undefined, 1, ROUTINE_RUN_MAX_PER_ROUTINE);
+      const next =
+        routine.schedule.type === 'once' ? null : (nextRun(routine.schedule, now) ?? null);
+      this.ledger.db
+        .prepare(
+          `UPDATE routine SET last_run_at = ?, last_status = 'missed', last_result = ?,
+             next_run_at = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+        )
+        .run(scheduledAt, result, next, next === null ? 0 : routine.enabled ? 1 : 0, now, id);
+      this.runningStartedAt.delete(id);
+      return this.changed(id, now);
+    });
+  }
+
+  /** Paginated runs for one routine, newest first. */
+  listRuns(
+    routineId: string,
+    options: { before?: string; limit?: number } = {},
+  ): RoutineRunPage | undefined {
+    const limit = options.limit ?? 20;
+    let rows: RunRow[];
+    if (options.before !== undefined) {
+      const cursor = this.ledger.db
+        .prepare('SELECT started_at, seq FROM routine_run WHERE routine_id = ? AND id = ?')
+        .get(routineId, options.before) as { started_at: number; seq: number } | undefined;
+      if (!cursor) return undefined;
+      rows = this.ledger.db
+        .prepare(
+          `SELECT * FROM routine_run
+           WHERE routine_id = ?
+             AND (started_at < ? OR (started_at = ? AND seq < ?))
+           ORDER BY started_at DESC, seq DESC
+           LIMIT ?`,
+        )
+        .all(
+          routineId,
+          cursor.started_at,
+          cursor.started_at,
+          cursor.seq,
+          limit + 1,
+        ) as unknown as RunRow[];
+    } else {
+      rows = this.ledger.db
+        .prepare(
+          `SELECT * FROM routine_run
+           WHERE routine_id = ?
+           ORDER BY started_at DESC, seq DESC
+           LIMIT ?`,
+        )
+        .all(routineId, limit + 1) as unknown as RunRow[];
+    }
+    const page = rows.slice(0, limit);
+    return {
+      runs: page.map(toRunSummary),
+      ...(rows.length > limit ? { nextBefore: page[page.length - 1]!.id } : {}),
+    };
+  }
+
+  /** Full details for one recorded run. */
+  getRun(routineId: string, runId: string): RoutineRun | undefined {
+    const row = this.ledger.db
+      .prepare('SELECT * FROM routine_run WHERE routine_id = ? AND id = ?')
+      .get(routineId, runId) as RunRow | undefined;
+    return row && toRun(row);
+  }
+
+  /** Mark a recorded run as read on the server and announce `routine.updated` if it changed. */
+  markRunRead(routineId: string, runId: string, now = Date.now()): RoutineRun | undefined {
+    return this.ledger.atomic(() => {
+      const row = this.ledger.db
+        .prepare('SELECT * FROM routine_run WHERE routine_id = ? AND id = ?')
+        .get(routineId, runId) as RunRow | undefined;
+      if (!row) return undefined;
+      if (row.read_at === null) {
+        this.ledger.db
+          .prepare('UPDATE routine_run SET read_at = ? WHERE routine_id = ? AND id = ?')
+          .run(now, routineId, runId);
+        this.changed(routineId, now);
+      }
+      return this.getRun(routineId, runId);
+    });
+  }
+
+  /**
+   * Prune runs older than `beforeMs` (preserving at least `minKeep` newest runs per routine)
+   * and cap each routine to `maxPerRoutine` newest runs.
+   */
+  pruneRuns(beforeMs: number, options: { minKeep?: number; maxPerRoutine?: number } = {}): number {
+    const minKeep = Math.max(0, options.minKeep ?? 1);
+    const maxPerRoutine = Math.max(minKeep, options.maxPerRoutine ?? ROUTINE_RUN_MAX_PER_ROUTINE);
+    return this.ledger.atomic(() => {
+      const routineIds = (
+        this.ledger.db.prepare('SELECT DISTINCT routine_id FROM routine_run').all() as unknown as {
+          routine_id: string;
+        }[]
+      ).map((r) => r.routine_id);
+      let deleted = 0;
+      for (const routineId of routineIds) {
+        deleted += this.pruneRoutine(routineId, beforeMs, minKeep, maxPerRoutine);
+      }
+      return deleted;
+    });
+  }
+
+  private pruneRoutine(
+    routineId: string,
+    beforeMs: number | undefined,
+    minKeep: number,
+    maxPerRoutine: number,
+  ): number {
+    let deleted = 0;
+    const capRes = this.ledger.db
+      .prepare(
+        `DELETE FROM routine_run
+         WHERE routine_id = ?
+           AND seq NOT IN (
+             SELECT seq FROM routine_run
+             WHERE routine_id = ?
+             ORDER BY started_at DESC, seq DESC
+             LIMIT ?
+           )`,
+      )
+      .run(routineId, routineId, maxPerRoutine);
+    deleted += Number(capRes.changes);
+
+    if (beforeMs !== undefined) {
+      const ageRes = this.ledger.db
+        .prepare(
+          `DELETE FROM routine_run
+           WHERE routine_id = ?
+             AND finished_at < ?
+             AND seq NOT IN (
+               SELECT seq FROM routine_run
+               WHERE routine_id = ?
+               ORDER BY started_at DESC, seq DESC
+               LIMIT ?
+             )`,
+        )
+        .run(routineId, beforeMs, routineId, minKeep);
+      deleted += Number(ageRes.changes);
+    }
+    return deleted;
+  }
+
+  /** Try again a little later without counting it as a run, such as when the assistant is busy. */
+  postpone(id: string, until: number, now = Date.now()): void {
+    this.ledger.atomic(() => {
+      this.ledger.db
+        .prepare('UPDATE routine SET next_run_at = ?, updated_at = ? WHERE id = ?')
+        .run(until, now, id);
+      this.changed(id, now);
+    });
+  }
+
+  remove(id: string, now = Date.now()): boolean {
+    return this.ledger.atomic(() => {
+      const existing = this.get(id);
+      if (!existing) return false;
+      this.ledger.db.prepare('DELETE FROM routine_run WHERE routine_id = ?').run(id);
+      const result = this.ledger.db.prepare('DELETE FROM routine WHERE id = ?').run(id);
+      if (Number(result.changes) === 0) return false;
+      if (existing.kind === 'brief') {
+        this.ledger.setSetting(BRIEF_SEEDED_KEY, '1');
+        this.ledger.needsYou.remove(BRIEF_CONFIRM_ID);
+      }
+      this.runningStartedAt.delete(id);
+      this.ledger.events.append({ type: 'routine.removed', id }, now);
+      return true;
+    });
+  }
+
+  private changed(id: string, now: number): Routine | undefined {
+    const routine = this.get(id);
+    if (routine) this.ledger.events.append({ type: 'routine.updated', routine }, now);
+    return routine;
+  }
+}

@@ -1,0 +1,114 @@
+name: Mobile OTA Update
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'apps/mobile/**'
+      - 'packages/client-core/**'
+      - 'packages/strings/**'
+      - 'packages/tokens/**'
+      - 'packages/protocol/**'
+      - '.github/workflows/mobile-ota.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mobile-ota-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  publish-ota:
+    name: Export & Publish Android OTA
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Export Android OTA bundle
+        run: pnpm --filter @quokka/mobile export
+      - name: Package OTA archive & manifest
+        run: |
+          tar --format=ustar -czf mobile-ota-android.tar.gz -C apps/mobile/dist .
+          export SHA=$(sha256sum mobile-ota-android.tar.gz | awk '{print $1}')
+          export RUNTIME=$(node -e "console.log(JSON.parse(require('fs').readFileSync('apps/mobile/dist/runtime.json','utf8')).runtimeVersion)")
+          export CREATED=$(node -e "console.log(JSON.parse(require('fs').readFileSync('apps/mobile/dist/runtime.json','utf8')).createdAt)")
+          node -e "
+            const fs = require('fs');
+            fs.writeFileSync('mobile-ota-manifest.json', JSON.stringify({
+              version: 1,
+              platform: 'android',
+              runtimeVersion: process.env.RUNTIME,
+              sha256: process.env.SHA,
+              commit: process.env.GITHUB_SHA,
+              createdAt: process.env.CREATED,
+              archive: 'mobile-ota-android.tar.gz'
+            }, null, 2) + '\n');
+          "
+        shell: bash
+      - name: Upload to rolling release (mobile-ota-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          if command -v gh >/dev/null 2>&1; then
+            if gh release view mobile-ota-latest >/dev/null 2>&1; then
+              gh release upload mobile-ota-latest mobile-ota-android.tar.gz mobile-ota-manifest.json --clobber
+            else
+              gh release create mobile-ota-latest mobile-ota-android.tar.gz mobile-ota-manifest.json \
+                --title "Mobile OTA (latest)" \
+                --notes "Rolling self-hosted Expo Updates v1 bundle automatically exported from main." \
+                --prerelease
+            fi
+            exit 0
+          fi
+
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          UPLOADS="https://uploads.github.com/repos/${GITHUB_REPOSITORY}"
+          TAG="mobile-ota-latest"
+          AUTH="Authorization: Bearer ${GH_TOKEN}"
+          ACCEPT="Accept: application/vnd.github+json"
+          VER="X-GitHub-Api-Version: 2022-11-28"
+
+          STATUS=$(curl -sS -o release.json -w '%{http_code}' -H "$AUTH" -H "$ACCEPT" -H "$VER" \
+            "${API}/releases/tags/${TAG}")
+          if [ "$STATUS" = "404" ]; then
+            curl -fsSL --retry 3 -X POST -H "$AUTH" -H "$ACCEPT" -H "$VER" \
+              -H "Content-Type: application/json" \
+              -d '{"tag_name":"mobile-ota-latest","name":"Mobile OTA (latest)","body":"Rolling self-hosted Expo Updates v1 bundle automatically exported from main.","prerelease":true}' \
+              "${API}/releases" -o release.json
+          elif [ "$STATUS" != "200" ]; then
+            cat release.json >&2
+            exit 1
+          fi
+
+          RELEASE_ID=$(node -e "console.log(JSON.parse(require('fs').readFileSync('release.json','utf8')).id)")
+
+          upload_asset() {
+            local file="$1"
+            local mime="$2"
+            local existing_id
+            existing_id=$(node -e "const r=JSON.parse(require('fs').readFileSync('release.json','utf8')); const a=(r.assets||[]).find(x=>x.name===process.argv[1]); if(a) console.log(a.id);" "$file")
+            if [ -n "$existing_id" ]; then
+              curl -fsSL --retry 3 -X DELETE -H "$AUTH" -H "$ACCEPT" -H "$VER" \
+                "${API}/releases/assets/${existing_id}"
+            fi
+            curl -fsSL --retry 3 -X POST -H "$AUTH" -H "$ACCEPT" -H "$VER" \
+              -H "Content-Type: ${mime}" \
+              --data-binary "@${file}" \
+              "${UPLOADS}/releases/${RELEASE_ID}/assets?name=${file}" >/dev/null
+          }
+
+          upload_asset "mobile-ota-android.tar.gz" "application/gzip"
+          upload_asset "mobile-ota-manifest.json" "application/json"
+          echo "Published mobile-ota-android.tar.gz and mobile-ota-manifest.json to ${TAG}"
+        shell: bash

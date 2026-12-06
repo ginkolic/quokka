@@ -1,0 +1,244 @@
+// The app's places as URL paths, with the browser's history. Small on purpose: five places, a
+// task's own page under Tasks, and grouped sections under Settings (DESIGN 2).
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
+
+export type Place = 'today' | 'chat' | 'tasks' | 'routines' | 'settings';
+
+export type SettingsSection =
+  | 'assistant'
+  | 'memory'
+  | 'workers'
+  | 'plugins'
+  | 'skills'
+  | 'approvals'
+  | 'audit'
+  | 'usage'
+  | 'appearance'
+  | 'devices'
+  | 'cleanup'
+  | 'desktop';
+
+export type SettingsGroupId = 'core' | 'extensions' | 'safety' | 'system';
+
+export interface SettingsGroup {
+  id: SettingsGroupId;
+  labelKey:
+    | 'settings.group.core'
+    | 'settings.group.extensions'
+    | 'settings.group.safety'
+    | 'settings.group.system';
+  sections: readonly SettingsSection[];
+}
+
+export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
+  { id: 'core', labelKey: 'settings.group.core', sections: ['assistant', 'memory', 'workers'] },
+  { id: 'extensions', labelKey: 'settings.group.extensions', sections: ['plugins', 'skills'] },
+  { id: 'safety', labelKey: 'settings.group.safety', sections: ['approvals', 'audit', 'usage'] },
+  {
+    id: 'system',
+    labelKey: 'settings.group.system',
+    sections: ['appearance', 'devices', 'cleanup', 'desktop'],
+  },
+];
+
+export const SETTINGS_SECTIONS: readonly SettingsSection[] = SETTINGS_GROUPS.flatMap(
+  (group) => group.sections,
+);
+
+export const PATHS: Record<Place, string> = {
+  today: '/today',
+  chat: '/chat',
+  tasks: '/tasks',
+  routines: '/routines',
+  settings: '/settings',
+};
+
+export const PLACE_LABEL_KEYS = {
+  today: 'nav.today',
+  chat: 'nav.chat',
+  tasks: 'nav.tasks',
+  routines: 'nav.routines',
+  settings: 'nav.settings',
+} as const satisfies Record<Place, string>;
+
+export interface Route {
+  place: Place;
+  /** On a task's own page. */
+  taskId?: string;
+  /** On a routine report page (/routines/:id/runs/:runId). */
+  routineId?: string;
+  runId?: string;
+  /** Active section under Settings (defaults to `assistant`). */
+  settingsSection?: SettingsSection;
+  /** Place this page was opened from, so Back returns there (DESIGN 2). */
+  from?: Place;
+}
+
+export const taskPath = (id: string) => `/tasks/${encodeURIComponent(id)}`;
+export const routineReportPath = (id: string, runId = 'latest') =>
+  `/routines/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`;
+export const settingsPath = (section: SettingsSection) => `/settings/${section}`;
+
+/** Normalize current or legacy place names stored in history state or links. */
+export function normalizePlace(value: unknown): Place | undefined {
+  switch (value) {
+    case 'today':
+    case 'needs-you':
+      return 'today';
+    case 'chat':
+    case 'assistant':
+      return 'chat';
+    case 'tasks':
+    case 'routines':
+    case 'settings':
+      return value;
+    default:
+      return undefined;
+  }
+}
+
+/** Legacy URL redirects (Today redesign §3.1): `/assistant` -> `/chat`, `/needs-you` -> `/today`. */
+export function redirectOf(pathname: string, search = '', hash = ''): string | undefined {
+  const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  if (clean === '/assistant') return `/chat${search}${hash}`;
+  if (clean === '/needs-you') return `/today${search}${hash}`;
+  return undefined;
+}
+
+/** Rewrite legacy paths to their canonical routes while preserving query and hash. */
+export function canonicalizePath(path: string): string {
+  const match = path.match(/^([^?#]*)(\?[^#]*)?(#.*)?$/);
+  if (!match) return path;
+  const [, pathname = '', search = '', hash = ''] = match;
+  return redirectOf(pathname, search, hash) ?? path;
+}
+
+/** The route for a path. Today is the default place (DESIGN 2). */
+export function routeOf(pathname: string, from?: Place): Route {
+  const origin = from ? { from } : {};
+  const task = pathname.match(/^\/tasks\/([^/]+)\/?$/);
+  if (task) {
+    try {
+      return { place: 'tasks', taskId: decodeURIComponent(task[1]!), ...origin };
+    } catch {
+      return { place: 'tasks', ...origin };
+    }
+  }
+  const report = pathname.match(/^\/routines\/([^/]+)\/runs\/([^/]+)\/?$/);
+  if (report) {
+    try {
+      return {
+        place: 'routines',
+        routineId: decodeURIComponent(report[1]!),
+        runId: decodeURIComponent(report[2]!),
+        ...origin,
+      };
+    } catch {
+      return { place: 'routines', ...origin };
+    }
+  }
+  if (pathname === '/settings' || pathname.startsWith('/settings/')) {
+    const raw = pathname.slice('/settings'.length).replace(/^\/+|\/+$/g, '');
+    const section = SETTINGS_SECTIONS.includes(raw as SettingsSection)
+      ? (raw as SettingsSection)
+      : 'assistant';
+    return { place: 'settings', settingsSection: section, ...origin };
+  }
+  const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  if (clean === '/' || clean === '/today' || clean === '/needs-you') {
+    return { place: 'today', ...origin };
+  }
+  if (clean === '/chat' || clean === '/assistant') {
+    return { place: 'chat', ...origin };
+  }
+  if (clean === '/tasks') {
+    return { place: 'tasks', ...origin };
+  }
+  if (clean === '/routines') {
+    return { place: 'routines', ...origin };
+  }
+  return { place: 'today', ...origin };
+}
+
+export const placeOf = (pathname: string): Place => routeOf(pathname).place;
+
+/** The rail always highlights the place the page belongs to, never where it came from (DESIGN 2). */
+export const railPlaceOf = (route: Route): Place => route.place;
+
+/** Back link target: shown when opened from another place, or on direct task links; hidden from sidebar. */
+export function backLinkTarget(route: Route): Place | undefined {
+  if (route.from) return route.from;
+  if (route.taskId) return 'tasks';
+  if (route.routineId) return 'routines';
+  return undefined;
+}
+
+/** Replace legacy URLs in place via history.replaceState without leaving a history entry. */
+export function applyLegacyRedirect(
+  win: Pick<Window, 'location' | 'history' | 'dispatchEvent'> = window,
+): boolean {
+  const target = redirectOf(win.location.pathname, win.location.search, win.location.hash);
+  if (!target) return false;
+  win.history.replaceState(win.history.state, '', target);
+  const ev =
+    typeof PopStateEvent !== 'undefined' ? new PopStateEvent('popstate') : new Event('popstate');
+  win.dispatchEvent(ev);
+  return true;
+}
+
+const subscribe = (notify: () => void) => {
+  window.addEventListener('popstate', notify);
+  return () => window.removeEventListener('popstate', notify);
+};
+
+/** Where a page was opened from, so Back returns there (DESIGN 2: tasks open in context). */
+export function openedFrom(): Place | undefined {
+  return normalizePlace((window.history.state as { from?: unknown } | null)?.from);
+}
+
+const readSnapshot = () => `${window.location.pathname}\0${openedFrom() ?? ''}`;
+const readServerSnapshot = () => '/\0';
+
+export function useRoute(): Route {
+  const snapshot = useSyncExternalStore(subscribe, readSnapshot, readServerSnapshot);
+  const sep = snapshot.indexOf('\0');
+  const pathname = sep >= 0 ? snapshot.slice(0, sep) : snapshot;
+  const from = sep >= 0 ? normalizePlace(snapshot.slice(sep + 1)) : undefined;
+
+  useEffect(() => {
+    applyLegacyRedirect();
+  }, [pathname]);
+
+  return useMemo(() => routeOf(pathname, from), [pathname, from]);
+}
+
+export const usePlace = (): Place => useRoute().place;
+
+export function navigateTo(path: string, from?: Place): void {
+  const target = canonicalizePath(path);
+  const current = window.location.pathname + window.location.search + window.location.hash;
+  if (current === target) {
+    // Opening the page you are already on (a desktop notification, the command palette) without
+    // naming an origin keeps the one it has. Dropping it made the back link fall back to "‹ 任务"
+    // while history still led to where the page was opened from (#207, DESIGN 2).
+    if (from && openedFrom() !== from) {
+      window.history.replaceState(from ? { from } : null, '', target);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }
+    return;
+  }
+  window.history.pushState(from ? { from } : null, '', target);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
+export const navigate = (place: Place) => navigateTo(PATHS[place]);
+
+/** Plain clicks stay in the app; modified clicks open a new tab as the browser would. */
+export function onLinkClick(target: Place | string, from?: Place) {
+  return (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return;
+    event.preventDefault();
+    navigateTo(target in PATHS ? PATHS[target as Place] : target, from);
+  };
+}

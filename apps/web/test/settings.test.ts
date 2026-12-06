@@ -1,0 +1,608 @@
+// Tests for Issue #117 (Settings & Audit redesign): Switch and SegmentedControl adoption and
+// behavior, back link when opening Audit from Today, always-visible confirm-floor card, and #109
+// audit undo / ask-next-time / workspace-collapse rules (DESIGN 2, 10, 14).
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import type { AuditEntry, EffectKind, Settings } from '@quokka/protocol';
+import { t } from '@quokka/strings';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer, type ViteDevServer } from 'vite';
+import {
+  createSettleGuard,
+  handleSegmentedKeyDown,
+  nextSegmentedIndex,
+  SETTLE_MS,
+  type SegmentedOption,
+} from '../src/lib/ui-primitives.ts';
+import { SETTINGS_GROUPS, SETTINGS_SECTIONS } from '../src/lib/router.ts';
+
+const webRoot = fileURLToPath(new URL('..', import.meta.url));
+const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
+
+type UiModule = typeof import('../src/components/ui.tsx');
+type SettingsModule = typeof import('../src/pages/settings.tsx');
+type AuditModule = typeof import('../src/pages/settings-audit.tsx');
+
+function makeAuditEntry(overrides: Partial<AuditEntry> = {}): AuditEntry {
+  const decision = overrides.decision ?? 'allowed';
+  return {
+    id: 1,
+    at: '2026-12-01T08:30:00Z',
+    actor: 'assistant',
+    what: '更新配置文件',
+    effect: 'local-write',
+    decision,
+    decidedBy: 'approval-model',
+    ...(decision === 'allowed' ? { allowReason: 'approval-model' as const } : {}),
+    canUndo: true,
+    canAskNextTime: true,
+    ...overrides,
+  };
+}
+
+function makeApprovals(mode: Settings['approvals']['mode']): Settings['approvals'] {
+  return {
+    mode,
+    auto: true,
+    fullAccess: true,
+  };
+}
+
+describe('settings control rules (DESIGN 10)', () => {
+  test('web settings pages never use CheckboxField; switches use Phase 0 Switch', () => {
+    const pagesDir = join(webRoot, 'src', 'pages');
+    const files = readdirSync(pagesDir).filter(
+      (name) => name.startsWith('settings') && name.endsWith('.tsx'),
+    );
+    assert.ok(files.length >= 5, 'expected web settings page files');
+
+    for (const file of files) {
+      const content = readFileSync(join(pagesDir, file), 'utf8');
+      assert.equal(
+        content.includes('CheckboxField'),
+        false,
+        `${file} must not use CheckboxField; use Switch instead`,
+      );
+    }
+
+    // Immediate preference toggles use Switch on web.
+    assert.ok(
+      readFileSync(join(pagesDir, 'settings-memory.tsx'), 'utf8').includes('<Switch'),
+      'settings-memory.tsx must use Phase 0 Switch',
+    );
+    assert.ok(
+      readFileSync(join(pagesDir, 'settings.tsx'), 'utf8').includes('<Switch'),
+      'settings.tsx (cleanup) must use Phase 0 Switch',
+    );
+    assert.ok(
+      readFileSync(join(pagesDir, 'settings-devices.tsx'), 'utf8').includes('<Switch'),
+      'settings-devices.tsx (holdAtNight) must use Phase 0 Switch',
+    );
+    // Appearance uses Phase 0 SegmentedControl.
+    assert.ok(
+      readFileSync(join(pagesDir, 'settings-appearance.tsx'), 'utf8').includes('<SegmentedControl'),
+      'settings-appearance.tsx must use Phase 0 SegmentedControl',
+    );
+    // Audit uses Phase 0 SegmentedControl.
+    assert.ok(
+      readFileSync(join(pagesDir, 'settings-audit.tsx'), 'utf8').includes('<SegmentedControl'),
+      'settings-audit.tsx must use Phase 0 SegmentedControl',
+    );
+  });
+
+  test('mobile settings pages use Phase 0 Switch for preferences and plugins, Buttons for skills', () => {
+    const mobileSettingsDir = join(repoRoot, 'apps', 'mobile', 'app', 'settings');
+    const files = readdirSync(mobileSettingsDir).filter((name) => name.endsWith('.tsx'));
+    assert.ok(files.length >= 9, 'expected mobile settings screen files');
+
+    for (const file of files) {
+      const content = readFileSync(join(mobileSettingsDir, file), 'utf8');
+      // Never import Switch directly from react-native in settings screens.
+      assert.doesNotMatch(
+        content,
+        /import\s*\{[^}]*\bSwitch\b[^}]*\}\s*from\s*['"]react-native['"]/,
+        `mobile ${file} must use Phase 0 Switch from ui.tsx, not raw react-native Switch`,
+      );
+    }
+
+    // Plugins are a Switch; skills keep status words and a secondary Button (DESIGN 10).
+    const plugins = readFileSync(join(mobileSettingsDir, 'plugins.tsx'), 'utf8');
+    assert.ok(plugins.includes('<Switch'), 'mobile plugins.tsx must use the Phase 0 Switch');
+    assert.equal(
+      plugins.includes("'settings.plugins.turnOn'"),
+      false,
+      'mobile plugins.tsx must not keep the 打开 button next to the switch',
+    );
+    assert.equal(
+      readFileSync(join(mobileSettingsDir, 'skills.tsx'), 'utf8').includes('<Switch'),
+      false,
+      'mobile skills.tsx must use secondary Button, not Switch',
+    );
+  });
+
+  test('SegmentedControl keyboard navigation and pointer-settle guard work deterministically', () => {
+    const options: SegmentedOption<'all' | 'auto' | 'attention'>[] = [
+      { value: 'all', label: t('settings.audit.filterAll') },
+      { value: 'auto', label: t('settings.audit.filterAuto') },
+      { value: 'attention', label: t('settings.audit.filterAttention') },
+    ];
+    assert.equal(nextSegmentedIndex(options, 0, 'ArrowRight'), 1);
+    assert.equal(nextSegmentedIndex(options, 2, 'ArrowRight'), 0);
+    assert.equal(nextSegmentedIndex(options, 0, 'ArrowLeft'), 2);
+
+    let selected: string | undefined;
+    let focused: number | undefined;
+    let prevented = false;
+    const handled = handleSegmentedKeyDown({
+      options,
+      currentIndex: 0,
+      value: 'all',
+      event: { key: 'ArrowRight', preventDefault: () => (prevented = true) },
+      focusOption: (idx) => (focused = idx),
+      onChange: (next) => (selected = next),
+    });
+    assert.equal(handled, true);
+    assert.equal(prevented, true);
+    assert.equal(focused, 1);
+    assert.equal(selected, 'auto');
+
+    let now = 1000;
+    const settle = createSettleGuard({ now: () => now });
+    assert.equal(settle.settling(), false);
+    settle.moved();
+    assert.equal(settle.settling(), true);
+    let ran = 0;
+    const guarded = settle.guard(() => {
+      ran += 1;
+    });
+    guarded();
+    assert.equal(ran, 0, 'blocked while settling');
+    now += SETTLE_MS;
+    assert.equal(settle.settling(), false);
+    guarded();
+    assert.equal(ran, 1, 'allowed after 500ms settle window');
+  });
+});
+
+describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () => {
+  let server: ViteDevServer | undefined;
+  let ui: UiModule;
+  let settingsMod: SettingsModule;
+  let auditMod: AuditModule;
+
+  before(async () => {
+    server = await createServer({
+      root: webRoot,
+      server: { middlewareMode: true, hmr: false, watch: null },
+      appType: 'custom',
+      logLevel: 'silent',
+    });
+    ui = (await server.ssrLoadModule('/src/components/ui.tsx')) as UiModule;
+    settingsMod = (await server.ssrLoadModule('/src/pages/settings.tsx')) as SettingsModule;
+    auditMod = (await server.ssrLoadModule('/src/pages/settings-audit.tsx')) as AuditModule;
+  });
+
+  after(async () => {
+    await server?.close();
+  });
+
+  test('Switch and SegmentedControl render accessible ARIA attributes', () => {
+    const switchHtml = renderToStaticMarkup(
+      createElement(ui.Switch, {
+        checked: true,
+        onCheckedChange: () => {},
+        'aria-label': t('settings.memory.autoDream'),
+      }),
+    );
+    assert.match(switchHtml, /role="switch"/);
+    assert.match(switchHtml, /aria-checked="true"/);
+
+    const segHtml = renderToStaticMarkup(
+      createElement(ui.SegmentedControl, {
+        options: [
+          { value: 'all', label: t('settings.audit.filterAll') },
+          { value: 'auto', label: t('settings.audit.filterAuto') },
+          { value: 'attention', label: t('settings.audit.filterAttention') },
+        ],
+        value: 'auto',
+        onChange: () => {},
+        'aria-label': t('settings.audit.filterGroupLabel'),
+      }),
+    );
+    assert.match(segHtml, /role="radiogroup"/);
+    assert.match(segHtml, /role="radio"[^>]*aria-checked="true"/);
+    assert.ok(segHtml.includes(t('settings.audit.filterAuto')));
+  });
+
+  test("resolveSettingsLocation opens the assistant form on the way in Today's card picked", () => {
+    const at = (search: string) =>
+      settingsMod.resolveSettingsLocation({
+        propSection: 'assistant',
+        pathname: '/settings/assistant',
+        search,
+      }).initialAuth;
+    assert.equal(at('?auth=subscription'), 'subscription');
+    assert.equal(at('?auth=gateway'), 'gateway');
+    assert.equal(at('?auth=key'), 'key');
+    assert.equal(at('?auth=nonsense'), undefined);
+    assert.equal(at(''), undefined);
+  });
+
+  test("Today's no-model card links each way in to its own form", () => {
+    const today = readFileSync(new URL('../src/pages/today.tsx', import.meta.url), 'utf8');
+    for (const auth of ['key', 'gateway', 'subscription']) {
+      assert.match(today, new RegExp(`settingsPath\\('assistant'\\)\\}\\?auth=${auth}\``));
+    }
+  });
+
+  test('resolveSettingsLocation handles /settings?section=audit opened from Today', () => {
+    const fromQuery = settingsMod.resolveSettingsLocation({
+      propSection: 'assistant',
+      pathname: '/settings',
+      search: '?section=audit&from=today',
+    });
+    assert.equal(fromQuery.section, 'audit');
+    assert.equal(fromQuery.explicitSection, true);
+    assert.equal(fromQuery.from, 'today');
+    assert.equal(fromQuery.initialAuditRange, 'today');
+    assert.equal(fromQuery.initialAuditFilter, 'all');
+
+    const fromHistory = settingsMod.resolveSettingsLocation({
+      propSection: 'assistant',
+      pathname: '/settings',
+      search: '?section=audit',
+      historyFrom: 'today',
+    });
+    assert.equal(fromHistory.section, 'audit');
+    assert.equal(fromHistory.from, 'today');
+    assert.equal(fromHistory.initialAuditRange, 'today');
+
+    const directSettings = settingsMod.resolveSettingsLocation({
+      propSection: 'assistant',
+      pathname: '/settings',
+      search: '',
+    });
+    assert.equal(directSettings.section, 'assistant');
+    assert.equal(directSettings.explicitSection, false);
+    assert.equal(directSettings.from, undefined);
+    assert.equal(directSettings.initialAuditRange, 'all');
+  });
+
+  test('opening Audit from Today renders the "‹ 今天" back link to /today', () => {
+    const html = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'audit',
+        from: 'today',
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: undefined,
+          connection: 'live',
+        },
+      }),
+    );
+    assert.match(html, /href="\/today"/);
+    assert.ok(
+      html.includes(t('nav.backTo', { place: t('nav.today') })),
+      'expected BackLink aria-label to Today',
+    );
+    assert.ok(html.includes(t('nav.today')), 'expected Today back link label');
+  });
+
+  test('confirm-floor card is always visible in every approval mode (auto, ask, full)', () => {
+    for (const mode of ['auto', 'ask', 'full'] as const) {
+      const html = renderToStaticMarkup(
+        createElement(settingsMod.ApprovalModes, { approvals: makeApprovals(mode) }),
+      );
+      assert.ok(
+        html.includes(t('settings.approvals.confirmFloorTitle')),
+        `mode=${mode} must render confirm-floor card title`,
+      );
+      assert.ok(
+        html.includes(t('settings.approvals.confirmFloorBody')),
+        `mode=${mode} must render confirm-floor card body`,
+      );
+      for (const key of settingsMod.CONFIRM_FLOOR_KEYS) {
+        assert.ok(html.includes(t(key)), `mode=${mode} must render confirm-floor item ${key}`);
+      }
+      if (mode === 'full') {
+        assert.ok(
+          html.includes(t('settings.approvals.fullWarn')),
+          'full mode must display fullWarn notice',
+        );
+      } else {
+        assert.equal(
+          html.includes(t('settings.approvals.fullWarn')),
+          false,
+          `mode=${mode} should not display fullWarn notice`,
+        );
+      }
+    }
+  });
+
+  test('audit undo hides action when canUndo=false and exposes undoUnavailableReason', () => {
+    const undoable = makeAuditEntry({ canUndo: true, undone: false });
+    assert.equal(auditMod.shouldShowUndo(undoable), true);
+    assert.equal(auditMod.undoReasonText(undoable), undefined);
+
+    const notUndoable = makeAuditEntry({
+      canUndo: false,
+      undoUnavailableReason: '已推送到远端分支，无法自动撤回',
+    });
+    assert.equal(auditMod.shouldShowUndo(notUndoable), false);
+    assert.equal(auditMod.undoReasonText(notUndoable), '已推送到远端分支，无法自动撤回');
+
+    const alreadyUndone = makeAuditEntry({
+      canUndo: false,
+      undone: true,
+      undoUnavailableReason: '已撤回',
+    });
+    assert.equal(auditMod.shouldShowUndo(alreadyUndone), false);
+    assert.equal(auditMod.undoReasonText(alreadyUndone), undefined);
+  });
+
+  test('confirm-floor audit entries never show "下次先问我" or revoke ask-rule', () => {
+    const confirmFloorEffects: EffectKind[] = ['sends-as-user', 'money', 'irreversible', 'public'];
+    for (const effect of confirmFloorEffects) {
+      const entry = makeAuditEntry({
+        effect,
+        canAskNextTime: true,
+      });
+      assert.equal(auditMod.isConfirmFloorEffect(effect), true);
+      assert.equal(
+        auditMod.shouldShowAskNextTime(entry),
+        false,
+        `confirm-floor effect ${effect} must never show "下次先问我"`,
+      );
+
+      const withRule = makeAuditEntry({ effect, askRuleId: 42 });
+      assert.equal(
+        auditMod.shouldShowRevokeAskRule(withRule),
+        false,
+        `confirm-floor effect ${effect} must never show revoke ask-rule`,
+      );
+    }
+
+    const readOnly = makeAuditEntry({
+      effect: 'read-only',
+      canAskNextTime: true,
+    });
+    assert.equal(
+      auditMod.shouldShowAskNextTime(readOnly),
+      false,
+      'read-only audit entries must never show "下次先问我"',
+    );
+
+    const normal = makeAuditEntry({
+      effect: 'local-write',
+      canAskNextTime: true,
+    });
+    assert.equal(auditMod.shouldShowAskNextTime(normal), true);
+    assert.equal(auditMod.shouldShowRevokeAskRule(normal), false);
+
+    const withAskRule = makeAuditEntry({
+      effect: 'external-write',
+      canAskNextTime: false,
+      askRuleId: 7,
+    });
+    assert.equal(auditMod.shouldShowAskNextTime(withAskRule), false);
+    assert.equal(auditMod.shouldShowRevokeAskRule(withAskRule), true);
+  });
+
+  test('partitionGroupEntries collapses workspace I/O separately from model/rule steps and buildAuditQueryParams formats #109 params', () => {
+    const entries: AuditEntry[] = [
+      makeAuditEntry({ id: 1, allowReason: 'workspace', what: '读取 package.json' }),
+      makeAuditEntry({ id: 2, allowReason: 'workspace', what: '写入 src/index.ts' }),
+      makeAuditEntry({ id: 3, allowReason: 'approval-model', what: '运行测试脚本' }),
+      makeAuditEntry({ id: 4, decision: 'denied', decidedBy: 'user' }),
+    ];
+    const parts = auditMod.partitionGroupEntries(entries);
+    assert.equal(parts.workspace.length, 2);
+    assert.equal(parts.autoNonWorkspace.length, 1);
+    assert.equal(parts.other.length, 1);
+
+    const qs = auditMod.buildAuditQueryParams({
+      filter: 'auto',
+      range: 'today',
+      q: '邮件',
+      before: 100,
+      limit: 50,
+    });
+    const parsed = new URLSearchParams(qs);
+    assert.equal(parsed.get('groupBy'), 'task');
+    assert.equal(parsed.get('filter'), 'auto');
+    assert.equal(parsed.get('range'), 'today');
+    assert.equal(parsed.get('q'), '邮件');
+    assert.equal(parsed.get('before'), '100');
+    assert.equal(parsed.get('limit'), '50');
+  });
+
+  test('settings groups cover every section in logical order and render grouped desktop + phone navigation', () => {
+    const flattened = SETTINGS_GROUPS.flatMap((g) => g.sections);
+    assert.deepEqual(flattened, SETTINGS_SECTIONS);
+    assert.equal(new Set(flattened).size, SETTINGS_SECTIONS.length);
+    assert.equal(SETTINGS_SECTIONS[0], 'assistant');
+    assert.deepEqual(
+      SETTINGS_GROUPS.map((g) => [g.id, [...g.sections]]),
+      [
+        ['core', ['assistant', 'memory', 'workers']],
+        ['extensions', ['plugins', 'skills']],
+        ['safety', ['approvals', 'audit', 'usage']],
+        ['system', ['appearance', 'devices', 'cleanup', 'desktop']],
+      ],
+    );
+
+    const html = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'assistant',
+        pathname: '/settings',
+        search: '',
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: undefined,
+          connection: 'live',
+        },
+      }),
+    );
+
+    for (const group of SETTINGS_GROUPS) {
+      const label = t(group.labelKey);
+      assert.ok(html.includes(`aria-label="${label}"`), `desktop nav should group ${label}`);
+      assert.ok(html.includes(`>${label}</h2>`), `phone directory should render group ${label}`);
+    }
+    // Unified "审批" title across nav and phone directory (no "审批方式" mismatch in directory).
+    assert.ok(html.includes(`>${t('settings.nav.approvals')}</span>`));
+  });
+
+  test('workers add forms stay collapsed at rest and plugins group active vs inactive', () => {
+    const baseSettings: Settings = {
+      assistant: {
+        providers: ['openrouter'],
+        subscriptions: [],
+        gateways: [],
+        gatewayUrls: {},
+        gatewayKeys: [],
+        hasKey: false,
+        keys: [],
+        signedIn: [],
+        saved: [],
+      },
+      workers: {
+        runtime: 'codex',
+        runtimes: [{ name: 'codex', configurable: true }],
+        builtin: { sandboxAvailable: true, toolchains: ['node'] },
+      },
+      mounts: [],
+      triage: { enabled: false },
+      approvals: makeApprovals('auto'),
+      grants: [],
+      askRules: [],
+      plugins: [
+        {
+          id: 'web',
+          name: '联网搜索',
+          summary: '搜索网页',
+          on: true,
+          programs: [],
+          services: ['exa.ai'],
+          effects: ['read-only'],
+        },
+        {
+          id: 'github',
+          name: 'GitHub',
+          summary: '同步通知',
+          on: false,
+          programs: ['gh'],
+          services: ['github.com'],
+          effects: ['external-write'],
+        },
+      ],
+      cleanup: {},
+      devices: { connections: [], devices: [] },
+    };
+
+    const workersHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'workers',
+        pathname: '/settings/workers',
+        search: '',
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: baseSettings,
+          connection: 'live',
+        },
+      }),
+    );
+    assert.ok(workersHtml.includes(t('settings.workers.builtinSection')));
+    assert.ok(workersHtml.includes(t('settings.workers.externalSection')));
+    assert.ok(workersHtml.includes(t('settings.triage.section')));
+    // Projects, local repositories and folders, each with its add button (PRODUCT 3.2).
+    assert.ok(workersHtml.includes(t('settings.projects.add')));
+    assert.ok(workersHtml.includes(t('settings.localRepos.add')));
+    assert.ok(workersHtml.includes(t('settings.folders.add')));
+    // Add forms are collapsed behind their buttons at rest (DESIGN 1.1).
+    assert.equal(workersHtml.includes(t('settings.mounts.pathPlaceholder')), false);
+    assert.equal(workersHtml.includes(t('settings.localRepos.pathPlaceholder')), false);
+    assert.equal(workersHtml.includes(t('settings.projects.nameLabel')), false);
+
+    const pluginsHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'plugins',
+        pathname: '/settings/plugins',
+        search: '',
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: baseSettings,
+          connection: 'live',
+        },
+      }),
+    );
+    assert.ok(pluginsHtml.includes(`>${t('settings.plugins.on')}</h3>`));
+    assert.ok(pluginsHtml.includes(`>${t('settings.plugins.off')}</h3>`));
+
+    const sandboxOffSettings: Settings = {
+      ...baseSettings,
+      approvals: {
+        ...makeApprovals('ask'),
+        fullAccess: false,
+        fullAccessReason: t('sandbox.unavailablePlain'),
+        fullAccessDetail: 'bwrap unavailable: install bubblewrap',
+      },
+      workers: {
+        ...baseSettings.workers,
+        builtin: {
+          sandboxAvailable: false,
+          sandboxReason: t('sandbox.unavailablePlain'),
+          toolchains: ['node'],
+        },
+      },
+    };
+    const sandboxOffHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'workers',
+        pathname: '/settings/workers',
+        search: '',
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: sandboxOffSettings,
+          connection: 'live',
+        },
+      }),
+    );
+    assert.ok(
+      sandboxOffHtml.includes(
+        t('settings.workers.builtinSandboxOff', { reason: t('sandbox.unavailablePlain') }),
+      ),
+    );
+    assert.ok(sandboxOffHtml.includes(t('settings.mode.detail')));
+    assert.ok(sandboxOffHtml.includes('bwrap unavailable: install bubblewrap'));
+  });
+});

@@ -1,0 +1,55 @@
+name: Screens
+
+# Screenshot tests for the key screens (DESIGN §18). They run only here, on GitHub's Ubuntu runner,
+# because the baselines are renders from this machine image; text renders differently elsewhere.
+# The `screens` artifact holds every render (actual/) and, on failure, the differences (diff/).
+# To accept an intended change, commit the files in actual/ into apps/web/test/screens/baseline/.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/web/**'
+      - 'packages/**'
+      - '.github/workflows/screens.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  pull_request:
+    paths:
+      - 'apps/web/**'
+      - 'packages/**'
+      - '.github/workflows/screens.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screens-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screens:
+    name: Screens
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Chinese fonts
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm test:screens
+      - name: Upload renders
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: apps/web/test/screens/out/
+          if-no-files-found: ignore

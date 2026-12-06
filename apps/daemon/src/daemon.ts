@@ -1,0 +1,641 @@
+// The always-on service. It owns the state directory, serves the API on this machine, runs the
+// plugins the user turned on (which keep Needs you current from their event sources), and runs the
+// main assistant and the tasks it hands out.
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Plugin } from '@quokka/plugin-sdk';
+import { DEFAULT_MOBILE_UPDATES_DIR, MobileUpdatesSync } from './api/mobile-updates.ts';
+import { serveApi } from './api/server.ts';
+import { ApprovalGate, type GateOptions } from './approvals/gate.ts';
+import { t } from '@quokka/strings';
+import { UserError } from './shared/errors.ts';
+import { acpRuntime, runAcpTurn, type AcpRuntime } from './tasks/acp-worker.ts';
+import { builtinRuntime } from './tasks/builtin-worker.ts';
+import { codexRuntime } from './tasks/codex-worker.ts';
+import { detectExternalAgents } from './tasks/detect.ts';
+import { piCliRuntime } from './tasks/pi-cli-worker.ts';
+import type { WorkerRuntime } from './tasks/worker.ts';
+import { TaskRunner, type RunnerOptions } from './tasks/runner.ts';
+import { createClosureSuggester } from './tasks/closure-suggester.ts';
+import { TaskWatchReconciler } from './tasks/watch-reconciler.ts';
+import { TaskWatchdog, type WatchdogOptions } from './tasks/watchdog.ts';
+import { NeedsYouActions } from './needs-you/actions.ts';
+import { SpeculativeTriage } from './needs-you/triage.ts';
+import type { FeishuOptions } from '@quokka/plugin-feishu';
+import type { RunGh } from '@quokka/plugin-github';
+import type { WebOptions } from '@quokka/plugin-web';
+import type { CloneRepo } from './tasks/repos.ts';
+import { BUILT_IN_BEFORE, DEFAULT_ON, bundledPlugins } from './plugins/bundled.ts';
+import { catalogPlugins, loadOfficialCatalog } from './plugins/catalog.ts';
+import { customMcpPlugin, loadCustomMcpRecords } from './plugins/custom-mcp.ts';
+import { PluginHost, pluginKey, type RunProgram } from './plugins/host.ts';
+import { QuokkaMcpGateway } from './mcp/gateway.ts';
+import type { McpPluginOptions } from './mcp/plugin.ts';
+import { signInPath } from './api/web-session.ts';
+import { Ledger } from './platform/ledger.ts';
+import { restrictSecrets } from './platform/secrets-acl.ts';
+import { lockState, type StateLock } from './platform/state-lock.ts';
+import { ensureApiToken, ensureStopToken, statePaths, type StatePaths } from './platform/state.ts';
+import { MainAssistant } from './assistant/assistant.ts';
+import { AttachmentStore } from './assistant/attachments.ts';
+import {
+  loadRuntime,
+  loadSavedRuntime,
+  readyLabel,
+  readyVision,
+  type AssistantRuntime,
+} from './assistant/config.ts';
+import { RepoTasks } from './tasks/repo-tasks.ts';
+import { ensureBrief, Scheduler } from './routines/scheduler.ts';
+import { RoutineControl } from './routines/control.ts';
+import { SettingsControl, workspaceDays } from './settings/control.ts';
+import { SkillControl } from './skills/control.ts';
+import { SkillRegistry } from './skills/store.ts';
+import { MemoryControl } from './memory/control.ts';
+import { Dreamer, type DreamerOptions } from './memory/dream.ts';
+import { Housekeeping } from './platform/housekeeping.ts';
+import { probeSandbox, probeSandboxAsync } from './sandbox/availability.ts';
+import { getCachedSandboxToolchain, probeSandboxToolchain } from './sandbox/toolchain.ts';
+import { piJudge, type ApprovalJudge } from './approvals/judge.ts';
+import { normalizePiUsage } from './usage/store.ts';
+import { DevicesControl } from './devices/control.ts';
+import { CloudflareTunnel, ledgerStore, type CloudflaredCommand } from './devices/cloudflare.ts';
+import { TailscaleServe, type CheckReach, type RunTailscale } from './devices/tailscale.ts';
+
+export interface Daemon {
+  readonly paths: StatePaths;
+  readonly ledger: Ledger;
+  /** Every action with an effect asks here first. */
+  readonly gate: ApprovalGate;
+  readonly tasks: TaskRunner;
+  readonly plugins: PluginHost;
+  readonly skills: SkillRegistry;
+  readonly mcpGateway: QuokkaMcpGateway;
+  readonly assistant: MainAssistant;
+  readonly scheduler: Scheduler;
+  readonly dreamer: Dreamer;
+  readonly watchdog: TaskWatchdog;
+  readonly watchReconciler: TaskWatchReconciler;
+  readonly triage: SpeculativeTriage;
+  /** Where the daemon listens, such as http://127.0.0.1:4747. The API is under /api. */
+  readonly url: string;
+  /** A link that signs a browser in to the web app, valid for ten minutes. */
+  signInUrl(): string;
+  /** Settles once the daemon has stopped, whoever asked. */
+  readonly stopped: Promise<void>;
+  /** Stop and release the state directory. Safe to call more than once. */
+  stop(): Promise<void>;
+}
+
+export interface DaemonOptions {
+  stateDir: string;
+  /** The API's port on 127.0.0.1; 0, the default, picks a free one. */
+  port?: number;
+  /** The built web app; apps/web/dist by default. */
+  webRoot?: string;
+  /** The bundled official plugin catalog JSON; apps/daemon/catalog/official.json by default. */
+  catalogPath?: string;
+  /** Override candidate directories for mobile OTA bundles (used in tests). */
+  mobileUpdatesDirs?: (string | undefined)[];
+  /** Override base URL for rolling mobile OTA release sync (used in tests). */
+  mobileOtaBaseUrl?: string;
+  /** Gate options; full access follows the sandbox's availability unless `fullAccess` is given. */
+  gate?: GateOptions;
+  /** The runtimes workers can use; agy and pi by default. */
+  runtimes?: Record<string, WorkerRuntime>;
+  /** Override the built-in sandboxed micro-worker (`builtin`), for tests. */
+  builtinRuntime?: WorkerRuntime | null;
+  /** The worker when the user has not picked one in Settings; the first runtime by default. */
+  defaultRuntime?: string;
+  /** Override Sync-until-Async fast-path wait window in ms (used in tests). */
+  inlineWaitMs?: number;
+  /**
+   * Replace `gh` and cloning in the GitHub plugin, for tests. Replacing `gh` also stops it reading
+   * notifications unless `poll` says otherwise.
+   */
+  github?: { run?: RunGh; clone?: CloneRepo; poll?: boolean };
+  /** Replaces the Feishu connection, for tests. */
+  feishu?: FeishuOptions;
+  /** Replaces web search and fetch I/O, for tests. */
+  web?: WebOptions;
+  /** Replaces MCP HTTP/OAuth I/O, for tests. */
+  mcp?: McpPluginOptions;
+  /** The plugins that can be turned on; the bundled ones by default. */
+  plugins?: Plugin[];
+  /** Turn these plugins on at start, as if the user had, for tests. */
+  pluginsOn?: string[];
+  /** Replaces running the programs plugins declare, for tests. */
+  runProgram?: RunProgram;
+  /** Replaces agy's ACP turn, for tests. */
+  runTurn?: typeof runAcpTurn;
+  /** Replaces the model set up with `quokka assistant`, for tests. */
+  assistantRuntime?: () => Promise<AssistantRuntime | undefined>;
+  /**
+   * The approval model for Auto; by default the main assistant's model. null leaves Auto
+   * unavailable, for tests.
+   */
+  judge?: ApprovalJudge | null;
+  /** Create the daily brief on first start; true by default. */
+  createBrief?: boolean;
+  /** How often due routines are looked for; 30 seconds by default. */
+  routineIntervalMs?: number;
+  /** How soon after start due routines are first checked; 20 seconds by default. */
+  routineFirstMs?: number;
+  /** When the first housekeeping round runs after start; a minute by default. */
+  housekeepingFirstMs?: number;
+  /** Overrides for background Dreaming schedule/thresholds (used in tests). */
+  dream?: Omit<DreamerOptions, 'ledger' | 'runtime' | 'isBusy'>;
+  /** Overrides for the background Task Watchdog schedule/thresholds (used in tests). */
+  watchdog?: Omit<WatchdogOptions, 'ledger' | 'onAlert'>;
+  /** Override isolated model fallback for dynamic next-action suggestions; null disables. */
+  suggestClosureNext?: RunnerOptions['suggestClosureNext'] | null;
+  /** Overrides for external read-only skill discovery directories (pass `[]` in tests). */
+  skills?: { externalDirs?: string[] };
+  /** Replace the tailscale CLI and the end-to-end check, for tests. */
+  tailscale?: { run?: RunTailscale; check?: CheckReach };
+  /** Replace cloudflared and the end-to-end check, for tests. */
+  cloudflare?: {
+    command?: CloudflaredCommand;
+    check?: CheckReach;
+    connectMs?: number;
+    pollMs?: number;
+  };
+  /** How often a live event stream sends a comment line; 25 seconds by default. */
+  heartbeatMs?: number;
+}
+
+/**
+ * agy, Google's Antigravity CLI, signed in by the user, through its ACP server. Its own sandbox
+ * and native approval mode (`default`, `accept-edits`, `auto`, `full-access`) govern its tools,
+ * while Quokka still hard-blocks `acp.switch_mode` and surfaces permission requests as once-only cards.
+ */
+export const AGY: AcpRuntime = {
+  name: 'agy',
+  command: 'agy',
+  args: ['acp', '--disable-telemetry', '--sandbox'],
+  mode: 'auto',
+  approvalModes: () => [
+    {
+      id: 'default',
+      label: t('worker.mode.agy.default.label'),
+      description: t('worker.mode.agy.default.desc'),
+    },
+    {
+      id: 'accept-edits',
+      label: t('worker.mode.agy.acceptEdits.label'),
+      description: t('worker.mode.agy.acceptEdits.desc'),
+    },
+    {
+      id: 'auto',
+      label: t('worker.mode.agy.auto.label'),
+      description: t('worker.mode.agy.auto.desc'),
+    },
+    {
+      id: 'full-access',
+      label: t('worker.mode.agy.fullAccess.label'),
+      description: t('worker.mode.agy.fullAccess.desc'),
+    },
+  ],
+  isolation: 'workspace-sandbox',
+  versionArgs: ['--version'],
+  updateArgs: ['update'],
+};
+
+/** The setting that names the worker tasks use when they name none. */
+export const WORKER_KEY = 'worker.runtime';
+/** The setting that turns workspace cleanup on, with its days. */
+export const CLEANUP_KEY = 'cleanup.workspaceDays';
+
+/** Take the state directory, or throw a UserError when another daemon or a restore holds it. */
+export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
+  const paths = statePaths(options.stateDir);
+  const lock: StateLock = await lockState(paths.root);
+  let ledger: Ledger | undefined;
+  try {
+    mkdirSync(paths.root, { recursive: true });
+    // Before the first credential is written, so it never exists with a wider ACL.
+    restrictSecrets(paths.secrets);
+    const token = ensureStopToken(paths);
+    const fresh = !existsSync(paths.ledger);
+    ledger = Ledger.open(paths.ledger);
+    // What was part of Quokka before plugins existed stays on for an install that had it;
+    // a fresh install records it off, so its next start is not taken for an old install.
+    for (const id of BUILT_IN_BEFORE)
+      if (ledger.setting(pluginKey(id)) === undefined)
+        ledger.setSetting(pluginKey(id), fresh ? 'off' : 'on');
+    if (options.plugins === undefined)
+      for (const id of DEFAULT_ON)
+        if (ledger.setting(pluginKey(id)) === undefined) ledger.setSetting(pluginKey(id), 'on');
+    for (const id of options.pluginsOn ?? []) ledger.setSetting(pluginKey(id), 'on');
+    const apiToken = ensureApiToken(paths);
+    const opened = ledger;
+    const assistantRuntime = options.assistantRuntime ?? (() => loadRuntime(opened, paths.secrets));
+    // A model is set up: always so when tests replace it.
+    const assistantReady = () =>
+      options.assistantRuntime !== undefined || readyLabel(opened, paths.secrets) !== undefined;
+    const judge =
+      options.judge === null
+        ? undefined
+        : (options.judge ??
+          piJudge({
+            runtime: assistantRuntime,
+            ready: assistantReady,
+            failed: t('approval.why.judgeFailed'),
+            onUsage: ({ provider, model, usage: rawUsage }) => {
+              const usage = normalizePiUsage(rawUsage);
+              if (!usage) return;
+              opened.usage.record({
+                source: 'approval-judge',
+                runtime: 'assistant',
+                ...(provider ? { provider } : {}),
+                ...(model ? { model } : {}),
+                reported: true,
+                input: usage.input,
+                output: usage.output,
+                cacheRead: usage.cacheRead,
+                cacheWrite: usage.cacheWrite,
+                total: usage.total,
+                calls: usage.calls,
+              });
+            },
+          }));
+    if (options.gate?.fullAccess === undefined) {
+      await probeSandboxAsync({ stateRoot: paths.root });
+    }
+    await probeSandboxToolchain({ stateRoot: paths.root });
+    const sandboxAvail = options.gate?.fullAccess ?? (() => probeSandbox());
+    const gate = new ApprovalGate(ledger, {
+      ...(judge ? { judge } : {}),
+      ...options.gate,
+      fullAccess: sandboxAvail,
+      blockRules: [
+        ...(options.gate?.blockRules ?? []),
+        // A worker that switched to its own permissive mode would stop asking the gate.
+        (op) => (op.tool === 'acp.switch_mode' ? t('worker.keepMode') : undefined),
+      ],
+    });
+    let pluginsRef: PluginHost | undefined;
+    const runtimes: Record<string, WorkerRuntime> = options.runtimes ?? {
+      agy: acpRuntime(AGY, options.runTurn),
+      pi: piCliRuntime({ stateRoot: paths.root }),
+      codex: codexRuntime(),
+    };
+    const skills = new SkillRegistry({
+      ledger,
+      managedDir: paths.skills,
+      ...(options.skills?.externalDirs !== undefined
+        ? { externalDirs: options.skills.externalDirs }
+        : {}),
+    });
+    const builtin =
+      options.builtinRuntime === null
+        ? undefined
+        : (options.builtinRuntime ??
+          builtinRuntime({
+            runtime:
+              options.assistantRuntime ??
+              ((override) =>
+                loadSavedRuntime(opened, paths.secrets, override?.model, override?.thinking)),
+            ready: assistantReady,
+            get plugins(): PluginHost {
+              return pluginsRef!;
+            },
+            skills,
+            stateRoot: paths.root,
+            sandboxAvailable: sandboxAvail,
+            toolchain: () => getCachedSandboxToolchain(),
+          }));
+    const fallback = options.defaultRuntime ?? Object.keys(runtimes)[0]!;
+    let assistantRef: MainAssistant | undefined;
+    let watchdogRef: TaskWatchdog | undefined;
+    let triageRef: SpeculativeTriage | undefined;
+    let mcpGatewayRef: QuokkaMcpGateway | undefined;
+    let apiUrl: string | undefined;
+    const closureSuggester =
+      options.suggestClosureNext === null
+        ? undefined
+        : (options.suggestClosureNext ??
+          createClosureSuggester({
+            runtime: assistantRuntime,
+            ready: () =>
+              options.assistantRuntime === undefined &&
+              readyLabel(opened, paths.secrets) !== undefined,
+            onUsage: ({ provider, model, usage: rawUsage }) => {
+              const sample = normalizePiUsage(rawUsage);
+              if (!sample) return;
+              opened.usage.record({
+                source: 'triage',
+                runtime: 'pi',
+                ...(provider ? { provider } : {}),
+                ...(model ? { model } : {}),
+                reported: true,
+                input: sample.input,
+                output: sample.output,
+                cacheRead: sample.cacheRead,
+                cacheWrite: sample.cacheWrite,
+                total: sample.total,
+                calls: 1,
+              });
+            },
+          }));
+    const tasks = new TaskRunner({
+      ledger,
+      gate,
+      workspaces: paths.workspaces,
+      runtimes,
+      ...(builtin ? { builtinRuntime: builtin } : {}),
+      skills,
+      get mcpGateway() {
+        return mcpGatewayRef;
+      },
+      defaultRuntime: () => {
+        const picked = opened.setting(WORKER_KEY);
+        if (picked && runtimes[picked]) return picked;
+        if (options.defaultRuntime) return fallback;
+        // Prefer the first available external CLI when the user has not picked one in Settings.
+        const available = Object.entries(runtimes).find(
+          ([, rt]) => rt.unavailable?.() === undefined,
+        );
+        return available ? available[0] : fallback;
+      },
+      repoProvider: () => pluginsRef?.repositories(),
+      onTaskEnded: (task, meta) => {
+        watchdogRef?.check();
+        if (!meta.inlineCompleted) assistantRef?.notifyTaskEnded(task);
+      },
+      onAssistantHandoff: async (task, instruction) => {
+        if (!assistantRef || !assistantRef.view().runtime) {
+          throw new UserError(t('task.closure.noAssistant'));
+        }
+        await assistantRef.send(instruction, { taskId: task.id });
+      },
+      enabledCapabilities: () =>
+        (pluginsRef?.list() ?? []).filter((p) => p.on).map((p) => p.name || p.id),
+      ...(closureSuggester ? { suggestClosureNext: closureSuggester } : {}),
+    });
+    const github = options.github;
+    const mcpOptions: McpPluginOptions = {
+      secretsDir: paths.secrets,
+      onChange: () => opened.events.append({ type: 'settings.changed' }),
+      ...options.mcp,
+    };
+    const plugins: PluginHost = new PluginHost({
+      ledger,
+      gate,
+      plugins: options.plugins ?? [
+        ...bundledPlugins({
+          github: {
+            ...(github?.run ? { run: github.run } : {}),
+            ...(github?.clone ? { clone: github.clone } : {}),
+            poll: github?.poll ?? github?.run === undefined,
+          },
+          ...(options.feishu ? { feishu: options.feishu } : {}),
+          ...(options.web ? { web: options.web } : {}),
+        }),
+        ...catalogPlugins(loadOfficialCatalog(options.catalogPath), mcpOptions),
+      ],
+      secrets: paths.secrets,
+      startRepoTask: (task) => repoTasks.start(task),
+      act: (id) => actions.act(id),
+      send: async (text, sendOptions) => {
+        const ids = (sendOptions?.images ?? []).map(
+          (img) => assistant.uploadAttachment(Buffer.from(img.bytes), img.mimeType).id,
+        );
+        return assistant.send(text, sendOptions?.about, ids.length > 0 ? ids : undefined);
+      },
+      appOrigins: () => devices.remoteOrigins(),
+      onItemsReconciled: () => triageRef?.check(),
+      ...(options.runProgram ? { run: options.runProgram } : {}),
+    });
+    pluginsRef = plugins;
+    if (options.plugins === undefined) {
+      for (const record of loadCustomMcpRecords(ledger)) {
+        if (!plugins.has(record.id)) {
+          plugins.register(customMcpPlugin(record, mcpOptions), { removable: true });
+        }
+      }
+    }
+    const repoTasks = new RepoTasks({
+      ledger,
+      gate,
+      tasks,
+      reposDir: paths.repos,
+      provider: () => plugins.repositories(),
+    });
+    const actions = new NeedsYouActions({ ledger, gate, plugins });
+    const attachments = new AttachmentStore(ledger, paths.attachments);
+    const open = ledger;
+    let schedulerRef: Scheduler | undefined;
+    const assistant = new MainAssistant({
+      ledger,
+      gate,
+      tasks,
+      actions,
+      repoTasks,
+      plugins,
+      skills,
+      attachments,
+      reposDir: paths.repos,
+      watchdogAlerts: () => watchdogRef?.alerts() ?? [],
+      runRoutineNow: (id) => {
+        const routine = open.routines.get(id);
+        if (!routine || !schedulerRef) return;
+        if (routine.kind === 'check') {
+          void assistant.whenIdle().then(() => schedulerRef?.runNow(id));
+        } else {
+          void schedulerRef.runNow(id);
+        }
+      },
+      runtime: assistantRuntime,
+      label: () => readyLabel(open, paths.secrets),
+      vision: () => readyVision(open, paths.secrets),
+      sandboxAvailable: sandboxAvail,
+      sandboxToolchain: () => getCachedSandboxToolchain(),
+      ...(options.inlineWaitMs === undefined ? {} : { inlineWaitMs: options.inlineWaitMs }),
+    });
+    assistantRef = assistant;
+    if (options.createBrief !== false) ensureBrief(ledger);
+    let watchReconcilerRef: TaskWatchReconciler | undefined;
+    const scheduler = new Scheduler({
+      ledger,
+      runCheck: (routine, context) => assistant.runRoutine(routine, context),
+      onRoutineRan: (routine, outcome, now) =>
+        watchReconcilerRef?.onRoutineRan(routine, outcome, now),
+      ...(options.routineIntervalMs === undefined ? {} : { intervalMs: options.routineIntervalMs }),
+      ...(options.routineFirstMs === undefined ? {} : { firstMs: options.routineFirstMs }),
+    });
+    schedulerRef = scheduler;
+    const instance = randomUUID();
+    let listening = 0;
+    const devices: DevicesControl = new DevicesControl({
+      ledger,
+      gate,
+      // Tailscale first: private to the user's devices, so pairing links go through it when on.
+      connectors: [
+        new TailscaleServe({
+          port: () => listening,
+          instance,
+          ...options.tailscale,
+        }),
+        new CloudflareTunnel({
+          port: () => listening,
+          instance,
+          store: ledgerStore(ledger, paths.secrets),
+          // Settings shows that the tunnel stopped, without waiting for the next read.
+          onExit: () => void devices.refresh().catch((err: unknown) => console.error(err)),
+          ...options.cloudflare,
+        }),
+      ],
+    });
+    const settings = new SettingsControl({
+      ledger,
+      gate,
+      secrets: paths.secrets,
+      tasks,
+      workerKey: WORKER_KEY,
+      cleanupKey: CLEANUP_KEY,
+      devices,
+      plugins,
+      mcpOptions,
+      detectedAgents: () => detectExternalAgents(),
+      onTriageEnabled: () => triageRef?.check(),
+    });
+    const dreamer = new Dreamer({
+      ledger,
+      runtime: assistantRuntime,
+      isBusy: () => assistant.isReplying(),
+      ...options.dream,
+    });
+    const memory = new MemoryControl({ ledger, gate, dreamer });
+    const skillControl = new SkillControl({ registry: skills, gate, ledger });
+    const mcpGateway = new QuokkaMcpGateway({
+      plugins,
+      gate,
+      skills,
+      localOrigin: () => apiUrl,
+    });
+    mcpGatewayRef = mcpGateway;
+    const mobileUpdatesDir = join(paths.root, 'mobile-updates');
+    const mobileOtaSyncEnabled =
+      process.env['QUOKKA_MOBILE_OTA_SYNC'] !== '0' && process.env['NODE_ENV'] !== 'test';
+    const mobileUpdatesSync =
+      options.mobileOtaBaseUrl !== undefined || (mobileOtaSyncEnabled && options.port !== undefined)
+        ? new MobileUpdatesSync({
+            targetDir: mobileUpdatesDir,
+            ...(options.mobileOtaBaseUrl ? { baseUrl: options.mobileOtaBaseUrl } : {}),
+            ...(process.env['QUOKKA_MOBILE_OTA_URL']
+              ? { baseUrl: process.env['QUOKKA_MOBILE_OTA_URL'] }
+              : {}),
+          })
+        : undefined;
+    const api = await serveApi({
+      ledger,
+      gate,
+      tasks,
+      actions,
+      assistant,
+      routines: new RoutineControl({ ledger, gate, scheduler }),
+      settings,
+      memory,
+      skills: skillControl,
+      mcpGateway,
+      devices,
+      instance,
+      token: apiToken,
+      port: options.port ?? 0,
+      ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
+      ...(options.heartbeatMs === undefined ? {} : { heartbeatMs: options.heartbeatMs }),
+      ...(process.env['QUOKKA_DEV_LOCAL_PAIRING']?.trim() === '1' ? { devLocalPairing: true } : {}),
+      mobileUpdatesDirs: options.mobileUpdatesDirs ?? [
+        mobileUpdatesDir,
+        DEFAULT_MOBILE_UPDATES_DIR,
+      ],
+      ...(mobileUpdatesSync ? { mobileUpdatesSync } : {}),
+    });
+    if (mobileUpdatesSync) void mobileUpdatesSync.sync(true);
+    apiUrl = api.url;
+    listening = Number(new URL(api.url).port);
+    // Whether Tailscale is already serving us, so devices get in from the first request; starts the
+    // Cloudflare tunnel the user left on.
+    void devices.refresh().catch((err: unknown) => console.error(err));
+    const housekeeping = new Housekeeping({
+      ledger,
+      workspaceDays: () => workspaceDays(opened, CLEANUP_KEY),
+      pruneAttachments: (beforeMs) => attachments.pruneOrphans(beforeMs),
+      ...(options.housekeepingFirstMs === undefined
+        ? {}
+        : { firstMs: options.housekeepingFirstMs }),
+    });
+    const watchdog = new TaskWatchdog({
+      ledger,
+      onAlert: (alert) => assistant.notifyWatchdogAlert(alert),
+      ...options.watchdog,
+    });
+    watchdogRef = watchdog;
+    const watchReconciler = new TaskWatchReconciler({
+      ledger,
+      repoProvider: () => plugins.repositories(),
+    });
+    watchReconcilerRef = watchReconciler;
+    const triage = new SpeculativeTriage({ ledger, tasks });
+    triageRef = triage;
+    let stopping: Promise<void> | undefined;
+    let settle!: () => void;
+    const stopped = new Promise<void>((resolve) => (settle = resolve));
+    // The lock does not keep the process alive, by design; the daemon does until it is stopped.
+    const alive = setInterval(() => {}, 1 << 30);
+    const stop = () =>
+      (stopping ??= (async () => {
+        // Writers first, then readers, then the ledger they share.
+        await plugins.stop();
+        mcpGateway.close();
+        await triage.stop();
+        await watchReconciler.stop();
+        await watchdog.stop();
+        await housekeeping.stop();
+        await dreamer.stop();
+        await scheduler.stop();
+        settings.close();
+        await assistant.close();
+        await tasks.close();
+        await api.close();
+        await devices.close();
+        open.close();
+        await lock.release();
+        clearInterval(alive);
+        settle();
+      })());
+    lock.setStopHandler(token, stop);
+    plugins.start();
+    scheduler.start();
+    housekeeping.start();
+    watchdog.start();
+    watchReconciler.start();
+    dreamer.start();
+    const signInUrl = () => api.url + signInPath(apiToken);
+    return {
+      paths,
+      ledger,
+      gate,
+      tasks,
+      plugins,
+      skills,
+      mcpGateway,
+      assistant,
+      scheduler,
+      dreamer,
+      watchdog,
+      watchReconciler,
+      triage,
+      url: api.url,
+      signInUrl,
+      stopped,
+      stop,
+    };
+  } catch (err) {
+    ledger?.close();
+    await lock.release();
+    throw err;
+  }
+}

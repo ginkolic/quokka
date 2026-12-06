@@ -1,0 +1,1220 @@
+// A task's workspace: its own git worktree of the user's repository, on a branch of its own, under
+// the state directory. The worker acts freely inside it; the user's checkout is never touched.
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+import type { TaskReferenceInput } from '@quokka/plugin-sdk';
+import type { ImageMimeType, TaskFile, TaskFileContent } from '@quokka/protocol';
+import { t } from '@quokka/strings';
+import { isAllowedImageMime, sanitizeFilename } from '../assistant/attachments.ts';
+import { GIT_GUARD } from '../sandbox/sandbox.ts';
+import { UserError } from '../shared/errors.ts';
+import type { StagedSkillSource } from '../skills/store.ts';
+import { REFERENCE_INLINE_MAX, type BriefReference } from './brief.ts';
+import type { WorkerFileAttachment, WorkerImage } from './worker.ts';
+
+/** Run git with workspace-execution guards; resolves with trimmed output, rejects with first complaint line. */
+export function git(cwd: string, args: string[], timeout = 60_000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      [...GIT_GUARD, ...args],
+      {
+        cwd,
+        windowsHide: true,
+        timeout,
+        maxBuffer: 16 << 20,
+        // Never wait on a credential prompt nobody can see.
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      },
+      (err, stdout, stderr) => {
+        if (!err) return resolve(String(stdout).trim());
+        const detail = String(stderr).trim().split('\n').find(Boolean) ?? err.message;
+        reject(new Error(detail, { cause: err }));
+      },
+    );
+  });
+}
+
+export interface Workspace {
+  path: string;
+  /** The git branch the workspace is on; omitted for standalone (non-repository) workspaces. */
+  branch?: string;
+  /** The commit it started from; omitted for standalone workspaces. */
+  baseCommit?: string;
+  /**
+   * For a task on several repositories: `path` is the task's folder, and each repository is a
+   * worktree in its own folder under it. Absent for every other task.
+   */
+  repos?: WorkspaceRepo[];
+}
+
+/** One repository's worktree in a task's folder. */
+export interface WorkspaceRepo {
+  /** Folder name under the task's folder. */
+  dir: string;
+  /** `owner/name` or a local repository's alias. */
+  name: string;
+  access: 'write' | 'readonly';
+  /** The branch it works on (writable repositories). */
+  branch?: string;
+  baseCommit: string;
+}
+
+/** The file in a task's folder that tells the worker how the folder is laid out. */
+export const REPOS_AGENTS_FILE = 'AGENTS.md';
+
+/** What the worker reads first in a task's folder: which folder is which repository, and the rules. */
+export function reposAgentsText(repos: readonly Omit<WorkspaceRepo, 'baseCommit'>[]): string {
+  return [
+    '# This task works on several repositories',
+    '',
+    'This folder is not a repository. Each folder below is a git worktree of one repository.',
+    "Read each repository's own AGENTS.md (or similar) before you change it.",
+    '',
+    ...repos.map((r) =>
+      r.access === 'write'
+        ? `- \`${r.dir}/\`: ${r.name}, on the branch \`${r.branch}\`. You may change it.`
+        : `- \`${r.dir}/\`: ${r.name}, read-only copy. Do not edit it and do not commit in it.`,
+    ),
+    '',
+    '- Commit in each repository you change, on its branch, with a clear message.',
+    '- Do not create files in this folder itself, except under `.quokka/`.',
+    '- Do not push and do not open pull requests: the user reviews the commits and approves the push.',
+    '',
+  ].join('\n');
+}
+
+/** Write the task folder's AGENTS.md; quietly keeps going if it cannot. */
+export function writeReposAgentsFile(
+  folder: string,
+  repos: readonly Omit<WorkspaceRepo, 'baseCommit'>[],
+): void {
+  try {
+    writeFileSync(join(folder, REPOS_AGENTS_FILE), reposAgentsText(repos), 'utf8');
+  } catch {
+    // The brief says the same.
+  }
+}
+
+/** A workspace backed by a git worktree on its own branch. */
+export interface GitWorkspace extends Workspace {
+  branch: string;
+  baseCommit: string;
+}
+
+/** An isolated directory for tasks that do not work on a git repository (such as research). */
+export function prepareStandaloneWorkspace(path: string): Workspace {
+  mkdirSync(path, { recursive: true });
+  return { path };
+}
+
+const IMAGE_EXT: Record<ImageMimeType, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+};
+
+const EXT_IMAGE_MIME: Record<string, ImageMimeType> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+};
+
+const EXCLUDE_ENTRY = '.quokka/';
+const CONTEXT_TASKS_FILE = 'context-tasks.json';
+const CONTEXT_FILE_MAX_BYTES = 512 * 1024;
+
+export async function ensureQuokkaGitExcluded(workspace: Workspace): Promise<void> {
+  if (!workspace.branch && !workspace.baseCommit) return;
+  try {
+    const relExclude = await git(workspace.path, ['rev-parse', '--git-path', 'info/exclude']);
+    const excludeFile = resolve(workspace.path, relExclude);
+    mkdirSync(dirname(excludeFile), { recursive: true });
+    const current = existsSync(excludeFile) ? readFileSync(excludeFile, 'utf8') : '';
+    const lines = current.split(/\r?\n/);
+    if (!lines.includes(EXCLUDE_ENTRY)) {
+      const suffix = current.length === 0 || current.endsWith('\n') ? '' : '\n';
+      writeFileSync(excludeFile, `${current}${suffix}${EXCLUDE_ENTRY}\n`, 'utf8');
+    }
+  } catch {
+    // Best effort: if git exclude cannot be updated, the prompt still instructs not to commit them.
+  }
+}
+
+export interface TaskAttachmentInput {
+  kind?: 'image' | 'file';
+  filename?: string;
+  mimeType: string;
+  bytes: Buffer;
+}
+
+const MIME_TO_EXT: Record<string, string> = {
+  'text/plain': 'txt',
+  'text/markdown': 'md',
+  'text/csv': 'csv',
+  'text/tab-separated-values': 'tsv',
+  'text/yaml': 'yaml',
+  'text/xml': 'xml',
+  'text/javascript': 'js',
+  'text/typescript': 'ts',
+  'text/x-python': 'py',
+  'application/json': 'json',
+  'application/x-ndjson': 'jsonl',
+  'application/x-yaml': 'yaml',
+  'application/xml': 'xml',
+  'application/pdf': 'pdf',
+};
+
+const EXT_TO_DOWNLOAD_MIME: Record<string, string> = {
+  '.txt': 'text/plain; charset=utf-8',
+  '.log': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.markdown': 'text/markdown; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.tsv': 'text/tab-separated-values; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.jsonl': 'application/x-ndjson; charset=utf-8',
+  '.yaml': 'text/yaml; charset=utf-8',
+  '.yml': 'text/yaml; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.zip': 'application/zip',
+  '.gz': 'application/gzip',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
+const DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024;
+
+function uniqueFilename(used: Set<string>, desired: string): string {
+  const lower = (s: string) => s.toLowerCase();
+  if (!used.has(lower(desired))) {
+    used.add(lower(desired));
+    return desired;
+  }
+  const ext = extname(desired);
+  const stem = ext ? desired.slice(0, -ext.length) : desired;
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${stem}-${i}${ext}`;
+    if (!used.has(lower(candidate))) {
+      used.add(lower(candidate));
+      return candidate;
+    }
+  }
+  const fallback = `${stem}-${Date.now()}${ext}`;
+  used.add(lower(fallback));
+  return fallback;
+}
+
+/**
+ * Copy reference images and files into `<workspace>/.quokka/attachments/` so both built-in and
+ * external workers can inspect them inside the workspace. For git worktrees, excludes `.quokka/`
+ * via `info/exclude` so reference attachments are never accidentally staged or committed.
+ */
+export async function stageWorkspaceAttachments(
+  workspace: Workspace,
+  attachments: readonly TaskAttachmentInput[],
+): Promise<{ images: WorkerImage[]; files: WorkerFileAttachment[] }> {
+  if (attachments.length === 0) return { images: [], files: [] };
+  const relDir = '.quokka/attachments';
+  const absDir = join(workspace.path, '.quokka', 'attachments');
+  mkdirSync(absDir, { recursive: true });
+  const used = new Set<string>();
+  let imgIdx = 0;
+  let fileIdx = 0;
+  try {
+    for (const existing of readdirSync(absDir)) {
+      used.add(existing.toLowerCase());
+      const imgMatch = existing.match(/^image-(\d+)\.[a-z]+$/i);
+      if (imgMatch) imgIdx = Math.max(imgIdx, Number.parseInt(imgMatch[1]!, 10));
+      const fileMatch = existing.match(/^file-(\d+)\./i);
+      if (fileMatch) fileIdx = Math.max(fileIdx, Number.parseInt(fileMatch[1]!, 10));
+    }
+  } catch {
+    // Directory freshly created or unreadable; start from 0.
+  }
+  const images: WorkerImage[] = [];
+  const files: WorkerFileAttachment[] = [];
+  for (const att of attachments) {
+    const isImage = att.kind !== 'file' && isAllowedImageMime(att.mimeType);
+    if (isImage) {
+      imgIdx++;
+      const mime = att.mimeType.split(';', 1)[0]!.trim().toLowerCase() as ImageMimeType;
+      const filename = uniqueFilename(used, `image-${imgIdx}.${IMAGE_EXT[mime]}`);
+      writeFileSync(join(absDir, filename), att.bytes, { mode: 0o600 });
+      images.push({
+        mimeType: mime,
+        bytes: att.bytes,
+        relativePath: `${relDir}/${filename}`,
+      });
+    } else {
+      fileIdx++;
+      const safe = sanitizeFilename(att.filename);
+      const ext = MIME_TO_EXT[att.mimeType.toLowerCase()] ?? 'txt';
+      const filename = uniqueFilename(used, safe ?? `file-${fileIdx}.${ext}`);
+      writeFileSync(join(absDir, filename), att.bytes, { mode: 0o600 });
+      files.push({
+        filename,
+        mimeType: att.mimeType,
+        bytes: att.bytes.length,
+        relativePath: `${relDir}/${filename}`,
+      });
+    }
+  }
+  await ensureQuokkaGitExcluded(workspace);
+  return { images, files };
+}
+
+/**
+ * Copy reference images into `<workspace>/.quokka/attachments/` (legacy wrapper).
+ */
+export async function stageWorkspaceImages(
+  workspace: Workspace,
+  images: { mimeType: ImageMimeType; bytes: Buffer }[],
+): Promise<WorkerImage[]> {
+  const staged = await stageWorkspaceAttachments(workspace, images);
+  return staged.images;
+}
+
+/** Reload previously staged reference images from `<workspace>/.quokka/attachments/` on follow-up turns. */
+export function listStagedWorkspaceImages(workspacePath: string): WorkerImage[] {
+  const absDir = join(workspacePath, '.quokka', 'attachments');
+  if (!existsSync(absDir)) return [];
+  try {
+    const entries = readdirSync(absDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && /^image-\d+\.[a-z]+$/i.test(e.name))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const out: WorkerImage[] = [];
+    for (const entry of entries) {
+      const ext = entry.name.split('.').pop()?.toLowerCase() ?? '';
+      const mimeType = EXT_IMAGE_MIME[ext];
+      if (!mimeType) continue;
+      const bytes = readFileSync(join(absDir, entry.name));
+      out.push({
+        mimeType,
+        bytes,
+        relativePath: `.quokka/attachments/${entry.name}`,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** Reload previously staged non-image reference files from `<workspace>/.quokka/attachments/` on follow-up turns. */
+export function listStagedWorkspaceFiles(workspacePath: string): WorkerFileAttachment[] {
+  const absDir = join(workspacePath, '.quokka', 'attachments');
+  if (!existsSync(absDir)) return [];
+  try {
+    const entries = readdirSync(absDir, { withFileTypes: true })
+      .filter((e) => e.isFile() && !/^image-\d+\.[a-z]+$/i.test(e.name))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const out: WorkerFileAttachment[] = [];
+    for (const entry of entries) {
+      try {
+        const st = statSync(join(absDir, entry.name));
+        const ext = extname(entry.name).toLowerCase();
+        const mimeType = EXT_TO_DOWNLOAD_MIME[ext]?.split(';', 1)[0] ?? 'application/octet-stream';
+        out.push({
+          filename: entry.name,
+          mimeType,
+          bytes: st.size,
+          relativePath: `.quokka/attachments/${entry.name}`,
+        });
+      } catch {
+        // Ignore transient disappearance.
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** Persist or reload `contextTaskIds` inside `<workspace>/.quokka/context-tasks.json` for multi-turn continuity. */
+export async function saveWorkspaceContextTaskIds(
+  workspace: Workspace,
+  ids: readonly string[],
+): Promise<void> {
+  if (ids.length === 0) return;
+  try {
+    const dir = join(workspace.path, '.quokka');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, CONTEXT_TASKS_FILE), JSON.stringify(ids), { mode: 0o600 });
+    await ensureQuokkaGitExcluded(workspace);
+  } catch {
+    // Best effort.
+  }
+}
+
+export function readWorkspaceContextTaskIds(workspacePath: string): string[] {
+  const file = join(workspacePath, '.quokka', CONTEXT_TASKS_FILE);
+  if (!existsSync(file)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, 3)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+const BRIEF_REFERENCES_FILE = 'brief-references.json';
+const SKILL_IDS_FILE = 'skill-ids.json';
+const PRIOR_TURNS_REL = '.quokka/context/prior-turns.md';
+const REFERENCE_FILE_MAX_BYTES = 512 * 1024;
+
+/**
+ * Stage structured reference blocks under `<workspace>/.quokka/context/` (pass-by-reference for
+ * large content) and persist metadata in `.quokka/brief-references.json` for follow-up / fresh turns.
+ */
+export async function stageBriefReferences(
+  workspace: Workspace,
+  references: readonly TaskReferenceInput[],
+): Promise<BriefReference[]> {
+  if (references.length === 0) return [];
+  const relDir = '.quokka/context';
+  const absDir = join(workspace.path, '.quokka', 'context');
+  const used = new Set<string>();
+  if (existsSync(absDir)) {
+    try {
+      for (const existing of readdirSync(absDir)) used.add(existing.toLowerCase());
+    } catch {
+      // Ignore.
+    }
+  }
+  const staged: BriefReference[] = [];
+  let idx = 0;
+  for (const ref of references) {
+    idx++;
+    const label = ref.label.trim() || `reference-${idx}`;
+    const fullText = ref.fullText?.trim();
+    const rawInline = ref.inlineText?.trim();
+    const shouldStageFile =
+      Boolean(fullText) || (rawInline !== undefined && rawInline.length > REFERENCE_INLINE_MAX);
+    let stagedPath: string | undefined;
+    let inlineText = rawInline;
+
+    if (shouldStageFile) {
+      const content = fullText || rawInline || '';
+      const bounded =
+        Buffer.byteLength(content, 'utf8') > REFERENCE_FILE_MAX_BYTES
+          ? content.slice(-REFERENCE_FILE_MAX_BYTES)
+          : content;
+      mkdirSync(absDir, { recursive: true });
+      const desired = sanitizeFilename(ref.fileName) ?? `reference-${idx}.md`;
+      const filename = uniqueFilename(used, desired);
+      writeFileSync(join(absDir, filename), bounded, { mode: 0o600 });
+      stagedPath = `${relDir}/${filename}`;
+      if (inlineText === undefined) {
+        inlineText =
+          bounded.length > REFERENCE_INLINE_MAX
+            ? `${bounded.slice(0, REFERENCE_INLINE_MAX - 1).trimEnd()}…`
+            : bounded;
+      } else if (inlineText.length > REFERENCE_INLINE_MAX) {
+        inlineText = `${inlineText.slice(0, REFERENCE_INLINE_MAX - 1).trimEnd()}…`;
+      }
+    }
+
+    if (!inlineText && !stagedPath) continue;
+    staged.push({
+      label,
+      ...(inlineText ? { inlineText } : {}),
+      ...(stagedPath ? { stagedPath } : {}),
+      untrusted: ref.untrusted,
+    });
+  }
+
+  if (staged.length > 0) {
+    try {
+      const dir = join(workspace.path, '.quokka');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, BRIEF_REFERENCES_FILE), JSON.stringify(staged), { mode: 0o600 });
+    } catch {
+      // Best effort.
+    }
+    await ensureQuokkaGitExcluded(workspace);
+  }
+  return staged;
+}
+
+/** Reload staged brief references from `<workspace>/.quokka/brief-references.json` on re-runs. */
+export function readStagedBriefReferences(workspacePath: string): BriefReference[] {
+  const file = join(workspacePath, '.quokka', BRIEF_REFERENCES_FILE);
+  if (!existsSync(file)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((entry): BriefReference[] => {
+      if (!entry || typeof entry !== 'object') return [];
+      const rec = entry as Record<string, unknown>;
+      if (typeof rec['label'] !== 'string' || !rec['label'].trim()) return [];
+      const inlineText = typeof rec['inlineText'] === 'string' ? rec['inlineText'] : undefined;
+      const stagedPath = typeof rec['stagedPath'] === 'string' ? rec['stagedPath'] : undefined;
+      if (!inlineText && !stagedPath) return [];
+      return [
+        {
+          label: rec['label'],
+          ...(inlineText ? { inlineText } : {}),
+          ...(stagedPath ? { stagedPath } : {}),
+          untrusted: rec['untrusted'] !== false,
+        },
+      ];
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Persist optional explicit `skillIds` filter inside `<workspace>/.quokka/skill-ids.json`. */
+export async function saveWorkspaceSkillIds(
+  workspace: Workspace,
+  skillIds: readonly string[],
+): Promise<void> {
+  if (skillIds.length === 0) return;
+  try {
+    const dir = join(workspace.path, '.quokka');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, SKILL_IDS_FILE), JSON.stringify(skillIds), { mode: 0o600 });
+    await ensureQuokkaGitExcluded(workspace);
+  } catch {
+    // Best effort.
+  }
+}
+
+/** Reload explicit `skillIds` filter from `<workspace>/.quokka/skill-ids.json` on re-runs. */
+export function readWorkspaceSkillIds(workspacePath: string): string[] | undefined {
+  const file = join(workspacePath, '.quokka', SKILL_IDS_FILE);
+  if (!existsSync(file)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    if (!Array.isArray(parsed)) return undefined;
+    const ids = parsed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    return ids.length > 0 ? ids : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Write full prior-turn replies to `<workspace>/.quokka/context/prior-turns.md` so fresh-session
+ * continuation prompts stay compact while keeping full history readable on demand.
+ */
+export async function stagePriorTurnsFile(
+  workspace: Workspace,
+  turns: readonly { num: number; prompt: string; reply: string }[],
+): Promise<string | undefined> {
+  if (turns.length === 0) return undefined;
+  try {
+    const absPath = join(workspace.path, '.quokka', 'context', 'prior-turns.md');
+    mkdirSync(dirname(absPath), { recursive: true });
+    const body = turns
+      .map(
+        (tr) =>
+          `## Turn ${tr.num}\n\n### Instruction\n${tr.prompt.trim()}\n\n### Reply\n${tr.reply.trim()}`,
+      )
+      .join('\n\n---\n\n');
+    writeFileSync(absPath, `${body}\n`, { mode: 0o600 });
+    await ensureQuokkaGitExcluded(workspace);
+    return PRIOR_TURNS_REL;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Stage output files from a referenced standalone task into `<workspace>/.quokka/context/<priorTaskId>/`
+ * so the downstream worker can read them directly inside its own workspace sandbox boundary.
+ */
+export async function stageReferencedTaskFiles(
+  workspace: Workspace,
+  priorTaskId: string,
+  priorWorkspace: string,
+): Promise<{ path: string; stagedPath: string }[]> {
+  if (!existsSync(priorWorkspace)) return [];
+  const safeId = priorTaskId.replace(/[^a-zA-Z0-9._-]/g, '');
+  if (!safeId) return [];
+  const files = listWorkspaceFiles(priorWorkspace).slice(0, 10);
+  if (files.length === 0) return [];
+
+  const out: { path: string; stagedPath: string }[] = [];
+  const srcBase = resolve(priorWorkspace);
+  const dstBase = resolve(workspace.path, '.quokka', 'context', safeId);
+
+  for (const file of files) {
+    if (file.size > CONTEXT_FILE_MAX_BYTES) continue;
+    const cleanRel = file.path.replaceAll('\\', '/');
+    if (!cleanRel || cleanRel.startsWith('/') || cleanRel.split('/').includes('..')) continue;
+    const srcFull = resolve(srcBase, cleanRel);
+    const dstFull = resolve(dstBase, cleanRel);
+    if (!srcFull.startsWith(srcBase + sep) || !dstFull.startsWith(dstBase + sep)) continue;
+    try {
+      mkdirSync(dirname(dstFull), { recursive: true });
+      writeFileSync(dstFull, readFileSync(srcFull), { mode: 0o600 });
+      out.push({
+        path: cleanRel,
+        stagedPath: `.quokka/context/${safeId}/${cleanRel}`,
+      });
+    } catch {
+      // Skip unreadable file.
+    }
+  }
+  if (out.length > 0) {
+    await ensureQuokkaGitExcluded(workspace);
+  }
+  return out;
+}
+
+export interface StagedSkill {
+  id: string;
+  name: string;
+  description: string;
+  skillMdPath: string;
+  hasScripts: boolean;
+  scriptFiles: string[];
+}
+
+const MAX_STAGED_SKILL_FILE_BYTES = 256 * 1024;
+const MAX_STAGED_SKILLS = 40;
+
+/**
+ * Stage enabled Quokka skills into `<workspace>/.quokka/skills/<id>/` (excluded from git) so
+ * every worker runtime (pi, Codex, Claude, ACP) can read SKILL.md, references, and sandboxed
+ * scripts inside its own workspace boundary without touching host CLI directories.
+ */
+export async function stageEnabledSkills(
+  workspace: Workspace,
+  skills: readonly StagedSkillSource[],
+): Promise<StagedSkill[]> {
+  const skillsBase = resolve(workspace.path, '.quokka', 'skills');
+  rmSync(skillsBase, { recursive: true, force: true });
+  if (skills.length === 0) return [];
+
+  const staged: StagedSkill[] = [];
+  for (const skill of skills.slice(0, MAX_STAGED_SKILLS)) {
+    const safeId = skill.id.replace(/[^a-zA-Z0-9._-]/g, '');
+    if (!safeId || !existsSync(skill.dir)) continue;
+    let srcRoot: string;
+    try {
+      srcRoot = realpathSync(skill.dir);
+    } catch {
+      continue;
+    }
+    const dstRoot = resolve(skillsBase, safeId);
+    if (!dstRoot.startsWith(skillsBase + sep)) continue;
+
+    const filesToCopy = ['SKILL.md', ...skill.files];
+    let copiedSkillMd = false;
+    for (const rel of filesToCopy) {
+      const cleanRel = rel.replaceAll('\\', '/');
+      if (!cleanRel || cleanRel.startsWith('/') || cleanRel.split('/').includes('..')) continue;
+      const srcFull = resolve(skill.dir, cleanRel);
+      const dstFull = resolve(dstRoot, cleanRel);
+      if (!dstFull.startsWith(dstRoot + sep)) continue;
+      try {
+        const st = lstatSync(srcFull);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_STAGED_SKILL_FILE_BYTES) continue;
+        const real = realpathSync(srcFull);
+        if (!real.startsWith(srcRoot + sep)) continue;
+        mkdirSync(dirname(dstFull), { recursive: true });
+        const mode = st.mode & 0o100 ? 0o700 : 0o600;
+        writeFileSync(dstFull, readFileSync(real), { mode });
+        if (cleanRel === 'SKILL.md') copiedSkillMd = true;
+      } catch {
+        // Skip unreadable files.
+      }
+    }
+    if (copiedSkillMd) {
+      staged.push({
+        id: skill.id,
+        name: skill.name,
+        description: skill.description,
+        skillMdPath: `.quokka/skills/${safeId}/SKILL.md`,
+        hasScripts: skill.hasScripts,
+        scriptFiles: skill.scriptFiles,
+      });
+    }
+  }
+  if (staged.length > 0) {
+    await ensureQuokkaGitExcluded(workspace);
+  }
+  return staged;
+}
+
+/** The branch a task's workspace works on. */
+export const taskBranch = (taskId: string) => `quokka/${taskId.slice(0, 8)}`;
+
+export async function prepareReadonlyWorkspace(
+  repository: string,
+  path: string,
+  base?: string,
+): Promise<Workspace> {
+  let top: string;
+  try {
+    top = await git(repository, ['rev-parse', '--show-toplevel']);
+  } catch (err) {
+    throw new UserError(t('task.notRepository', { path: repository }), { cause: err });
+  }
+  let baseCommit: string;
+  try {
+    baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
+  } catch (err) {
+    if (base && base.startsWith('origin/') && base !== 'origin/HEAD') {
+      throw new UserError(t('task.noRemoteBranch', { branch: base.slice('origin/'.length) }), {
+        cause: err,
+      });
+    }
+    throw new UserError(t('task.noBase', { base: base ?? 'HEAD' }), { cause: err });
+  }
+  await git(top, ['worktree', 'prune']).catch(() => '');
+  mkdirSync(dirname(path), { recursive: true });
+  await git(top, ['worktree', 'add', '--detach', path, baseCommit]);
+  const ws: Workspace = { path, baseCommit };
+  await ensureQuokkaGitExcluded(ws);
+  return ws;
+}
+
+/** True when a git worktree has uncommitted/untracked files or commits beyond `baseCommit`. */
+export async function hasWorkspaceChanges(path: string, baseCommit?: string): Promise<boolean> {
+  try {
+    const dirty = await git(path, ['status', '--porcelain']);
+    if (dirty.length > 0) return true;
+    if (baseCommit) {
+      const commits = await commitsSince(path, baseCommit);
+      if (commits > 0) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export async function prepareWorkspace(
+  repository: string,
+  path: string,
+  taskId: string,
+  base?: string,
+  requestedBranch?: string,
+): Promise<GitWorkspace> {
+  let top: string;
+  try {
+    top = await git(repository, ['rev-parse', '--show-toplevel']);
+  } catch (err) {
+    throw new UserError(t('task.notRepository', { path: repository }), { cause: err });
+  }
+  let baseCommit: string;
+  try {
+    baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
+  } catch (err) {
+    if (base && base.startsWith('origin/') && base !== 'origin/HEAD') {
+      throw new UserError(t('task.noRemoteBranch', { branch: base.slice('origin/'.length) }), {
+        cause: err,
+      });
+    }
+    throw new UserError(t('task.noBase', { base: base ?? 'HEAD' }), { cause: err });
+  }
+  let branch = requestedBranch?.trim() || taskBranch(taskId);
+  if (requestedBranch?.trim()) {
+    const exists = await git(top, [
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      `refs/heads/${branch}`,
+    ]).then(
+      () => true,
+      () => false,
+    );
+    if (exists) branch = `${branch}-${taskId.slice(0, 6)}`;
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  await git(top, ['worktree', 'add', '-b', branch, path, baseCommit]);
+  const ws: GitWorkspace = { path, branch, baseCommit };
+  await ensureQuokkaGitExcluded(ws);
+  return ws;
+}
+
+/**
+ * A task's workspace again, for a task that runs again: its own branch when it is still there
+ * (earlier work kept), otherwise a new branch from where it first started.
+ */
+export async function reopenWorkspace(
+  repository: string,
+  path: string,
+  branch: string,
+  baseCommit: string,
+): Promise<GitWorkspace> {
+  let top: string;
+  try {
+    top = await git(repository, ['rev-parse', '--show-toplevel']);
+  } catch (err) {
+    throw new UserError(t('task.notRepository', { path: repository }), { cause: err });
+  }
+  // A workspace folder removed by hand still has its worktree entry; drop such entries first.
+  await git(top, ['worktree', 'prune']).catch(() => '');
+  mkdirSync(dirname(path), { recursive: true });
+  const kept = await git(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
+    () => true,
+    () => false,
+  );
+  await git(
+    top,
+    kept ? ['worktree', 'add', path, branch] : ['worktree', 'add', '-b', branch, path, baseCommit],
+  );
+  const ws: GitWorkspace = { path, branch, baseCommit };
+  await ensureQuokkaGitExcluded(ws);
+  return ws;
+}
+
+export const headCommit = (path: string) => git(path, ['rev-parse', 'HEAD']);
+
+/** How many commits the task made on its branch. */
+export async function commitsSince(path: string, baseCommit: string): Promise<number> {
+  return Number(await git(path, ['rev-list', '--count', `${baseCommit}..HEAD`]));
+}
+
+/** The task's commits, one line each, for the push card. */
+export const commitLog = (path: string, baseCommit: string) =>
+  git(path, ['log', '--format=%h %s', `${baseCommit}..HEAD`]);
+
+/** Short file change summary since `baseCommit` (committed + uncommitted). */
+export const diffStat = (path: string, baseCommit: string) =>
+  git(path, ['diff', '--stat', baseCommit]).catch(() => '');
+
+const PATCH_MAX = 120_000;
+const UNTRACKED_MAX_FILES = 50;
+const UNTRACKED_MAX_BYTES = 256 * 1024;
+
+/** Build synthetic unified diff sections for untracked non-ignored files so newly created files appear before commit. */
+async function untrackedDiff(
+  root: string,
+  budget: number,
+): Promise<{ statLines: string[]; patch: string; truncated: boolean }> {
+  const listed = await git(root, ['ls-files', '--others', '--exclude-standard', '-z']).catch(
+    () => '',
+  );
+  if (!listed) return { statLines: [], patch: '', truncated: false };
+  const base = resolve(root);
+  const paths = listed
+    .split('\0')
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .slice(0, UNTRACKED_MAX_FILES);
+  const statLines: string[] = [];
+  const chunks: string[] = [];
+  let used = 0;
+  let truncated = false;
+
+  for (const rel of paths) {
+    const clean = rel.replaceAll('\\', '/');
+    const full = resolve(base, clean);
+    if (!full.startsWith(base + sep)) continue;
+    let st;
+    try {
+      st = statSync(full);
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) continue;
+    if (st.size > UNTRACKED_MAX_BYTES) {
+      statLines.push(` ${clean} | (untracked, ${st.size} bytes)`);
+      truncated = true;
+      continue;
+    }
+    let buf: Buffer;
+    try {
+      buf = readFileSync(full);
+    } catch {
+      continue;
+    }
+    const sample = buf.subarray(0, Math.min(buf.length, 4096));
+    if (sample.includes(0)) {
+      statLines.push(` ${clean} | Bin 0 -> ${st.size} bytes`);
+      const binPatch = [
+        `diff --git a/${clean} b/${clean}`,
+        'new file mode 100644',
+        `Binary files /dev/null and b/${clean} differ`,
+      ].join('\n');
+      if (used + binPatch.length + 1 <= budget) {
+        chunks.push(binPatch);
+        used += binPatch.length + 1;
+      } else {
+        truncated = true;
+      }
+      continue;
+    }
+    const text = buf.toString('utf8');
+    const lines = text.length === 0 ? [] : text.replace(/\r?\n$/, '').split(/\r?\n/);
+    statLines.push(` ${clean} | ${lines.length} ${'+'.repeat(Math.min(lines.length, 20))}`);
+    const header = [
+      `diff --git a/${clean} b/${clean}`,
+      'new file mode 100644',
+      '--- /dev/null',
+      `+++ b/${clean}`,
+    ];
+    if (lines.length > 0) {
+      header.push(`@@ -0,0 +1,${lines.length} @@`);
+      for (const l of lines) header.push(`+${l}`);
+    }
+    const filePatch = header.join('\n');
+    if (used + filePatch.length + 1 <= budget) {
+      chunks.push(filePatch);
+      used += filePatch.length + 1;
+    } else if (used < budget) {
+      chunks.push(filePatch.slice(0, budget - used));
+      used = budget;
+      truncated = true;
+      break;
+    } else {
+      truncated = true;
+      break;
+    }
+  }
+  return { statLines, patch: chunks.join('\n'), truncated };
+}
+
+/** List repository file paths changed since `baseCommit` (tracked + untracked, deduplicated). */
+export async function listChangedWorkspaceFiles(
+  path: string,
+  baseCommit: string,
+): Promise<string[]> {
+  const [tracked, untracked] = await Promise.all([
+    git(path, ['diff', '--name-only', '-z', baseCommit]).catch(() => ''),
+    git(path, ['ls-files', '--others', '--exclude-standard', '-z']).catch(() => ''),
+  ]);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of `${tracked}\0${untracked}`.split('\0')) {
+    const clean = raw.replaceAll('\\', '/').trim();
+    if (!clean || clean.startsWith('.quokka/') || clean === '.quokka' || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/** The task's diff since `baseCommit` (committed + uncommitted + untracked), cut if very large. */
+export async function workspaceDiff(
+  path: string,
+  baseCommit: string,
+  prefix = '',
+): Promise<{ stat: string; patch: string; truncated?: boolean }> {
+  const prefixes = prefix ? [`--src-prefix=a/${prefix}`, `--dst-prefix=b/${prefix}`] : [];
+  const [stat, raw] = await Promise.all([
+    git(path, ['diff', '--stat', baseCommit]).catch(() => ''),
+    git(path, ['diff', ...prefixes, baseCommit]).catch(() => ''),
+  ]);
+  const remaining = Math.max(0, PATCH_MAX - raw.length);
+  const extra = await untrackedDiff(path, remaining);
+  const combinedStat = [stat, ...extra.statLines].filter(Boolean).join('\n');
+  const combinedPatch = [raw, extra.patch].filter(Boolean).join('\n');
+  if (combinedPatch.length > PATCH_MAX || extra.truncated) {
+    return {
+      stat: combinedStat,
+      patch: combinedPatch.slice(0, PATCH_MAX),
+      truncated: true,
+    };
+  }
+  return { stat: combinedStat, patch: combinedPatch };
+}
+
+/**
+ * The changes of a task on several repositories, one repository after another: the writable
+ * ones that changed, each under its folder name, so paths read as they do in the task's folder.
+ */
+export async function reposDiff(
+  folder: string,
+  repos: readonly { dir: string; access: string; baseCommit?: string }[],
+): Promise<{ stat: string; patch: string; truncated?: boolean }> {
+  const stats: string[] = [];
+  const patches: string[] = [];
+  let truncated = false;
+  for (const repo of repos) {
+    if (repo.access !== 'write' || !repo.baseCommit) continue;
+    const path = join(folder, repo.dir);
+    if (!existsSync(path)) continue;
+    const diff = await workspaceDiff(path, repo.baseCommit, `${repo.dir}/`);
+    if (!diff.stat && !diff.patch) continue;
+    stats.push(`${repo.dir}/\n${diff.stat}`);
+    patches.push(diff.patch);
+    truncated ||= diff.truncated === true;
+  }
+  const patch = patches.join('\n');
+  if (patch.length > PATCH_MAX || truncated)
+    return { stat: stats.join('\n\n'), patch: patch.slice(0, PATCH_MAX), truncated: true };
+  return { stat: stats.join('\n\n'), patch };
+}
+
+/** Changed files of a task on several repositories, as paths in the task's folder. */
+export async function listChangedReposFiles(
+  folder: string,
+  repos: readonly { dir: string; access: string; baseCommit?: string }[],
+): Promise<string[]> {
+  const out: string[] = [];
+  for (const repo of repos) {
+    if (repo.access !== 'write' || !repo.baseCommit) continue;
+    const path = join(folder, repo.dir);
+    if (!existsSync(path)) continue;
+    for (const file of await listChangedWorkspaceFiles(path, repo.baseCommit))
+      out.push(`${repo.dir}/${file}`);
+  }
+  return out;
+}
+
+export const remoteUrl = (path: string) =>
+  git(path, ['remote', 'get-url', 'origin']).catch(() => undefined);
+
+/**
+ * Query `origin` for `refs/heads/<branch>` via `git ls-remote`.
+ * Resolves to the remote commit SHA when the branch exists, or `null` when it does not exist on
+ * `origin`. Rejects if `origin` cannot be queried.
+ */
+export async function remoteBranchCommit(path: string, branch: string): Promise<string | null> {
+  const out = await git(path, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`]);
+  if (!out) return null;
+  for (const line of out.split(/\r?\n/)) {
+    const [sha, ref] = line.trim().split(/\s+/);
+    if (sha && ref === `refs/heads/${branch}` && /^[0-9a-f]{40,64}$/i.test(sha)) {
+      return sha;
+    }
+  }
+  return null;
+}
+
+/**
+ * The one refspec that pushes the task branch, following the repository's own `remote.origin.push`
+ * configuration (such as Gerrit's `HEAD:refs/for/main`) so Quokka needs no knowledge of the git
+ * host. Only a configured refspec whose source is `HEAD` or matches the task branch is used, with
+ * any force marker dropped, so a wildcard configuration never pushes the checkout's other branches.
+ * Without a matching one, the branch goes to the same name on `origin`.
+ */
+export async function pushRefspec(path: string, branch: string): Promise<string> {
+  const ref = `refs/heads/${branch}`;
+  const configured = await git(path, ['config', '--get-all', 'remote.origin.push']).catch(() => '');
+  for (const line of configured.split(/\r?\n/)) {
+    const spec = line.trim().replace(/^\+/, '');
+    if (!spec || spec.startsWith('^')) continue;
+    const colon = spec.indexOf(':');
+    const src = colon < 0 ? spec : spec.slice(0, colon);
+    const dst = colon < 0 ? spec : spec.slice(colon + 1);
+    if (!dst) continue;
+    if (src === 'HEAD') return `HEAD:${dst}`;
+    const full = src.startsWith('refs/') ? src : `refs/heads/${src}`;
+    const star = full.indexOf('*');
+    if (star < 0) {
+      if (full === ref) return `${ref}:${dst.startsWith('refs/') ? dst : `refs/heads/${dst}`}`;
+      continue;
+    }
+    const [prefix, suffix] = [full.slice(0, star), full.slice(star + 1)];
+    if (ref.length < prefix.length + suffix.length) continue;
+    if (!ref.startsWith(prefix) || !ref.endsWith(suffix)) continue;
+    const matched = ref.slice(prefix.length, ref.length - suffix.length);
+    const target = dst.replace('*', matched);
+    return `${ref}:${target.startsWith('refs/') ? target : `refs/heads/${target}`}`;
+  }
+  return `${ref}:${ref}`;
+}
+
+export const pushBranch = (path: string, refspec: string) =>
+  git(path, ['push', '--porcelain', 'origin', refspec], 5 * 60_000);
+
+const HOOK_FILES_MAX = 200;
+
+/**
+ * A fingerprint of what a push from this workspace depends on besides its commits: the effective
+ * git configuration (push URL and refspecs, credential helpers, SSH command, hooks path and the
+ * rest) and the hook scripts. A worktree shares its `.git` with the checkout it came from and
+ * workers can write there, so this is recorded when the task's workspace is made and checked
+ * again before pushing. Settings of the checkout's other branches are left out, so the user
+ * working in their own checkout does not change it.
+ */
+export async function pushFingerprint(path: string, branch: string): Promise<string> {
+  const hash = createHash('sha256');
+  const config = await git(path, ['config', '--list', '--show-scope']).catch(() => '');
+  const own = `branch.${branch.toLowerCase()}.`;
+  for (const line of config.split(/\r?\n/)) {
+    const key = line
+      .replace(/^\S+\s+/, '')
+      .split('=', 1)[0]!
+      .toLowerCase();
+    if (key.startsWith('branch.') && !key.startsWith(own)) continue;
+    hash.update(`config\0${line}\0`);
+  }
+  const url = await git(path, ['remote', 'get-url', '--push', 'origin']).catch(() => '');
+  hash.update(`url\0${url}\0`);
+  const hooks = await git(path, [
+    'rev-parse',
+    '--path-format=absolute',
+    '--git-path',
+    'hooks',
+  ]).catch(() => '');
+  hash.update(`hooks\0${hooks}\0`);
+  if (hooks && existsSync(hooks)) {
+    const files: string[] = [];
+    const walk = (dir: string, depth: number) => {
+      if (depth > 3 || files.length >= HOOK_FILES_MAX) return;
+      let entries;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walk(full, depth + 1);
+        else files.push(full);
+      }
+    };
+    walk(hooks, 0);
+    for (const file of files) {
+      hash.update(`hook\0${relative(hooks, file)}\0`);
+      try {
+        const st = lstatSync(file);
+        hash.update(st.isSymbolicLink() ? `link\0${realpathSync(file)}` : readFileSync(file));
+        hash.update(`\0${st.mode}\0`);
+      } catch {
+        hash.update('unreadable\0');
+      }
+    }
+  }
+  return hash.digest('hex');
+}
+
+const SKIP_DIRS = new Set(['.git', '.quokka', 'node_modules', '.next', 'dist', 'build', '.cache']);
+const MAX_FILES = 100;
+const FILE_PREVIEW_MAX = 80_000;
+
+/** List user-facing files saved inside a workspace (skipping git and dependency folders). */
+export function listWorkspaceFiles(root: string): TaskFile[] {
+  const out: TaskFile[] = [];
+  const base = resolve(root);
+  const walk = (dir: string, depth: number) => {
+    if (depth > 5 || out.length >= MAX_FILES) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (out.length >= MAX_FILES) break;
+      if (entry.isSymbolicLink()) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) walk(full, depth + 1);
+      } else if (entry.isFile()) {
+        try {
+          const st = statSync(full);
+          out.push({ path: relative(base, full).replaceAll('\\', '/'), size: st.size });
+        } catch {
+          // Ignore transient files disappearing while listing.
+        }
+      }
+    }
+  };
+  walk(base, 0);
+  return out;
+}
+
+/** Read a text preview of one workspace file, rejecting traversal and binary files. */
+export function readWorkspaceFile(root: string, relPath: string): TaskFileContent {
+  const clean = relPath.replaceAll('\\', '/').trim();
+  if (!clean || clean.startsWith('/') || clean.includes('\0') || clean.split('/').includes('..'))
+    throw new UserError(t('task.filesBadPath'));
+  const base = resolve(root);
+  const full = resolve(base, clean);
+  if (full !== base && !full.startsWith(base + sep)) throw new UserError(t('task.filesBadPath'));
+  let st;
+  try {
+    st = statSync(full);
+  } catch {
+    throw new UserError(t('task.filesNotFound'));
+  }
+  if (!st.isFile()) throw new UserError(t('task.filesNotFound'));
+  const buf = readFileSync(full);
+  const sample = buf.subarray(0, Math.min(buf.length, 4096));
+  if (sample.includes(0)) throw new UserError(t('task.filesBinary'));
+  const text = buf.toString('utf8');
+  if (text.length > FILE_PREVIEW_MAX) {
+    return {
+      path: relative(base, full).replaceAll('\\', '/'),
+      size: st.size,
+      content: text.slice(0, FILE_PREVIEW_MAX),
+      truncated: true,
+    };
+  }
+  return {
+    path: relative(base, full).replaceAll('\\', '/'),
+    size: st.size,
+    content: text,
+  };
+}
+
+export interface WorkspaceDownloadFile {
+  path: string;
+  filename: string;
+  bytes: Buffer;
+  mimeType: string;
+}
+
+/** Read raw bytes of a workspace file for safe attachment download (supports binary & text). */
+export function readWorkspaceFileRaw(root: string, relPath: string): WorkspaceDownloadFile {
+  const clean = relPath.replaceAll('\\', '/').trim();
+  if (!clean || clean.startsWith('/') || clean.includes('\0') || clean.split('/').includes('..'))
+    throw new UserError(t('task.filesBadPath'));
+  const base = resolve(root);
+  const full = resolve(base, clean);
+  if (full !== base && !full.startsWith(base + sep)) throw new UserError(t('task.filesBadPath'));
+  const relNorm = relative(base, full).replaceAll('\\', '/');
+  const firstSeg = relNorm.split('/')[0];
+  if (firstSeg === '.git' || firstSeg === '.quokka') throw new UserError(t('task.filesBadPath'));
+  let lst;
+  try {
+    lst = lstatSync(full);
+  } catch {
+    throw new UserError(t('task.filesNotFound'));
+  }
+  if (lst.isSymbolicLink() || !lst.isFile()) throw new UserError(t('task.filesNotFound'));
+  let realBase: string;
+  let realFull: string;
+  try {
+    realBase = realpathSync(base);
+    realFull = realpathSync(full);
+  } catch {
+    throw new UserError(t('task.filesNotFound'));
+  }
+  if (!realFull.startsWith(realBase + sep)) throw new UserError(t('task.filesBadPath'));
+  if (lst.size > DOWNLOAD_MAX_BYTES) throw new UserError(t('task.filesTooLarge'));
+  const bytes = readFileSync(realFull);
+  const ext = extname(realFull).toLowerCase();
+  const mimeType = EXT_TO_DOWNLOAD_MIME[ext] ?? 'application/octet-stream';
+  return {
+    path: relNorm,
+    filename: basename(realFull),
+    bytes,
+    mimeType,
+  };
+}

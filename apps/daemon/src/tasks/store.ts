@@ -1,0 +1,1054 @@
+// Tasks and their records in the ledger. Every change to a task is a `task.updated` event in the
+// same transaction, so clients following the event log see each task as it is.
+import { randomUUID } from 'node:crypto';
+import { basename } from 'node:path';
+import {
+  validateTaskResultSummary,
+  type QueuedInstruction,
+  type Task,
+  type TaskClosure,
+  type TaskMandate,
+  type TaskOrigin,
+  type TaskRepository,
+  type TaskResearch,
+  type TaskResultSummary,
+  type TaskStatus,
+  type TaskStep,
+  type TaskTurn,
+  type TaskUsageSummary,
+} from '@quokka/protocol';
+import type { Ledger } from '../platform/ledger.ts';
+import { redact } from '../shared/redact.ts';
+import { validateTaskClosure } from './closure.ts';
+import {
+  parseStoredTaskResearch,
+  serializeStoredTaskResearch,
+  type ObservedSource,
+  type StoredTaskResearch,
+} from './research.ts';
+
+/** Long tool output in the record is cut to this many characters. */
+const DETAIL_MAX = 4000;
+
+export const ENDED: readonly TaskStatus[] = ['done', 'failed', 'stopped'];
+
+interface Row {
+  id: string;
+  title: string;
+  goal: string;
+  status: TaskStatus;
+  runtime: string;
+  model: string | null;
+  thinking: string | null;
+  repository: string;
+  repo_name: string | null;
+  base: string | null;
+  workspace: string | null;
+  branch: string | null;
+  base_commit: string | null;
+  current_step: string | null;
+  summary: string | null;
+  result_summary: string | null;
+  error: string | null;
+  intent: string | null;
+  created_at: number;
+  updated_at: number;
+  started_at: number | null;
+  duration_ms: number;
+  session_id: string | null;
+  session_kept: number;
+  session_resume_failed: number;
+  push_state: NonNullable<Task['pushState']> | null;
+  unpushed_commits: number | null;
+  pr_url: string | null;
+  workspace_state: NonNullable<Task['workspaceState']> | null;
+  origin: string | null;
+  mandate: TaskMandate;
+  inline: number;
+  closure: string | null;
+  project: string | null;
+}
+
+interface RepoRow {
+  task_id: string;
+  idx: number;
+  name: string;
+  source: TaskRepository['source'];
+  repository: string;
+  dir: string;
+  access: TaskRepository['access'];
+  base: string | null;
+  branch: string | null;
+  base_commit: string | null;
+  push_state: NonNullable<TaskRepository['pushState']> | null;
+  unpushed_commits: number | null;
+  pushed_commit: string | null;
+}
+
+/** One repository of a task on several repositories, with what only the daemon needs. */
+export interface TaskRepoRecord extends TaskRepository {
+  idx: number;
+  /** Daemon path of the checkout the worktree comes from (empty until it is cloned). */
+  repositoryPath: string;
+  /** The repository's folder under the task's folder. */
+  dir: string;
+  base?: string;
+  baseCommit?: string;
+  /** The commit last pushed from this repository, so a retry skips it. */
+  pushedCommit?: string;
+}
+
+function toRepo(row: RepoRow): TaskRepoRecord {
+  return {
+    idx: row.idx,
+    name: row.name,
+    source: row.source,
+    access: row.access,
+    repositoryPath: row.repository,
+    dir: row.dir,
+    ...(row.base === null ? {} : { base: row.base }),
+    ...(row.branch === null ? {} : { branch: row.branch }),
+    ...(row.base_commit === null ? {} : { baseCommit: row.base_commit }),
+    ...(row.push_state === null ? {} : { pushState: row.push_state }),
+    ...(row.unpushed_commits === null ? {} : { unpushedCommits: row.unpushed_commits }),
+    ...(row.pushed_commit === null ? {} : { pushedCommit: row.pushed_commit }),
+  };
+}
+
+const publicRepo = ({
+  idx: _i,
+  repositoryPath: _rp,
+  dir,
+  base: _b,
+  baseCommit: _c,
+  pushedCommit: _p,
+  ...repo
+}: TaskRepoRecord): TaskRepository => ({ ...repo, folder: dir });
+
+/** A task with what only the daemon needs: where its workspace is and where it started. */
+export interface TaskRecord extends Task {
+  /** Daemon-internal git repository path (empty for standalone tasks). */
+  repositoryPath: string;
+  /** Human-readable repository name such as `owner/name`. */
+  repoName?: string;
+  base?: string;
+  workspace?: string;
+  baseCommit?: string;
+  /** What the user asked for, separate from external context such as CI logs. */
+  intent?: string;
+  /** Saved ACP session id from the latest turn, for session/load resume. */
+  sessionId?: string;
+  /** For a task on several repositories, each one; absent otherwise. */
+  repos?: TaskRepoRecord[];
+}
+
+/** True for a task on several repositories. */
+export const isMultiRepo = (task: TaskRecord): task is TaskRecord & { repos: TaskRepoRecord[] } =>
+  (task.repos?.length ?? 0) > 0;
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const cut = (text: string) => (text.length > DETAIL_MAX ? `${text.slice(0, DETAIL_MAX)}\n…` : text);
+
+function displayRepo(repoName: string | null, repositoryPath: string): string | undefined {
+  if (repoName) return repoName;
+  if (!repositoryPath) return undefined;
+  // Never leak full internal filesystem paths to clients (DESIGN 1.6).
+  if (/^[\w.-]+\/[\w.-]+$/.test(repositoryPath)) return repositoryPath;
+  return basename(repositoryPath.replace(/[\\/]+$/, '')) || undefined;
+}
+
+function parseStoredResultSummary(raw: string | null): TaskResultSummary | undefined {
+  if (!raw) return undefined;
+  try {
+    return validateTaskResultSummary(JSON.parse(raw));
+  } catch {
+    return undefined;
+  }
+}
+
+function parseStoredClosure(raw: string | null | undefined): TaskClosure | undefined {
+  if (!raw) return undefined;
+  try {
+    return validateTaskClosure(JSON.parse(raw));
+  } catch {
+    return undefined;
+  }
+}
+
+function toRecord(
+  row: Row,
+  extra: {
+    turnCount: number;
+    queued: QueuedInstruction[];
+    research?: TaskResearch;
+    usage?: TaskUsageSummary;
+    repos?: TaskRepoRecord[];
+  },
+): TaskRecord {
+  const origin = row.origin ? (JSON.parse(row.origin) as TaskOrigin) : undefined;
+  const resultSummary = parseStoredResultSummary(row.result_summary);
+  const closure = parseStoredClosure(row.closure);
+  const repoDisplay = displayRepo(row.repo_name, row.repository);
+  const isReadonly = row.mandate === 'readonly-compute' || row.mandate === 'readonly-inspect';
+  const canRunAgain = Boolean(row.workspace || (row.repository && row.base_commit) || isReadonly);
+  const canResume =
+    row.status === 'stopped' && Boolean(row.workspace) && row.workspace_state !== 'cleaned';
+  return {
+    id: row.id,
+    title: row.title,
+    goal: row.goal,
+    status: row.status,
+    runtime: row.runtime,
+    ...(row.model === null ? {} : { model: row.model }),
+    ...(row.thinking === null ? {} : { thinking: row.thinking }),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+    ...(row.started_at === null ? {} : { startedAt: iso(row.started_at) }),
+    ...(row.duration_ms > 0 ? { durationMs: row.duration_ms } : {}),
+    repositoryPath: row.repository,
+    ...(repoDisplay === undefined ? {} : { repository: repoDisplay }),
+    ...(row.repo_name === null ? {} : { repoName: row.repo_name }),
+    ...(row.summary === null ? {} : { summary: row.summary }),
+    ...(resultSummary ? { resultSummary } : {}),
+    ...(row.current_step === null ? {} : { currentStep: row.current_step }),
+    ...(row.branch === null ? {} : { branch: row.branch }),
+    ...(row.error === null ? {} : { error: row.error }),
+    ...(row.base === null ? {} : { base: row.base }),
+    ...(row.workspace === null ? {} : { workspace: row.workspace }),
+    ...(row.base_commit === null ? {} : { baseCommit: row.base_commit }),
+    ...(row.intent === null ? {} : { intent: row.intent }),
+    ...(row.session_id === null ? {} : { sessionId: row.session_id }),
+    ...(extra.turnCount > 0 ? { turnCount: extra.turnCount } : {}),
+    ...(row.session_kept ? { sessionKept: true } : {}),
+    ...(row.session_resume_failed ? { sessionResumeFailed: true } : {}),
+    ...(row.push_state === null ? {} : { pushState: row.push_state }),
+    ...(row.unpushed_commits === null ? {} : { unpushedCommits: row.unpushed_commits }),
+    ...(row.pr_url === null ? {} : { prUrl: row.pr_url }),
+    ...(row.workspace_state === null ? {} : { workspaceState: row.workspace_state }),
+    canRunAgain,
+    canResume,
+    ...(origin ? { origin } : {}),
+    ...(extra.queued.length > 0 ? { queued: extra.queued } : {}),
+    ...(extra.research ? { research: extra.research } : {}),
+    mandate: row.mandate ?? 'workspace-write',
+    ...(row.inline ? { inline: true } : {}),
+    ...(extra.usage ? { usage: extra.usage } : {}),
+    ...(closure ? { closure } : {}),
+    ...(row.project ? { project: row.project } : {}),
+    ...(extra.repos && extra.repos.length > 0 ? { repos: extra.repos } : {}),
+  };
+}
+
+/** What clients see: without the daemon's own paths or session tokens. */
+export function publicTask({
+  repositoryPath: _rp,
+  repoName: _rn,
+  base: _b,
+  workspace: _w,
+  baseCommit: _c,
+  intent: _i,
+  sessionId: _s,
+  repos,
+  ...task
+}: TaskRecord): Task {
+  return repos && repos.length > 0 ? { ...task, repositories: repos.map(publicRepo) } : task;
+}
+
+export interface TaskChange {
+  goal?: string;
+  model?: string | null;
+  thinking?: string | null;
+  repository?: string;
+  repoName?: string;
+  base?: string;
+  status?: TaskStatus;
+  currentStep?: string | null;
+  /** null clears it, as when a task runs again. */
+  summary?: string | null;
+  /** Structured concise outcome summary for compact cards; null clears it. */
+  resultSummary?: TaskResultSummary | null;
+  error?: string | null;
+  intent?: string;
+  workspace?: string;
+  branch?: string;
+  baseCommit?: string;
+  startedAt?: number | null;
+  durationMs?: number;
+  sessionId?: string | null;
+  sessionKept?: boolean;
+  sessionResumeFailed?: boolean;
+  pushState?: NonNullable<Task['pushState']> | null;
+  unpushedCommits?: number | null;
+  prUrl?: string | null;
+  workspaceState?: NonNullable<Task['workspaceState']> | null;
+  origin?: TaskOrigin | null;
+  inline?: boolean;
+  /** Universal post-turn closure and dynamic next actions; null clears it. */
+  closure?: TaskClosure | null;
+}
+
+export class TaskStore {
+  private readonly ledger: Ledger;
+
+  constructor(ledger: Ledger) {
+    this.ledger = ledger;
+  }
+
+  create(
+    input: {
+      title: string;
+      goal: string;
+      runtime: string;
+      model?: string;
+      thinking?: string;
+      repository: string;
+      repoName?: string;
+      base?: string;
+      branch?: string;
+      intent?: string;
+      origin?: TaskOrigin;
+      mandate?: TaskMandate;
+      inline?: boolean;
+      project?: string;
+      repos?: {
+        name: string;
+        source: TaskRepository['source'];
+        access: TaskRepository['access'];
+        repository?: string;
+        base?: string;
+      }[];
+    },
+    now = Date.now(),
+  ): TaskRecord {
+    const id = randomUUID();
+    const mandate: TaskMandate = input.mandate ?? 'workspace-write';
+    const inline = input.inline ? 1 : 0;
+    return this.ledger.atomic(() => {
+      this.ledger.db
+        .prepare(
+          `INSERT INTO task
+             (id, title, goal, status, runtime, model, thinking, repository, repo_name, base, branch, intent, origin,
+              mandate, inline, project, created_at, updated_at, started_at, duration_ms)
+           VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        )
+        .run(
+          id,
+          input.title,
+          input.goal,
+          input.runtime,
+          input.model ?? null,
+          input.thinking ?? null,
+          input.repository,
+          input.repoName ?? null,
+          input.base ?? null,
+          input.branch ?? null,
+          input.intent ?? null,
+          input.origin ? JSON.stringify(input.origin) : null,
+          mandate,
+          inline,
+          input.project ?? null,
+          now,
+          now,
+          now,
+        );
+      const dirs = repoDirs((input.repos ?? []).map((r) => r.name));
+      (input.repos ?? []).forEach((repo, idx) => {
+        this.ledger.db
+          .prepare(
+            `INSERT INTO task_repo (task_id, idx, name, source, repository, dir, access, base)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            id,
+            idx,
+            repo.name,
+            repo.source,
+            repo.repository ?? '',
+            dirs[idx]!,
+            repo.access,
+            repo.base ?? null,
+          );
+      });
+      const record = this.announce(id, now);
+      this.indexTask(record, now);
+      return record;
+    });
+  }
+
+  get(id: string): TaskRecord | undefined {
+    const row = this.ledger.db.prepare('SELECT * FROM task WHERE id = ?').get(id) as
+      Row | undefined;
+    if (!row) return undefined;
+    const research = this.storedResearch(id)?.research;
+    const usage = this.ledger.usage.forTask(id);
+    return toRecord(row, {
+      turnCount: this.turnCount(id),
+      repos: this.repos(id),
+      queued: this.queued(id),
+      ...(research ? { research } : {}),
+      ...(usage ? { usage } : {}),
+    });
+  }
+
+  /** Newest first. */
+  list(limit = 200): TaskRecord[] {
+    const rows = this.ledger.db
+      .prepare('SELECT * FROM task ORDER BY created_at DESC, id LIMIT ?')
+      .all(limit) as unknown as Row[];
+    const researchByTask = this.allResearch();
+    const usageByTask = this.ledger.usage.forAllTasks();
+    return rows.map((row) => {
+      const research = researchByTask.get(row.id);
+      const usage = usageByTask.get(row.id);
+      return toRecord(row, {
+        turnCount: this.turnCount(row.id),
+        repos: this.repos(row.id),
+        queued: this.queued(row.id),
+        ...(research ? { research } : {}),
+        ...(usage ? { usage } : {}),
+      });
+    });
+  }
+
+  /** The repositories of a task on several repositories, in order; empty for any other task. */
+  repos(taskId: string): TaskRepoRecord[] {
+    return (
+      this.ledger.db
+        .prepare('SELECT * FROM task_repo WHERE task_id = ? ORDER BY idx')
+        .all(taskId) as unknown as RepoRow[]
+    ).map(toRepo);
+  }
+
+  /** Change one repository of a task on several repositories, and tell clients. */
+  updateRepo(
+    taskId: string,
+    idx: number,
+    change: {
+      repositoryPath?: string;
+      base?: string;
+      branch?: string;
+      baseCommit?: string;
+      pushState?: NonNullable<TaskRepository['pushState']> | null;
+      unpushedCommits?: number | null;
+      pushedCommit?: string;
+    },
+    now = Date.now(),
+  ): TaskRecord {
+    const columns: [string, string | number | null][] = [];
+    if (change.repositoryPath !== undefined) columns.push(['repository', change.repositoryPath]);
+    if (change.base !== undefined) columns.push(['base', change.base]);
+    if (change.branch !== undefined) columns.push(['branch', change.branch]);
+    if (change.baseCommit !== undefined) columns.push(['base_commit', change.baseCommit]);
+    if (change.pushState !== undefined) columns.push(['push_state', change.pushState]);
+    if (change.unpushedCommits !== undefined)
+      columns.push(['unpushed_commits', change.unpushedCommits]);
+    if (change.pushedCommit !== undefined) columns.push(['pushed_commit', change.pushedCommit]);
+    return this.ledger.atomic(() => {
+      if (columns.length > 0)
+        this.ledger.db
+          .prepare(
+            `UPDATE task_repo SET ${columns.map(([c]) => `${c} = ?`).join(', ')} WHERE task_id = ? AND idx = ?`,
+          )
+          .run(...columns.map(([, v]) => v), taskId, idx);
+      this.ledger.db.prepare('UPDATE task SET updated_at = ? WHERE id = ?').run(now, taskId);
+      return this.announce(taskId, now);
+    });
+  }
+
+  /** The push fingerprint recorded when the task's workspace was made, if any. */
+  pushPin(taskId: string, repo = ''): string | undefined {
+    const row = this.ledger.db
+      .prepare('SELECT fingerprint FROM task_push_pin WHERE task_id = ? AND repo = ?')
+      .get(taskId, repo) as { fingerprint: string } | undefined;
+    return row?.fingerprint;
+  }
+
+  /** Record the push fingerprint once; a later call keeps the first one. */
+  pinPush(taskId: string, fingerprint: string, repo = '', now = Date.now()): void {
+    this.ledger.db
+      .prepare(
+        `INSERT INTO task_push_pin (task_id, repo, fingerprint, recorded_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (task_id, repo) DO NOTHING`,
+      )
+      .run(taskId, repo, fingerprint, now);
+  }
+
+  /** Read persisted research snapshot + observed source metadata for a task. */
+  storedResearch(taskId: string): StoredTaskResearch | undefined {
+    const row = this.ledger.db
+      .prepare('SELECT data FROM task_research WHERE task_id = ?')
+      .get(taskId) as { data: string } | undefined;
+    return parseStoredTaskResearch(row?.data);
+  }
+
+  /** Persist updated research state for a task and push `task.updated`. */
+  setResearch(
+    taskId: string,
+    research: TaskResearch | undefined,
+    observed: readonly ObservedSource[],
+    hasNativePlan: boolean,
+    now = Date.now(),
+  ): TaskRecord {
+    return this.ledger.atomic(() => {
+      if (research) {
+        const data = serializeStoredTaskResearch(research, observed, hasNativePlan);
+        const updatedAt = research.updatedAt || iso(now);
+        this.ledger.db
+          .prepare(
+            `INSERT INTO task_research (task_id, data, updated_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT (task_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
+          )
+          .run(taskId, data, updatedAt);
+      } else {
+        this.ledger.db.prepare('DELETE FROM task_research WHERE task_id = ?').run(taskId);
+      }
+      this.ledger.db.prepare('UPDATE task SET updated_at = ? WHERE id = ?').run(now, taskId);
+      return this.announce(taskId, now);
+    });
+  }
+
+  private allResearch(): Map<string, TaskResearch> {
+    const rows = this.ledger.db
+      .prepare('SELECT task_id, data FROM task_research')
+      .all() as unknown as { task_id: string; data: string }[];
+    const out = new Map<string, TaskResearch>();
+    for (const row of rows) {
+      const parsed = parseStoredTaskResearch(row.data);
+      if (parsed) {
+        out.set(row.task_id, parsed.research);
+      }
+    }
+    return out;
+  }
+
+  update(id: string, change: TaskChange, now = Date.now()): TaskRecord {
+    const columns: [string, string | number | null][] = [];
+    if (change.goal !== undefined) columns.push(['goal', change.goal]);
+    if (change.model !== undefined) columns.push(['model', change.model]);
+    if (change.thinking !== undefined) columns.push(['thinking', change.thinking]);
+    if (change.repository !== undefined) columns.push(['repository', change.repository]);
+    if (change.repoName !== undefined) columns.push(['repo_name', change.repoName]);
+    if (change.base !== undefined) columns.push(['base', change.base]);
+    if (change.status !== undefined) columns.push(['status', change.status]);
+    if (change.currentStep !== undefined) columns.push(['current_step', change.currentStep]);
+    if (change.summary !== undefined) columns.push(['summary', change.summary]);
+    if (change.resultSummary !== undefined) {
+      const validated = change.resultSummary
+        ? validateTaskResultSummary(change.resultSummary)
+        : undefined;
+      columns.push(['result_summary', validated ? JSON.stringify(validated) : null]);
+    }
+    if (change.error !== undefined) columns.push(['error', change.error]);
+    if (change.workspace !== undefined) columns.push(['workspace', change.workspace]);
+    if (change.branch !== undefined) columns.push(['branch', change.branch]);
+    if (change.baseCommit !== undefined) columns.push(['base_commit', change.baseCommit]);
+    if (change.intent !== undefined) columns.push(['intent', change.intent]);
+    if (change.startedAt !== undefined) columns.push(['started_at', change.startedAt]);
+    if (change.durationMs !== undefined) columns.push(['duration_ms', change.durationMs]);
+    if (change.sessionId !== undefined) columns.push(['session_id', change.sessionId]);
+    if (change.sessionKept !== undefined)
+      columns.push(['session_kept', change.sessionKept ? 1 : 0]);
+    if (change.sessionResumeFailed !== undefined)
+      columns.push(['session_resume_failed', change.sessionResumeFailed ? 1 : 0]);
+    if (change.pushState !== undefined) columns.push(['push_state', change.pushState]);
+    if (change.unpushedCommits !== undefined)
+      columns.push(['unpushed_commits', change.unpushedCommits]);
+    if (change.prUrl !== undefined) columns.push(['pr_url', change.prUrl]);
+    if (change.workspaceState !== undefined)
+      columns.push(['workspace_state', change.workspaceState]);
+    if (change.origin !== undefined)
+      columns.push(['origin', change.origin ? JSON.stringify(change.origin) : null]);
+    if (change.inline !== undefined) columns.push(['inline', change.inline ? 1 : 0]);
+    if (change.closure !== undefined) {
+      const validated = change.closure ? validateTaskClosure(change.closure) : undefined;
+      columns.push(['closure', validated ? JSON.stringify(validated) : null]);
+    }
+    return this.ledger.atomic(() => {
+      this.ledger.db
+        .prepare(
+          `UPDATE task SET ${columns.map(([c]) => `${c} = ?`).join(', ')}${columns.length ? ', ' : ''}updated_at = ? WHERE id = ?`,
+        )
+        .run(...columns.map(([, v]) => v), now, id);
+      const record = this.announce(id, now);
+      if (
+        change.goal !== undefined ||
+        change.repoName !== undefined ||
+        change.summary !== undefined ||
+        change.error !== undefined ||
+        change.prUrl !== undefined
+      ) {
+        this.indexTask(record, now);
+      }
+      return record;
+    });
+  }
+
+  /** Add a step, or update the one with the same external id. Returns the step's id. */
+  step(
+    taskId: string,
+    step: {
+      externalId?: string;
+      kind: 'tool' | 'message';
+      title: string;
+      status: TaskStep['status'];
+      detail?: string;
+      turn?: number;
+      /** The step named a path outside the workspace (#205); once set it stays set. */
+      outsideWorkspace?: boolean;
+    },
+    now = Date.now(),
+  ): number {
+    const outside = step.outsideWorkspace ? 1 : 0;
+    const detail = step.detail === undefined ? null : cut(redact(step.detail));
+    const title = redact(step.title);
+    return this.ledger.atomic(() => {
+      let id: number;
+      if (step.externalId !== undefined) {
+        const existing = this.ledger.db
+          .prepare('SELECT id FROM task_step WHERE task_id = ? AND external_id = ?')
+          .get(taskId, step.externalId) as { id: number } | undefined;
+        if (existing) {
+          this.ledger.db
+            .prepare(
+              "UPDATE task_step SET title = COALESCE(NULLIF(?, ''), title), status = ?, detail = COALESCE(?, detail), outside_workspace = MAX(outside_workspace, ?) WHERE id = ?",
+            )
+            .run(title, step.status, detail, outside, existing.id);
+          id = existing.id;
+          const stored = this.stepById(id);
+          if (stored) this.ledger.events.append({ type: 'task.step', step: stored }, now);
+          return id;
+        }
+      }
+      const result = this.ledger.db
+        .prepare(
+          `INSERT INTO task_step (task_id, external_id, at, kind, title, status, detail, turn, outside_workspace)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          taskId,
+          step.externalId ?? null,
+          now,
+          step.kind,
+          title,
+          step.status,
+          detail,
+          step.turn ?? null,
+          outside,
+        );
+      id = Number(result.lastInsertRowid);
+      const stored = this.stepById(id);
+      if (stored) this.ledger.events.append({ type: 'task.step', step: stored }, now);
+      return id;
+    });
+  }
+
+  private stepById(id: number): TaskStep | undefined {
+    const row = this.ledger.db.prepare('SELECT * FROM task_step WHERE id = ?').get(id) as
+      | {
+          id: number;
+          task_id: string;
+          at: number;
+          kind: 'tool' | 'message';
+          title: string;
+          status: TaskStep['status'];
+          detail: string | null;
+          turn: number | null;
+          outside_workspace: number | null;
+        }
+      | undefined;
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      taskId: row.task_id,
+      at: iso(row.at),
+      kind: row.kind,
+      title: row.title,
+      status: row.status,
+      ...(row.detail === null ? {} : { detail: row.detail }),
+      ...(row.turn === null ? {} : { turn: row.turn }),
+      ...(row.outside_workspace === 1 ? { outsideWorkspace: true } : {}),
+    };
+  }
+
+  steps(taskId: string): TaskStep[] {
+    const rows = this.ledger.db
+      .prepare('SELECT * FROM task_step WHERE task_id = ? ORDER BY id')
+      .all(taskId) as unknown as {
+      id: number;
+      task_id: string;
+      at: number;
+      kind: 'tool' | 'message';
+      title: string;
+      status: TaskStep['status'];
+      detail: string | null;
+      turn: number | null;
+      outside_workspace: number | null;
+    }[];
+    return rows.map((row) => ({
+      id: row.id,
+      taskId: row.task_id,
+      at: iso(row.at),
+      kind: row.kind,
+      title: row.title,
+      status: row.status,
+      ...(row.detail === null ? {} : { detail: row.detail }),
+      ...(row.turn === null ? {} : { turn: row.turn }),
+      ...(row.outside_workspace === 1 ? { outsideWorkspace: true } : {}),
+    }));
+  }
+
+  /** All turns for a task, oldest first. */
+  turns(taskId: string): TaskTurn[] {
+    const rows = this.ledger.db
+      .prepare('SELECT * FROM task_turn WHERE task_id = ? ORDER BY num')
+      .all(taskId) as unknown as {
+      task_id: string;
+      num: number;
+      at: number;
+      finished_at: number | null;
+      prompt: string;
+      reply: string | null;
+      interrupted_prev: number;
+      session_fresh: number;
+      stopped: number;
+      resumed: number;
+    }[];
+    const usageByTurn = this.ledger.usage.forTaskTurns(taskId);
+    return rows.map((row) => {
+      const usage = usageByTurn.get(row.num);
+      return {
+        num: row.num,
+        at: iso(row.at),
+        ...(row.finished_at === null ? {} : { finishedAt: iso(row.finished_at) }),
+        prompt: row.prompt,
+        ...(row.reply === null ? {} : { reply: row.reply }),
+        ...(row.interrupted_prev ? { interruptedPrev: true } : {}),
+        ...(row.session_fresh ? { sessionFresh: true } : {}),
+        ...(row.stopped ? { stopped: true } : {}),
+        ...(row.resumed ? { resumed: true } : {}),
+        ...(usage ? { usage } : {}),
+      };
+    });
+  }
+
+  turnCount(taskId: string): number {
+    const row = this.ledger.db
+      .prepare('SELECT COUNT(*) AS n FROM task_turn WHERE task_id = ?')
+      .get(taskId) as { n: number };
+    return row.n;
+  }
+
+  /** Record the start of a new turn (1-based) and return it. */
+  startTurn(
+    taskId: string,
+    prompt: string,
+    options: { interruptedPrev?: boolean; sessionFresh?: boolean; resumed?: boolean } = {},
+    now = Date.now(),
+  ): TaskTurn {
+    return this.ledger.atomic(() => {
+      const row = this.ledger.db
+        .prepare('SELECT COALESCE(MAX(num), 0) AS m FROM task_turn WHERE task_id = ?')
+        .get(taskId) as { m: number };
+      const num = row.m + 1;
+      const sessionFresh = num > 1 && options.sessionFresh === true;
+      const resumed = options.resumed === true;
+      this.ledger.db
+        .prepare(
+          `INSERT INTO task_turn (task_id, num, at, prompt, interrupted_prev, session_fresh, resumed)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          taskId,
+          num,
+          now,
+          prompt,
+          options.interruptedPrev ? 1 : 0,
+          sessionFresh ? 1 : 0,
+          resumed ? 1 : 0,
+        );
+      const record = this.announce(taskId, now);
+      this.indexTurn(taskId, num, record.title, prompt, undefined, now);
+      return {
+        num,
+        at: iso(now),
+        prompt,
+        ...(options.interruptedPrev ? { interruptedPrev: true } : {}),
+        ...(sessionFresh ? { sessionFresh: true } : {}),
+        ...(resumed ? { resumed: true } : {}),
+      };
+    });
+  }
+
+  /** Record whether a follow-up turn (`num > 1`) started a fresh worker session. */
+  setTurnSessionFresh(taskId: string, num: number, fresh: boolean, now = Date.now()): void {
+    if (num <= 1) return;
+    this.ledger.atomic(() => {
+      const res = this.ledger.db
+        .prepare('UPDATE task_turn SET session_fresh = ? WHERE task_id = ? AND num = ?')
+        .run(fresh ? 1 : 0, taskId, num);
+      if (Number(res.changes) > 0) {
+        this.ledger.db.prepare('UPDATE task SET updated_at = ? WHERE id = ?').run(now, taskId);
+        this.announce(taskId, now);
+      }
+    });
+  }
+
+  /** Update turn 1's prompt when `prepare` resolves a richer goal (e.g. CI log). */
+  updateTurnPrompt(taskId: string, num: number, prompt: string): void {
+    this.ledger.atomic(() => {
+      this.ledger.db
+        .prepare('UPDATE task_turn SET prompt = ? WHERE task_id = ? AND num = ?')
+        .run(prompt, taskId, num);
+      const task = this.get(taskId);
+      const turn = this.ledger.db
+        .prepare('SELECT at, finished_at, reply FROM task_turn WHERE task_id = ? AND num = ?')
+        .get(taskId, num) as
+        { at: number; finished_at: number | null; reply: string | null } | undefined;
+      if (task && turn) {
+        this.indexTurn(
+          taskId,
+          num,
+          task.title,
+          prompt,
+          turn.reply ?? undefined,
+          turn.finished_at ?? turn.at,
+        );
+      }
+    });
+  }
+
+  /** Record a turn's finished reply and completion time. */
+  finishTurn(taskId: string, num: number, reply: string | undefined, now = Date.now()): void {
+    this.ledger.atomic(() => {
+      this.ledger.db
+        .prepare('UPDATE task_turn SET reply = ?, finished_at = ? WHERE task_id = ? AND num = ?')
+        .run(reply ?? null, now, taskId, num);
+      const task = this.get(taskId);
+      const turn = this.ledger.db
+        .prepare('SELECT prompt FROM task_turn WHERE task_id = ? AND num = ?')
+        .get(taskId, num) as { prompt: string } | undefined;
+      if (task && turn) {
+        this.indexTurn(taskId, num, task.title, turn.prompt, reply, now);
+      }
+    });
+  }
+
+  /** Mark a specific turn as stopped before completion (#192). */
+  stopTurn(taskId: string, num: number, now = Date.now()): void {
+    this.ledger.atomic(() => {
+      this.ledger.db
+        .prepare(
+          'UPDATE task_turn SET stopped = 1, finished_at = COALESCE(finished_at, ?) WHERE task_id = ? AND num = ?',
+        )
+        .run(now, taskId, num);
+    });
+  }
+
+  /** Whether any earlier turn (`num < beforeNum`) completed without being stopped (#192). */
+  hasCompletedTurn(taskId: string, beforeNum: number): boolean {
+    if (beforeNum <= 1) return false;
+    const row = this.ledger.db
+      .prepare(
+        `SELECT 1 AS found FROM task_turn
+         WHERE task_id = ? AND num < ? AND finished_at IS NOT NULL AND stopped = 0
+         LIMIT 1`,
+      )
+      .get(taskId, beforeNum) as { found: number } | undefined;
+    return row !== undefined;
+  }
+
+  /** Queued follow-up instructions for a task, oldest first. */
+  queued(taskId: string): QueuedInstruction[] {
+    const rows = this.ledger.db
+      .prepare('SELECT id, at, text FROM task_queue WHERE task_id = ? ORDER BY at, id')
+      .all(taskId) as unknown as { id: string; at: number; text: string }[];
+    return rows.map((row) => ({ id: row.id, text: row.text, at: iso(row.at) }));
+  }
+
+  /** Queue a follow-up instruction to run after the current turn ends. */
+  enqueue(taskId: string, text: string, now = Date.now()): QueuedInstruction {
+    const id = randomUUID().slice(0, 12);
+    return this.ledger.atomic(() => {
+      this.ledger.db
+        .prepare('INSERT INTO task_queue (id, task_id, at, text) VALUES (?, ?, ?, ?)')
+        .run(id, taskId, now, text);
+      this.announce(taskId, now);
+      return { id, text, at: iso(now) };
+    });
+  }
+
+  /** Pop the oldest queued instruction for a task, if any. */
+  dequeue(taskId: string, now = Date.now()): QueuedInstruction | undefined {
+    return this.ledger.atomic(() => {
+      const row = this.ledger.db
+        .prepare('SELECT id, at, text FROM task_queue WHERE task_id = ? ORDER BY at, id LIMIT 1')
+        .get(taskId) as { id: string; at: number; text: string } | undefined;
+      if (!row) return undefined;
+      this.ledger.db.prepare('DELETE FROM task_queue WHERE id = ?').run(row.id);
+      this.announce(taskId, now);
+      return { id: row.id, text: row.text, at: iso(row.at) };
+    });
+  }
+
+  /** Remove and return one specific queued instruction by id. */
+  takeQueued(taskId: string, queueId: string, now = Date.now()): QueuedInstruction | undefined {
+    return this.ledger.atomic(() => {
+      const row = this.ledger.db
+        .prepare('SELECT id, at, text FROM task_queue WHERE task_id = ? AND id = ?')
+        .get(taskId, queueId) as { id: string; at: number; text: string } | undefined;
+      if (!row) return undefined;
+      this.ledger.db.prepare('DELETE FROM task_queue WHERE id = ?').run(row.id);
+      this.announce(taskId, now);
+      return { id: row.id, text: row.text, at: iso(row.at) };
+    });
+  }
+
+  /** Remove one queued instruction without running it. */
+  removeQueued(taskId: string, queueId: string, now = Date.now()): boolean {
+    return this.ledger.atomic(() => {
+      const res = this.ledger.db
+        .prepare('DELETE FROM task_queue WHERE task_id = ? AND id = ?')
+        .run(taskId, queueId);
+      if (Number(res.changes) === 0) return false;
+      this.announce(taskId, now);
+      return true;
+    });
+  }
+
+  /** What the user told the task after it started, oldest first: the instructions in its record. */
+  instructions(taskId: string): string[] {
+    return (
+      this.ledger.db
+        .prepare(
+          "SELECT detail FROM task_step WHERE task_id = ? AND external_id LIKE 'instruction:%' ORDER BY id",
+        )
+        .all(taskId) as unknown as { detail: string | null }[]
+    ).flatMap((row) => (row.detail ? [row.detail] : []));
+  }
+
+  /** Tasks that still have a workspace, oldest first. */
+  withWorkspace(): TaskRecord[] {
+    const rows = this.ledger.db
+      .prepare('SELECT * FROM task WHERE workspace IS NOT NULL ORDER BY updated_at')
+      .all() as unknown as Row[];
+    const researchByTask = this.allResearch();
+    return rows.map((row) => {
+      const research = researchByTask.get(row.id);
+      return toRecord(row, {
+        turnCount: this.turnCount(row.id),
+        repos: this.repos(row.id),
+        queued: this.queued(row.id),
+        ...(research ? { research } : {}),
+      });
+    });
+  }
+
+  /** Record why a workspace was kept without changing when the task ended (`updated_at`). */
+  setWorkspaceState(id: string, state: NonNullable<Task['workspaceState']>): void {
+    this.ledger.atomic(() => {
+      this.ledger.db.prepare('UPDATE task SET workspace_state = ? WHERE id = ?').run(state, id);
+      this.announce(id, Date.now());
+    });
+  }
+
+  /**
+   * The workspace was removed. Marks workspaceState = 'cleaned' without changing the task's
+   * ended timestamp (`updated_at`), and notifies clients so UI stays accurate.
+   */
+  forgetWorkspace(id: string, announce = false): void {
+    this.ledger.atomic(() => {
+      this.ledger.db
+        .prepare(
+          `UPDATE task
+           SET workspace = NULL,
+               workspace_state = 'cleaned',
+               session_id = NULL,
+               session_kept = 0,
+               session_resume_failed = 0
+           WHERE id = ?`,
+        )
+        .run(id);
+      if (announce) this.announce(id, Date.now());
+    });
+  }
+
+  /** Tasks that were running when the daemon stopped: their worker is gone. */
+  interrupted(): TaskRecord[] {
+    const rows = this.ledger.db
+      .prepare("SELECT * FROM task WHERE status IN ('queued', 'running', 'waiting')")
+      .all() as unknown as Row[];
+    const researchByTask = this.allResearch();
+    return rows
+      .map((row) => {
+        const research = researchByTask.get(row.id);
+        return toRecord(row, {
+          turnCount: this.turnCount(row.id),
+          repos: this.repos(row.id),
+          queued: this.queued(row.id),
+          ...(research ? { research } : {}),
+        });
+      })
+      .filter((task) => !(task.status === 'waiting' && task.closure?.stage === 'pending-next'));
+  }
+
+  private indexTask(record: TaskRecord, at: number): void {
+    const content = [record.repoName, record.goal, record.summary, record.error, record.prUrl]
+      .filter(Boolean)
+      .join('\n');
+    this.ledger.history.index({
+      kind: 'task',
+      id: record.id,
+      ...(record.repoName ? { refId: record.repoName } : {}),
+      title: record.title,
+      content,
+      at,
+    });
+  }
+
+  private indexTurn(
+    taskId: string,
+    num: number,
+    title: string,
+    prompt: string,
+    reply: string | undefined,
+    at: number,
+  ): void {
+    const content = [prompt, reply].filter(Boolean).join('\n');
+    this.ledger.history.index({
+      kind: 'turn',
+      id: `${taskId}:${num}`,
+      refId: taskId,
+      title,
+      content,
+      at,
+    });
+  }
+
+  private announce(id: string, now: number): TaskRecord {
+    const record = this.get(id)!;
+    this.ledger.events.append({ type: 'task.updated', task: publicTask(record) }, now);
+    return record;
+  }
+}
+
+/**
+ * Folder names for a task's repositories under its folder: the repository's last name part,
+ * made safe for every file system, with `-2`, `-3`… where two would be the same.
+ */
+export function repoDirs(names: readonly string[]): string[] {
+  const used = new Set<string>();
+  return names.map((name) => {
+    const last = name.split('/').at(-1) ?? name;
+    const base =
+      last
+        .replace(/[^\w.-]/g, '-')
+        .replace(/^[.-]+/, '')
+        .slice(0, 60) || 'repo';
+    let dir = base;
+    for (let n = 2; used.has(dir.toLowerCase()) || dir.toLowerCase() === '.quokka'; n++)
+      dir = `${base}-${n}`;
+    used.add(dir.toLowerCase());
+    return dir;
+  });
+}

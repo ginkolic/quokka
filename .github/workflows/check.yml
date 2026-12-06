@@ -1,0 +1,45 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # GitHub-hosted Ubuntu does not install bubblewrap because its nested userns/seccomp
+          # restrictions block bwrap startup; the real POSIX sandbox acceptance test runs on
+          # macOS (sandbox-exec), while Linux runs all unit, policy, and missing-dependency tests.
+          - name: linux
+            runs-on: ubuntu-latest
+          - name: windows
+            runs-on: windows-latest
+          - name: macos
+            runs-on: macos-latest
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Sandbox tools (macOS)
+        if: runner.os == 'macOS'
+        run: command -v rg || brew install ripgrep
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm check

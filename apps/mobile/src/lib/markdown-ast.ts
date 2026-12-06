@@ -1,0 +1,333 @@
+// Pure Markdown parsing helpers (testable in Node without RN runtime) and native block-memoized
+// Markdown renderer (DESIGN 6, 10). Safe URL protocols only; raw HTML stripped; images shown as
+// alt text only; code blocks horizontally scrollable.
+import { Marked, type Token, type Tokens } from 'marked';
+
+const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+
+/**
+ * Punctuation or symbol at the boundary of `**...**` (such as `**“更好”**`, `**含钙：**不能`,
+ * `中文**(括号)**中文`, `中文**50%**提升`, or `中文**\`code\`**测试`). CommonMark flanking rules
+ * reject emphasis when punctuation borders a CJK character with no whitespace; this inline
+ * extension aligns mobile with Web's `@streamdown/cjk`.
+ */
+const EDGE_PUNCT_OR_SYMBOL = /^[\p{P}\p{S}]|[\p{P}\p{S}]$/u;
+const CJK_STRONG_RE = /^\*\*([^\s*\n](?:(?:(?!\*\*)[^\n])*?[^\s*\n])?)\*\*/;
+
+const mobileMarked = new Marked({
+  gfm: true,
+  breaks: false,
+  extensions: [
+    {
+      name: 'strong',
+      level: 'inline',
+      start(src) {
+        const idx = src.indexOf('**');
+        return idx >= 0 ? idx : undefined;
+      },
+      tokenizer(src) {
+        if (src.startsWith('***')) return undefined;
+        const match = CJK_STRONG_RE.exec(src);
+        if (!match) return undefined;
+        const inner = match[1];
+        if (!inner || !EDGE_PUNCT_OR_SYMBOL.test(inner)) return undefined;
+        return {
+          type: 'strong',
+          raw: match[0],
+          text: inner,
+          tokens: this.lexer.inlineTokens(inner),
+        };
+      },
+    },
+  ],
+});
+
+export function safeHref(href: string | undefined): string | undefined {
+  if (!href) return undefined;
+  try {
+    const url = new URL(href);
+    return SAFE_PROTOCOLS.has(url.protocol) ? href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const LEX_CACHE_MAX = 250;
+const LEX_CACHE_MAX_CHARS = 50_000;
+const lexCache = new Map<string, Token[]>();
+
+export function lexMarkdown(source: string): Token[] {
+  if (!source) return [];
+  if (source.length <= LEX_CACHE_MAX_CHARS) {
+    const cached = lexCache.get(source);
+    if (cached) {
+      // Refresh LRU recency.
+      lexCache.delete(source);
+      lexCache.set(source, cached);
+      return cached;
+    }
+  }
+  const tokens = mobileMarked.lexer(source);
+  if (source.length <= LEX_CACHE_MAX_CHARS) {
+    if (lexCache.size >= LEX_CACHE_MAX) {
+      const oldestKey = lexCache.keys().next().value;
+      if (oldestKey !== undefined) lexCache.delete(oldestKey);
+    }
+    lexCache.set(source, tokens);
+  }
+  return tokens;
+}
+
+/** Extract rendered H2 heading titles from Markdown, fast-pathing strings with no `##`. */
+export function extractH2Titles(markdown: string): string[] {
+  if (!markdown || !markdown.includes('##')) return [];
+  const titles: string[] = [];
+  for (const tok of lexMarkdown(markdown)) {
+    if (tok.type === 'heading' && (tok as Tokens.Heading).depth === 2) {
+      const h = tok as Tokens.Heading;
+      const title = inlineText(h.tokens).trim() || h.text.trim();
+      if (title) titles.push(title);
+    }
+  }
+  return titles;
+}
+
+/** Extract rendered plain text from marked inline tokens (excludes link URLs and markdown syntax). */
+export function inlineText(tokens: Token[] | undefined): string {
+  if (!tokens || tokens.length === 0) return '';
+  let out = '';
+  for (const token of tokens) {
+    switch (token.type) {
+      case 'text': {
+        const t = token as Tokens.Text;
+        out += t.tokens ? inlineText(t.tokens) : t.text;
+        break;
+      }
+      case 'strong':
+      case 'em':
+      case 'del': {
+        const nested = token as Tokens.Strong | Tokens.Em | Tokens.Del;
+        out += inlineText(nested.tokens);
+        break;
+      }
+      case 'codespan':
+        out += ` ${(token as Tokens.Codespan).text} `;
+        break;
+      case 'link': {
+        const link = token as Tokens.Link;
+        out += link.tokens && link.tokens.length > 0 ? inlineText(link.tokens) : link.text;
+        break;
+      }
+      case 'image':
+        out += (token as Tokens.Image).text ?? '';
+        break;
+      case 'br':
+        out += '\n';
+        break;
+      case 'escape':
+        out += (token as Tokens.Escape).text;
+        break;
+      case 'html':
+        break;
+      default:
+        if ('text' in token && typeof token.text === 'string') {
+          out += token.text;
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+function isWideCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0x303e) ||
+    (cp >= 0x3041 && cp <= 0x33ff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    cp >= 0x1f000
+  );
+}
+
+const NARROW_CHARS = new Set([
+  ' ',
+  'i',
+  'l',
+  'I',
+  '1',
+  '.',
+  ',',
+  ':',
+  ';',
+  '|',
+  "'",
+  '"',
+  '!',
+  't',
+  'f',
+  'r',
+  'j',
+]);
+
+function estimateTextWidth(text: string, fontSize: number): number {
+  let maxLine = 0;
+  for (const line of text.split('\n')) {
+    let width = 0;
+    for (const ch of line) {
+      const cp = ch.codePointAt(0) ?? 0;
+      if (isWideCodePoint(cp)) {
+        width += fontSize * 1.04;
+      } else if (NARROW_CHARS.has(ch)) {
+        width += fontSize * 0.38;
+      } else {
+        width += fontSize * 0.62;
+      }
+    }
+    if (width > maxLine) maxLine = width;
+  }
+  return maxLine;
+}
+
+export interface TableWidthOptions {
+  containerWidth?: number;
+  fontSize?: number;
+  cellHorizontalPadding?: number;
+  minWidth?: number;
+  maxWidth?: number;
+}
+
+const DEFAULT_MIN_COL_WIDTH = 52;
+const DEFAULT_MAX_COL_WIDTH = 220;
+const DEFAULT_FONT_SIZE = 14;
+const DEFAULT_CELL_H_PADDING = 24;
+const HEADER_WEIGHT_FACTOR = 1.06;
+
+/**
+ * Compute ordered-list marker width from body font size and the largest item number so 1-digit
+ * markers stay tight while multi-digit markers (`10.`, `100.`) never wrap at any text scale.
+ */
+export function computeOrderedMarkerWidth(fontSize: number, maxNumber: number): number {
+  const digits = String(Math.max(1, Math.floor(maxNumber))).length;
+  if (digits === 1) return Math.ceil(fontSize * 1.15);
+  return Math.ceil(fontSize * (0.6 + digits * 0.58));
+}
+
+export interface MarkdownBlockMemoSnapshot {
+  raw: string;
+  mode: string;
+  fontSize: string;
+  isFirst: boolean;
+  hasNext: boolean;
+  tone: 'primary' | 'secondary';
+}
+
+/** Pure memo comparator for MarkdownBlock so theme mode and fontSize switches always re-render. */
+export function isSameMarkdownBlockRender(
+  prev: MarkdownBlockMemoSnapshot,
+  next: MarkdownBlockMemoSnapshot,
+): boolean {
+  return (
+    prev.raw === next.raw &&
+    prev.mode === next.mode &&
+    prev.fontSize === next.fontSize &&
+    prev.isFirst === next.isFirst &&
+    prev.hasNext === next.hasNext &&
+    prev.tone === next.tone
+  );
+}
+
+/**
+ * Compute a single consistent width per column across header and body rows so columns stay aligned
+ * in React Native's row-based Flex layout. When space remains inside `containerWidth`, clamped text
+ * columns receive spare width toward their natural fit before already-satisfied short columns grow;
+ * wide tables clamp long cells to `maxWidth` so they wrap cleanly while scrolling horizontally.
+ */
+export function computeTableColumnWidths(
+  table: Tokens.Table,
+  options: TableWidthOptions = {},
+): number[] {
+  const colCount = Math.max(table.header.length, ...table.rows.map((r) => r.length), 0);
+  if (colCount === 0) return [];
+
+  const fontSize = options.fontSize ?? DEFAULT_FONT_SIZE;
+  const padding = options.cellHorizontalPadding ?? DEFAULT_CELL_H_PADDING;
+  const minWidth = options.minWidth ?? DEFAULT_MIN_COL_WIDTH;
+  const maxWidth = Math.max(minWidth, options.maxWidth ?? DEFAULT_MAX_COL_WIDTH);
+
+  const naturalWidths: number[] = [];
+  const widths: number[] = [];
+  for (let ci = 0; ci < colCount; ci++) {
+    const headerCell = table.header[ci];
+    const headerText = headerCell ? inlineText(headerCell.tokens) || headerCell.text : '';
+    let best = estimateTextWidth(headerText, fontSize) * HEADER_WEIGHT_FACTOR + padding;
+
+    for (const row of table.rows) {
+      const cell = row[ci];
+      if (!cell) continue;
+      const cellText = inlineText(cell.tokens) || cell.text;
+      const w = estimateTextWidth(cellText, fontSize) + padding;
+      if (w > best) best = w;
+    }
+
+    const natural = Math.max(minWidth, Math.ceil(best));
+    naturalWidths.push(natural);
+    widths.push(Math.min(maxWidth, natural));
+  }
+
+  const containerWidth = options.containerWidth ?? 0;
+  if (containerWidth > 0) {
+    const target = Math.floor(containerWidth);
+    let total = widths.reduce((sum, w) => sum + w, 0);
+    if (total > 0 && total < target) {
+      let spare = target - total;
+      // First relieve columns that were clamped below their natural width so text avoids unnecessary
+      // wrapping while short numeric/status columns stay compact.
+      const deficits = widths.map((w, ci) => Math.max(0, (naturalWidths[ci] ?? w) - w));
+      const totalDeficit = deficits.reduce((sum, d) => sum + d, 0);
+      if (totalDeficit > 0) {
+        const relief = Math.min(spare, totalDeficit);
+        let granted = 0;
+        for (let ci = 0; ci < widths.length; ci++) {
+          const deficit = deficits[ci] ?? 0;
+          if (deficit <= 0) continue;
+          const add = Math.min(deficit, Math.floor((deficit * relief) / totalDeficit));
+          widths[ci] = (widths[ci] ?? 0) + add;
+          granted += add;
+        }
+        // Assign any rounding remainder to columns that still have a deficit.
+        let rem = relief - granted;
+        for (let ci = 0; ci < widths.length && rem > 0; ci++) {
+          const cur = widths[ci] ?? 0;
+          const nat = naturalWidths[ci] ?? cur;
+          if (cur < nat) {
+            widths[ci] = cur + 1;
+            rem--;
+          }
+        }
+        total = widths.reduce((sum, w) => sum + w, 0);
+        spare = target - total;
+      }
+
+      if (spare > 0 && total > 0) {
+        const scaled = widths.map((w) => Math.floor((w * target) / total));
+        const scaledTotal = scaled.reduce((sum, w) => sum + w, 0);
+        const last = scaled.length - 1;
+        if (last >= 0 && scaled[last] !== undefined) {
+          scaled[last] += target - scaledTotal;
+        }
+        return scaled;
+      }
+      return widths;
+    }
+  }
+
+  return widths;
+}
+
+export type { Token, Tokens };

@@ -1,0 +1,421 @@
+// Tests for Phase 1 shell & navigation: routes, legacy redirects, origin back links,
+// rail place highlighting, badge exclusivity, search shortcut, and 4-category search overlay.
+import assert from 'node:assert/strict';
+import { after, before, describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import type { ChatMessage, Routine, Task } from '@quokka/protocol';
+import { t } from '@quokka/strings';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer, type ViteDevServer } from 'vite';
+import {
+  applyLegacyRedirect,
+  backLinkTarget,
+  canonicalizePath,
+  navigateTo,
+  PATHS,
+  placeOf,
+  railPlaceOf,
+  redirectOf,
+  routeOf,
+  type Place,
+} from '../src/lib/router.ts';
+import { buildSearchGroups } from '../src/lib/search.ts';
+import {
+  ALL_PLACES,
+  isRailPlaceActive,
+  isSearchShortcut,
+  navBadgeCount,
+  RAIL_FOOT_PLACES,
+  RAIL_PRIMARY_PLACES,
+} from '../src/lib/shell-nav.ts';
+
+const webRoot = fileURLToPath(new URL('..', import.meta.url));
+type UiModule = typeof import('../src/components/ui.tsx');
+type AppModule = typeof import('../src/app.tsx');
+type ActivityModule = typeof import('../src/components/chat-activity.tsx');
+
+function makeTask(id: string, overrides: Partial<Task> = {}): Task {
+  return {
+    id,
+    title: `Task ${id}`,
+    goal: `Goal ${id}`,
+    status: 'running',
+    runtime: 'codex',
+    createdAt: '2026-12-01T08:00:00Z',
+    updatedAt: '2026-12-01T08:05:00Z',
+    ...overrides,
+  };
+}
+
+function makeRoutine(id: string, overrides: Partial<Routine> = {}): Routine {
+  return {
+    id,
+    title: `Routine ${id}`,
+    kind: 'check',
+    schedule: { type: 'daily', time: '08:30', weekdays: false },
+    when: '每天 08:30',
+    text: 'Check status',
+    enabled: true,
+    confirmed: true,
+    createdAt: '2026-11-30T08:00:00Z',
+    ...overrides,
+  };
+}
+
+describe('web routing and redirects', () => {
+  test('maps /, /today, /chat, /tasks/:id, /routines, and /settings/:section to the 5 places', () => {
+    assert.deepEqual(routeOf('/'), { place: 'today' });
+    assert.deepEqual(routeOf('/today'), { place: 'today' });
+    assert.deepEqual(routeOf('/chat'), { place: 'chat' });
+    assert.deepEqual(routeOf('/tasks'), { place: 'tasks' });
+    assert.deepEqual(routeOf('/tasks/task-42'), { place: 'tasks', taskId: 'task-42' });
+    assert.deepEqual(routeOf('/routines'), { place: 'routines' });
+    assert.deepEqual(routeOf('/settings'), { place: 'settings', settingsSection: 'assistant' });
+    assert.deepEqual(routeOf('/settings/audit'), { place: 'settings', settingsSection: 'audit' });
+    assert.equal(placeOf('/unknown-path'), 'today');
+    assert.equal(PATHS.today, '/today');
+    assert.equal(PATHS.chat, '/chat');
+  });
+
+  test('redirects /assistant -> /chat and /needs-you -> /today via history.replaceState without pushing history', () => {
+    assert.equal(redirectOf('/assistant'), '/chat');
+    assert.equal(redirectOf('/assistant/'), '/chat');
+    assert.equal(redirectOf('/assistant', '?from=x', '#m1'), '/chat?from=x#m1');
+    assert.equal(redirectOf('/needs-you'), '/today');
+    assert.equal(redirectOf('/needs-you', '?approval=apr-1'), '/today?approval=apr-1');
+    assert.equal(redirectOf('/today'), undefined);
+    assert.equal(redirectOf('/chat'), undefined);
+
+    assert.equal(canonicalizePath('/assistant'), '/chat');
+    assert.equal(canonicalizePath('/needs-you?approval=apr-9'), '/today?approval=apr-9');
+    assert.equal(canonicalizePath('/tasks/t1'), '/tasks/t1');
+
+    let pushed = 0;
+    let replacedUrl: string | undefined;
+    let replacedState: unknown;
+    let dispatched = 0;
+    const fakeWin = {
+      location: { pathname: '/needs-you', search: '?approval=apr-7', hash: '' } as Location,
+      history: {
+        state: { from: 'chat' },
+        pushState() {
+          pushed += 1;
+        },
+        replaceState(state: unknown, _title: string, url?: string | URL | null) {
+          replacedState = state;
+          replacedUrl = typeof url === 'string' ? url : url?.toString();
+        },
+      } as unknown as History,
+      dispatchEvent() {
+        dispatched += 1;
+        return true;
+      },
+    };
+
+    assert.equal(applyLegacyRedirect(fakeWin), true);
+    assert.equal(pushed, 0);
+    assert.equal(replacedUrl, '/today?approval=apr-7');
+    assert.deepEqual(replacedState, { from: 'chat' });
+    assert.equal(dispatched, 1);
+
+    fakeWin.location = { pathname: '/assistant', search: '', hash: '' } as Location;
+    assert.equal(applyLegacyRedirect(fakeWin), true);
+    assert.equal(pushed, 0);
+    assert.equal(replacedUrl, '/chat');
+
+    fakeWin.location = { pathname: '/today', search: '', hash: '' } as Location;
+    assert.equal(applyLegacyRedirect(fakeWin), false);
+  });
+
+  test('navigateTo keeps the page origin when the same page is opened again without one (#207)', () => {
+    const calls: string[] = [];
+    const fakeWindow = {
+      location: { pathname: '/tasks/t1', search: '', hash: '' },
+      history: {
+        state: { from: 'today' } as { from?: string } | null,
+        pushState(state: { from?: string } | null, _t: string, url: string) {
+          calls.push(`push ${url} ${state?.from ?? '-'}`);
+          this.state = state;
+        },
+        replaceState(state: { from?: string } | null, _t: string, url: string) {
+          calls.push(`replace ${url} ${state?.from ?? '-'}`);
+          this.state = state;
+        },
+      },
+      dispatchEvent: () => true,
+    };
+    const g = globalThis as { window?: unknown; PopStateEvent?: unknown };
+    const saved = { window: g.window, PopStateEvent: g.PopStateEvent };
+    g.window = fakeWindow;
+    g.PopStateEvent ??= class extends Event {};
+    try {
+      // A notification or the command palette opens the task you're on: the origin stays Today.
+      navigateTo('/tasks/t1');
+      assert.deepEqual(calls, []);
+      assert.equal(fakeWindow.history.state?.from, 'today');
+      assert.equal(backLinkTarget(routeOf('/tasks/t1', 'today')), 'today');
+      // Naming a different origin still updates it in place.
+      navigateTo('/tasks/t1', 'chat');
+      assert.deepEqual(calls, ['replace /tasks/t1 chat']);
+      // The side panel's expand link opens the full page with the place you were on.
+      fakeWindow.location.pathname = '/today';
+      navigateTo('/tasks/t2', 'today');
+      assert.equal(calls.at(-1), 'push /tasks/t2 today');
+    } finally {
+      g.window = saved.window;
+      g.PopStateEvent = saved.PopStateEvent;
+    }
+  });
+
+  test('backLinkTarget shows origin when opened from elsewhere and hides when opened from rail', () => {
+    for (const place of ALL_PLACES) {
+      assert.equal(backLinkTarget({ place }), undefined);
+    }
+    assert.equal(backLinkTarget(routeOf('/tasks/t1', 'today')), 'today');
+    assert.equal(backLinkTarget(routeOf('/tasks/t1', 'settings')), 'settings');
+    assert.equal(backLinkTarget(routeOf('/settings/audit', 'today')), 'today');
+    assert.equal(backLinkTarget(routeOf('/chat', 'today')), 'today');
+    assert.equal(backLinkTarget(routeOf('/tasks/t1')), 'tasks');
+  });
+
+  test('rail highlights the place the page belongs to, never the origin it came from', () => {
+    const taskFromToday = routeOf('/tasks/task-1', 'today');
+    assert.equal(railPlaceOf(taskFromToday), 'tasks');
+    assert.equal(isRailPlaceActive('tasks', taskFromToday), true);
+    assert.equal(isRailPlaceActive('today', taskFromToday), false);
+
+    const auditFromToday = routeOf('/settings/audit', 'today');
+    assert.equal(railPlaceOf(auditFromToday), 'settings');
+    assert.equal(isRailPlaceActive('settings', auditFromToday), true);
+    assert.equal(isRailPlaceActive('today', auditFromToday), false);
+
+    const chatFromToday = routeOf('/chat', 'today');
+    assert.equal(railPlaceOf(chatFromToday), 'chat');
+    assert.equal(isRailPlaceActive('chat', chatFromToday), true);
+    assert.equal(isRailPlaceActive('today', chatFromToday), false);
+  });
+});
+
+describe('desktop rail, BackLink, and search overlay', () => {
+  let server: ViteDevServer | undefined;
+  let ui: UiModule;
+  let appMod: AppModule;
+  let activityMod: ActivityModule;
+
+  before(async () => {
+    server = await createServer({
+      root: webRoot,
+      server: { middlewareMode: true, hmr: false, watch: null },
+      appType: 'custom',
+      logLevel: 'silent',
+    });
+    ui = (await server.ssrLoadModule('/src/components/ui.tsx')) as UiModule;
+    appMod = (await server.ssrLoadModule('/src/app.tsx')) as AppModule;
+    activityMod = (await server.ssrLoadModule(
+      '/src/components/chat-activity.tsx',
+    )) as ActivityModule;
+  });
+
+  after(async () => {
+    await server?.close();
+  });
+
+  test('BackLink renders origin label with href and returns empty markup when opened directly', () => {
+    assert.equal(renderToStaticMarkup(createElement(ui.BackLink, { from: undefined })), '');
+
+    const fromToday = renderToStaticMarkup(createElement(ui.BackLink, { from: 'today' }));
+    assert.match(fromToday, /href="\/today"/);
+    assert.match(
+      fromToday,
+      new RegExp(`aria-label="${t('nav.backTo', { place: t('nav.today') })}"`),
+    );
+    assert.match(fromToday, new RegExp(`>${t('nav.today')}<`));
+
+    const fromSettings = renderToStaticMarkup(createElement(ui.BackLink, { from: 'settings' }));
+    assert.match(fromSettings, /href="\/settings"/);
+    assert.match(
+      fromSettings,
+      new RegExp(`aria-label="${t('nav.backTo', { place: t('nav.settings') })}"`),
+    );
+    assert.match(fromSettings, new RegExp(`>${t('nav.settings')}<`));
+  });
+
+  test('Sidebar highlights belonging place (not origin), puts count only on Today, and exposes Search tile', () => {
+    assert.deepEqual(RAIL_PRIMARY_PLACES, ['today', 'chat', 'tasks']);
+    assert.deepEqual(RAIL_FOOT_PLACES, ['routines', 'settings']);
+
+    assert.equal(navBadgeCount('today', 4), 4);
+    assert.equal(navBadgeCount('today', 0), 0);
+    for (const place of ['chat', 'tasks', 'routines', 'settings'] as Place[]) {
+      assert.equal(navBadgeCount(place, 4), 0);
+    }
+
+    assert.equal(isSearchShortcut({ key: 'k', metaKey: true }), true);
+    assert.equal(isSearchShortcut({ key: 'K', ctrlKey: true }), true);
+    assert.equal(isSearchShortcut({ key: 'k' }), false);
+    assert.equal(isSearchShortcut({ key: 'k', ctrlKey: true, altKey: true }), false);
+    assert.equal(isSearchShortcut({ key: 'j', metaKey: true }), false);
+
+    // Render Sidebar for a task opened from Today: Tasks must be highlighted, Today carries the only count.
+    const html = renderToStaticMarkup(
+      createElement(appMod.Sidebar, {
+        route: routeOf('/tasks/task-1', 'today'),
+        count: 3,
+        connection: 'live',
+        runtime: 'pi · claude-sonnet',
+        onOpenCommand: () => {},
+      }),
+    );
+
+    assert.match(html, /href="\/tasks"[^>]*aria-current="page"/);
+    assert.doesNotMatch(html, /href="\/today"[^>]*aria-current="page"/);
+    assert.match(html, new RegExp(`aria-label="${t('nav.todayCount', { count: 3 })}"`));
+    // Exactly one Needs you count pill in the entire rail.
+    const badgeMatches = html.match(/bg-status-needs-you/g) ?? [];
+    assert.equal(badgeMatches.length, 1);
+    // Search tile button is present.
+    assert.match(html, new RegExp(`aria-label="${t('nav.searchShortcut')}"`));
+    assert.match(html, new RegExp(`<span>${t('nav.search')}</span>`));
+    // Connection state sits at the foot of the rail.
+    assert.match(html, new RegExp(t('connection.connected')));
+  });
+
+  test('Header aligns chat BackLink with the conversation+outline width without hiding it below desktop', () => {
+    const html = renderToStaticMarkup(
+      createElement(appMod.Header, {
+        route: routeOf('/chat', 'today'),
+      }),
+    );
+    assert.match(html, /max-w-\[calc\(var\(--qk-reading-width\)\+352px\)\]/);
+    assert.doesNotMatch(html, /hidden desktop:block/);
+    assert.match(html, new RegExp(`>${t('nav.today')}<`));
+  });
+
+  test('ConversationLiveIndicator renders eating-leaf brand mark and ChatActivityGroup keeps failures only', () => {
+    const liveHtml = renderToStaticMarkup(
+      createElement(activityMod.ConversationLiveIndicator, {
+        phase: {
+          kind: 'searching',
+          label: t('assistant.livePhase.searching'),
+          hasRunningTool: true,
+        },
+        since: Date.now(),
+      }),
+    );
+    assert.match(liveHtml, /role="status"/);
+    assert.match(liveHtml, /fill-brand-coat/);
+    assert.match(liveHtml, /fill-brand-leaf/);
+    assert.match(liveHtml, /qk-eating-stage-1/);
+    assert.match(liveHtml, /sr-only/);
+    assert.match(liveHtml, new RegExp(t('assistant.livePhase.searching')));
+
+    // Settled routine tool calls render nothing.
+    const settledDone = renderToStaticMarkup(
+      createElement(activityMod.ChatActivityGroup, {
+        activities: [
+          { tool: 'list_tasks', label: '查看了任务列表', status: 'done', note: '6 个任务' },
+          { tool: 'push_task', label: '请求推送分支', status: 'waiting' },
+        ],
+      }),
+    );
+    assert.equal(settledDone, '');
+
+    // Failed tool steps remain visible as calm failure notices.
+    const failedLabel = '查看 ginkolic/quokka 的 CI 运行 #47128195883';
+    const settledFailed = renderToStaticMarkup(
+      createElement(activityMod.ChatActivityGroup, {
+        activities: [
+          { tool: 'list_tasks', label: '查看了任务列表', status: 'done' },
+          { tool: 'get_ci', label: failedLabel, status: 'failed', detail: 'HTTP 502' },
+        ],
+      }),
+    );
+    assert.match(
+      settledFailed,
+      new RegExp(t('assistant.activity.failedSingle', { label: failedLabel })),
+    );
+    assert.match(settledFailed, /HTTP 502/);
+    assert.doesNotMatch(settledFailed, /查看了任务列表/);
+  });
+
+  test('search overlay shows latest 1 per category when empty, filters when typing, and never fabricates data', () => {
+    const now = Date.parse('2026-12-01T09:00:00Z');
+    assert.deepEqual(
+      buildSearchGroups({ tasks: [], routines: [], messages: [], query: '', now }),
+      [],
+    );
+
+    const tasks: Task[] = [
+      makeTask('t1', {
+        title: '调研三种本地向量数据库',
+        status: 'running',
+        currentStep: '正在阅读 sqlite-vec 的文档',
+        updatedAt: '2026-12-01T08:57:00Z',
+      }),
+      makeTask('t2', {
+        title: '修复 #123 的 CI 失败',
+        status: 'waiting',
+        currentStep: '等你批准推送',
+        updatedAt: '2026-12-01T08:52:00Z',
+      }),
+    ];
+    const messages: ChatMessage[] = [
+      { id: 1, at: '2026-11-30T21:10:00Z', role: 'user', text: '旧问题' },
+      { id: 2, at: '2026-11-30T21:10:05Z', role: 'assistant', text: '旧回答' },
+      { id: 3, at: '2026-12-01T07:42:00Z', role: 'user', text: '向量数据库该比哪几项' },
+      {
+        id: 4,
+        at: '2026-12-01T07:42:10Z',
+        role: 'assistant',
+        text: '先比部署方式、数据规模和查询速度。',
+      },
+    ];
+    const routines: Routine[] = [
+      makeRoutine('r1', {
+        title: 'GitHub 趋势',
+        lastRunAt: '2026-12-01T08:30:00Z',
+        lastStatus: 'done',
+        lastResult: '榜单没有新面孔，diagram-design 一天升了 5 位',
+        nextRunAt: '2026-12-02T08:30:00Z',
+      }),
+      makeRoutine('r2', {
+        title: '每日简报',
+        kind: 'brief',
+        lastRunAt: '2026-11-30T09:00:00Z',
+        lastStatus: 'done',
+        lastResult: '完成 2 个任务，没有失败',
+        nextRunAt: '2026-12-02T09:00:00Z',
+      }),
+    ];
+
+    const emptyGroups = buildSearchGroups({ tasks, routines, messages, query: '', now });
+    assert.deepEqual(
+      emptyGroups.map((g) => [g.kind, g.label, g.items.length]),
+      [
+        ['tasks', t('command.recentTasks'), 1],
+        ['chat', t('command.recentChat'), 1],
+        ['reports', t('command.recentReports'), 1],
+        ['routines', t('command.recentRoutines'), 1],
+      ],
+    );
+    assert.equal(emptyGroups[0]?.items[0]?.title, '修复 #123 的 CI 失败');
+    assert.equal(emptyGroups[1]?.items[0]?.title, '向量数据库该比哪几项');
+    assert.equal(emptyGroups[2]?.items[0]?.detail, 'GitHub 趋势');
+    assert.equal(emptyGroups[3]?.items[0]?.title, 'GitHub 趋势');
+
+    const filtered = buildSearchGroups({ tasks, routines, messages, query: '向量数据库', now });
+    assert.deepEqual(
+      filtered.map((g) => [g.kind, g.label, g.items.length]),
+      [
+        ['tasks', t('command.tasks'), 1],
+        ['chat', t('command.chat'), 1],
+      ],
+    );
+    assert.equal(filtered[0]?.items[0]?.targetPath, '/tasks/t1');
+    assert.equal(filtered[1]?.items[0]?.targetPath, '/chat');
+
+    const noMatch = buildSearchGroups({ tasks, routines, messages, query: '不存在的内容xyz', now });
+    assert.deepEqual(noMatch, []);
+  });
+});

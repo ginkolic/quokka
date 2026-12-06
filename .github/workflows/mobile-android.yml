@@ -1,0 +1,65 @@
+name: Mobile Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Build profile (dev includes expo-dev-client for Metro hot reload)
+        required: true
+        default: dev
+        type: choice
+        options:
+          - dev
+          - release
+      architectures:
+        description: Android ABIs to compile (arm64-v8a covers all modern phones and builds 4x faster)
+        required: false
+        default: arm64-v8a
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-android-${{ github.ref }}-${{ inputs.profile }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Android APK (${{ inputs.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Prebuild Android project
+        working-directory: apps/mobile
+        run: pnpm exec expo prebuild --platform android --non-interactive
+      - name: Build APK
+        working-directory: apps/mobile/android
+        run: |
+          ARCH="${{ inputs.architectures || 'arm64-v8a' }}"
+          if [ "${{ inputs.profile }}" = "release" ]; then
+            ./gradlew assembleRelease -PreactNativeArchitectures="$ARCH" --no-daemon
+          else
+            ./gradlew assembleDebug -PreactNativeArchitectures="$ARCH" --no-daemon
+          fi
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quokka-android-${{ inputs.profile }}
+          path: apps/mobile/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error

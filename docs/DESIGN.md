@@ -1,0 +1,286 @@
+# Design rules (draft)
+
+> Read with [VISION.md](VISION.md) and [PRODUCT.md](PRODUCT.md). The visual direction is **A · Quiet Ink** (section 17). Values still marked **(starting point)** get tuned while building the first screens.
+
+These are the rules for how the product looks, reads and behaves on every surface: web, desktop, phone and Feishu cards. Every UI change follows them, whoever writes it: the author, a contributor or a coding agent.
+
+They are rules, not suggestions. A reviewer can point at a section number and ask for a change. If a rule stops you from doing the right thing, change the rule in the same PR and say why. Don't quietly break it.
+
+Fix what you touch. Don't restyle the app in sweeps; they conflict with everyone else's work.
+
+Section 18 lists the rules that checks enforce. The rest rely on review.
+
+## 1. Principles
+
+1. **Calm by default.** The resting screen is quiet. Nothing blinks, counts or competes for attention unless the person needs to act. When in doubt, leave it out.
+2. **Needs you is the heart.** The product exists so people can stop watching agents. Anything that needs a decision goes to Needs you, and nothing else pretends to need one.
+3. **Show what will happen.** Before an action with an effect, the person sees exactly what it does, to what, and whether it can be undone. No vague "Allow tool?" prompts.
+4. **One product.** A new screen looks like it was always there. Use the tokens, components and words that already exist. A one-off style is a bug.
+5. **Name it, don't explain it.** A good label beats a paragraph. If a control needs help text to be understood, rename or redesign it first.
+6. **Plain words.** Say what people know, not what the code calls it: "workspace", not "sandbox root"; "pushed the branch", not "ran git push".
+7. **Every state is designed.** Empty, loading, error, offline, long text, narrow window, light and dark. Nobody ships only the happy path.
+8. **Every surface is first class.** A screen is not done until it works on a phone. Desktop is not the "real" app with a cramped mobile copy.
+9. **Everyone can use it.** Keyboard, touch, screen readers and reduced motion are part of the design, not a follow-up.
+10. **Borrow the feel, never the form.** Other products may inspire the finish. Don't copy their signature parts, layouts or art; build ours.
+
+## 2. Where things go
+
+The product has five places. Put new things where they belong instead of adding a new place.
+
+| Place | What lives there |
+|---|---|
+| **Today** (今天) | The default place. What needs you (approvals, questions, results to review, items from event sources) on top, then what is running and what happened since you left. A composer sends to the conversation. |
+| **Conversation** (对话) | The conversation with the main assistant. Opened from the sidebar it lands at the latest message. |
+| **Tasks** | Every task: a list, and a detail page with live progress, the result and the record. |
+| **Routines** | Scheduled and conditional tasks, reminders, the daily brief. |
+| **Settings** | Four semantic groups across desktop, tablet and phone: assistant & execution (assistant, memory, workers), capabilities & extensions (plugins, skills), safety & record (approvals, audit trail, usage), and devices & preferences (appearance, devices, cleanup; the desktop app adds its own section). |
+
+- **No new top-level places.** A new feature goes inside one of the five, in a menu, or in the command palette.
+- **One count only.** Needs you, on Today's entry, may show how many items wait on the person. Nothing else shows a count badge. A status mark on the row it belongs to is fine.
+- **No new settings by default.** Prefer a good automatic behavior. A new setting needs a reason in the PR: who needs it, and why a default can't serve them.
+- **A setting has one home.** Don't add a second place to change the same thing.
+- **Tasks open in context.** A task opened from a conversation or a Needs you item shows its origin, and Back returns there.
+
+### Layout per surface (starting point)
+
+- **Desktop and wide web:** a slim rail of icon-and-label tiles (the brand mark, then Today, Conversation, Tasks and Search; Routines and Settings at its foot with the connection state under them, so no place scrolls away). Running tasks are not listed in the rail; they sit in Today's right column with their current steps. Today has a main column (needs you, since you left, the composer) and, from 1024 up, a right column (in progress and earlier today); narrower, the right column stacks under the main column in the phone's order. Main places share one header, width, and alignment rhythm: top-level pages (Today, Tasks, Routines) use a left-aligned `text-display` heading inside a consistent content column (single-column reading width for Tasks and Routines; two-column split for Today on wide viewports, with the composer staying close below sparse content rather than floating at the bottom of a maximized window); Conversation uses a compact sticky top bar aligned to the reading column; Settings uses a two-column section list + reading-width detail pane with one heading per view. Task detail follows the same rhythm: from 1024 up (when not embedded in a narrow side panel), a reading-width main column holds the header, top action zone (approvals, watchdog alert, failure/stop recovery), chronological turns and a fixed bottom composer outside the scroll area, while a sticky right context rail (272–300px) holds changed files with totals, output files, read sources, and task metadata/token usage/boundary/audit/cleanup; narrower viewports and the 420px embedded side panel adapt via container queries into a single stacked column. Pages opened from somewhere show `‹ <where you came from>` at the top; the rail highlights the place the page belongs to. On wide screens (`>=1280px`), Tasks may use a master-detail split; the detail panel never holds the only copy of something. The connection state is a quiet dot and "已连接" at the foot of the rail, with its own words when the connection drops; pressing it shows the details (the assistant's runtime, and whether the connection is local, over SSH or to a paired computer).
+- **Phone:** two-page horizontal swipe between Today (left, default) and Tasks (right). The header shows both words ("今天 任务"), the current page in primary text and the other muted and tappable, so the swipe explains itself. Pages use `surface.grouped` with borderless cards. A single bottom row holds the `[≡]` button (carrying the Needs you count) beside a slim composer that sends to the conversation. `[≡]` or pulling up opens a bottom sheet with search, recent tasks, and Today, Conversation, Tasks, Routines and Settings. Today shows the first item that needs you as a short card whose only action opens its decision page, where the answers sit fixed at the bottom; approving never happens from the Today card. The full Needs you list is its own seamless `surface.grouped` screen (a quiet back button above the display heading, with no duplicate stack header or bottom nav bar): event-source rows open a detail-and-actions sheet on tap (so Done, Dismiss and external links never rely on hidden gestures alone), swipe left for Done/Dismiss (with full-swipe dismiss and a transient `surface.card` Undo pill, never right-swipe to launch tasks), and offer a quiet group-level `清理` action (batch CI/all cleanup and on-demand multi-select using `surface.sunken` for selected rows; approval cards never enter batch cleanup). Background approvals and finished or failed tasks surface via a transient top pill (`shadow.overlay`) that jumps to the target. Sheets for details, never a third column.
+- **Feishu:** brief, cards and replies only; anything longer links to the app.
+
+## 3. Needs you and approval cards
+
+Approval cards are the product's most important component. They follow one anatomy on every surface, Feishu included.
+
+### Anatomy
+
+1. **What:** a verb and an object, in plain words: "Push branch `fix-ci` to `origin`", "Post a comment on #123".
+2. **Where:** the target: repository, person, service, path.
+3. **Preview:** the exact content or change: the comment text, the diff summary, the command. Never replace confirm-floor content with a summary; long previews collapse cleanly by default with a one-tap expand toggle so the decision buttons stay in view while the complete exact text remains inspectable.
+4. **Why it asks:** one short reason: "Crosses the workspace boundary", "Sends on your behalf", "Doesn't match what you asked for".
+5. **Effect:** whether it can be undone, shown as a fixed mark and word, not color alone.
+6. **Who:** the task and runtime that asked, as a quiet line under the preview. On that task's own page, the runtime alone.
+7. **Answers:** once / for this task / always / deny. Confirm-floor cards never offer "always". "Ask a question" sits apart from the answers.
+
+### Layout of the answers
+
+- **Approve once** (primary, wider) and **Deny** sit side by side. On a phone, a card that also offers **Edit** gives the primary button its own row, with **Edit** and **Deny** side by side under it, since three labels do not fit one row without wrapping.
+- **For this task** and **Always** live behind a quiet "More ways to allow" disclosure; on phones, behind a "More" button.
+- **Ask a question** is a text link on the same line as the disclosure. Where they fit, both sit at the far end of the answers' row, apart from the answers; on a phone they take the row below.
+- The title uses the heading size in semibold. The effect (step 5) sits right under it as marks, not at the bottom of the card.
+- **Where** and **why** (steps 2 and 4) share one line above the preview, so the preview stands out. Their labels, and the preview's, are for screen readers only.
+- The preview uses the code face, except editable content, which is text written for people and uses the text face.
+- **Confirm-floor cards** carry a fixed mark: a lock icon and "<kind> · confirm every time" (公开发布 · 每次都要确认), outlined in the needs-you color. Their exact content is inspectable in full (collapsing cleanly with one-tap expand when long); their answers are confirm, edit and deny.
+
+### States
+
+- **Waiting:** the default.
+- **Clarifying:** a question is being answered; the card stays valid.
+- **Stale:** the state changed before the answer; the card says so and offers nothing to approve.
+- **Expired:** nobody answered in an unattended task; the card says nothing was done.
+- **Answered:** shows the answer, who gave it and when, then leaves Needs you.
+- A stale or expired card stays where it was, as a one-line card, until the person removes it: nothing ran, and they may not have seen it happen. An answered card leaves by itself after a few seconds.
+
+### Rules
+
+- A card never blocks the conversation.
+- Never stack more than one primary button. Deny is always visible and never hidden in a menu.
+- The same card answered on one device updates everywhere at once.
+- Event-source items (a review request, a CI failure) use the same row style as cards, with their own suggested action instead of approve and deny.
+- Task review items (`NeedsYouKind.review`, tasks paused in `pending-next`) appear in their own quiet "待你决定下一步" group with an amber dot, the factual closure headline, the top recommended next action preview, and a direct navigation link to the task page; on phones, the top Today card opens the task page rather than triggering side-effect actions directly from Today.
+
+## 4. Tasks and progress
+
+- **One status vocabulary everywhere:** Queued, Working, Needs you, Done, Failed, Stopped. No synonyms. Stopping a follow-up turn on an already completed task marks only that turn as stopped and keeps the task's overall status as Done so delivered work is never masked as Stopped.
+- **Tasks list groups active work first.** Active tasks (those waiting on the person first, then newest) sit in one quiet section above ended tasks, without adding count badges outside Needs you.
+- **A task row says each fact once:** the title with one short time beside it (how long it has run, or when it ended), then the current step or result, then one quiet line. The status word is left out only when a waiting task's step already says what it waits for; screen readers still hear it. How long an ended task took, and its turns, are on its page.
+- **Chronological turns, result clear, record folded.** A task presents its turns in strict chronological order across every status (the initial goal folded quietly above Turn 1 with a plain-text preview strip when folded and nested Markdown when expanded, clamping active first-turn goals by height rather than `line-clamp`; follow-up user messages in soft accent bubbles; worker replies without bubbles and with a quiet copy action; each turn's own tool steps folded below it using the unified step timeline with status icons, timestamps and expandable output—never mixing earlier turns' steps into later turns, and never placing final delivery cards above later turns' replies). Active watchdog alerts (stalled or tool-failure loops), pending approvals, and the universal **TaskNextCard** (when `closure.stage === 'pending-next'`) surface in the top action zone above Turn 1. `TaskNextCard` uses one domain-agnostic anatomy across coding, pure analysis/decision, and arbitrary MCP tasks: an amber-accented header ("待决定下一步" + reason), the factual closure headline, optional pending checks, up to three data-driven dynamic next-action options (the first recommended option carries the single primary button, alternatives render as quiet clickable rows, and each option states who acts and whether confirmation is required), and a universal closure footer holding only **标记完成** and **放弃并清理**. Tasks in `watching` omit the amber Needs you chrome and display a quiet external-wait summary instead. Queued instructions while a task is active appear as slightly muted user bubbles with inline "run now" and "cancel" links—no dashed boxes or extra mode toolbars. Follow-up input sits fixed at the bottom outside the scroll area in the same single-box composer as Assistant; while active, an inline interrupt verb appears beside Send only once the person starts typing.
+- **Live progress stays readable.** Show the current step in one line; fold tool calls and output into expandable steps with timestamps. Never let streaming output push the reader's place around. Scrolling past the task title reveals a quiet sticky compact top bar with origin back link, status mark, truncated title and Stop.
+- **Live means visible.** A task in progress shows its current step and elapsed time for the active turn wherever it appears (sidebar, conversation card, task detail), with a thin progress bar when progress is known. In the conversation, a single task renders one unified live card while active (whether started from a handoff proposal or directly), shows its worker runtime and start time quietly in the card's metadata line (both while active and once ended), omits internal proposal-settlement notices and separate started-task status lines, and transitions cleanly to its single Task Result Card once ended (swapping in-place if the ended result notice has not yet arrived, and yielding to the Task Result Card once present so each task always renders one card). Settled assistant replies omit routine tool-call trees (approval cards, task cards, inline Markdown links and Audit already surface every effect and source) and retain only failed tool notices so errors are never silently swallowed. While an assistant reply is in progress before text streams (or while a tool is running), the conversation shows the animated eating-leaf `BrandMark` (`QuokkaEatingMark`) and gently reveals a calm, tool-agnostic phase label and elapsed seconds after ~2.5s, exiting cleanly once text takes over or the reply settles. Ended tasks show when they ended, and on their page how long they took, while keeping their origin link and read sources (collapsed by default) inspectable. A working task's mark is a ring; a task that needs you has a filled needs-you dot.
+- **Sends feel instant.** The person's message appears at once with a quiet "delivered" mark; the assistant's reply streams in with a caret. No spinner for anything local.
+- **Stop is quiet.** Stopping a task sits in the top corner as a plain text button with inline confirmation, never beside the input.
+- **Changes and outputs are reviewable.** A task that changed files shows file count and `diff.added` / `diff.removed` totals in its header, folds diffs per file, and opens a wide/fullscreen view on both web and phone. Newly added Markdown files default to rendered preview with a standard `SegmentedControl` (`源码 | 预览`) to switch modes, and diffs of prose files (`.md`, `.mdx`, `.txt`, `.rst`) wrap lines cleanly instead of scrolling sideways. Standalone tasks list their workspace files (folding long lists cleanly) for inline preview and download, and clean read-only tasks with no changes or output files omit workspace retention/cleanup chrome.
+
+## 5. Color
+
+- **Every color is a token.** No raw hex, rgb or named colors in components.
+- **One accent.** The accent marks the primary action, links, focus and the person's own messages. Nothing else.
+- **Status colors have fixed meanings:** working, needs you, done, failed, and caution for effects that can't be undone. Each pairs with an icon or a word; color is never the only signal.
+- **Light and dark ship together.** Every token has both values. A change is checked in both themes.
+- **Contrast meets WCAG AA** for text and meaningful icons.
+- **No decorative gradients, glows or glass.**
+- **Diff counts use their own tokens** (`diff.added`, `diff.removed`), never a status color.
+
+### Palette (Quiet Ink, starting values)
+
+Near-monochrome warm neutrals with one cobalt accent.
+
+| Token | Light | Dark | Role |
+|---|---|---|---|
+| `surface.page` | #FAFAF9 | #141413 | Page and sidebar |
+| `surface.card` | #FFFFFF | #1C1C1B | Cards, panels, composer, tab bar |
+| `surface.sunken` | #F3F3F1 | #262624 | Selected nav row, quotes, inline code, progress track |
+| `line` | #E7E6E3 | #34332F | Hairlines and control borders |
+| `text.primary` | #1C1C1A | #ECEBE7 | Text |
+| `text.secondary` | #55544F | #BDBBB4 | Secondary text |
+| `text.muted` | #6B6A65 | #A2A099 | Meta, timestamps, placeholders |
+| `accent` | #2747D9 | #8EA2FF | Primary action, links, focus, working state |
+| `accent.on` | #FFFFFF | #10131F | Text on the accent |
+| `accent.soft` | #EEF1FD | #232A4D | The person's own messages |
+| `status.needsYou` | #B45309 | #F2A65A | Needs you: dots, count, effect marks |
+| `status.needsYou.soft` | #FDF3E3 | #3A2A17 | Needs-you marks and banners |
+| `status.done` | #15803D | #6CCB8A | Finished steps, connected |
+| `status.failed` | #B42318 | #F28B82 | Failed tasks and steps, errors |
+| `diff.added` | #15803D | #6CCB8A | Lines added |
+| `diff.removed` | #B4443C | #F0918A | Lines removed |
+| `qr.surface` | #FFFFFF | #FFFFFF | Behind a QR code: light in both themes, so phone cameras read it |
+| `qr.module` | #1C1C1A | #1C1C1A | A QR code's dark squares, dark in both themes |
+| `surface.grouped` | #F3F3F1 | #141413 | Phone pages behind borderless cards |
+| `overlay.scrim` | rgba(28,28,26,0.35) | rgba(0,0,0,0.5) | Behind sheets, drawers and the search overlay (lands with the same phase) |
+| `control.selected` | #FFFFFF | #474641 | The chosen option of a segmented control (lands with the same phase) |
+| `brand.coat` | #F3EFE8 | #ECEBE7 | Quokka brand mark coat, warm cream in both themes |
+| `brand.ink` | #1C1C1A | #1C1C1B | Quokka brand mark linework and features, dark ink in both themes |
+| `brand.leaf` | #15803D | #6CCB8A | Quokka brand mark leaf accent |
+
+The source of truth is `packages/tokens/tokens.json`; this table mirrors it. Its tests check every text and mark color for WCAG AA on each surface, in both themes.
+
+## 6. Type
+
+- **Faces:** Instrument Sans for Latin text, IBM Plex Mono for code, paths and commands. Chinese uses the platform's system face: PingFang SC on Apple, Microsoft YaHei UI on Windows, Noto Sans SC on Linux and Android. Components never set a font family.
+- **Scale:** 12 caption, 13 secondary, 14 body, 16 reading, 16 heading, 20 title, 26 display. Default body is 14 (and conversation reading prose is 16) on every surface; in **Settings → Appearance** (stored per device), the user may pick one of three token scales—small (13 body / 14 reading), standard (14 body / 16 reading, default), or large (16 body / 18 reading)—scaling the type hierarchy cleanly while keeping caption at a 12px Chinese legibility floor and body Chinese line-height at least 1.6.
+
+| Token | Size | Leading | Weight | Role |
+|---|---|---|---|---|
+| `text.caption` | 12 | 1.5 | regular | Meta, timestamps, rail labels (12px Chinese legibility floor) |
+| `text.secondary` | 13 | 1.6 | regular / medium | Secondary text, buttons, controls |
+| `text.body` | 14 | 1.6 | regular | Default body text on every surface |
+| `text.reading` | 16 | 1.75 | regular | Conversation reading text: assistant replies and user bubbles |
+| `text.heading` | 16 | 1.5 | semibold | Card titles, dialog titles, section headings |
+| `text.title` | 20 | 1.4 | semibold | Page subtitles and conversation section headings |
+| `text.display` | 26 | 1.3 | semibold | Page display headings |
+- **Three weights:** regular for text, medium for navigation, buttons and labels, semibold for headings and for the titles of cards and list rows. Microsoft YaHei UI has no medium, so on Windows medium Chinese looks regular: never rely on medium alone to set something apart.
+- **Chinese text:** line height at least 1.6 for body text; no letter spacing; no italics; no all-caps for mixed text.
+- **Code, paths and commands** use the code face and are never truncated in a preview that asks for approval.
+
+## 7. Space and layout
+
+- **4px grid.** Every margin, padding and gap is a multiple of 4.
+- **Spacing scale (starting point):** 4, 8, 12, 16, 24, 32, 48.
+- **Touch targets** are at least 44 by 44 on every surface.
+- **Breakpoints (starting point):** phone under 640, tablet 640 to 1024, desktop above 1024.
+- **Safe areas** are respected on phones and in desktop windows with custom title bars.
+- **Reading width** for conversation and results stays under about 720 by default so lines don't run too long; on desktop and wide web, **Settings → Appearance** offers an optional wide reading width (960) for long code blocks, tables and reports.
+
+## 8. Shape and depth
+
+- **Radius scale (starting point):** 6 marks and inline code, 8 nav rows and small buttons, 10 buttons, 12 cards and panels (phone cards too), 16 message bubbles, the composer, sheets and dialogs, full for pills and avatars.
+- **Assistant replies have no bubble;** only the person's messages sit in a soft accent bubble. Replying to an assistant message or routine card stays equally quiet: a single-line reference strip inside the composer and a quiet clickable reference line above the sent message that scrolls back to the target—never nested quote boxes inside bubbles, and never horizontal swipe-to-reply on phones (which would compete with the two-page workspace swipe).
+- **Depth comes from surfaces, not shadows.** Three surface levels: page, card, overlay. Shadows only on overlays (menus, popovers, dialogs, sheets, and transient event pills); composers stay flat `surface.card` with hairline borders.
+- **Dividers** are hairlines, used only where spacing can't separate.
+- **Frames in the conversation** are for approval cards and for the tasks a message started, which share one list. Briefs and reminders have no frame.
+- **Scrollbars** on web and desktop are thin, on a clear track; high contrast keeps the system's own.
+
+## 9. Icons
+
+- **One icon set** across web, desktop and phone: **Phosphor** (`@phosphor-icons/react` on web/desktop, `phosphor-react-native` on Expo), `regular` weight by default and `duotone` for active navigation items and selected segmented controls so Quiet Ink stays calm without adding extra colors. Phone uses the same set, or the platform's symbols where the native control expects them.
+- **No emoji as icons**, no icon fonts, no mixed sets.
+- **Sizes:** 16 inline, 20 in controls, 24 in navigation.
+- **Icon-only buttons** have an accessible name and a tooltip on desktop.
+- **Brand mark:** the Quokka brand mark (`BrandMark`, and its live-reply animated companion `QuokkaEatingMark`) is the one custom graphic outside Phosphor—a flat vector Quokka holding a leaf using only the `brand.*` tokens (`brand.coat`, `brand.ink`, `brand.leaf`), never gradients or shadows. Favicons and app icons use the companion dark-tile squinting-smile Quokka badge on Quiet Ink surfaces.
+
+## 10. Components
+
+- **Base:** shadcn components on Base UI primitives, restyled to the tokens. The generic shadcn look (gray neutrals, default type, default components untouched) is not our look.
+- **Screens use product components, not primitives.** Shared components live in the UI package; a screen that needs something new adds it there.
+- **Buttons come in six kinds,** all at least 44 tall, `text.secondary` medium: **primary** (the one main action of a card), **secondary** (other explicit actions, on/off buttons), **ghost** (quiet actions: cancel, revoke, ask, stop), **danger** (outlined in the failed color, for deleting or removing), **link** (accent text, navigation only, never an action), and **chip** (a soft pill for a row's suggested action or an example). An accent-colored text button that doesn't navigate is a bug.
+- **On and off:** a preference that takes effect at once is a **Switch**, and so is a plugin: its row shows a switch, with an expand arrow when the row opens on its details and setup, and turning one off still asks first. Something else with its own state (a skill, remote access) shows that state in words and a secondary 打开 / 关闭 button. Filters and exclusive view options are a **SegmentedControl**: a track one step darker than its surface, the chosen option on `control.selected`. A switch's thumb is `text.muted` when off, so it stays visible on the dark track.
+- **Core components:** Button, IconButton, Switch, SegmentedControl, Chip, RowLink, Field, Card, Row, StatusMark, EffectMark, ApprovalCard, NeedsYouRow, TaskRow, TaskProgress, TaskNextCard, ResultSummary, DiffView, Composer, Message, Markdown, EmptyState, ErrorState, Sheet, Dialog, Menu, CommandPalette.
+- **Phone:** Expo builds the same components from the same tokens. Platform conventions win where people expect them: navigation, sheets, pickers, share and keyboard behavior follow iOS and Android.
+- **Markdown** renders the same on every surface, streams without reflowing finished blocks, and keeps code blocks scrollable rather than wrapped.
+
+## 11. Motion
+
+- **Motion explains, never decorates.** It shows where something came from, went to, or changed.
+- **Durations (starting point):** 120ms for small state changes, 200ms for panels and sheets, nothing above 300ms.
+- **Curves come from tokens:** `easing.standard` (smooth deceleration / critically damped spring) for overlays, disclosures, segmented indicators and sheets; `easing.snappy` (light tactile confirmation) for copy checks, settled approval marks and Needs you count bumps. Error alerts may use a single brief horizontal shake (`<= 240ms`, `transform` only) when a validation or action fails.
+- **Animate transform and opacity only.**
+- **Reduced motion** turns movement into fades or nothing, and freezes looping indicators into calm static marks.
+- **Loading and work-in-progress grammar:** keep looping motion quiet and consistent across web, desktop and phone, animating `opacity` and `transform` only:
+  - **`QuokkaEatingMark`** (28px two-handed eating-leaf `BrandMark`, `transform` and `opacity` only) is the live-reply indicator in the assistant conversation while waiting before text streams or while tools run: it plays alone for the first ~2.5s, then gently reveals a breathing tool-agnostic phase label (`思考中` / `查资料中` / `计算中` / `处理中`) and `LiveElapsed`, exiting cleanly once text streams or the turn finishes, and freezing to a calm static full leaf under reduced motion.
+  - **`WorkingRing`** (a subtle 2s opacity pulse on a hollow ring) is the primary live mark for tasks, controls, and anything else actively running, polling, connecting or waiting on a model/subprocess.
+  - **Inline button busy state** shows a small `WorkingRing` (and an active verb when helpful) only on the pressed control after a brief delay (`~250ms`), so fast local responses never flicker while slow network or CLI operations never look frozen.
+  - **Streaming caret & live elapsed** gently pulses at the end of live assistant text and surfaces elapsed seconds once a live step or wait runs past a few seconds.
+  - **Skeletons** use a very low-amplitude opacity breath (no decorative gradients or shimmer sweeps) and **indeterminate progress bars** slide a token-colored bar across `surface.sunken` via `transform` only.
+  - Explicit manual refresh/update icons (`ArrowsClockwise`) may spin while probing or updating. Local instant preferences never show a spinner.
+
+## 12. Words
+
+- **All copy comes from the string catalog.** No literal text in components. The first version ships Chinese; English follows.
+- **One glossary.** Assistant, task, worker, runtime, Needs you, routine, approval, workspace: each has one name in each language and is never swapped for a synonym. The product name **Quokka** appears in chrome, titles, pairing, CLI and external channels; the main assistant is **助手** everywhere, Settings included, never 主助手; a worker is **执行器**, never Agent, worker or 运行时.
+- **Buttons are verbs:** 批准, 拒绝, 停止, 重试. Not 确定 or OK.
+- **Errors say what happened and what to do next,** in that order. Never raw error text, stack traces or provider messages.
+- **No exclamation marks, no emoji, no hype words.**
+- **Say who acts.** "助手已推送分支" or "需要你确认推送", never a passive sentence that hides who did it.
+
+## 13. States
+
+Every screen and component designs these, and a PR shows them:
+
+- empty (with one clear next step; an empty conversation shows the brand mark and one example that fills the composer and never sends by itself),
+- loading (gently breathing skeletons for structure, no spinner walls; inline `WorkingRing` on slow user-triggered actions),
+- error (what failed and a way forward),
+- offline and reconnecting (keep showing the last known state, mark it, and sync when back),
+- long text and many items,
+- narrow width and large text,
+- light and dark.
+
+## 14. Accessibility
+
+- Full keyboard use on web and desktop, with visible focus.
+- One focus mark per control. Buttons, links and rows get a 2px `accent` outline 2px outside them. A text field shows that it is focused with a 2px `accent` outline drawn inside its own edge, and nothing else: no outer ring, no second border, because a text field is focused by every click and a ring outside its border reads as two. A search box that is a dialog's header keeps no mark; the dialog only opens with the caret in it.
+- Screen reader names for every control; live regions for streaming replies and new Needs you items, without announcing every token.
+- Respects system text size, reduced motion and high contrast.
+- Nothing relies on color, hover or gesture alone. Copy and reply on older messages may wait for the mouse or keyboard focus where the main pointer is a mouse; they stay in view on the newest message and on touch devices.
+
+## 15. Across surfaces
+
+- **Same meaning, native manners.** A card, a status or a word means the same everywhere; how it is laid out follows the surface.
+- **Same state everywhere.** Answering, reading or stopping on one device updates the others immediately.
+- **Feishu cards** keep the approval anatomy (section 3) in a reduced form, and link to the app for anything they can't show in full. Changes appear as a summary (files and lines changed) with a link to the full diff. A confirm-floor card must show the full content; if it doesn't fit, the card offers no approval and links to the app.
+
+## 16. Tokens
+
+- **One source.** Tokens live as JSON in the tokens package: color, type, space, radius, motion, surface.
+- **Generated outputs:** CSS variables and the Tailwind theme for web and desktop, a theme object for Expo. Generated files are never edited by hand.
+- **Names are semantic,** by role, not by value: `surface.card`, `text.secondary`, `status.needsYou`, not `gray-100`.
+- **A new token** has a value in both themes, a description of its role, and a reason it can't reuse an existing one.
+
+## 17. How design work happens
+
+1. **Direction first.** Before building screens, explore two or three visual directions and prototype the key screens in each. Check each on phone and desktop, light and dark. Pick one; the losers are deleted, not kept as options.
+
+   **Chosen (2026-11-24): A · Quiet Ink.** Calm and typographic: near-monochrome warm neutrals, one cobalt accent, generous space, hairlines instead of shadows, assistant replies without bubbles. Speed shows through live task progress, instant sends and a visible connection state rather than through density or color. It beat B · Swift (messenger density, bubbles everywhere) and C · Night Shift (dark-first console). The prototypes, including settings and the empty, reconnecting and large-text states, are in the [Visual directions canvas](https://claude.ai/artifact/McLKxZcM5wgnEToJKLL93V) (private to its owner).
+2. **References.** We take the feel, never the form, from three places:
+   - **Persona** for information architecture: one assistant, an inbox of what needs you, approvals you can answer anywhere.
+   - **AI chat apps** for calm: quiet chrome, the conversation at the center, generous reading type, a composer that is always ready.
+   - **Telegram** for speed: sends appear instantly, local actions never show a spinner, lists scroll and open without delay, the last known state shows at once after a reconnect, transitions are short and direct.
+
+   We don't copy their layouts, bubble shapes, colors, icons, illustrations or names.
+3. **Every UI PR** includes before and after screenshots (desktop and phone, light and dark), names the rules it follows, and explains any deviation.
+4. **Declutter pass.** Look at a real screenshot, not the code: remove anything that doesn't help the current job, say each fact once, keep one accent, put the main action first.
+5. **Self-check** before asking for review: tokens only, one icon set, copy from the catalog, every state shown, keyboard and screen reader checked, works at phone width.
+
+## 18. What checks enforce
+
+Checked now, in `packages/tokens` and the `test/design-rules.test.ts` of `apps/web` and `apps/mobile`: raw colors, font families, literal Chinese copy outside the catalog, icon imports, shadows and gradients in the web and phone apps; one count badge only, the Needs you count on Today's entry (the 99+ cap and the badge styles live only in the badge itself, and the navigation helpers give every other place 0); both themes, contrast and generated files for the tokens. The web app's Tailwind theme holds only the tokens, so a class outside them does not exist. Screenshot tests (`pnpm test:screens`, the Screens workflow) render Today, Tasks, a task, Chat and Settings from the demo data at 1280 and 390, light and dark, and compare them with baselines in `apps/web/test/screens/baseline/`. The baselines are renders from GitHub's Ubuntu runner, so the comparison runs there; to accept an intended change, commit the renders from the run's `screens` artifact. The phone app's native screens are not covered.
+
+
+- No raw colors or font families in component styles.
+- Every token defined in both themes; generated files in sync with the JSON.
+- Icons imported only from the chosen set.
+- No literal user-facing text outside the string catalog.
+- No count badges outside Needs you.
+- Screenshot tests for the key screens in both themes and at phone width.
+
+## 19. Open questions
+
+- How Chinese and Instrument Sans sit together on each platform (weights, baseline), checked on real devices.
