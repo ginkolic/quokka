@@ -10,7 +10,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@earendil-works/pi-schema": "1.7.0",
+    "@earendil-works/pi-schema": "1.8.0",
     "@quokka/plugin-sdk": "workspace:*",
     "@quokka/protocol": "workspace:*",
     "@quokka/strings": "workspace:*"
