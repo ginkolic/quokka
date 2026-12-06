@@ -188,7 +188,9 @@ test('a phone pairs with a link, waits to be allowed, and gets its own cookie', 
   const { call, owner, remote, turnOn, pairUntilWaiting } = await daemon(t);
   await turnOn();
   const opened = (await call('POST', '/devices/pairing', { headers: owner })).body as OpenedPairing;
-  assert.match(opened.url, new RegExp(`^${REMOTE}/pair#[\\w-]{20,}$`));
+  const pairPrefix = `${REMOTE}/pair#`;
+  assert.ok(opened.url.startsWith(pairPrefix));
+  assert.match(opened.url.slice(pairPrefix.length), /^[\w-]{20,}$/);
   assert.equal(opened.via, 'tailscale');
   // The secret is in the link only, never in what Settings shows.
   const shown = (await call('GET', '/settings', { headers: owner })).body as Settings;

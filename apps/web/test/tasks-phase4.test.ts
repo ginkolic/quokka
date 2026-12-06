@@ -348,7 +348,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.ok(withResearchData.includes('LanceDB 嵌入在进程里，不用另起服务。'));
     assert.ok(withResearchData.includes('还没测性能，最后的建议以报告为准。'));
     assert.ok(withResearchData.includes(t('task.p4.sourcesTitle', { count: 2 })));
-    assert.ok(withResearchData.includes('lancedb.github.io'));
+    assert.ok(withResearchData.includes('>lancedb.github.io<'));
     assert.ok(
       withResearchData.includes(
         'href="https://lancedb.github.io/lancedb/basic/" target="_blank" rel="noopener noreferrer"',

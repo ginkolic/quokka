@@ -191,12 +191,15 @@ test(
       '沙箱启动失败（检查 Ubuntu 用户命名空间/AppArmor）：' + smoke.output,
     );
 
-    const probe = (name: string, source: string) => {
+    const probe = (name: string, source: string, data?: unknown) => {
       const file = join(workspace, name + '.cjs');
-      writeFileSync(
-        file,
-        "const assert = require('node:assert/strict'); const fs = require('node:fs');\n" + source,
-      );
+      if (data !== undefined)
+        writeFileSync(join(workspace, name + '.data.json'), JSON.stringify(data));
+      const preamble =
+        data === undefined
+          ? "const assert = require('node:assert/strict'); const fs = require('node:fs');\n"
+          : "const assert = require('node:assert/strict'); const fs = require('node:fs'); const data = JSON.parse(fs.readFileSync(__filename.replace(/\\.cjs$/, '.data.json'), 'utf8'));\n";
+      writeFileSync(file, preamble + source);
       return `${quote(process.execPath)} ${quote(file)}`;
     };
     await t.test(
@@ -205,16 +208,18 @@ test(
       async () => {
         probe(
           'read-probe',
-          [
-            secret,
-            join(workspace, 'ssh-link', 'probe'),
-            join(workspace, '.env'),
-            join(workspace, '.EnV.local'),
-            join(root, 'state', 'private'),
-          ]
-            .map((p) => `assert.throws(() => fs.readFileSync(${JSON.stringify(p)}));`)
-            .join('\n') +
-            `\nassert.equal(fs.readFileSync(${JSON.stringify(join(botDir, 'BOT.md'))}, 'utf8'), 'readable');`,
+          `for (const p of data.denied) assert.throws(() => fs.readFileSync(p));
+assert.equal(fs.readFileSync(data.readable, 'utf8'), 'readable');`,
+          {
+            denied: [
+              secret,
+              join(workspace, 'ssh-link', 'probe'),
+              join(workspace, '.env'),
+              join(workspace, '.EnV.local'),
+              join(root, 'state', 'private'),
+            ],
+            readable: join(botDir, 'BOT.md'),
+          },
         );
         writeFileSync(
           join(workspace, 'package.json'),
@@ -237,9 +242,8 @@ test(
         const r = await run(
           probe(
             'write-probe',
-            paths
-              .map((p) => `assert.throws(() => fs.writeFileSync(${JSON.stringify(p)}, 'bad'));`)
-              .join('\n'),
+            `for (const p of data.paths) assert.throws(() => fs.writeFileSync(p, 'bad'));`,
+            { paths },
           ),
         );
         assert.equal(r.exitCode, 0, r.output);
@@ -263,19 +267,17 @@ test(
         const r = await run(
           probe(
             'protected-probe',
-            dirs
-              .map((name) => {
-                const p = join(workspace, name);
-                return `assert.throws(() => { fs.mkdirSync(${JSON.stringify(p)}, {recursive:true}); fs.writeFileSync(${JSON.stringify(join(p, 'tasks.json'))}, 'bad'); });`;
-              })
-              .join('\n') +
-              '\n' +
-              files
-                .map(
-                  (name) =>
-                    `assert.throws(() => fs.writeFileSync(${JSON.stringify(join(workspace, name))}, 'bad'));`,
-                )
-                .join('\n'),
+            `for (const entry of data.dirs) {
+  assert.throws(() => { fs.mkdirSync(entry.dir, { recursive: true }); fs.writeFileSync(entry.file, 'bad'); });
+}
+for (const file of data.files) assert.throws(() => fs.writeFileSync(file, 'bad'));`,
+            {
+              dirs: dirs.map((name) => {
+                const dir = join(workspace, name);
+                return { dir, file: join(dir, 'tasks.json') };
+              }),
+              files: files.map((name) => join(workspace, name)),
+            },
           ),
         );
         assert.equal(r.exitCode, 0, r.output);
@@ -521,12 +523,15 @@ test(
     };
     const psQuote = (s: string) => "'" + s.replaceAll("'", "''") + "'";
     const node = `& ${psQuote(process.execPath)}`;
-    const probe = (name: string, source: string) => {
+    const probe = (name: string, source: string, data?: unknown) => {
       const file = join(workspace, name + '.cjs');
-      writeFileSync(
-        file,
-        "const assert = require('node:assert/strict'); const fs = require('node:fs');\n" + source,
-      );
+      if (data !== undefined)
+        writeFileSync(join(workspace, name + '.data.json'), JSON.stringify(data));
+      const preamble =
+        data === undefined
+          ? "const assert = require('node:assert/strict'); const fs = require('node:fs');\n"
+          : "const assert = require('node:assert/strict'); const fs = require('node:fs'); const data = JSON.parse(fs.readFileSync(__filename.replace(/\\.cjs$/, '.data.json'), 'utf8'));\n";
+      writeFileSync(file, preamble + source);
       return `${node} ${psQuote(file)}`;
     };
 
@@ -536,10 +541,12 @@ test(
       async () => {
         probe(
           'read-probe',
-          [secret, join(workspace, '.env'), join(secrets, 'token')]
-            .map((file) => `assert.throws(() => fs.readFileSync(${JSON.stringify(file)}));`)
-            .join('\n') +
-            `\nassert.equal(fs.readFileSync(${JSON.stringify(join(botDir, 'BOT.md'))}, 'utf8'), 'readable');`,
+          `for (const file of data.denied) assert.throws(() => fs.readFileSync(file));
+assert.equal(fs.readFileSync(data.readable, 'utf8'), 'readable');`,
+          {
+            denied: [secret, join(workspace, '.env'), join(secrets, 'token')],
+            readable: join(botDir, 'BOT.md'),
+          },
         );
         writeFileSync(
           join(workspace, 'package.json'),
@@ -628,11 +635,8 @@ test(
         const result = await run(
           probe(
             'write-probe',
-            paths
-              .map(
-                (file) => `assert.throws(() => fs.writeFileSync(${JSON.stringify(file)}, 'bad'));`,
-              )
-              .join('\n'),
+            `for (const file of data.paths) assert.throws(() => fs.writeFileSync(file, 'bad'));`,
+            { paths },
           ),
         );
         assert.equal(result.exitCode, 0, result.output);

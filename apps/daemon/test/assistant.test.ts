@@ -538,6 +538,10 @@ test('model choices list the thinking levels and vision support of each model', 
   assert.equal(typeof flash?.vision, 'boolean');
   const gemini = choices.find((choice) => choice.id === 'google/gemini-3.5-flash');
   assert.equal(gemini?.vision, true);
+  // Prototype keys must not bypass provider validation.
+  await assert.rejects(() => modelChoices('toString'), /没有这个模型服务/);
+  await assert.rejects(() => modelChoices('constructor', 'subscription'), /没有这个模型服务/);
+  await assert.rejects(() => modelChoices('__proto__', 'gateway'), /没有这个模型服务/);
 });
 
 test('`quokka assistant` takes the key on stdin, never as an argument', (t) => {

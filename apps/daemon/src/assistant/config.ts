@@ -556,8 +556,8 @@ export function quietModels(secrets?: string): MutableModels {
 
 function factoryFor(provider: string, auth: 'key' | 'subscription'): Factory {
   const table = auth === 'subscription' ? SUBSCRIPTIONS : PROVIDERS;
-  const factory = table[provider];
-  if (!factory)
+  const factory = Object.hasOwn(table, provider) ? table[provider] : undefined;
+  if (typeof factory !== 'function')
     throw new UserError(
       t('assistant.unknownProvider', { provider, providers: Object.keys(table).join(', ') }),
     );
@@ -565,7 +565,7 @@ function factoryFor(provider: string, auth: 'key' | 'subscription'): Factory {
 }
 
 function gatewayPresetFor(provider: string): GatewayPresetDef {
-  const preset = GATEWAYS[provider];
+  const preset = Object.hasOwn(GATEWAYS, provider) ? GATEWAYS[provider] : undefined;
   if (!preset)
     throw new UserError(
       t('assistant.unknownProvider', { provider, providers: Object.keys(GATEWAYS).join(', ') }),

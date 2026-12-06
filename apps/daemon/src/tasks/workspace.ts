@@ -1031,7 +1031,9 @@ export async function pushRefspec(path: string, branch: string): Promise<string>
     if (ref.length < prefix.length + suffix.length) continue;
     if (!ref.startsWith(prefix) || !ref.endsWith(suffix)) continue;
     const matched = ref.slice(prefix.length, ref.length - suffix.length);
-    const target = dst.replace('*', matched);
+    const dstStar = dst.indexOf('*');
+    const target =
+      dstStar < 0 ? dst : `${dst.slice(0, dstStar)}${matched}${dst.slice(dstStar + 1)}`;
     return `${ref}:${target.startsWith('refs/') ? target : `refs/heads/${target}`}`;
   }
   return `${ref}:${ref}`;

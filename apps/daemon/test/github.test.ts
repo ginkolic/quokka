@@ -950,7 +950,11 @@ test('main assistant creates PR/issue on confirm-floor cards (with editable body
   await until(() =>
     running.assistant
       .view()
-      .messages.find((m) => m.text.includes('https://github.com/me/quokka/pull/51')),
+      .messages.find((m) =>
+        Array.from(m.text.matchAll(/https:\/\/[^\s)>]+/g), (match) => match[0]).some(
+          (url) => url === 'https://github.com/me/quokka/pull/51',
+        ),
+      ),
   );
   assert.ok(asked.at(-1)!.includes('--body=Edited PR body'));
 
@@ -979,7 +983,11 @@ test('main assistant creates PR/issue on confirm-floor cards (with editable body
   await until(() =>
     running.assistant
       .view()
-      .messages.find((m) => m.text.includes('https://github.com/me/quokka/issues/52')),
+      .messages.find((m) =>
+        Array.from(m.text.matchAll(/https:\/\/[^\s)>]+/g), (match) => match[0]).some(
+          (url) => url === 'https://github.com/me/quokka/issues/52',
+        ),
+      ),
   );
 
   // Rerun CI without runId resolves latest failed run #77 before asking on a confirm-floor card.
