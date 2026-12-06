@@ -27,7 +27,7 @@
     "test:screens": "node apps/web/scripts/screens/run.mjs"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
+    "@types/node": "26.6.11",
     "prettier": "3.10.1",
     "typescript": "7.0.2"
   }
