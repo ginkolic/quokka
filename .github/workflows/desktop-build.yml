@@ -105,7 +105,7 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Download built installers
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-in
       - name: Stage release assets and desktop-manifest.json
