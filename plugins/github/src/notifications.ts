@@ -35,8 +35,14 @@ const PAGE = 50;
 /** At most this many open assigned issues, most recently updated first. */
 const ASSIGNED_PAGE = 30;
 
-const WORKFLOW_RUN_RE =
-  /^(.+?)\s+workflow run\s+(failed|cancelled|canceled|timed out|succeeded|action required)\s+for\s+(.+?)\s+branch$/i;
+const WORKFLOW_RUN_STATUSES = [
+  'failed',
+  'cancelled',
+  'canceled',
+  'timed out',
+  'succeeded',
+  'action required',
+] as const;
 
 export interface ParsedWorkflowNotification {
   workflow: string;
@@ -46,18 +52,36 @@ export interface ParsedWorkflowNotification {
 
 /** Parse standard GitHub Actions notification titles like `Check workflow run failed for main branch`. */
 export function parseWorkflowNotification(title: string): ParsedWorkflowNotification | undefined {
-  const match = title.trim().match(WORKFLOW_RUN_RE);
-  if (!match) return undefined;
-  const workflow = match[1]!.trim();
-  const status = match[2]!.toLowerCase();
-  const branch = match[3]!.trim();
+  const normalized = title.trim().replace(/\s+/g, ' ');
+  const lower = normalized.toLowerCase();
+  if (!lower.endsWith(' branch')) return undefined;
+  const body = normalized.slice(0, -' branch'.length);
+  const bodyLower = lower.slice(0, -' branch'.length);
+
+  let bestIdx = -1;
+  let bestStatus = '';
+  let bestMarkerLen = 0;
+  for (const status of WORKFLOW_RUN_STATUSES) {
+    const marker = ` workflow run ${status} for `;
+    const idx = bodyLower.indexOf(marker);
+    if (idx > 0 && (bestIdx < 0 || idx < bestIdx)) {
+      bestIdx = idx;
+      bestStatus = status;
+      bestMarkerLen = marker.length;
+    }
+  }
+  if (bestIdx < 0) return undefined;
+  const workflow = body.slice(0, bestIdx).trim();
+  const branch = body.slice(bestIdx + bestMarkerLen).trim();
   if (!workflow || !branch) return undefined;
-  return { workflow, status, branch };
+  return { workflow, status: bestStatus, branch };
 }
 
 /** GitHub Actions URL filtered to one branch. */
 export function actionsBranchUrl(repositoryUrl: string, branch: string): string {
-  const base = repositoryUrl.replace(/\/+$/, '');
+  let end = repositoryUrl.length;
+  while (end > 0 && repositoryUrl.charCodeAt(end - 1) === 47 /* '/' */) end--;
+  const base = repositoryUrl.slice(0, end);
   return `${base}/actions?query=${encodeURIComponent(`branch:${branch}`)}`;
 }
 

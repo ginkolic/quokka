@@ -576,7 +576,7 @@ test('Feishu bounds long outbound replies with an app link and guards card byte 
   // Direct helper check: preserves surrogate pair boundary and passes through short strings.
   const emojiWall = '😀'.repeat(OUTBOUND_TEXT_MAX);
   const trimmedEmoji = formatOutboundText(emojiWall, 'https://example.test/chat');
-  assert.ok(trimmedEmoji.includes('https://example.test/chat'));
+  assert.ok(trimmedEmoji.endsWith('https://example.test/chat'));
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(trimmedEmoji));
   assert.equal(formatOutboundText('简短回复'), '简短回复');
 

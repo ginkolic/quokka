@@ -116,7 +116,7 @@ describe('TaskNextCard, NeedsYouRow review, and TaskResultCard pending-next', ()
     const html = renderToStaticMarkup(createElement(nextCardMod.TaskNextCard, { task }));
     assert.ok(html.includes(t('task.closure.watchingTitle')));
     assert.ok(html.includes('PR #88 等待合并'));
-    assert.ok(html.includes('https://github.com/owner/repo/pull/88'));
+    assert.ok(html.includes('href="https://github.com/owner/repo/pull/88"'));
     assert.ok(html.includes(t('task.closure.settle')));
     assert.equal(html.includes(t('task.closure.discard')), false);
   });

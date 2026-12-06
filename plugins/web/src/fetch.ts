@@ -210,13 +210,169 @@ export function decodeEntities(input: string): string {
   });
 }
 
+const SKIP_CONTENT_TAGS = new Set([
+  'script',
+  'style',
+  'noscript',
+  'svg',
+  'iframe',
+  'template',
+  'head',
+]);
+
+const CHROME_SKIP_TAGS = new Set([
+  'nav',
+  'footer',
+  'select',
+  'optgroup',
+  'option',
+  'datalist',
+  'details-menu',
+  'menu',
+]);
+
+const BLOCK_CLOSE_TAGS = new Set([
+  'p',
+  'div',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'aside',
+  'nav',
+  'li',
+  'tr',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'blockquote',
+  'pre',
+]);
+
+function readTagName(lower: string, start: number, end: number): string {
+  let i = start;
+  while (i < end) {
+    const code = lower.charCodeAt(i);
+    const isAlpha = code >= 97 && code <= 122;
+    const isDigit = code >= 48 && code <= 57;
+    if (isAlpha || (i > start && (isDigit || code === 45))) {
+      i++;
+    } else {
+      break;
+    }
+  }
+  return lower.slice(start, i);
+}
+
+function findClosingTagEnd(lower: string, tagName: string, from: number): number {
+  const needle = `</${tagName}`;
+  let pos = from;
+  while (pos < lower.length) {
+    const idx = lower.indexOf(needle, pos);
+    if (idx < 0) return -1;
+    const after = idx + needle.length;
+    const nextChar = lower.charCodeAt(after);
+    // Closing tag name must end at `>` or ASCII whitespace (not e.g. `</scripts>`).
+    if (
+      nextChar === 62 ||
+      nextChar === 32 ||
+      nextChar === 9 ||
+      nextChar === 10 ||
+      nextChar === 13
+    ) {
+      const gt = lower.indexOf('>', after);
+      return gt >= 0 ? gt + 1 : lower.length;
+    }
+    pos = after;
+  }
+  return -1;
+}
+
+/** Linear-time plain-text extraction from HTML (avoids regex backtracking and multi-pass pitfalls). */
+function stripHtmlTagsLinear(
+  raw: string,
+  options: { stripChrome?: boolean; structure?: boolean },
+): string {
+  const lower = raw.toLowerCase();
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < raw.length) {
+    const lt = raw.indexOf('<', i);
+    if (lt < 0) {
+      out.push(raw.slice(i));
+      break;
+    }
+    if (lt > i) out.push(raw.slice(i, lt));
+
+    if (raw.startsWith('<!--', lt)) {
+      const commentEnd = raw.indexOf('-->', lt + 4);
+      if (commentEnd < 0) {
+        if (options.structure) out.push(' ');
+        break;
+      }
+      if (options.structure) out.push(' ');
+      i = commentEnd + 3;
+      continue;
+    }
+
+    const gt = raw.indexOf('>', lt + 1);
+    if (gt < 0) break;
+
+    if (options.structure) {
+      const isClosing = raw.charCodeAt(lt + 1) === 47; // '/'
+      const tagName = readTagName(lower, isClosing ? lt + 2 : lt + 1, gt);
+      const selfClosing = !isClosing && raw.charCodeAt(gt - 1) === 47;
+
+      if (isClosing) {
+        if (BLOCK_CLOSE_TAGS.has(tagName)) out.push('\n');
+        i = gt + 1;
+        continue;
+      }
+
+      if (
+        tagName &&
+        (SKIP_CONTENT_TAGS.has(tagName) || (options.stripChrome && CHROME_SKIP_TAGS.has(tagName)))
+      ) {
+        out.push(' ');
+        if (selfClosing) {
+          i = gt + 1;
+          continue;
+        }
+        const closeEnd = findClosingTagEnd(lower, tagName, gt + 1);
+        if (closeEnd >= 0) {
+          i = closeEnd;
+          continue;
+        }
+        if (options.stripChrome && tagName === 'option') {
+          const nextLt = raw.indexOf('<', gt + 1);
+          i = nextLt >= 0 ? nextLt : raw.length;
+          continue;
+        }
+        if (SKIP_CONTENT_TAGS.has(tagName)) break;
+        i = gt + 1;
+        continue;
+      }
+
+      if (tagName === 'br' || tagName === 'hr') out.push('\n');
+      else if (tagName === 'li') out.push('\n- ');
+      else if (tagName === 'td' || tagName === 'th') out.push(' | ');
+    }
+
+    i = gt + 1;
+  }
+
+  return out.join('');
+}
+
 /** Extract a readable title and plain text from HTML. */
 export function htmlToText(html: string): { title?: string; text: string } {
   const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
   const title = titleMatch
-    ? decodeEntities(titleMatch[1]!.replace(/<[^>]+>/g, ''))
-        .replace(/\s+/g, ' ')
-        .trim()
+    ? decodeEntities(stripHtmlTagsLinear(titleMatch[1]!, {})).replace(/\s+/g, ' ').trim()
     : undefined;
 
   let body = html;
@@ -226,28 +382,8 @@ export function htmlToText(html: string): { title?: string; text: string } {
     /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(body);
   if (mainMatch) body = mainMatch[1]!;
 
-  const extractBody = (raw: string, stripChrome: boolean): string => {
-    const chrome = stripChrome
-      ? raw
-          .replace(
-            /<(nav|footer|select|optgroup|option|datalist|details-menu|menu)\b[^>]*>[\s\S]*?<\/\1>/gi,
-            ' ',
-          )
-          .replace(/<option\b[^>]*>[^<]*/gi, ' ')
-      : raw;
-    return decodeEntities(
-      chrome
-        .replace(/<!--[\s\S]*?-->/g, ' ')
-        .replace(/<(script|style|noscript|svg|iframe|template|head)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-        .replace(/<(br|hr)\b[^>]*\/?>/gi, '\n')
-        .replace(
-          /<\/(p|div|section|article|header|footer|aside|nav|li|tr|h[1-6]|blockquote|pre)>/gi,
-          '\n',
-        )
-        .replace(/<(li)\b[^>]*>/gi, '\n- ')
-        .replace(/<(td|th)\b[^>]*>/gi, ' | ')
-        .replace(/<[^>]+>/g, ''),
-    )
+  const extractBody = (raw: string, stripChrome: boolean): string =>
+    decodeEntities(stripHtmlTagsLinear(raw, { stripChrome, structure: true }))
       .replace(/\r\n?/g, '\n')
       .split('\n')
       .map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim())
@@ -255,7 +391,6 @@ export function htmlToText(html: string): { title?: string; text: string } {
       .join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
-  };
 
   const text = extractBody(body, true) || extractBody(body, false);
 

@@ -185,11 +185,40 @@ export function findCommand(
   return undefined;
 }
 
+/** Linear-time backslash/quote escaping for Windows command-line parsing (avoids regex backtracking). */
+function escapeCmdQuotes(arg: string): string {
+  let out = '';
+  let backslashes = 0;
+  for (let i = 0; i < arg.length; i++) {
+    const ch = arg[i]!;
+    if (ch === '\\') {
+      backslashes++;
+    } else if (ch === '"') {
+      out += '\\'.repeat(backslashes * 2 + 1) + '"';
+      backslashes = 0;
+    } else {
+      if (backslashes > 0) {
+        out += '\\'.repeat(backslashes);
+        backslashes = 0;
+      }
+      out += ch;
+    }
+  }
+  if (backslashes > 0) {
+    out += '\\'.repeat(backslashes * 2);
+  }
+  return out;
+}
+
 /** Escape one argument for Windows cmd.exe `/d /s /c "..."` invocation. */
 export function quoteCmdArg(arg: string): string {
   if (arg.length === 0) return '""';
+  // Reject CR/LF/NUL — cmd.exe treats newlines as command separators even inside quotes.
+  if (/[\r\n\0]/.test(arg)) {
+    throw new Error('Windows cmd.exe arguments cannot contain CR, LF, or NUL characters');
+  }
   // Double-quote the token and escape `%` outside quotes so cmd.exe never expands env vars.
-  const escapedQuotes = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1');
+  const escapedQuotes = escapeCmdQuotes(arg);
   if (!/[\s"&|<>^()%!]/.test(arg)) return arg;
   return `"${escapedQuotes.replaceAll('%', '"^%"')}"`;
 }

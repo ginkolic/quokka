@@ -61,8 +61,9 @@ export function parseExaText(
   const blocks = text.split(/\n(?=Title:\s)/);
   const results: SearchItem[] = [];
   for (const block of blocks) {
-    const title = /^Title:\s*(.+)$/m.exec(block)?.[1]?.trim();
-    const url = /^URL:\s*(https?:\/\/\S+)$/m.exec(block)?.[1]?.trim();
+    const titleLine = block.split(/\r?\n/).find((line) => line.startsWith('Title:'));
+    const title = titleLine?.slice('Title:'.length).trim() || undefined;
+    const url = /^URL:[ \t]*(https?:\/\/\S+)$/m.exec(block)?.[1]?.trim();
     if (!title || !url) continue;
     const textMatch = /^(?:Text|Highlights|Summary):\s*([\s\S]*)$/im.exec(block);
     const snippet = clean(textMatch?.[1] ?? '');
@@ -153,7 +154,8 @@ export async function searchExa(
 function unwrapBingUrl(href: string): string {
   try {
     const parsed = new URL(href, 'https://www.bing.com');
-    if (parsed.hostname.endsWith('bing.com') && parsed.pathname.startsWith('/ck/a')) {
+    const isBingHost = parsed.hostname === 'bing.com' || parsed.hostname.endsWith('.bing.com');
+    if (isBingHost && parsed.pathname.startsWith('/ck/a')) {
       const encoded = parsed.searchParams.get('u');
       if (encoded && encoded.startsWith('a1')) {
         const decoded = Buffer.from(encoded.slice(2), 'base64url').toString('utf8');

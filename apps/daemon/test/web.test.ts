@@ -171,8 +171,8 @@ test('auto search uses Exa MCP (JSON and SSE), then falls back to Bing and DuckD
     'base64url',
   );
   const exaEmptySnippetFetch: FetchFn = async (input) => {
-    const url = String(input);
-    if (url.includes('mcp.exa.ai')) {
+    const { hostname } = new URL(String(input));
+    if (hostname === 'mcp.exa.ai') {
       return jsonResponse({
         jsonrpc: '2.0',
         id: 1,
@@ -181,7 +181,7 @@ test('auto search uses Exa MCP (JSON and SSE), then falls back to Bing and DuckD
         },
       });
     }
-    if (url.includes('www.bing.com')) {
+    if (hostname === 'www.bing.com') {
       return htmlResponse(`
         <ol id="b_results">
           <li class="b_algo">
@@ -191,7 +191,7 @@ test('auto search uses Exa MCP (JSON and SSE), then falls back to Bing and DuckD
         </ol>
       `);
     }
-    throw new Error(`unexpected url ${url}`);
+    throw new Error(`unexpected url ${String(input)}`);
   };
   const fallbackFromEmpty = await runSearch(
     '上海天气',
@@ -202,22 +202,30 @@ test('auto search uses Exa MCP (JSON and SSE), then falls back to Bing and DuckD
   assert.equal(fallbackFromEmpty.provider, 'bing');
   assert.match(fallbackFromEmpty.results[0]!.snippet, /7-16°C/);
 
-  // 2. Exa fails -> falls back to Bing (with base64url click-tracking redirect unwrapped)
+  // 2. Exa fails -> falls back to Bing (with base64url click-tracking redirect unwrapped,
+  // and spoofed hosts like evilbing.com left untouched)
   const encoded = Buffer.from('https://news.example.com/today', 'utf8').toString('base64url');
+  const encodedSpoof = Buffer.from('https://spoofed.example.com/evil', 'utf8').toString(
+    'base64url',
+  );
   const bingFallbackFetch: FetchFn = async (input) => {
-    const url = String(input);
-    if (url.includes('mcp.exa.ai')) return new Response('rate limited', { status: 429 });
-    if (url.includes('www.bing.com')) {
+    const { hostname } = new URL(String(input));
+    if (hostname === 'mcp.exa.ai') return new Response('rate limited', { status: 429 });
+    if (hostname === 'www.bing.com') {
       return htmlResponse(`
         <ol id="b_results">
           <li class="b_algo">
             <h2><a href="https://www.bing.com/ck/a?u=a1${encoded}">今日新闻</a></h2>
             <div class="b_caption"><p>今天天气晴朗 &amp; 舒适。</p></div>
           </li>
+          <li class="b_algo">
+            <h2><a href="https://evilbing.com/ck/a?u=a1${encodedSpoof}">伪造域名</a></h2>
+            <div class="b_caption"><p>不应被当作 Bing 跳转解包。</p></div>
+          </li>
         </ol>
       `);
     }
-    throw new Error(`unexpected url ${url}`);
+    throw new Error(`unexpected url ${String(input)}`);
   };
   const bingResult = await runSearch(
     '今日新闻',
@@ -232,14 +240,19 @@ test('auto search uses Exa MCP (JSON and SSE), then falls back to Bing and DuckD
       url: 'https://news.example.com/today',
       snippet: '今天天气晴朗 & 舒适。',
     },
+    {
+      title: '伪造域名',
+      url: `https://evilbing.com/ck/a?u=a1${encodedSpoof}`,
+      snippet: '不应被当作 Bing 跳转解包。',
+    },
   ]);
 
   // 3. Exa and Bing fail -> falls back to DuckDuckGo HTML
   const ddgFallbackFetch: FetchFn = async (input) => {
-    const url = String(input);
-    if (url.includes('mcp.exa.ai') || url.includes('www.bing.com'))
+    const { hostname } = new URL(String(input));
+    if (hostname === 'mcp.exa.ai' || hostname === 'www.bing.com')
       return new Response('unavailable', { status: 503 });
-    if (url.includes('html.duckduckgo.com')) {
+    if (hostname === 'html.duckduckgo.com') {
       return htmlResponse(`
         <div class="result">
           <a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent('https://docs.example.com/node')}">Node.js Docs</a>
@@ -247,7 +260,7 @@ test('auto search uses Exa MCP (JSON and SSE), then falls back to Bing and DuckD
         </div>
       `);
     }
-    throw new Error(`unexpected url ${url}`);
+    throw new Error(`unexpected url ${String(input)}`);
   };
   const ddgResult = await runSearch(
     'nodejs docs',
@@ -356,6 +369,13 @@ test('web_fetch extracts clean text and blocks SSRF (private IPs, DNS rebinding,
   );
   assert.equal(extracted.title, '天气 & 预报');
   assert.equal(extracted.text, '北京天气\n晴 12°C');
+
+  // Linear HTML text extraction handles malformed/nested tags and unclosed comments safely.
+  const malformed = htmlToText(
+    '<head><title>A<sc<script>ript>B</title></head><body><p>Hello<!-- unclosed comment <script>alert(1)</script></body>',
+  );
+  assert.equal(malformed.title, 'Aript>B');
+  assert.equal(malformed.text, 'Hello');
 
   for (const bad of [
     'file:///etc/passwd',

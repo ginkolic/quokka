@@ -198,7 +198,13 @@ test('cli helpers resolve executables and escape Windows cmd.exe arguments safel
   assert.equal(findCommand('definitely-not-a-real-quokka-cli-binary-12345'), undefined);
   assert.equal(quoteCmdArg('--mode'), '--mode');
   assert.equal(quoteCmdArg('C:\\Users\\My Name\\pi.cmd'), '"C:\\Users\\My Name\\pi.cmd"');
+  assert.equal(quoteCmdArg('a\\b\\'), 'a\\b\\');
+  assert.equal(quoteCmdArg('a b\\'), '"a b\\\\"');
+  assert.equal(quoteCmdArg('say "hi"'), '"say \\"hi\\""');
   assert.match(quoteCmdArg('100%safe'), /"\^%"/);
+  assert.throws(() => quoteCmdArg('bad\nwhoami'));
+  assert.throws(() => quoteCmdArg('bad\rwhoami'));
+  assert.throws(() => quoteCmdArg('bad\0whoami'));
   assert.equal(
     buildCmdCommand('C:\\Program Files\\pi.cmd', ['--mode', 'rpc', '-e', 'C:\\my dir\\gate.mjs']),
     '""C:\\Program Files\\pi.cmd" --mode rpc -e "C:\\my dir\\gate.mjs""',

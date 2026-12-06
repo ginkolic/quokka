@@ -236,11 +236,26 @@ describe('Issue #119 polish regressions', () => {
         const body = s.slice(i + 1, end);
         const hasAria = /aria-label|aria-labelledby/.test(attrs);
         const hasTitle = /\btitle=/.test(attrs);
+        const stripJsxTags = (raw: string): string => {
+          let out = '';
+          let pos = 0;
+          while (pos < raw.length) {
+            const lt = raw.indexOf('<', pos);
+            if (lt < 0) {
+              out += raw.slice(pos);
+              break;
+            }
+            out += raw.slice(pos, lt);
+            const gt = raw.indexOf('>', lt + 1);
+            if (gt < 0) break;
+            pos = gt + 1;
+          }
+          return out;
+        };
         const hasVisibleText =
           /\bt\(/.test(body) ||
           /<span[^>]*>\s*\{/.test(body) ||
-          body
-            .replace(/<[^>]+>/g, '')
+          stripJsxTags(body)
             .replace(/\{[^}]*\}/g, '')
             .trim().length > 0;
         const hasIcon = /<[A-Z][A-Za-z0-9]*\b/.test(body);

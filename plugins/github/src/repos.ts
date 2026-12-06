@@ -420,8 +420,16 @@ const PATH_MAX = 300;
 const LANGUAGE = /^[A-Za-z0-9][A-Za-z0-9+#._ -]{0,40}$/;
 const SEARCH_CODE_FIELDS = 'path,repository,sha,textMatches,url';
 
+function trimSlashes(input: string): string {
+  let start = 0;
+  let end = input.length;
+  while (start < end && input.charCodeAt(start) === 47 /* '/' */) start++;
+  while (end > start && input.charCodeAt(end - 1) === 47 /* '/' */) end--;
+  return input.slice(start, end);
+}
+
 export function parseRepoPath(raw: unknown): string {
-  const value = typeof raw === 'string' ? raw.trim().replace(/^\/+|\/+$/g, '') : '';
+  const value = typeof raw === 'string' ? trimSlashes(raw.trim()) : '';
   if (!value) return '';
   if (
     value.length > PATH_MAX ||

@@ -19,3 +19,8 @@ allowBuilds:
   esbuild: false
   # Transitive dependency of electron-builder's Squirrel.Windows target (unused; desktop packs NSIS/portable).
   electron-winstaller: false
+
+overrides:
+  # @anthropic-ai/sandbox-runtime@0.0.83 imports `zod/v3` specifically so consumers can resolve
+  # `zod` to v4 without breaking v3 schemas (resolves GHSA-mrhx-c7xc-m3w5 on zod@3.25.76).
+  '@anthropic-ai/sandbox-runtime>zod': '^4.6.7'

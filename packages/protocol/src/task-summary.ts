@@ -20,12 +20,12 @@ const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]
 const WHITESPACE_RE = /\s+/g;
 const META_LINE_RE =
   /^(?:分支名?|提交|工作区|仓库|路径|branch|commit|workspace|repo(?:sitory)?|path)\s*[:：]/i;
-const MARKDOWN_HEADING_RE = /^#{1,6}\s+(.+?)\s*#*\s*$/;
+const MARKDOWN_HEADING_RE = /^#{1,6}[ \t]+(\S.*)$/;
 const MARKDOWN_RULE_RE = /^(?:[-*_]\s*){3,}$/;
 const CONCLUSION_HEADING_RE =
   /^(?:结论|总结|摘要|结果|结果摘要|一句话结论|一句话总结|summary|conclusion|result|tl;?dr)$/i;
 const CONCLUSION_INLINE_RE =
-  /^(?:\*{1,2}|_{1,2})?(?:结论|总结|摘要|结果摘要|一句话结论|一句话总结|summary|conclusion|tl;?dr)(?:\*{1,2}|_{1,2})?\s*[:：]\s*(.+)$/i;
+  /^(?:\*{1,2}|_{1,2})?(?:结论|总结|摘要|结果摘要|一句话结论|一句话总结|summary|conclusion|tl;?dr)(?:\*{1,2}|_{1,2})?[ \t]*[:：][ \t]*(\S.*)$/i;
 
 const BOILERPLATE_CONCLUSIONS = new Set([
   'ok',
@@ -42,10 +42,56 @@ const BOILERPLATE_CONCLUSIONS = new Set([
   '任务被停止了',
 ]);
 
+function stripMarkdownLinkPass(text: string, image: boolean): string {
+  const token = image ? '![' : '[';
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf(token, i);
+    if (start < 0) {
+      out += text.slice(i);
+      break;
+    }
+    const labelStart = start + token.length;
+    const closeBracket = text.indexOf(']', labelStart);
+    if (closeBracket < 0) {
+      out += text.slice(i);
+      break;
+    }
+    if (text.charCodeAt(closeBracket + 1) !== 40 /* '(' */) {
+      out += text.slice(i, closeBracket + 1);
+      i = closeBracket + 1;
+      continue;
+    }
+    const closeParen = text.indexOf(')', closeBracket + 2);
+    if (closeParen < 0) {
+      out += text.slice(i);
+      break;
+    }
+    if (!image && closeBracket === labelStart) {
+      out += text.slice(i, closeBracket + 1);
+      i = closeBracket + 1;
+      continue;
+    }
+    out += text.slice(i, start);
+    out += text.slice(labelStart, closeBracket);
+    i = closeParen + 1;
+  }
+  return out;
+}
+
+function stripTrailingHeadingHashes(text: string): string {
+  let end = text.length;
+  while (end > 0) {
+    const ch = text.charCodeAt(end - 1);
+    if (ch === 35 /* '#' */ || ch === 32 || ch === 9) end--;
+    else break;
+  }
+  return text.slice(0, end);
+}
+
 function stripInlineMarkdown(text: string): string {
-  return text
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+  return stripMarkdownLinkPass(stripMarkdownLinkPass(text, true), false)
     .replace(/^#{1,6}\s+/, '')
     .replace(/^(?:>\s*)+/, '')
     .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
@@ -187,7 +233,7 @@ function extractMarkedConclusionFromReply(
 
     const headingMatch = MARKDOWN_HEADING_RE.exec(trimmed);
     if (headingMatch?.[1]) {
-      const headingText = stripInlineMarkdown(headingMatch[1])
+      const headingText = stripInlineMarkdown(stripTrailingHeadingHashes(headingMatch[1]))
         .replace(/[:：]+$/, '')
         .trim();
       inConclusionSection = CONCLUSION_HEADING_RE.test(headingText);

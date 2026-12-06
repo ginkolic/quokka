@@ -104,8 +104,10 @@ export function defaultTaskPrDraft(task: Pick<Task, 'title' | 'summary' | 'goal'
   body: string;
 } {
   const title = task.title
-    .replace(/\s*\r?\n\s*/g, ' ')
-    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(' ')
     .slice(0, 120);
   const body = (task.summary?.trim() || task.goal.trim()).slice(0, 10_000);
   return { title, body };
@@ -305,10 +307,46 @@ const TASK_META_LINE =
 const MARKDOWN_RULE = /^(?:[-*_]\s*){3,}$/;
 const MARKDOWN_HEADING = /^#{1,6}\s/;
 
+function stripMarkdownLinkPass(text: string, image: boolean): string {
+  const token = image ? '![' : '[';
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf(token, i);
+    if (start < 0) {
+      out += text.slice(i);
+      break;
+    }
+    const labelStart = start + token.length;
+    const closeBracket = text.indexOf(']', labelStart);
+    if (closeBracket < 0) {
+      out += text.slice(i);
+      break;
+    }
+    if (text.charCodeAt(closeBracket + 1) !== 40 /* '(' */) {
+      out += text.slice(i, closeBracket + 1);
+      i = closeBracket + 1;
+      continue;
+    }
+    const closeParen = text.indexOf(')', closeBracket + 2);
+    if (closeParen < 0) {
+      out += text.slice(i);
+      break;
+    }
+    if (!image && closeBracket === labelStart) {
+      out += text.slice(i, closeBracket + 1);
+      i = closeBracket + 1;
+      continue;
+    }
+    out += text.slice(i, start);
+    out += text.slice(labelStart, closeBracket);
+    i = closeParen + 1;
+  }
+  return out;
+}
+
 function cleanSummaryLine(line: string): string {
-  return line
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+  return stripMarkdownLinkPass(stripMarkdownLinkPass(line, true), false)
     .replace(/^#{1,6}\s+/, '')
     .replace(/^(?:>\s*)+/, '')
     .replace(/^\s*(?:[-*+]|\d+[.)])\s+/, '')
@@ -479,9 +517,13 @@ export function parseDiffFiles(diff: TaskDiff): ParsedDiff {
 
   for (const line of rawLines) {
     if (line.startsWith('diff --git ')) {
-      const match = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      let path = line.slice('diff --git '.length);
+      if (line.startsWith('diff --git a/')) {
+        const sep = line.indexOf(' b/', 'diff --git a/'.length + 1);
+        if (sep >= 0 && sep + 3 < line.length) path = line.slice(sep + 3);
+      }
       current = {
-        path: match?.[2] ?? line.slice('diff --git '.length),
+        path,
         added: 0,
         removed: 0,
         lines: [],
@@ -2689,7 +2731,7 @@ export function parsePushRepos(preview: string) {
     const name = lines[0];
     const command = lines.find((line) => line.startsWith('git push '));
     if (!name || !command) continue;
-    const summary = lines.findLast((line) => /\d+\s+files?\s+changed/.test(line));
+    const summary = lines.findLast((line) => /\b\d+[ \t]+files?[ \t]+changed/.test(line));
     repos.push({ name, command, ...(summary && { summary }) });
   }
   return repos.length > 1 ? repos : [];
