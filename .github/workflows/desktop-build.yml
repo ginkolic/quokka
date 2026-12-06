@@ -79,7 +79,7 @@ jobs:
           cat "$OUT"
           node -e "const r=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); if(!r.ok) process.exit(1)" "$OUT"
       - name: Upload installer artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: quokka-desktop-${{ matrix.name }}
           path: |
@@ -105,7 +105,7 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Download built installers
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-in
       - name: Stage release assets and desktop-manifest.json
