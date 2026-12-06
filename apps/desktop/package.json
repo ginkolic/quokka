@@ -17,7 +17,7 @@
     "test": "node --test \"test/**/*.test.ts\""
   },
   "dependencies": {
-    "@anthropic-ai/sandbox-runtime": "0.0.81",
+    "@anthropic-ai/sandbox-runtime": "0.0.83",
     "@quokka/client-core": "workspace:*",
     "@quokka/daemon": "workspace:*",
     "@quokka/protocol": "workspace:*",
@@ -25,11 +25,11 @@
     "@quokka/tokens": "workspace:*"
   },
   "optionalDependencies": {
-    "@microsoft/mxc-sdk": "1.0.1"
+    "@microsoft/mxc-sdk": "1.1.0"
   },
   "devDependencies": {
     "@electron/fuses": "2.1.3",
-    "electron": "45.5.0",
+    "electron": "45.6.1",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2"
   }
