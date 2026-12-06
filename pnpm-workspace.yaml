@@ -3,8 +3,8 @@ packages:
   - 'packages/*'
   - 'plugins/*'
 
-# Dependencies of @microsoft/mxc-sdk. Their install scripts never run; DevBot installed with
-# --ignore-scripts too, and both ship what the Windows sandbox needs.
+# Dependencies of @microsoft/mxc-sdk. Their install scripts never run, and both packages ship
+# the prebuilt assets that the Windows sandbox needs.
 allowBuilds:
   koffi: false
   node-pty: false

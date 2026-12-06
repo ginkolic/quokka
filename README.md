@@ -1,5 +1,7 @@
 # Quokka
 
+English | [简体中文](README.zh-CN.md)
+
 [![Check](https://github.com/ginkolic/quokka/actions/workflows/check.yml/badge.svg)](https://github.com/ginkolic/quokka/actions/workflows/check.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
@@ -58,6 +60,7 @@ Pre-built rolling desktop installers and Android OTA bundles are available under
 
 - Security boundaries and private vulnerability reporting: [SECURITY.md](SECURITY.md)
 - Development workflow and PR guidelines: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Community standards: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 
 ## License
 
