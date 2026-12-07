@@ -36,7 +36,7 @@ const VALID_STAGES = new Set<TaskClosureStage>([
   'settled',
   'discarded',
 ]);
-const VALID_EXECUTORS = new Set<NextActionExecutor>(['worker', 'assistant', 'tool']);
+const VALID_EXECUTORS = new Set<NextActionExecutor>(['worker', 'tool']);
 const ALLOWED_TOOL_REFS = new Set(['task.push', 'task.create_pr']);
 
 export const reviewItemId = (taskId: string): string => `${REVIEW_ITEM_PREFIX}${taskId}`;
@@ -84,7 +84,7 @@ export function sanitizeDynamicNextActions(raw: unknown): DynamicNextAction[] {
     const executor: NextActionExecutor =
       typeof rawExecutor === 'string' && VALID_EXECUTORS.has(rawExecutor as NextActionExecutor)
         ? (rawExecutor as NextActionExecutor)
-        : 'assistant';
+        : 'worker';
     if (!label || !instruction) continue;
 
     let id = sanitizeActionId(obj['id'], `next-${out.length + 1}`);
@@ -98,7 +98,7 @@ export function sanitizeDynamicNextActions(raw: unknown): DynamicNextAction[] {
         ? rawToolRef
         : undefined;
     const normalizedExecutor: NextActionExecutor =
-      executor === 'tool' && !toolRef ? 'assistant' : executor;
+      executor === 'tool' && !toolRef ? 'worker' : executor;
     const crossesBoundary = obj['crossesBoundary'] === true;
     const primary = obj['primary'] === true && !hasPrimary;
     if (primary) hasPrimary = true;
@@ -108,9 +108,9 @@ export function sanitizeDynamicNextActions(raw: unknown): DynamicNextAction[] {
       label,
       summary:
         summary ??
-        (normalizedExecutor === 'worker'
-          ? t('task.closure.executorWorker')
-          : t('task.closure.executorAssistant')),
+        (normalizedExecutor === 'tool'
+          ? t('task.closure.executorTool')
+          : t('task.closure.executorWorker')),
       executor: normalizedExecutor,
       instruction,
       ...(capabilityHint ? { capabilityHint } : {}),
@@ -389,12 +389,10 @@ export interface EvaluatedClosure {
 }
 
 function buildDeterministicFallbackActions(params: {
-  title: string;
   branch?: string;
   unpushedCommits: number;
   dirty: boolean;
   hasRemote: boolean;
-  hasStandaloneFiles: boolean;
 }): DynamicNextAction[] {
   const actions: DynamicNextAction[] = [];
 
@@ -420,15 +418,6 @@ function buildDeterministicFallbackActions(params: {
     });
   }
 
-  actions.push({
-    id: 'assistant-next',
-    label: t('task.closure.fallbackReviewLabel'),
-    summary: t('task.closure.fallbackReviewSummary'),
-    executor: 'assistant',
-    instruction: t('task.closure.fallbackReviewInstruction', { title: params.title }),
-    ...(actions.length === 0 ? { primary: true } : {}),
-  });
-
   if (actions.length < MAX_NEXT_ACTIONS) {
     actions.push({
       id: 'worker-continue',
@@ -436,6 +425,7 @@ function buildDeterministicFallbackActions(params: {
       summary: t('task.closure.fallbackContinueSummary'),
       executor: 'worker',
       instruction: t('task.closure.fallbackContinueInstruction'),
+      ...(actions.length === 0 ? { primary: true } : {}),
     });
   }
 
@@ -597,12 +587,10 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
 
   if (nextActions.length === 0) {
     nextActions = buildDeterministicFallbackActions({
-      title: input.title,
       ...(shownBranch ? { branch: shownBranch } : {}),
       unpushedCommits,
       dirty,
       hasRemote,
-      hasStandaloneFiles: standaloneFiles.length > 0,
     });
   }
 

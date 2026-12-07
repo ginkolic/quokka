@@ -15,23 +15,21 @@ import { Alert, Button, Card, WorkingRing } from './ui.tsx';
 export interface MobileTaskNextCardProps {
   task: Task;
   offline?: boolean | undefined;
-  onAssistantHandoff?: (() => void) | undefined;
 }
 
-function actorLabel(action: DynamicNextAction): string {
-  if (action.executor === 'worker') return t('task.closure.executorWorker');
-  if (action.executor === 'tool') return t('task.closure.executorTool');
-  if (action.capabilityHint) {
-    return t('task.closure.executorAssistantWithCap', { capability: action.capabilityHint });
+function actionBadgeLabel(action: DynamicNextAction): string | undefined {
+  if (action.executor === 'tool' || action.crossesBoundary) {
+    return action.capabilityHint
+      ? t('task.closure.executorConfirmWithCap', { capability: action.capabilityHint })
+      : t('task.closure.executorTool');
   }
-  return t('task.closure.executorAssistant');
+  if (action.capabilityHint) {
+    return t('task.closure.executorWithCap', { capability: action.capabilityHint });
+  }
+  return undefined;
 }
 
-export function MobileTaskNextCard({
-  task,
-  offline = false,
-  onAssistantHandoff,
-}: MobileTaskNextCardProps) {
+export function MobileTaskNextCard({ task, offline = false }: MobileTaskNextCardProps) {
   const theme = useTheme();
   const { client } = useQuokka();
   const closure = task.closure;
@@ -181,12 +179,8 @@ export function MobileTaskNextCard({
   const altActions = primaryAction ? actions.filter((a) => a.id !== primaryAction.id) : [];
 
   const triggerDynamic = (action: DynamicNextAction) => {
-    void run(
-      `action:${action.id}`,
-      (c) => c.advanceTaskNext(task.id, { kind: 'action', actionId: action.id }),
-      () => {
-        if (action.executor === 'assistant') onAssistantHandoff?.();
-      },
+    void run(`action:${action.id}`, (c) =>
+      c.advanceTaskNext(task.id, { kind: 'action', actionId: action.id }),
     );
   };
 
@@ -279,39 +273,44 @@ export function MobileTaskNextCard({
           </View>
         )}
 
-        {primaryAction && (
-          <View style={{ gap: theme.space['1'] }}>
-            <Button
-              variant="primary"
-              disabled={offline || busy}
-              loading={busyId === `action:${primaryAction.id}`}
-              onPress={() => triggerDynamic(primaryAction)}
-            >
-              {primaryAction.crossesBoundary && (
-                <LockSimple size={16} color={theme.color['accent.on']} />
-              )}
-              <Text
-                style={[
-                  textStyle(theme, 'secondary', 'medium'),
-                  { color: theme.color['accent.on'] },
-                ]}
-              >
-                {primaryAction.label}
-              </Text>
-            </Button>
-            <Text
-              style={[
-                textStyle(theme, 'caption', 'regular'),
-                { color: theme.color['text.secondary'] },
-              ]}
-            >
-              {actorLabel(primaryAction)} · {primaryAction.summary}
-            </Text>
-          </View>
-        )}
+        {primaryAction &&
+          (() => {
+            const badge = actionBadgeLabel(primaryAction);
+            return (
+              <View style={{ gap: theme.space['1'] }}>
+                <Button
+                  variant="primary"
+                  disabled={offline || busy}
+                  loading={busyId === `action:${primaryAction.id}`}
+                  onPress={() => triggerDynamic(primaryAction)}
+                >
+                  {primaryAction.crossesBoundary && (
+                    <LockSimple size={16} color={theme.color['accent.on']} />
+                  )}
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'medium'),
+                      { color: theme.color['accent.on'] },
+                    ]}
+                  >
+                    {primaryAction.label}
+                  </Text>
+                </Button>
+                <Text
+                  style={[
+                    textStyle(theme, 'caption', 'regular'),
+                    { color: theme.color['text.secondary'] },
+                  ]}
+                >
+                  {badge ? `${badge} · ${primaryAction.summary}` : primaryAction.summary}
+                </Text>
+              </View>
+            );
+          })()}
 
         {altActions.map((action) => {
           const isBusy = busyId === `action:${action.id}`;
+          const badge = actionBadgeLabel(action);
           return (
             <Pressable
               key={action.id}
@@ -356,7 +355,7 @@ export function MobileTaskNextCard({
                     { color: theme.color['text.secondary'] },
                   ]}
                 >
-                  {actorLabel(action)} · {action.summary}
+                  {badge ? `${badge} · ${action.summary}` : action.summary}
                 </Text>
               </View>
               {isBusy ? (

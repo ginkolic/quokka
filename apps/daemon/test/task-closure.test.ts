@@ -5,9 +5,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { fauxProvider } from '@earendil-works/pi-ai';
 import type { Task } from '@quokka/protocol';
 import type { Approval } from '@quokka/protocol';
 import type { ApprovalGate } from '../src/approvals/gate.ts';
+import { buildAssistantContext } from '../src/assistant/context.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { Ledger } from '../src/platform/ledger.ts';
 import { cleanWorkspaces } from '../src/tasks/cleanup.ts';
@@ -240,9 +242,9 @@ test('non-coding .quokka/handoff.json works with zero plugins: persists across r
                   },
                   {
                     id: 'draft-email',
-                    label: '回对话起草同步邮件',
-                    summary: '由主助手结合报告整理发给团队的同步草稿',
-                    executor: 'assistant',
+                    label: '起草同步邮件并保存',
+                    summary: '在当前任务继续整理发给团队的同步草稿',
+                    executor: 'worker',
                     instruction: '基于方案对比报告起草一封发给团队的决策同步邮件',
                     crossesBoundary: true,
                   },
@@ -482,7 +484,7 @@ test('isolated closure suggester proposes dynamic actions when .quokka/handoff.j
     'escapes closing tags in untrusted data',
   );
 
-  // Disallows task.push on standalone workspaces while preserving valid worker/assistant actions.
+  // Disallows task.push on standalone workspaces and normalizes legacy/missing executors to `worker`.
   const parsed = parseClosureSuggestion(
     JSON.stringify({
       reasonLabel: '待同步',
@@ -499,7 +501,7 @@ test('isolated closure suggester proposes dynamic actions when .quokka/handoff.j
         {
           id: 'sync-notion',
           label: '写入 Notion 并通知飞书',
-          summary: '由助手整理并经确认后同步到团队空间',
+          summary: '在当前任务经确认后同步到团队空间',
           executor: 'assistant',
           capabilityHint: 'Notion',
           crossesBoundary: true,
@@ -514,8 +516,12 @@ test('isolated closure suggester proposes dynamic actions when .quokka/handoff.j
   assert.equal(parsed.reasonLabel, '待同步');
   assert.equal(parsed.nextActions.length, 1);
   assert.equal(parsed.nextActions[0]?.id, 'sync-notion');
+  assert.equal(parsed.nextActions[0]?.executor, 'worker');
 
-  // End-to-end: daemon uses suggestClosureNext when worker omits .quokka/handoff.json.
+  // End-to-end: daemon uses suggestClosureNext when worker omits .quokka/handoff.json,
+  // and clicking any dynamic next action executes inside the current task (never sending to chat).
+  let turnCount = 0;
+  const seenPrompts: string[] = [];
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(tempDir(t), 'state'),
@@ -524,8 +530,10 @@ test('isolated closure suggester proposes dynamic actions when .quokka/handoff.j
       mock: {
         name: 'mock',
         async run(turn) {
-          writeFileSync(join(turn.cwd, 'q4-review.md'), '# Q4 Review\n');
-          return { stopReason: 'end_turn', text: '已生成复盘草稿。' };
+          turnCount += 1;
+          seenPrompts.push(turn.followUpPrompt ?? turn.prompt);
+          writeFileSync(join(turn.cwd, 'q4-review.md'), `# Q4 Review turn ${turnCount}\n`);
+          return { stopReason: 'end_turn', text: `已完成第 ${turnCount} 轮复盘处理。` };
         },
       },
     },
@@ -537,12 +545,12 @@ test('isolated closure suggester proposes dynamic actions when .quokka/handoff.j
       nextActions: [
         {
           id: 'share-feishu',
-          label: '回对话起草飞书同步',
-          summary: '整理结论并经确认后发送到团队群',
-          executor: 'assistant',
+          label: '同步结论到飞书',
+          summary: '在当前任务整理结论并经确认后发送到团队群',
+          executor: 'worker',
           capabilityHint: '飞书',
           crossesBoundary: true,
-          instruction: '基于 q4-review.md 起草飞书同步消息',
+          instruction: '基于 q4-review.md 整理并发送飞书同步消息',
           primary: true,
         },
       ],
@@ -560,6 +568,19 @@ test('isolated closure suggester proposes dynamic actions when .quokka/handoff.j
   assert.equal(pending.closure?.stage, 'pending-next');
   assert.equal(pending.closure?.reasonLabel, '待同步');
   assert.equal(pending.closure?.nextActions[0]?.id, 'share-feishu');
+  assert.equal(pending.closure?.nextActions[0]?.executor, 'worker');
+
+  const userMessagesBefore = running.ledger.chat.recent().filter((m) => m.role === 'user').length;
+  await running.tasks.advanceNext(task.id, { kind: 'action', actionId: 'share-feishu' });
+  const afterNext = (await running.tasks.settled(task.id))!;
+  assert.equal(turnCount, 2);
+  assert.equal(seenPrompts[1], '基于 q4-review.md 整理并发送飞书同步消息');
+  assert.equal(afterNext.turnCount, 2);
+  assert.equal(
+    running.ledger.chat.recent().filter((m) => m.role === 'user').length,
+    userMessagesBefore,
+    'clicking a next action executes in-task without sending a synthetic user chat message',
+  );
 });
 
 test('Phase 2 TaskWatchReconciler handles PR CI failure pullback, quiet progress, PR merge auto-settle, and routine-check triggers', async (t) => {
@@ -771,8 +792,8 @@ test('Phase 3 detectDirectNextIntent matches explicit chained user intent and re
   const feishuAction = {
     id: 'feishu-sync',
     label: '发飞书同步结论',
-    summary: '发送摘要到团队群',
-    executor: 'assistant' as const,
+    summary: '在当前任务经确认后发送摘要到团队群',
+    executor: 'worker' as const,
     capabilityHint: '飞书',
     crossesBoundary: true,
     instruction: '发送飞书同步',
@@ -995,4 +1016,92 @@ test('Phase 3 non-coding multi-step direct handoff card supports editable confir
   await running.tasks.settled(approvedTask.id);
   assert.equal(turnCount, 2);
   assert.equal(seenPrompts.at(-1), '请补充风险对比后再生成草稿');
+});
+
+test('Conversation perceives in-task next-action turns and closure transitions live without duplicate blocks', async (t) => {
+  let turnNum = 0;
+  let releaseTurn2: (() => void) | undefined;
+  let turn2Started: (() => void) | undefined;
+  const turn2StartedPromise = new Promise<void>((resolve) => {
+    turn2Started = resolve;
+  });
+
+  const running = await startDaemon({
+    createBrief: false,
+    stateDir: join(tempDir(t), 'state'),
+    judge: null,
+    runtimes: {
+      mock: {
+        name: 'mock',
+        async run(turn) {
+          turnNum += 1;
+          if (turnNum === 1) {
+            writeFileSync(join(turn.cwd, 'draft.md'), '# v1\n');
+            return { stopReason: 'end_turn', text: '第一轮初稿已完成，包含待确认清单。' };
+          }
+          turn2Started?.();
+          await new Promise<void>((resolve) => {
+            releaseTurn2 = resolve;
+          });
+          writeFileSync(join(turn.cwd, 'final.md'), '# v2\n');
+          return { stopReason: 'end_turn', text: '第二轮终稿已补充完成。' };
+        },
+      },
+    },
+    defaultRuntime: 'mock',
+    plugins: [],
+  });
+  t.after(() => {
+    releaseTurn2?.();
+    return running.stop();
+  });
+
+  const model = { ...fauxProvider({ provider: 'faux' }).getModel(), contextWindow: 100_000 };
+  const task = running.tasks.start({
+    title: '起草发布说明',
+    goal: '写一份发布说明草稿',
+    runtime: 'mock',
+  });
+  const pending = (await running.tasks.settled(task.id))!;
+  assert.equal(pending.status, 'waiting');
+  assert.equal(pending.closure?.stage, 'pending-next');
+
+  // 1. Conversation context sees pending-next state, closure headline, next actions, summary, and files.
+  const ctx1 = buildAssistantContext({ ledger: running.ledger, model });
+  const text1 = ctx1.messages.map((m) => String(m.content)).join('\n');
+  assert.match(text1, /<task-result[^>]+status="waiting"[^>]+closure="pending-next"/);
+  assert.match(text1, /第一轮初稿已完成/);
+  assert.match(text1, /draft\.md/);
+
+  // 2. Advancing in-task starts Turn 2; Conversation context immediately sees active Turn 2 status
+  //    without adding any synthetic user message.
+  const actionId = pending.closure!.nextActions[0]!.id;
+  await running.tasks.advanceNext(task.id, { kind: 'action', actionId });
+  await turn2StartedPromise;
+
+  const ctx2 = buildAssistantContext({ ledger: running.ledger, model });
+  const text2 = ctx2.messages.map((m) => String(m.content)).join('\n');
+  assert.match(text2, /<task-result[^>]+status="running"[^>]+turns="2"/);
+  assert.equal(
+    running.ledger.chat.recent().filter((m) => m.role === 'user').length,
+    0,
+    'in-task next action never appends a user chat message',
+  );
+
+  // 3. Turn 2 finishes -> single live <task-result> block reflects Turn 2 summary & files (no duplicates).
+  releaseTurn2?.();
+  await running.tasks.settled(task.id);
+  const ctx3 = buildAssistantContext({ ledger: running.ledger, model });
+  const text3 = ctx3.messages.map((m) => String(m.content)).join('\n');
+  assert.equal((text3.match(/<task-result\b/g) ?? []).length, 1);
+  assert.match(text3, /<task-result[^>]+status="waiting"[^>]+turns="2"[^>]+closure="pending-next"/);
+  assert.match(text3, /第二轮终稿已补充完成/);
+  assert.match(text3, /final\.md/);
+
+  // 4. Settling the task in-page updates Conversation context immediately to status="done" closure="settled".
+  await running.tasks.advanceNext(task.id, { kind: 'settle' });
+  const ctx4 = buildAssistantContext({ ledger: running.ledger, model });
+  const text4 = ctx4.messages.map((m) => String(m.content)).join('\n');
+  assert.equal((text4.match(/<task-result\b/g) ?? []).length, 1);
+  assert.match(text4, /<task-result[^>]+status="done"[^>]+turns="2"[^>]+closure="settled"/);
 });

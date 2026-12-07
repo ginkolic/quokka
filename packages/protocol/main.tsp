@@ -132,13 +132,11 @@ enum TaskClosureStage {
   discarded: "discarded",
 }
 
-/** Universal execution router for a data-driven dynamic next action. */
+/** Universal in-task execution router for a data-driven dynamic next action. */
 enum NextActionExecutor {
-  /** Send instruction directly to the current task's worker (same workspace & session). */
+  /** Send instruction directly to the current task's worker (same workspace, session, and MCP gateway). */
   worker: "worker",
-  /** Hand task context and user-chosen intent to the main assistant (uses any enabled plugin/MCP + ApprovalGate). */
-  assistant: "assistant",
-  /** Optional fast-path directly into an already-registered product tool through ApprovalGate. */
+  /** Optional fast-path directly into an already-registered task product tool through ApprovalGate. */
   tool: "tool",
 }
 
@@ -147,12 +145,12 @@ model DynamicNextAction {
   id: string;
   /** Short verb phrase (DESIGN 12), e.g. "推送分支并创建 PR", "按方案一继续", "写入 Notion 复盘库". */
   label: string;
-  /** One-line explanation of what will happen and who acts (DESIGN 1.3 & 12). */
+  /** One-line explanation of what will happen when clicked (DESIGN 1.3 & 12). */
   summary: string;
   executor: NextActionExecutor;
-  /** Concrete instruction dispatched when clicked by the user. */
+  /** Concrete instruction dispatched inside the task when clicked by the user. */
   instruction: string;
-  /** Optional capability or tool hint shown quietly on the actor badge (e.g. "Notion", "Linear"). */
+  /** Optional enabled capability or plugin hint shown quietly when a step uses one (e.g. "Notion", "飞书"). */
   capabilityHint?: string;
   /** True when the action is expected to cross an external boundary (shows confirmation hint/lock). */
   crossesBoundary?: boolean;

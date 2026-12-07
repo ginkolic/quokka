@@ -1989,12 +1989,12 @@ export interface components {
             id: string;
             /** @description Short verb phrase (DESIGN 12), e.g. "推送分支并创建 PR", "按方案一继续", "写入 Notion 复盘库". */
             label: string;
-            /** @description One-line explanation of what will happen and who acts (DESIGN 1.3 & 12). */
+            /** @description One-line explanation of what will happen when clicked (DESIGN 1.3 & 12). */
             summary: string;
             executor: components["schemas"]["NextActionExecutor"];
-            /** @description Concrete instruction dispatched when clicked by the user. */
+            /** @description Concrete instruction dispatched inside the task when clicked by the user. */
             instruction: string;
-            /** @description Optional capability or tool hint shown quietly on the actor badge (e.g. "Notion", "Linear"). */
+            /** @description Optional enabled capability or plugin hint shown quietly when a step uses one (e.g. "Notion", "飞书"). */
             capabilityHint?: string;
             /** @description True when the action is expected to cross an external boundary (shows confirmation hint/lock). */
             crossesBoundary?: boolean;
@@ -2274,10 +2274,10 @@ export interface components {
             thinking?: string;
         };
         /**
-         * @description Universal execution router for a data-driven dynamic next action.
+         * @description Universal in-task execution router for a data-driven dynamic next action.
          * @enum {string}
          */
-        NextActionExecutor: "worker" | "assistant" | "tool";
+        NextActionExecutor: "worker" | "tool";
         /** @description Optional choice of remote connection when opening a pairing. */
         OpenPairingRequest: {
             /** @enum {string} */

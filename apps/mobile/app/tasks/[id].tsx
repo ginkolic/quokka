@@ -2616,11 +2616,7 @@ export default function TaskDetailScreen() {
                 </View>
               )}
 
-              <MobileTaskNextCard
-                task={task}
-                offline={offline}
-                onAssistantHandoff={() => router.push('/assistant')}
-              />
+              <MobileTaskNextCard task={task} offline={offline} />
 
               {task.status === 'failed' && (
                 <View style={{ gap: theme.space['2'] }}>

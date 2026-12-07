@@ -2679,12 +2679,7 @@ export function TaskPage({
 
               <TaskSettledCards state={state} taskId={task.id} />
 
-              <TaskNextCard
-                task={task}
-                offline={offline}
-                settle={actionSettle}
-                onAssistantHandoff={() => navigateTo(PATHS.chat, 'tasks')}
-              />
+              <TaskNextCard task={task} offline={offline} settle={actionSettle} />
 
               <TaskRecoveryCard
                 task={task}

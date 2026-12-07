@@ -42,11 +42,11 @@ function makePendingTask(overrides: Partial<Task> = {}): Task {
         {
           id: 'send-feishu',
           label: '发飞书同步团队',
-          summary: '回到对话起草并经确认后发送',
-          executor: 'assistant',
+          summary: '在当前任务经确认后发送到团队群',
+          executor: 'worker',
           capabilityHint: '飞书',
           crossesBoundary: true,
-          instruction: '将方案结论起草成飞书消息',
+          instruction: '将方案结论起草并发送飞书消息',
         },
       ],
       reviewItemId: 'review:task-closure-1',
@@ -91,7 +91,7 @@ describe('TaskNextCard, NeedsYouRow review, and TaskResultCard pending-next', ()
     assert.ok(html.includes('确认采用方案 A 还是方案 B'));
     assert.ok(html.includes('按方案 A 细化落地清单'));
     assert.ok(html.includes('发飞书同步团队'));
-    assert.ok(html.includes(t('task.closure.executorAssistantWithCap', { capability: '飞书' })));
+    assert.ok(html.includes(t('task.closure.executorConfirmWithCap', { capability: '飞书' })));
     assert.ok(html.includes(t('task.closure.settle')));
     assert.ok(html.includes(t('task.closure.discard')));
   });

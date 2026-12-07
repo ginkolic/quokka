@@ -9,6 +9,7 @@ import {
   ended,
   formatTaskStartedAt,
   initialRepoEdits,
+  isPendingNextTask,
   repoChoices,
   taskElapsedMs,
   taskLineSaysStatus,
@@ -166,7 +167,7 @@ export function TaskHandoffCard({
     // Once the task has ended, yield silently when the conversation's MobileTaskResultCard
     // already represents it, or swap in-place to MobileTaskResultCard when no separate result
     // card exists yet (avoiding both duplicate status lines and any empty gap).
-    if (task && ended(task)) {
+    if (task && (ended(task) || isPendingNextTask(task))) {
       if (resultCardTaskIds?.has(task.id)) return null;
       return (
         <MobileTaskResultCard

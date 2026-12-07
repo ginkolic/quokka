@@ -209,8 +209,6 @@ export interface RunnerOptions {
   mcpGateway?: QuokkaMcpGateway | undefined;
   /** Called once when a task reaches a terminal or pending-next state after a turn completes. */
   onTaskEnded?: (task: TaskRecord, meta: { inlineCompleted: boolean }) => void;
-  /** Route a user-clicked dynamic next action (`executor: 'assistant'`) back to the main assistant. */
-  onAssistantHandoff?: (task: TaskRecord, instruction: string) => Promise<void>;
   /** Optional Rule-of-Two-safe fallback suggester when a worker omits `.quokka/handoff.json`. */
   suggestClosureNext?: (
     input: ClosureSuggestionInput,
@@ -750,13 +748,11 @@ export class TaskRunner {
                   primary: true,
                 },
                 {
-                  id: 'assistant-next',
-                  label: t('task.closure.fallbackReviewLabel'),
-                  summary: t('task.closure.fallbackReviewSummary'),
-                  executor: 'assistant',
-                  instruction: t('task.closure.fallbackReviewInstruction', {
-                    title: refreshed.title,
-                  }),
+                  id: 'worker-continue',
+                  label: t('task.closure.fallbackContinueLabel'),
+                  summary: t('task.closure.fallbackContinueSummary'),
+                  executor: 'worker',
+                  instruction: t('task.closure.fallbackContinueInstruction'),
                 },
               ],
               reviewItemId: reviewItemId(id),
@@ -984,8 +980,8 @@ export class TaskRunner {
   }
 
   /**
-   * Universal closure router (`POST /tasks/{id}/next`): advance via a dynamic next action
-   * (`worker` / `assistant` / optional `tool`), settle manually, discard & clean, or attach watch.
+   * Universal in-task closure router (`POST /tasks/{id}/next`): advance via a dynamic next action
+   * (`worker` / optional `tool`), settle manually, discard & clean, or attach watch.
    */
   async advanceNext(id: string, request: TaskNextRequest): Promise<TaskRecord> {
     const { ledger } = this.options;
@@ -1116,10 +1112,6 @@ export class TaskRunner {
       if (!action) throw new UserError(t('task.closure.actionNotFound'));
       const instruction = request.editedInstruction?.trim() || action.instruction;
 
-      if (action.executor === 'worker') {
-        return this.instruct(id, instruction);
-      }
-
       if (action.executor === 'tool' && action.toolRef === 'task.push') {
         return this.push(id);
       }
@@ -1128,11 +1120,7 @@ export class TaskRunner {
         return this.createPr(id);
       }
 
-      if (!this.options.onAssistantHandoff) {
-        throw new UserError(t('task.closure.noAssistant'));
-      }
-      await this.options.onAssistantHandoff(task, instruction);
-      return ledger.tasks.get(id)!;
+      return this.instruct(id, instruction);
     }
 
     throw new UserError(t('task.closure.badRequest'));
@@ -1256,8 +1244,6 @@ export class TaskRunner {
         });
       return;
     }
-
-    if (primary.executor === 'assistant' && !this.options.onAssistantHandoff) return;
 
     const ctrl = new AbortController();
     const signal = AbortSignal.any([this.closing.signal, ctrl.signal]);
