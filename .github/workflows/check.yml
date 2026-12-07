@@ -23,7 +23,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.filter.outputs.code }}
-      native: ${{ steps.filter.outputs.native }}
+      windows: ${{ steps.filter.outputs.windows }}
+      macos: ${{ steps.filter.outputs.macos }}
     steps:
       - uses: actions/checkout@v7
         if: github.event_name == 'pull_request'
@@ -35,13 +36,15 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
-            echo "native=true" >> "$GITHUB_OUTPUT"
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+            echo "macos=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if ! FILES=$(git diff --name-only HEAD^1 HEAD 2>/dev/null) || [ -z "$FILES" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
-            echo "native=true" >> "$GITHUB_OUTPUT"
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+            echo "macos=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -49,7 +52,8 @@ jobs:
           echo "$FILES"
 
           CODE=false
-          NATIVE=false
+          WINDOWS=false
+          MACOS=false
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
@@ -58,12 +62,17 @@ jobs:
             esac
             case "$f" in
               apps/daemon/*|apps/desktop/*|packages/*|plugins/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.node-version|tsconfig.base.json|.github/workflows/check.yml)
-                NATIVE=true ;;
+                WINDOWS=true ;;
+            esac
+            case "$f" in
+              apps/daemon/src/sandbox/*|apps/daemon/src/platform/*|apps/daemon/src/cli.ts|apps/daemon/test/sandbox*|apps/daemon/test/cli.test.ts|apps/daemon/test/state-lock.test.ts|apps/daemon/test/secrets.test.ts|apps/daemon/test/backup.test.ts|apps/daemon/test/restore.test.ts|apps/daemon/test/outside-workspace.test.ts|apps/desktop/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.node-version|.github/workflows/check.yml)
+                MACOS=true ;;
             esac
           done <<< "$FILES"
 
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
-          echo "native=$NATIVE" >> "$GITHUB_OUTPUT"
+          echo "windows=$WINDOWS" >> "$GITHUB_OUTPUT"
+          echo "macos=$MACOS" >> "$GITHUB_OUTPUT"
 
   static:
     name: Format, Typecheck & Build
@@ -105,7 +114,7 @@ jobs:
   test-windows:
     name: Test (windows ${{ matrix.shard }})
     needs: changes
-    if: needs.changes.outputs.native == 'true'
+    if: needs.changes.outputs.windows == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -133,11 +142,11 @@ jobs:
   test-macos:
     # GitHub-hosted Ubuntu does not install bubblewrap because its nested userns/seccomp
     # restrictions block bwrap startup; the real POSIX sandbox acceptance test runs on
-    # macOS (sandbox-exec). PRs run the platform/sandbox suite for fast feedback; pushes to
-    # main and nightly runs execute the full daemon + desktop test suite.
+    # macOS (sandbox-exec). PRs run the platform/sandbox suite when sandbox/platform/desktop
+    # files change; pushes to main and nightly runs execute the full daemon + desktop suite.
     name: Test (macos)
     needs: changes
-    if: needs.changes.outputs.native == 'true'
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
