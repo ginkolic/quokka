@@ -459,25 +459,22 @@ export interface CodexNativeModeSettings {
 /**
  * Resolve Codex's native approval and sandbox settings directly from the worker's configured
  * native approval mode (`untrusted`, `on-request`, `auto-review`, `full-access`).
- * Under repository `readonly-inspect`, tightens only the sandbox to `readOnly` without relaxing
- * or overriding the user's approval policy (#249).
  */
 export function resolveCodexNativeMode(
-  turn: Pick<WorkerTurn, 'workerApprovalMode' | 'cwd' | 'mandate' | 'repoInspection'>,
+  turn: Pick<WorkerTurn, 'workerApprovalMode' | 'cwd'>,
 ): CodexNativeModeSettings {
   const raw = turn.workerApprovalMode?.trim();
   const mode: CodexNativeApprovalMode =
     raw === 'untrusted' || raw === 'on-request' || raw === 'auto-review' || raw === 'full-access'
       ? raw
       : CODEX_DEFAULT_APPROVAL_MODE;
-  const tightenReadOnly = turn.mandate === 'readonly-inspect' && turn.repoInspection === true;
   if (mode === 'full-access') {
     return {
       mode,
       approvalPolicy: 'never',
       approvalsReviewer: 'user',
-      sandbox: tightenReadOnly ? 'read-only' : 'danger-full-access',
-      sandboxPolicy: tightenReadOnly ? { type: 'readOnly' } : { type: 'dangerFullAccess' },
+      sandbox: 'danger-full-access',
+      sandboxPolicy: { type: 'dangerFullAccess' },
     };
   }
   if (mode === 'auto-review') {
@@ -485,28 +482,24 @@ export function resolveCodexNativeMode(
       mode,
       approvalPolicy: 'on-request',
       approvalsReviewer: 'guardian_subagent',
-      sandbox: tightenReadOnly ? 'read-only' : 'workspace-write',
-      sandboxPolicy: tightenReadOnly
-        ? { type: 'readOnly' }
-        : {
-            type: 'workspaceWrite',
-            writableRoots: [turn.cwd],
-            networkAccess: false,
-          },
+      sandbox: 'workspace-write',
+      sandboxPolicy: {
+        type: 'workspaceWrite',
+        writableRoots: [turn.cwd],
+        networkAccess: false,
+      },
     };
   }
   return {
     mode,
     approvalPolicy: mode === 'untrusted' ? 'untrusted' : 'on-request',
     approvalsReviewer: 'user',
-    sandbox: tightenReadOnly ? 'read-only' : 'workspace-write',
-    sandboxPolicy: tightenReadOnly
-      ? { type: 'readOnly' }
-      : {
-          type: 'workspaceWrite',
-          writableRoots: [turn.cwd],
-          networkAccess: false,
-        },
+    sandbox: 'workspace-write',
+    sandboxPolicy: {
+      type: 'workspaceWrite',
+      writableRoots: [turn.cwd],
+      networkAccess: false,
+    },
   };
 }
 

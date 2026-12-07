@@ -438,21 +438,16 @@ function buildDeterministicFallbackActions(params: {
 export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<EvaluatedClosure> {
   const nowIso = new Date(input.now ?? Date.now()).toISOString();
   const handoff = readWorkerHandoff(input.workspacePath);
-  const multi = (input.repos?.length ?? 0) > 0 && input.mandate === 'workspace-write';
+  const multi = (input.repos?.length ?? 0) > 0;
   const isGitWritable = Boolean(
-    multi ||
-    (input.workspacePath &&
-      input.baseCommit &&
-      input.branch &&
-      existsSync(input.workspacePath) &&
-      input.mandate === 'workspace-write'),
+    multi || (input.workspacePath && input.baseCommit && existsSync(input.workspacePath)),
   );
   const isStandaloneWritable = Boolean(
     !multi &&
     input.workspacePath &&
     !input.baseCommit &&
     existsSync(input.workspacePath) &&
-    input.mandate === 'workspace-write',
+    input.mandate !== 'readonly-compute',
   );
 
   // Inspect physical workspace deliverables (zero-LLM, universal).

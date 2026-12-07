@@ -130,6 +130,24 @@ test('composerPlaceholder and canContinueTaskResult handle reclaimed read-only t
     true,
   );
   assert.equal(
+    composerPlaceholder({
+      status: 'done',
+      mandate: 'workspace-write',
+      repository: 'ginkolic/quokka',
+      workspaceState: 'cleaned',
+    }),
+    '接着问，会读仓库最新的代码',
+  );
+  assert.equal(
+    canContinueTaskResult({
+      mandate: 'workspace-write',
+      repository: 'ginkolic/quokka',
+      workspaceState: 'cleaned',
+      canRunAgain: true,
+    }),
+    true,
+  );
+  assert.equal(
     canContinueTaskResult({
       mandate: 'workspace-write',
       workspaceState: 'cleaned',

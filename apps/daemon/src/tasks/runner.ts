@@ -70,6 +70,7 @@ import {
   commitsSince,
   diffStat,
   ensureQuokkaGitExcluded,
+  ensureWorkspaceBranch,
   git,
   hasWorkspaceChanges,
   headCommit,
@@ -802,11 +803,12 @@ export class TaskRunner {
     } else {
       if (!task.workspace || !task.baseCommit || !existsSync(task.workspace))
         throw new UserError(t('task.pushNoCommits'));
-      const detected = await detectActualBranch(task.workspace, task.branch);
-      if (!detected) throw new UserError(t('task.pushNoCommits'));
-      branch = detected;
       const count = await commitsSince(task.workspace, task.baseCommit);
       if (count === 0) throw new UserError(t('task.pushNoCommits'));
+      const detected =
+        (await detectActualBranch(task.workspace, task.branch)) ??
+        (await ensureWorkspaceBranch(task.workspace, task.id));
+      branch = detected;
       const remote = await remoteUrl(task.workspace);
       if (!remote) throw new UserError(t('task.pushNoCommits'));
     }
@@ -1737,8 +1739,11 @@ export class TaskRunner {
         currentStep: t('task.step.working'),
       });
       // Before the worker runs: what a later push depends on besides its commits (#251).
-      if (workspace.branch && workspace.baseCommit && !tasks.pushPin(task.id)) {
-        tasks.pinPush(task.id, await pushFingerprint(workspace.path, workspace.branch));
+      if (workspace.baseCommit && !tasks.pushPin(task.id)) {
+        tasks.pinPush(
+          task.id,
+          await pushFingerprint(workspace.path, workspace.branch ?? taskBranch(task.id)),
+        );
       }
       if (signal.aborted) throw new Stopped();
 
@@ -1980,17 +1985,14 @@ export class TaskRunner {
 
         control.phase = undefined;
         const resultSummary = await this.collectResultSummary(workspace, research, replyText);
-        // Post-turn write detection on repository `readonly-inspect` copies (#249): if an external
-        // CLI left edits despite instructions/guards, keep the copy visible (`kept-dirty`) and out
-        // of silent reclamation rather than silently discarding changes.
-        let readonlyDirty = false;
-        if (
-          (task.mandate ?? 'workspace-write') === 'readonly-inspect' &&
-          workspace.baseCommit &&
-          !workspace.branch &&
-          existsSync(workspace.path)
-        ) {
-          readonlyDirty = await hasWorkspaceChanges(workspace.path, workspace.baseCommit);
+        // Lazy branch promotion: detached git worktrees stay branchless while clean (zero local
+        // branch pollution) and automatically attach a task branch once edits or commits appear, so
+        // any task can inspect on Turn 1 and edit/commit/push on Turn 2+ in the same workspace.
+        if (workspace.baseCommit && !workspace.branch && existsSync(workspace.path)) {
+          const changed = await hasWorkspaceChanges(workspace.path, workspace.baseCommit);
+          if (changed) {
+            workspace.branch = await ensureWorkspaceBranch(workspace.path, task.id);
+          }
         }
 
         const latestBeforeEval = tasks.get(task.id) ?? task;
@@ -2060,11 +2062,7 @@ export class TaskRunner {
           ...(evaluated.unpushedCommits !== undefined
             ? { unpushedCommits: evaluated.unpushedCommits }
             : {}),
-          ...(readonlyDirty
-            ? { workspaceState: 'kept-dirty' }
-            : evaluated.workspaceState
-              ? { workspaceState: evaluated.workspaceState }
-              : {}),
+          ...(evaluated.workspaceState ? { workspaceState: evaluated.workspaceState } : {}),
           durationMs: accumulateDuration(),
         });
         this.settleTaskEnded(done);
@@ -2189,15 +2187,15 @@ export class TaskRunner {
       if (again && task.workspace && existsSync(task.workspace)) return { path: task.workspace };
       return prepareStandaloneWorkspace(path);
     }
-    if (task.mandate === 'readonly-inspect') {
+    if (!task.branch) {
       if (again && task.workspace && existsSync(task.workspace)) {
         return {
           path: task.workspace,
           ...(task.baseCommit ? { baseCommit: task.baseCommit } : {}),
         };
       }
-      // When a reclaimed read-only repo copy is followed up after 7 days, refresh origin best-effort
-      // so the fresh detached copy reads the repository's latest code (#249).
+      // When a reclaimed clean detached repo copy is followed up later, refresh origin best-effort
+      // so the fresh copy reads the repository's latest code.
       let effectiveBase = task.base;
       if (again) {
         const fetched = await git(
@@ -2415,7 +2413,7 @@ export class TaskRunner {
           ? { kind: 'git', branch: workspace.branch }
           : workspace.baseCommit
             ? {
-                kind: 'git-readonly',
+                kind: 'git',
                 ...(current.repoName ? { repoName: current.repoName } : {}),
               }
             : { kind: 'standalone' },
@@ -2443,9 +2441,6 @@ export class TaskRunner {
     return {
       taskId,
       mandate,
-      ...(mandate === 'readonly-inspect' && Boolean(workspace.baseCommit)
-        ? { repoInspection: true }
-        : {}),
       cwd: workspace.path,
       ...(workspace.branch ? { branch: workspace.branch } : {}),
       prompt,

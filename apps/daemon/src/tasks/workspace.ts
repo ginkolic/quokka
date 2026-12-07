@@ -701,6 +701,28 @@ export async function hasWorkspaceChanges(path: string, baseCommit?: string): Pr
   }
 }
 
+/**
+ * Lazily attach a task branch to a detached worktree once changes or commits appear.
+ * If the worktree is already on a named branch, returns it unchanged. Preserves working-tree edits
+ * and commits made on detached HEAD.
+ */
+export async function ensureWorkspaceBranch(
+  path: string,
+  taskId: string,
+  preferredBranch?: string,
+): Promise<string> {
+  const current = await git(path, ['symbolic-ref', '--quiet', '--short', 'HEAD']).catch(() => '');
+  if (current) return current;
+  let branch = preferredBranch?.trim() || taskBranch(taskId);
+  const exists = await git(path, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
+    () => true,
+    () => false,
+  );
+  if (exists) branch = `${branch}-${taskId.slice(0, 6)}`;
+  await git(path, ['checkout', '-b', branch]);
+  return branch;
+}
+
 export async function prepareWorkspace(
   repository: string,
   path: string,

@@ -7,7 +7,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer, type ViteDevServer } from 'vite';
 import { routeOf, settingsPath } from '../src/lib/router.ts';
-import { createSettleGuard } from '../src/lib/ui-primitives.ts';
 
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
 
@@ -69,15 +68,6 @@ describe('token usage web UI', () => {
         runtimeLabel: 'codex · gpt-5.3-codex',
         over: true,
         autoAuditCounts: undefined,
-        canCleanWorkspace: false,
-        isStandaloneDirty: false,
-        confirmClean: false,
-        actionBusy: undefined,
-        offline: false,
-        cleanSettle: createSettleGuard(),
-        onAskClean: () => {},
-        onCancelClean: () => {},
-        onConfirmClean: () => {},
       }),
     );
     assert.ok(reportedHtml.includes(t('task.usage.label')));
@@ -103,15 +93,6 @@ describe('token usage web UI', () => {
         runtimeLabel: 'agy',
         over: true,
         autoAuditCounts: undefined,
-        canCleanWorkspace: false,
-        isStandaloneDirty: false,
-        confirmClean: false,
-        actionBusy: undefined,
-        offline: false,
-        cleanSettle: createSettleGuard(),
-        onAskClean: () => {},
-        onCancelClean: () => {},
-        onConfirmClean: () => {},
       }),
     );
     assert.ok(unreportedHtml.includes(t('task.usage.label')));

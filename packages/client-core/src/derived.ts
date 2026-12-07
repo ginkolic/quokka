@@ -1373,13 +1373,13 @@ export type TaskSessionBlock =
       stepId?: number;
       fromReplyFallback?: boolean;
     }
-  | { kind: 'tool-group'; id: string; steps: TaskStep[]; running: boolean }
   | {
-      kind: 'tool-step';
+      kind: 'tool-group';
       id: string;
-      step: TaskStep;
-      category: TaskStepCategory | undefined;
-      liveOutput?: string;
+      steps: TaskStep[];
+      running: boolean;
+      failedCount: number;
+      liveOutputs?: Record<number, string>;
     };
 
 export interface TaskSessionTurn {
@@ -1397,23 +1397,13 @@ export interface TaskSessionStream {
   hasStreamingDraft: boolean;
 }
 
-function isGroupableExploratoryStep(
-  step: TaskStep,
-  category: TaskStepCategory | undefined,
-  hasLiveOutput: boolean,
-): boolean {
-  if (step.kind !== 'tool') return false;
-  if (step.status === 'failed' || step.outsideWorkspace || hasLiveOutput) return false;
-  return category === 'read' || category === 'search' || category === 'web';
-}
-
 /**
- * Build the Claude Code / Codex-style interleaved single-session timeline for a task (DESIGN 4):
+ * Build the interleaved single-session timeline for a task (DESIGN 4):
  * - Every turn has its user message followed by chronologically interleaved `thought`, `text`,
- *   grouped exploratory `tool-group` (consecutive read/search/web), and standalone `tool-step`
- *   (edit/command/mcp/failed/outsideWorkspace) blocks.
+ *   and collapsed `tool-group` blocks (grouping every contiguous run of tool calls into one quiet
+ *   conversation-style disclosure row instead of flattening each tool call into its own card).
  * - Live `task.draft` items attach to the active turn (and `tool_output` drafts attach to their
- *   matching running `tool-step`).
+ *   matching running tool step inside its `tool-group`).
  * - Historical tasks without persisted `kind: 'text'` steps seamlessly fall back to `turn.reply`.
  */
 export function buildTaskSessionStream(input: {
@@ -1458,7 +1448,7 @@ export function buildTaskSessionStream(input: {
     const latestToolOutput = isLatest
       ? liveToolOutputs.findLast((d) => d.turn === turn.num)?.text
       : undefined;
-    // Attach live command output to the last running command (or running non-exploratory tool) step.
+    // Attach live command output to the last running command (or running tool) step.
     let liveOutputTargetId: number | undefined;
     if (latestToolOutput) {
       const runningCmd = turnSteps.findLast(
@@ -1472,6 +1462,7 @@ export function buildTaskSessionStream(input: {
 
     const blocks: TaskSessionBlock[] = [];
     let pendingGroup: TaskStep[] = [];
+    let pendingLiveOutputs: Record<number, string> | undefined;
     let hasCommittedText = false;
 
     const flushGroup = () => {
@@ -1483,8 +1474,11 @@ export function buildTaskSessionStream(input: {
         id: `group-${turn.num}-${firstId}-${lastId}`,
         steps: pendingGroup,
         running: pendingGroup.some((s) => s.status === 'running'),
+        failedCount: pendingGroup.filter((s) => s.status === 'failed').length,
+        ...(pendingLiveOutputs ? { liveOutputs: pendingLiveOutputs } : {}),
       });
       pendingGroup = [];
+      pendingLiveOutputs = undefined;
     };
 
     for (const step of turnSteps) {
@@ -1503,19 +1497,9 @@ export function buildTaskSessionStream(input: {
         blocks.push({ kind: 'text', id: `step-${step.id}`, text, stepId: step.id });
         continue;
       }
-      const category = inferTaskStepCategory(step);
-      const liveOutput = step.id === liveOutputTargetId ? latestToolOutput : undefined;
-      if (isGroupableExploratoryStep(step, category, Boolean(liveOutput))) {
-        pendingGroup.push(step);
-      } else {
-        flushGroup();
-        blocks.push({
-          kind: 'tool-step',
-          id: `step-${step.id}`,
-          step,
-          category,
-          ...(liveOutput ? { liveOutput } : {}),
-        });
+      pendingGroup.push(step);
+      if (step.id === liveOutputTargetId && latestToolOutput) {
+        pendingLiveOutputs = { ...pendingLiveOutputs, [step.id]: latestToolOutput };
       }
     }
     flushGroup();
@@ -1762,9 +1746,9 @@ export function defaultDiffPreviewMode(file: Pick<DiffFile, 'path' | 'status'>):
   return lower.endsWith('.md') || lower.endsWith('.markdown');
 }
 
-/** Contextual placeholder for the task follow-up composer, disclosing reclaimed read-only copies (#249). */
+/** Contextual placeholder for the task follow-up composer, disclosing reclaimed detached copies (#249). */
 export function composerPlaceholder(
-  task: Pick<Task, 'status' | 'mandate' | 'repository' | 'workspaceState' | 'closure'>,
+  task: Pick<Task, 'status' | 'mandate' | 'repository' | 'branch' | 'workspaceState' | 'closure'>,
   opts?: { phone?: boolean },
 ): string {
   const over =
@@ -1774,9 +1758,9 @@ export function composerPlaceholder(
     isPendingNextTask(task);
   if (
     over &&
-    (task.mandate === 'readonly-inspect' || task.mandate === 'readonly-compute') &&
     Boolean(task.repository) &&
-    task.workspaceState === 'cleaned'
+    task.workspaceState === 'cleaned' &&
+    (!task.branch || task.mandate === 'readonly-inspect' || task.mandate === 'readonly-compute')
   ) {
     return t('task.p4.composerReclaimed');
   }
@@ -2667,10 +2651,12 @@ export function taskResultStoppedNote(task: Pick<Task, 'status' | 'error'>): str
 
 /** Whether a Task Result Card or task composer can offer direct follow-up instructions. */
 export function canContinueTaskResult(
-  task: Pick<Task, 'workspaceState' | 'canRunAgain' | 'mandate'>,
+  task: Pick<Task, 'workspaceState' | 'canRunAgain' | 'mandate' | 'repository' | 'branch'>,
 ): boolean {
   const isReadonly = task.mandate === 'readonly-compute' || task.mandate === 'readonly-inspect';
-  if (isReadonly) return task.canRunAgain !== false;
+  const isReclaimedDetachedRepo =
+    task.workspaceState === 'cleaned' && Boolean(task.repository) && !task.branch;
+  if (isReadonly || isReclaimedDetachedRepo) return task.canRunAgain !== false;
   return task.workspaceState !== 'cleaned' && task.canRunAgain !== false;
 }
 

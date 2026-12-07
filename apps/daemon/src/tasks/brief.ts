@@ -71,8 +71,7 @@ export interface TaskBrief {
   /** Layer 4: Execution scope, workspace policy, and multi-turn continuation. */
   mandate: TaskMandate;
   workspace:
-    | { kind: 'git'; branch: string }
-    | { kind: 'git-readonly'; repoName?: string }
+    | { kind: 'git'; branch?: string; repoName?: string }
     | { kind: 'repos'; repos: readonly Omit<WorkspaceRepo, 'baseCommit'>[] }
     | { kind: 'standalone' };
   continuation?: TaskContinuationBrief;
@@ -285,9 +284,7 @@ export function renderTaskBrief(
           ? 'You worked on this task before: what you did then is in this directory and on this branch. Continue from where you left off without starting over.'
           : brief.workspace.kind === 'repos'
             ? 'You worked on this task before: what you did then is in these repositories, on their branches. Continue from where you left off without starting over.'
-            : brief.workspace.kind === 'git-readonly'
-              ? 'You inspected this repository before. Continue from your prior findings without modifying repository files.'
-              : 'You worked on this task before: what you did then is in this directory. Continue from where you left off without starting over.',
+            : 'You worked on this task before: what you did then is in this directory. Continue from where you left off without starting over.',
       );
     }
     const contBody = contLines.join('\n').trim();
@@ -300,12 +297,23 @@ export function renderTaskBrief(
   const ruleLines: string[] = [];
   if (!profile.hasSystemPrompt) {
     if (brief.workspace.kind === 'git') {
-      ruleLines.push(
-        `You are working in a git worktree on the branch ${brief.workspace.branch}. Work only inside this directory.`,
-        'When you are done, commit your changes on this branch with a clear message.',
-        'Do not push and do not open pull requests: the user reviews the commits and approves the push.',
-        'End with a short summary of what you did and why, starting with a concise one-line conclusion (e.g. "结论：...").',
-      );
+      if (brief.workspace.branch) {
+        ruleLines.push(
+          `You are working in a git worktree on the branch ${brief.workspace.branch}. Work only inside this directory.`,
+          'When you make code changes, commit them on this branch with a clear message.',
+          'Do not push and do not open pull requests: the user reviews the commits and approves the push.',
+          'End with a short summary of what you did and why, starting with a concise one-line conclusion (e.g. "结论：...").',
+        );
+      } else {
+        const target = brief.workspace.repoName ? ` of ${brief.workspace.repoName}` : '';
+        ruleLines.push(
+          `You are working in an isolated git worktree${target}. Work only inside this directory.`,
+          'If the user only asked for inspection, analysis, or review, deliver your complete report directly in your final reply without making unnecessary file edits.',
+          'If the user asks for code changes, edit and commit them cleanly here (Quokka will attach a branch automatically if needed).',
+          'Do not push and do not open pull requests: the user reviews the commits and approves the push.',
+          'End with a concise one-line conclusion (e.g. "结论：...") followed by your full findings or summary.',
+        );
+      }
     } else if (brief.workspace.kind === 'repos') {
       ruleLines.push(
         'You are working in a folder that holds one git worktree per repository (see AGENTS.md in this folder):',
@@ -319,13 +327,6 @@ export function renderTaskBrief(
         'Do not push and do not open pull requests: the user reviews the commits and approves the push.',
         'End with a short summary of what you did and why, starting with a concise one-line conclusion (e.g. "结论：...").',
       );
-    } else if (brief.workspace.kind === 'git-readonly') {
-      const target = brief.workspace.repoName ? ` of ${brief.workspace.repoName}` : '';
-      ruleLines.push(
-        `You are inspecting an isolated copy${target} (no branch).`,
-        'Do not edit repository files, do not create commits, and do not save your report as a Markdown file inside the repository.',
-        'Deliver your complete structured report directly in your final reply, starting with a concise one-line conclusion (e.g. "结论：...").',
-      );
     } else {
       ruleLines.push(
         'You are working in an isolated directory. Work only inside this directory.',
@@ -335,9 +336,8 @@ export function renderTaskBrief(
     }
   }
 
-  // Only advertise `.quokka/research.json` on writable workspaces (skip for `readonly-compute`
-  // and `git-readonly`, where Codex tightens the sandbox to `readOnly`, #249).
-  if (brief.mandate !== 'readonly-compute' && brief.workspace.kind !== 'git-readonly') {
+  // Advertise `.quokka/research.json` on external-CLI workspaces (skip for `readonly-compute` builtin).
+  if (brief.mandate !== 'readonly-compute') {
     if (ruleLines.length > 0) ruleLines.push('');
     if (profile.hasNativePlan) {
       ruleLines.push(

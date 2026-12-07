@@ -356,10 +356,9 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     );
   });
 
-  test('Mobile task detail renders single-session live stream, bottom-anchored approvals, cockpit picker, and direct new session', () => {
+  test('Mobile task detail renders single-session live stream with collapsed tool groups and bottom-anchored approvals', () => {
     const taskSrc = read('app/tasks/[id].tsx');
     const blocksSrc = read('src/components/task-session-blocks.tsx');
-    const newSessionSrc = read('app/tasks/new.tsx');
     const stateSrc = read('src/state/quokka.tsx');
     const tasksPaneSrc = read('src/components/tasks-pane.tsx');
 
@@ -371,7 +370,7 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     assert.match(taskSrc, /\buseTaskDrafts\b/);
     assert.match(taskSrc, /\bMobileTaskTurnUserBubble\b/);
     assert.match(taskSrc, /\bMobileTaskSessionBlockItem\b/);
-    assert.match(taskSrc, /\bMobileTaskCockpitPicker\b/);
+    assert.doesNotMatch(taskSrc, /\bMobileTaskCockpitPicker\b/);
     assert.match(taskSrc, /\bPaperPlaneTilt\b/);
     const streamIdx = taskSrc.indexOf('MobileTaskSessionBlockItem');
     const approvalIdx = taskSrc.indexOf('PhoneApprovalSummaryCard');
@@ -382,14 +381,8 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
 
     assert.match(blocksSrc, /\bcompactStepTitle\b/);
     assert.match(blocksSrc, /\buseMobileSmoothStream\b/);
-    assert.match(
-      blocksSrc,
-      /<Pressable[\s\S]*?accessibilityState=\{\{ expanded: isOpen \}\}[\s\S]*?<View style=\{styles\.stepIcon\}>\{icon\}<\/View>/,
-      'mobile expandable step row must place status icon inside Pressable for vertical alignment',
-    );
-
-    assert.match(newSessionSrc, /\bclient\.createTask\b/);
-    assert.match(newSessionSrc, /\bMobileTaskCockpitPicker\b/);
-    assert.match(tasksPaneSrc, /\/tasks\/new/);
+    assert.match(blocksSrc, /\bMobileTaskToolGroupBlock\b/);
+    assert.doesNotMatch(blocksSrc, /\bMobileTaskCockpitPicker\b/);
+    assert.doesNotMatch(tasksPaneSrc, /\/tasks\/new/);
   });
 });

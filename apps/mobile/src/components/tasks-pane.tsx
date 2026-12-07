@@ -5,7 +5,7 @@ import { ended, groupTasks, taskLine, taskLineSaysStatus, taskRowTime } from '@q
 import type { Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { useRouter } from 'expo-router';
-import { Check, ListChecks, MagnifyingGlass, Plus, X, XCircle } from 'phosphor-react-native';
+import { Check, ListChecks, MagnifyingGlass, X, XCircle } from 'phosphor-react-native';
 import { useMemo, useState } from 'react';
 import {
   Pressable,
@@ -209,7 +209,6 @@ export function TasksPane({ embedded = false }: { embedded?: boolean }) {
   );
 
   const goChat = () => router.push('/chat');
-  const goNewSession = () => router.push('/tasks/new');
   const bg = embedded ? theme.color['surface.grouped'] : theme.color['surface.page'];
   const cardBorderStyle = embedded ? { borderWidth: 0 } : undefined;
 
@@ -237,25 +236,6 @@ export function TasksPane({ embedded = false }: { embedded?: boolean }) {
             >
               {t('nav.tasks')}
             </Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={goNewSession}
-              style={[
-                styles.inlineRow,
-                {
-                  minHeight: theme.size.touch,
-                  paddingHorizontal: theme.space['2'],
-                  gap: theme.space['1'],
-                },
-              ]}
-            >
-              <Plus size={16} color={theme.color.accent} />
-              <Text
-                style={[textStyle(theme, 'secondary', 'medium'), { color: theme.color.accent }]}
-              >
-                {t('tasks.newSession')}
-              </Text>
-            </Pressable>
           </View>
         </View>
       )}
@@ -296,10 +276,7 @@ export function TasksPane({ embedded = false }: { embedded?: boolean }) {
               >
                 {t('tasks.emptyBody')}
               </Text>
-              <Button variant="primary" onPress={goNewSession}>
-                {t('tasks.newSession')}
-              </Button>
-              <Button variant="ghost" onPress={goChat}>
+              <Button variant="primary" onPress={goChat}>
                 {t('tasks.emptyAction')}
               </Button>
             </EmptyState>
@@ -316,33 +293,6 @@ export function TasksPane({ embedded = false }: { embedded?: boolean }) {
                   onChange={setFilter}
                 />
                 <View style={styles.flex1} />
-                {embedded && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t('tasks.newSession')}
-                    onPress={goNewSession}
-                    style={[
-                      styles.inlineRow,
-                      {
-                        minHeight: theme.size.touch,
-                        paddingHorizontal: theme.space['3'],
-                        borderRadius: theme.radius.full,
-                        gap: theme.space['1'],
-                        backgroundColor: theme.color.accent,
-                      },
-                    ]}
-                  >
-                    <Plus size={14} weight="bold" color={theme.color['accent.on']} />
-                    <Text
-                      style={[
-                        textStyle(theme, 'caption', 'semibold'),
-                        { color: theme.color['accent.on'] },
-                      ]}
-                    >
-                      {t('tasks.newSession')}
-                    </Text>
-                  </Pressable>
-                )}
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t('tasks.p4.searchToggle')}

@@ -19,7 +19,6 @@ import {
   taskBoundaryMessage,
   taskFile,
   taskFileDownloadUrl,
-  taskMandateLabel,
   type TaskAutoAllowedCounts,
   type TaskFilePreviewKind,
 } from '@quokka/client-core';
@@ -1129,16 +1128,6 @@ export function TaskInfoSection({
   hasFiles = false,
   autoAuditCounts,
   startupAudit,
-  canCleanWorkspace,
-  isStandaloneDirty,
-  confirmClean,
-  cleanError,
-  actionBusy,
-  offline,
-  cleanSettle,
-  onAskClean,
-  onCancelClean,
-  onConfirmClean,
 }: {
   task: Task;
   runtimeLabel: string;
@@ -1147,20 +1136,8 @@ export function TaskInfoSection({
   hasFiles?: boolean;
   autoAuditCounts?: TaskAutoAllowedCounts | undefined;
   startupAudit?: AuditEntry | undefined;
-  canCleanWorkspace: boolean;
-  isStandaloneDirty: boolean;
-  confirmClean: boolean;
-  /** Why the last cleanup failed, shown next to its button. */
-  cleanError?: string | undefined;
-  actionBusy: string | undefined;
-  offline: boolean;
-  cleanSettle: SettleGuard;
-  onAskClean: () => void;
-  onCancelClean: () => void;
-  onConfirmClean: () => void;
 }) {
   const limitNote = runtimeLimitNote(task);
-  const mandateLabel = taskMandateLabel(task);
   const turnCount = task.turnCount ?? 1;
   // A single turn with its context kept says nothing the composer doesn't (DESIGN 1.1).
   const sessionText =
@@ -1180,9 +1157,7 @@ export function TaskInfoSection({
         ? t('task.workspaceKeptUnpushed')
         : task.workspaceState === 'kept-dirty'
           ? t('task.workspaceKeptDirty')
-          : canCleanWorkspace
-            ? t('task.p4.workspaceActive')
-            : undefined;
+          : undefined;
 
   // Outside steps are the ones worth checking, so the link opens on them when there are any.
   const auditHref = `${settingsPath('audit')}?filter=${
@@ -1208,11 +1183,36 @@ export function TaskInfoSection({
             </dd>
           </div>
         )}
-        <div className="flex items-baseline justify-between gap-3 py-2.5 text-secondary">
-          <dt className="shrink-0 text-text-muted">{t('task.workerLabel')}</dt>
-          <dd className="min-w-0 text-right [overflow-wrap:anywhere] text-text-primary">
-            {runtimeLabel}
-          </dd>
+        <div className="flex flex-col py-0.5 text-secondary">
+          <div className="flex min-h-11 items-center justify-between gap-3">
+            <dt className="shrink-0 text-text-muted">{t('task.workerLabel')}</dt>
+            <dd className="flex min-w-0 items-center justify-end text-right [overflow-wrap:anywhere] text-text-primary">
+              {limitNote ? (
+                <button
+                  type="button"
+                  aria-expanded={limitOpen}
+                  aria-controls={limitId}
+                  title={t('task.p4.mandateNoteToggle')}
+                  onClick={() => setLimitOpen((v) => !v)}
+                  className="-mr-2 inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-button px-2 text-text-primary transition-colors hover:bg-surface-sunken"
+                >
+                  <span>{runtimeLabel}</span>
+                  <Info aria-hidden size={16} className="shrink-0 text-text-muted" />
+                  <span className="sr-only">{t('task.p4.mandateNoteToggle')}</span>
+                </button>
+              ) : (
+                runtimeLabel
+              )}
+            </dd>
+          </div>
+          {limitNote && limitOpen && (
+            <p
+              id={limitId}
+              className="pb-2 text-caption [overflow-wrap:anywhere] text-text-secondary"
+            >
+              {limitNote}
+            </p>
+          )}
         </div>
 
         {task.branch && (
@@ -1231,38 +1231,6 @@ export function TaskInfoSection({
           </div>
         )}
 
-        <div className="flex flex-col py-0.5 text-secondary">
-          <div className="flex min-h-11 items-center justify-between gap-3">
-            <dt className="shrink-0 text-text-muted">{t('task.p4.mandateLabel')}</dt>
-            <dd className="flex min-w-0 items-center justify-end text-right text-text-primary">
-              {limitNote ? (
-                <button
-                  type="button"
-                  aria-expanded={limitOpen}
-                  aria-controls={limitId}
-                  title={t('task.p4.mandateNoteToggle')}
-                  onClick={() => setLimitOpen((v) => !v)}
-                  className="-mr-2 inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-button px-2 text-text-primary transition-colors hover:bg-surface-sunken"
-                >
-                  <span>{mandateLabel}</span>
-                  <Info aria-hidden size={16} className="shrink-0 text-text-muted" />
-                  <span className="sr-only">{t('task.p4.mandateNoteToggle')}</span>
-                </button>
-              ) : (
-                mandateLabel
-              )}
-            </dd>
-          </div>
-          {limitNote && limitOpen && (
-            <p
-              id={limitId}
-              className="pb-2 text-caption [overflow-wrap:anywhere] text-text-secondary"
-            >
-              {limitNote}
-            </p>
-          )}
-        </div>
-
         {sessionText && (
           <div className="flex items-baseline justify-between gap-3 py-2.5 text-secondary">
             <dt className="shrink-0 text-text-muted">{t('task.p4.sessionKeptLabel')}</dt>
@@ -1275,42 +1243,9 @@ export function TaskInfoSection({
         {startupAudit && <TaskStartupAuditRow entry={startupAudit} />}
 
         {workspaceText && (
-          <div className="flex flex-col gap-1 py-2.5 text-secondary">
-            <div className="flex items-baseline justify-between gap-3">
-              <dt className="shrink-0 text-text-muted">{t('task.p4.workspaceLabel')}</dt>
-              <dd className="min-w-0 text-right text-text-primary">{workspaceText}</dd>
-            </div>
-            {task.status !== 'stopped' && canCleanWorkspace && !confirmClean && (
-              <div className="-my-2 flex justify-end">
-                <InlineWorkspaceCleanup
-                  quiet
-                  standaloneDirty={isStandaloneDirty}
-                  confirming={false}
-                  busy={actionBusy === 'clean'}
-                  disabled={actionBusy !== undefined || offline}
-                  error={undefined}
-                  settle={cleanSettle}
-                  onAsk={onAskClean}
-                  onCancel={onCancelClean}
-                  onConfirm={onConfirmClean}
-                />
-              </div>
-            )}
-            {task.status !== 'stopped' && canCleanWorkspace && confirmClean && (
-              <div className="pb-2">
-                <InlineWorkspaceCleanup
-                  standaloneDirty={isStandaloneDirty}
-                  confirming={confirmClean}
-                  busy={actionBusy === 'clean'}
-                  disabled={actionBusy !== undefined || offline}
-                  error={cleanError}
-                  settle={cleanSettle}
-                  onAsk={onAskClean}
-                  onCancel={onCancelClean}
-                  onConfirm={onConfirmClean}
-                />
-              </div>
-            )}
+          <div className="flex items-baseline justify-between gap-3 py-2.5 text-secondary">
+            <dt className="shrink-0 text-text-muted">{t('task.p4.workspaceLabel')}</dt>
+            <dd className="min-w-0 text-right text-text-primary">{workspaceText}</dd>
           </div>
         )}
       </dl>

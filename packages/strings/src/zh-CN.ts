@@ -2858,9 +2858,9 @@ export const zhCN = {
   // Single-session task timeline, cockpit & direct launcher
   'task.session.thoughtTitle': '思考过程',
   'task.session.thinkingLive': '正在思考',
-  'task.session.readGroupDone': '已查看 {count} 项资料与代码',
-  'task.session.readGroupRunning': '正在查看资料与代码（{count} 步）',
-  'task.session.readGroupCurrent': '{current}（已执行 {count} 步）',
+  'task.session.toolGroupDone': '已执行 {count} 步 · {latest}',
+  'task.session.toolGroupRunning': '正在执行（{count} 步）',
+  'task.session.toolGroupCurrent': '{current}（已执行 {count} 步）',
   'task.session.originManual': '直接新建',
   'task.session.originFromAssistant': '来自对话',
   'task.session.originFromNeedsYou': '来自需要你',
@@ -2898,7 +2898,7 @@ export const zhCN = {
   'tasks.newSessionExample1': '排查最近一次构建变慢的原因，给出定位和最小改动方案',
   'tasks.newSessionExample2': '审查当前核心模块是否存在竞态条件或边界漏洞',
   'tasks.newSessionExample3': '对比三种技术方案的维护成本与性能表现，给出建议',
-  'tasks.splitEmptyTitle': '选择一个任务会话',
-  'tasks.splitEmptyBody': '在左侧点开任意任务继续交流，或新建一个会话直接开始。',
+  'tasks.splitEmptyTitle': '选择一个任务',
+  'tasks.splitEmptyBody': '在左侧点开任意任务继续交流，或去对话让助手派发新任务。',
   'tasks.filterEnded': '已结束',
 } as const;

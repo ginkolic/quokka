@@ -35,7 +35,6 @@ import {
   shouldShowWorkspaceRow,
   taskAutoAllowedText,
   taskElapsedMs,
-  taskMandateLabel,
   taskOriginMessage,
   taskTurnView,
   type TaskAutoAllowedCounts,
@@ -104,7 +103,6 @@ import { ImagePreviewModal } from '../../src/components/image-preview-modal.tsx'
 import { Markdown } from '../../src/components/markdown.tsx';
 import { MobileTaskNextCard } from '../../src/components/task-next-card.tsx';
 import {
-  MobileTaskCockpitPicker,
   MobileTaskSessionBlockItem,
   MobileTaskTurnUserBubble,
 } from '../../src/components/task-session-blocks.tsx';
@@ -1143,15 +1141,8 @@ function TaskComposer({
   const keyboardVisible = useKeyboardVisible();
   const { client, state } = useQuokka();
   const [text, setText] = useState('');
-  const [nextModel, setNextModel] = useState<string | undefined>();
-  const [nextThinking, setNextThinking] = useState<string | undefined>();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | undefined>();
-
-  useEffect(() => {
-    setNextModel(undefined);
-    setNextThinking(undefined);
-  }, [task.id, task.runtime]);
 
   const over = ended(task);
   const blocked = over && task.canRunAgain === false;
@@ -1192,8 +1183,6 @@ function TaskComposer({
       const result = await client.instructTask(task.id, value || undefined, {
         mode,
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-        ...(nextModel !== undefined ? { model: nextModel } : {}),
-        ...(nextThinking !== undefined ? { thinking: nextThinking } : {}),
       });
       if (result.ok) {
         setText('');
@@ -1281,21 +1270,6 @@ function TaskComposer({
             onOpenSettings={imageDraft.openSystemSettings}
             onRetryAll={() => void imageDraft.prepareAndUploadAll()}
           />
-          <View style={[styles.inlineRow, styles.spaceBetween, { gap: theme.space['2'] }]}>
-            <MobileTaskCockpitPicker
-              client={client}
-              runtime={task.runtime}
-              currentModel={task.model}
-              currentThinking={task.thinking}
-              selectedModel={nextModel}
-              selectedThinking={nextThinking}
-              disabled={sending || offline}
-              onChange={(next) => {
-                setNextModel(next.model);
-                setNextThinking(next.thinking);
-              }}
-            />
-          </View>
           <View style={[styles.composerRow, { gap: theme.space['2'] }]}>
             <View
               style={[
@@ -2141,8 +2115,7 @@ export default function TaskDetailScreen() {
                     (b) =>
                       (b.kind === 'thought' && b.streaming) ||
                       (b.kind === 'text' && b.streaming) ||
-                      (b.kind === 'tool-group' && b.running) ||
-                      (b.kind === 'tool-step' && b.step.status === 'running'),
+                      (b.kind === 'tool-group' && b.running),
                   );
 
                   return (
@@ -2569,7 +2542,7 @@ export default function TaskDetailScreen() {
                 />
               )}
 
-              {/* Task metadata, mandate, audit link, and workspace cleanup */}
+              {/* Task metadata, worker info, audit link, and workspace status */}
               <View style={{ gap: theme.space['2'] }}>
                 <SectionLabel text={t('task.p4.infoTitle')} />
                 <Card style={{ borderWidth: 0, overflow: 'hidden' }}>
@@ -2593,7 +2566,7 @@ export default function TaskDetailScreen() {
                           { color: theme.color['text.muted'] },
                         ]}
                       >
-                        {t('task.p4.mandateLabel')}
+                        {t('task.workerLabel')}
                       </Text>
                       {limitNote ? (
                         <Pressable
@@ -2612,7 +2585,7 @@ export default function TaskDetailScreen() {
                               { color: theme.color['text.primary'] },
                             ]}
                           >
-                            {taskMandateLabel(task)}
+                            {runtimeLabel}
                           </Text>
                           <Info size={16} color={theme.color['text.muted']} />
                         </Pressable>
@@ -2623,7 +2596,7 @@ export default function TaskDetailScreen() {
                             { color: theme.color['text.primary'] },
                           ]}
                         >
-                          {taskMandateLabel(task)}
+                          {runtimeLabel}
                         </Text>
                       )}
                     </View>
@@ -2746,41 +2719,32 @@ export default function TaskDetailScreen() {
                     </View>
                   )}
 
-                  {showWorkspaceRow && task.status !== 'stopped' && canCleanWorkspace && (
-                    <View
-                      style={{
-                        borderTopWidth: StyleSheet.hairlineWidth,
-                        borderTopColor: theme.color.line,
-                        padding: theme.space['4'],
-                        gap: theme.space['2'],
-                      }}
-                    >
-                      <Text
-                        style={[
-                          textStyle(theme, 'caption', 'regular'),
-                          { color: theme.color['text.muted'] },
-                        ]}
+                  {showWorkspaceRow &&
+                    task.status !== 'stopped' &&
+                    (task.workspaceState === 'kept-unpushed' ||
+                      task.workspaceState === 'kept-dirty') && (
+                      <View
+                        style={{
+                          borderTopWidth: StyleSheet.hairlineWidth,
+                          borderTopColor: theme.color.line,
+                          paddingHorizontal: theme.space['4'],
+                          paddingVertical: theme.space['3'],
+                        }}
                       >
-                        {t(
-                          task.workspaceState === 'kept-unpushed'
-                            ? 'task.workspaceKeptUnpushed'
-                            : task.workspaceState === 'kept-dirty'
-                              ? 'task.workspaceKeptDirty'
-                              : 'task.workspaceKept',
-                        )}
-                      </Text>
-                      <InlineCleanupBlock
-                        standaloneDirty={isStandaloneDirty}
-                        confirming={confirmClean}
-                        busy={actionBusy === 'clean'}
-                        disabled={actionBusy !== undefined || offline}
-                        settle={cleanSettle}
-                        onAsk={() => setConfirmClean(true)}
-                        onCancel={() => setConfirmClean(false)}
-                        onConfirm={handleCleanConfirm}
-                      />
-                    </View>
-                  )}
+                        <Text
+                          style={[
+                            textStyle(theme, 'caption', 'regular'),
+                            { color: theme.color['text.muted'] },
+                          ]}
+                        >
+                          {t(
+                            task.workspaceState === 'kept-unpushed'
+                              ? 'task.workspaceKeptUnpushed'
+                              : 'task.workspaceKeptDirty',
+                          )}
+                        </Text>
+                      </View>
+                    )}
                 </Card>
 
                 {autoAuditCounts && autoAuditCounts.count > 0 && (

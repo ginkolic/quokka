@@ -200,7 +200,7 @@ test('POST /api/tasks direct launch, SSE event: task.draft delta streaming, and 
   assert.equal(createRes.status, 200);
   const created = (await createRes.json()) as Task;
   assert.equal(created.origin?.kind, 'manual');
-  assert.equal(created.mandate, 'readonly-inspect');
+  assert.equal(created.mandate, 'workspace-write');
   assert.equal(created.model, 'gpt-5.4');
   assert.equal(created.thinking, 'medium');
 

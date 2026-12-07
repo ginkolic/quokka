@@ -138,6 +138,8 @@ export interface InferWillAskInput {
   goal: string;
   runtime: string;
   repository?: string | undefined;
+  /** Whether a git branch is planned upfront (false for detached inspection/review tasks). */
+  branchPlanned?: boolean | undefined;
   mandate?: TaskMandate | undefined;
   /** Effective native approval mode configured for this external worker in Settings. */
   workerApprovalMode?: string | undefined;
@@ -224,10 +226,11 @@ export function inferProposalWillAsk(input: InferWillAskInput): string[] {
 
   const combined = `${input.title}\n${input.goal}`;
   const hasRepo = Boolean(input.repository?.trim());
-  const isReadonlyInspect = input.mandate === 'readonly-inspect';
+  const expectsBranchPush =
+    hasRepo && input.mandate !== 'readonly-inspect' && input.branchPlanned !== false;
 
-  if (hasRepo && !isReadonlyInspect) {
-    // Writable repo tasks run on an isolated branch; pushing commits crosses the workspace boundary.
+  if (expectsBranchPush) {
+    // Repo tasks with a planned branch cross the workspace boundary when pushing commits.
     if (!hasTopic(/推送|push/i)) add(t('taskProposal.willAsk.pushBranch'));
   }
   if (hasRepo) {
@@ -265,10 +268,10 @@ export function inferProposalWillAsk(input: InferWillAskInput): string[] {
     add(t('taskProposal.willAsk.runCommand'));
   }
 
-  // Tasks without a writable branch still ask on anything crossing the workspace boundary or
+  // Tasks without a planned branch still ask on anything crossing the workspace boundary or
   // writing externally, so the list is never misleadingly empty.
   if (
-    (!hasRepo || isReadonlyInspect) &&
+    !expectsBranchPush &&
     !hasTopic(/工作区外|外部|对外|越界|推送|发布|评论|发送|删除|outside|external|publish/i)
   ) {
     add(t('taskProposal.willAsk.outsideBoundary'));
@@ -313,11 +316,9 @@ export function buildProposalContextItems(input: {
 export function formatProposalPreview(proposal: TaskProposalInput, imageNote = ''): string {
   const worker = [proposal.runtime, proposal.model, proposal.thinking].filter(Boolean).join(' · ');
   const where = proposal.repository
-    ? proposal.mandate === 'readonly-inspect'
-      ? t('handoff.inspectCopy', { repo: proposal.repository })
-      : proposal.branch
-        ? `${proposal.repository} · ${proposal.branch}`
-        : proposal.repository
+    ? proposal.branch
+      ? `${proposal.repository} · ${proposal.branch}`
+      : proposal.repository
     : proposal.where;
   const lines = [
     `${proposal.title} · ${worker}`,

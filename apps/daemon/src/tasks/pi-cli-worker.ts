@@ -26,7 +26,6 @@ import {
   PI_MCP_TOKEN_ENV,
   PI_MCP_TOOLS_ENV,
   PI_MCP_URL_ENV,
-  PI_READONLY_INSPECT_ENV,
 } from './pi-gate-extension.ts';
 import {
   SessionResumeError,
@@ -454,9 +453,6 @@ async function runPiSession(
     env: {
       ...(config.env ?? process.env),
       [PI_GATE_TOKEN_ENV]: gateToken,
-      ...(turn.mandate === 'readonly-inspect' && turn.repoInspection === true
-        ? { [PI_READONLY_INSPECT_ENV]: '1' }
-        : {}),
       ...(turn.mcpGateway
         ? {
             [PI_MCP_URL_ENV]: turn.mcpGateway.url,
