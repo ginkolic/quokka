@@ -81,7 +81,7 @@ test('TaskDraftStore accumulates deltas, isolates per-task subscribers, and clea
   off2();
 });
 
-test('buildTaskSessionStream interleaves thought, text, grouped exploratory tools, and standalone high-signal steps', () => {
+test('buildTaskSessionStream interleaves thought, text, and unified collapsed tool groups', () => {
   const task = makeTask('t-stream', { status: 'running', turnCount: 1 });
   const turns: TaskTurn[] = [{ num: 1, at: '2026-12-07T08:00:00.000Z', prompt: task.goal }];
   const steps: TaskStep[] = [
@@ -177,18 +177,18 @@ test('buildTaskSessionStream interleaves thought, text, grouped exploratory tool
   const blocks = stream.turns[0]!.blocks;
   assert.deepEqual(
     blocks.map((b) => b.kind),
-    ['thought', 'text', 'tool-group', 'tool-step', 'tool-step', 'text'],
+    ['thought', 'text', 'tool-group', 'text'],
   );
   const group = blocks[2]!;
   assert.equal(group.kind, 'tool-group');
   assert.deepEqual(
     group.steps.map((s) => s.id),
-    [3, 4],
+    [3, 4, 5, 6],
   );
-  const cmdBlock = blocks[4]!;
-  assert.equal(cmdBlock.kind, 'tool-step');
-  assert.equal(cmdBlock.liveOutput, 'ok 12 tests');
-  const liveText = blocks[5]!;
+  assert.equal(group.running, true);
+  assert.equal(group.failedCount, 0);
+  assert.equal(group.liveOutputs?.[6], 'ok 12 tests');
+  const liveText = blocks[3]!;
   assert.equal(liveText.kind, 'text');
   assert.equal(liveText.streaming, true);
 });
@@ -219,7 +219,7 @@ test('buildTaskSessionStream falls back to turn.reply for legacy tasks without t
   const blocks = stream.turns[0]!.blocks;
   assert.deepEqual(
     blocks.map((b) => b.kind),
-    ['tool-step', 'text'],
+    ['tool-group', 'text'],
   );
   assert.equal(blocks[1]!.kind === 'text' && blocks[1]!.fromReplyFallback, true);
 });

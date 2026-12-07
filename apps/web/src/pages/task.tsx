@@ -39,7 +39,6 @@ import {
   taskElapsedMs,
   taskFile,
   taskFiles,
-  taskMandateLabel,
   taskOriginMessage,
   taskSteps,
   taskTurns,
@@ -104,11 +103,7 @@ import {
   TaskWatchdogBanner,
   WorkspaceFilesCard,
 } from '../components/task-detail-parts.tsx';
-import {
-  TaskCockpitModelPicker,
-  TaskSessionBlockItem,
-  TaskTurnUserBubble,
-} from '../components/task-session-blocks.tsx';
+import { TaskSessionBlockItem, TaskTurnUserBubble } from '../components/task-session-blocks.tsx';
 import {
   ended,
   extractTaskResearchData,
@@ -1519,8 +1514,6 @@ function TaskComposer({
   onSent?: (sent: { text: string; startedTurn: boolean }) => void;
 }) {
   const [text, setText] = useState('');
-  const [nextModel, setNextModel] = useState<string | undefined>();
-  const [nextThinking, setNextThinking] = useState<string | undefined>();
   const [items, setItems] = useState<PendingTaskAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [previewSrc, setPreviewSrc] = useState<string | undefined>();
@@ -1532,10 +1525,6 @@ function TaskComposer({
   const keyCounter = useRef(0);
   const itemsRef = useRef<PendingTaskAttachment[]>(items);
   itemsRef.current = items;
-  useEffect(() => {
-    setNextModel(undefined);
-    setNextThinking(undefined);
-  }, [task.id, task.runtime]);
   const { panelFocusToken } = useShell();
   useEffect(() => {
     if (embedded && panelFocusToken && panelFocusToken > 0) {
@@ -1658,8 +1647,6 @@ function TaskComposer({
     const result = await instructTask(task.id, value || undefined, {
       mode,
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-      ...(nextModel !== undefined ? { model: nextModel } : {}),
-      ...(nextThinking !== undefined ? { thinking: nextThinking } : {}),
     });
     setSending(false);
     if (result.ok) {
@@ -1867,24 +1854,6 @@ function TaskComposer({
             {sending ? <WorkingRing size="sm" tone="accent" /> : <ArrowUp aria-hidden size={20} />}
           </button>
         </div>
-        {!isPhone && !embedded && (
-          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 px-1 pt-1.5">
-            <TaskCockpitModelPicker
-              task={task}
-              selectedModel={nextModel}
-              selectedThinking={nextThinking}
-              disabled={sending || offline}
-              onChange={(next) => {
-                setNextModel(next.model);
-                setNextThinking(next.thinking);
-              }}
-            />
-            <span className="inline-flex items-center gap-1 pr-2 text-caption text-text-muted">
-              <LockSimple aria-hidden size={12} className="shrink-0" />
-              <span>{taskMandateLabel(task)}</span>
-            </span>
-          </div>
-        )}
       </form>
       <ImagePreviewDialog
         src={previewSrc}
@@ -2466,8 +2435,7 @@ export function TaskPage({
                     (b) =>
                       (b.kind === 'thought' && b.streaming) ||
                       (b.kind === 'text' && b.streaming) ||
-                      (b.kind === 'tool-group' && b.running) ||
-                      (b.kind === 'tool-step' && b.step.status === 'running'),
+                      (b.kind === 'tool-group' && b.running),
                   );
 
                   return (
@@ -2738,16 +2706,6 @@ export function TaskPage({
                   hasFiles={Boolean(files && files.length > 0)}
                   autoAuditCounts={autoAuditCounts}
                   startupAudit={startupAudit}
-                  canCleanWorkspace={canCleanWorkspace}
-                  isStandaloneDirty={isStandaloneDirty}
-                  confirmClean={confirmClean}
-                  cleanError={cleanError}
-                  actionBusy={actionBusy}
-                  offline={offline}
-                  cleanSettle={cleanSettle}
-                  onAskClean={() => setConfirmClean(true)}
-                  onCancelClean={handleCleanCancel}
-                  onConfirmClean={handleCleanConfirm}
                 />
               </aside>
             )}

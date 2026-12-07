@@ -1123,11 +1123,11 @@ function taskRoutes(
           const mandate =
             rawMandate === undefined
               ? undefined
-              : rawMandate === 'workspace-write' ||
-                  rawMandate === 'readonly-inspect' ||
-                  rawMandate === 'readonly-compute'
-                ? rawMandate
-                : null;
+              : rawMandate === 'workspace-write' || rawMandate === 'readonly-inspect'
+                ? 'workspace-write'
+                : rawMandate === 'readonly-compute'
+                  ? 'readonly-compute'
+                  : null;
           const rawRepos = input['repositories'];
           let parsedRepos: { repo: string; readonly?: boolean }[] | undefined;
           if (rawRepos !== undefined) {

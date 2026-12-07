@@ -302,9 +302,13 @@ describe('Phase 4: Tasks list and Task detail', () => {
       }),
     );
     assert.ok(withoutResearchData.includes(research.goal));
-    assert.ok(withoutResearchData.includes('定下三个候选'));
-    assert.ok(withoutResearchData.includes('正在读 sqlite-vec 的文档'));
-    assert.ok(withoutResearchData.includes(t('task.p4.mandateWorkspaceWrite')));
+    assert.ok(
+      withoutResearchData.includes(
+        t('task.session.toolGroupCurrent', { current: '正在读 sqlite-vec 的文档', count: 2 }),
+      ),
+    );
+    assert.ok(!withoutResearchData.includes('定下三个候选'));
+    assert.equal(withoutResearchData.includes(t('task.p4.mandateWorkspaceWrite')), false);
     // #111 sections must be hidden when daemon does not provide structured research data.
     assert.ok(!withoutResearchData.includes(t('task.p4.findingsTitle')));
     assert.ok(!withoutResearchData.includes('读过的资料'));
@@ -457,8 +461,12 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.ok(failedHtml.includes(t('task.p4.retry')));
     assert.ok(failedHtml.includes(t('task.p4.tryOtherWorker', { runtime: 'pi' })));
     assert.ok(failedHtml.includes(t('task.p4.viewRawLog')));
-    assert.ok(failedHtml.includes('安装依赖'));
-    assert.ok(failedHtml.includes('ETIMEDOUT registry.npmjs.org'));
+    assert.ok(
+      failedHtml.includes(
+        t('assistant.activity.failedSummary', { total: 2, failed: 1, label: '安装依赖' }),
+      ),
+    );
+    assert.ok(!failedHtml.includes('列出可升级包'));
 
     // 2b. Failed before workspace creation: hides retry and switch-worker buttons, blocks composer
     const prepFailedTask = makeTask('t-prep-failed', {
@@ -890,7 +898,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     );
     assert.ok(
       stepsHtml.includes(
-        t('task.session.readGroupCurrent', { current: '读取 · src/file-8.ts', count: 8 }),
+        t('task.session.toolGroupCurrent', { current: '读取 · src/file-8.ts', count: 8 }),
       ),
     );
     assert.ok(stepsHtml.includes('aria-expanded="false"'));
@@ -1013,7 +1021,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     );
     assert.ok(stalledHtml.includes(t('task.p4.watchdogTitle')));
     assert.ok(stalledHtml.includes('已超过 10 分钟没有新进展'));
-    assert.ok(stalledHtml.includes(t('task.p4.mandateReadonly')));
+    assert.equal(stalledHtml.includes(t('task.p4.mandateReadonly')), false);
 
     // Done multi-turn task keeps chronological order BEFORE right-rail delivery/diff/sources,
     // preserves origin link and collapsed read sources, shows diff totals & unpushed commit count,
@@ -1233,7 +1241,11 @@ describe('Phase 4: Tasks list and Task detail', () => {
         offline: false,
       }),
     );
-    assert.ok(handoffHtml.includes(t('handoff.inspectCopy', { repo: 'ginkolic/quokka' })));
+    assert.ok(handoffHtml.includes('ginkolic/quokka'));
+    assert.equal(
+      handoffHtml.includes(t('handoff.inspectCopy', { repo: 'ginkolic/quokka' })),
+      false,
+    );
     assert.equal(handoffHtml.includes(t('handoff.newBranch')), false);
     assert.equal(handoffHtml.includes('推送分支'), false);
 
@@ -1269,7 +1281,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.equal(activeGoalHtml.includes('line-clamp-5'), false);
     assert.ok(activeGoalHtml.includes(t('task.p4.boundaryInspectRepo')));
 
-    // 3. Clean readonly-inspect task shows 不改你的代码, hides workspace row, and keeps runtime limit note.
+    // 3. Clean branchless repo task omits routine mandate labels, hides workspace row, and keeps runtime limit note on the worker row.
     const cleanHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: inspectTask.id,
@@ -1285,7 +1297,8 @@ describe('Phase 4: Tasks list and Task detail', () => {
         ],
       }),
     );
-    assert.ok(cleanHtml.includes(t('task.p4.mandateInspect')));
+    assert.equal(cleanHtml.includes(t('task.p4.mandateInspect')), false);
+    assert.equal(cleanHtml.includes(t('task.p4.mandateWorkspaceWrite')), false);
     assert.ok(cleanHtml.includes(t('task.p4.mandateNoteToggle')));
     assert.equal(cleanHtml.includes(t('task.p4.workspaceLabel')), false);
     assert.equal(cleanHtml.includes(t('task.branch')), false);
@@ -1344,7 +1357,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.ok(dirtyHtml.includes('notes.md'));
     assert.ok(dirtyHtml.includes(t('task.p4.workspaceLabel')));
     assert.ok(dirtyHtml.includes(t('task.workspaceKeptDirty')));
-    assert.ok(dirtyHtml.includes(t('task.p4.workspaceCleanShort')));
+    assert.equal(dirtyHtml.includes(`>${t('task.p4.workspaceCleanShort')}<`), false);
     assert.equal(dirtyHtml.includes(t('task.p4.deletePartial')), false);
   });
 });

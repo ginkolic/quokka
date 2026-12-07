@@ -10,7 +10,7 @@ import {
 } from '@quokka/client-core';
 import type { Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { ArrowUp, ListChecks, MagnifyingGlass, Plus, X } from '@phosphor-icons/react';
+import { ArrowUp, ListChecks, MagnifyingGlass, X } from '@phosphor-icons/react';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { EmptyState, LinkButton, SignedOut, SkeletonRows } from '../components/parts.tsx';
 import { TaskRow } from '../components/task-parts.tsx';
@@ -22,7 +22,7 @@ import {
   WorkingRing,
   type SegmentedOption,
 } from '../components/ui.tsx';
-import { navigateTo, NEW_TASK_PATH, onLinkClick, PATHS } from '../lib/router.ts';
+import { navigateTo, onLinkClick, PATHS } from '../lib/router.ts';
 import { useNow } from '../lib/use-now.ts';
 import { setAssistantPrefill } from './chat.tsx';
 
@@ -167,16 +167,12 @@ export function TasksPage({
   state,
   selectedTaskId,
   split = false,
-  newSessionActive = false,
   onSelectTask,
-  onNewSession,
 }: {
   state: NeedsYouState;
   selectedTaskId?: string | undefined;
   split?: boolean;
-  newSessionActive?: boolean;
   onSelectTask?: ((task: Task) => void) | undefined;
-  onNewSession?: (() => void) | undefined;
 }) {
   const now = useNow(30_000);
   const isPhone = useIsPhone();
@@ -220,28 +216,9 @@ export function TasksPage({
         <header className="flex flex-col gap-2">
           <div className="flex items-center gap-3 px-1 tablet:px-0">
             {split ? (
-              <>
-                <h1 className="flex-1 text-title font-semibold text-text-primary">
-                  {t('nav.tasks')}
-                </h1>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onNewSession) onNewSession();
-                    else navigateTo(NEW_TASK_PATH);
-                  }}
-                  aria-current={newSessionActive ? 'page' : undefined}
-                  className={
-                    'inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-caption font-semibold transition-colors ' +
-                    (newSessionActive
-                      ? 'bg-accent text-accent-on'
-                      : 'border border-line bg-surface-card text-text-primary hover:bg-surface-sunken')
-                  }
-                >
-                  <Plus aria-hidden size={14} weight="bold" />
-                  <span>{t('tasks.newSession')}</span>
-                </button>
-              </>
+              <h1 className="flex-1 text-title font-semibold text-text-primary">
+                {t('nav.tasks')}
+              </h1>
             ) : (
               <>
                 <a
@@ -254,14 +231,6 @@ export function TasksPage({
                 <h1 className="flex-1 text-display font-semibold text-text-primary">
                   {t('nav.tasks')}
                 </h1>
-                <a
-                  href={NEW_TASK_PATH}
-                  onClick={onLinkClick(NEW_TASK_PATH, 'tasks')}
-                  className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-accent px-3.5 text-secondary font-semibold text-accent-on transition-opacity hover:opacity-90"
-                >
-                  <Plus aria-hidden size={16} weight="bold" />
-                  <span>{t('tasks.newSession')}</span>
-                </a>
                 {hasTasks && (
                   <button
                     type="button"
@@ -372,18 +341,9 @@ export function TasksPage({
           >
             <EmptyState icon={ListChecks} title={t('tasks.emptyTitle')}>
               <p className="max-w-100 text-secondary text-text-secondary">{t('tasks.emptyBody')}</p>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <LinkButton
-                  href={NEW_TASK_PATH}
-                  onClick={onLinkClick(NEW_TASK_PATH, 'tasks')}
-                  primary
-                >
-                  {t('tasks.newSession')}
-                </LinkButton>
-                <LinkButton href={PATHS.chat} onClick={onLinkClick('chat', 'tasks')}>
-                  {t('tasks.emptyAction')}
-                </LinkButton>
-              </div>
+              <LinkButton href={PATHS.chat} onClick={onLinkClick('chat', 'tasks')} primary>
+                {t('tasks.emptyAction')}
+              </LinkButton>
             </EmptyState>
           </section>
         ) : filtered.length === 0 ? (

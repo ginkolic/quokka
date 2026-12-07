@@ -1068,7 +1068,7 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     );
     assert.ok(
       runningHtml.includes(
-        t('task.session.readGroupCurrent', { current: '读取 · src/file-8.ts', count: 8 }),
+        t('task.session.toolGroupCurrent', { current: '读取 · src/file-8.ts', count: 8 }),
       ),
     );
     assert.ok(runningHtml.includes('aria-expanded="false"'));
@@ -1100,8 +1100,12 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
       }),
     );
     assert.ok(doneHtml.includes('已完成全部修复并通过验证。'));
-    assert.ok(doneHtml.includes(t('task.session.readGroupDone', { count: 8 })));
-    assert.ok(!doneHtml.includes('src/file-1.ts'), 'done exploratory reads default collapsed');
+    assert.ok(
+      doneHtml.includes(
+        t('task.session.toolGroupDone', { count: 8, latest: '读取 · src/file-8.ts' }),
+      ),
+    );
+    assert.ok(!doneHtml.includes('src/file-1.ts'), 'done steps default collapsed');
 
     // 3. Failed TaskPage: error summary shown prominently; exploratory reads collapsed, failed step visible.
     const failedTask = makeTask('t-fail', {
@@ -1132,8 +1136,16 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
       }),
     );
     assert.ok(failedHtml.includes('测试超时'));
-    assert.ok(failedHtml.includes(t('task.session.readGroupDone', { count: 7 })));
-    assert.ok(!failedHtml.includes('src/file-1.ts'), 'exploratory reads stay collapsed');
+    assert.ok(
+      failedHtml.includes(
+        t('assistant.activity.failedSummary', {
+          total: 8,
+          failed: 1,
+          label: '运行 · pnpm test',
+        }),
+      ),
+    );
+    assert.ok(!failedHtml.includes('src/file-1.ts'), 'earlier steps stay collapsed');
     assert.ok(failedHtml.includes('运行 · pnpm test'), 'failed command step stays visible');
 
     // 4. Stopped TaskPage: stopped summary shown prominently; exploratory reads collapsed by default.
@@ -1154,7 +1166,11 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
       }),
     );
     assert.ok(stoppedHtml.includes('已处理一半后手动停止。'));
-    assert.ok(stoppedHtml.includes(t('task.session.readGroupDone', { count: 8 })));
-    assert.ok(!stoppedHtml.includes('src/file-1.ts'), 'stopped exploratory reads stay collapsed');
+    assert.ok(
+      stoppedHtml.includes(
+        t('task.session.toolGroupDone', { count: 8, latest: '读取 · src/file-8.ts' }),
+      ),
+    );
+    assert.ok(!stoppedHtml.includes('src/file-1.ts'), 'stopped steps stay collapsed');
   });
 });

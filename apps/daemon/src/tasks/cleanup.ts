@@ -252,10 +252,10 @@ export async function cleanWorkspaces(
 }
 
 /**
- * Quietly reclaim clean read-only scratch directories and detached repository copies from ended
- * `readonly-compute` / `readonly-inspect` tasks once they exceed `keepMs` (default 7 days), even
- * when general workspace auto-cleanup is off (#249). Never removes copies with uncommitted changes
- * or standalone directories with user-exported files.
+ * Quietly reclaim clean read-only scratch directories and branchless detached repository copies
+ * from ended settled tasks once they exceed `keepMs` (default 7 days), even when general workspace
+ * auto-cleanup is off (#249). Never removes copies with branches, uncommitted changes, or
+ * standalone directories with user-exported files.
  */
 export async function cleanReadonlyCaches(
   ledger: Ledger,
@@ -266,8 +266,12 @@ export async function cleanReadonlyCaches(
   const result: CleanupResult = { removed: [], kept: [] };
   for (const task of ledger.tasks.withWorkspace()) {
     if (options.signal?.aborted) break;
-    if (task.mandate !== 'readonly-compute' && task.mandate !== 'readonly-inspect') continue;
-    if (task.branch) continue;
+    if (task.branch || (task.repos?.length ?? 0) > 0) continue;
+    const isReadonlyScratch =
+      !task.repositoryPath &&
+      (task.mandate === 'readonly-compute' || task.mandate === 'readonly-inspect');
+    const isDetachedRepoCopy = Boolean(task.repositoryPath);
+    if (!isReadonlyScratch && !isDetachedRepoCopy) continue;
     if (task.workspaceState === 'kept-dirty' || task.workspaceState === 'kept-unpushed') continue;
     if (!ENDED.includes(task.status) || Date.parse(task.updatedAt) > before) continue;
     if (task.closure?.stage === 'pending-next' || task.closure?.stage === 'watching') continue;

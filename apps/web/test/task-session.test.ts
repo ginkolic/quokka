@@ -7,12 +7,12 @@ import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer, type ViteDevServer } from 'vite';
-import { NEW_TASK_PATH, routeOf } from '../src/lib/router.ts';
+import { routeOf } from '../src/lib/router.ts';
 
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
 
 type TaskModule = typeof import('../src/pages/task.tsx');
-type NewSessionModule = typeof import('../src/components/task-new-session.tsx');
+type TasksModule = typeof import('../src/pages/tasks.tsx');
 
 function makeTask(id: string, overrides: Partial<Task> = {}): Task {
   return {
@@ -23,7 +23,7 @@ function makeTask(id: string, overrides: Partial<Task> = {}): Task {
     runtime: 'codex',
     model: 'gpt-5.4',
     thinking: 'medium',
-    origin: { kind: 'manual', label: '直接新建' },
+    origin: { kind: 'assistant', label: '来自对话' },
     createdAt: '2026-12-07T08:00:00.000Z',
     updatedAt: '2026-12-07T08:01:00.000Z',
     ...overrides,
@@ -46,22 +46,8 @@ function makeState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
         runtimes: [{ name: 'codex', model: 'gpt-5.4', thinking: 'medium' }, { name: 'pi' }],
       },
       cleanup: {},
-      mounts: [
-        {
-          alias: 'quokka-local',
-          path: '/repo/quokka',
-          mode: 'git-worktree',
-          available: true,
-          createdAt: '2026-12-01T00:00:00Z',
-        },
-      ],
-      projects: [
-        {
-          id: 'p-1',
-          name: 'Platform',
-          repositories: [{ name: 'api', source: 'github', repository: 'org/api' }],
-        },
-      ],
+      mounts: [],
+      projects: [],
       grants: [],
       devices: { paired: [], connectors: [] },
       plugins: [],
@@ -71,10 +57,10 @@ function makeState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
   };
 }
 
-describe('Single-session task UI and direct launcher', () => {
+describe('Single-session task UI', () => {
   let vite: ViteDevServer;
   let taskMod: TaskModule;
-  let newSessionMod: NewSessionModule;
+  let tasksMod: TasksModule;
 
   before(async () => {
     vite = await createServer({
@@ -84,29 +70,25 @@ describe('Single-session task UI and direct launcher', () => {
       appType: 'custom',
     });
     taskMod = (await vite.ssrLoadModule('/src/pages/task.tsx')) as TaskModule;
-    newSessionMod = (await vite.ssrLoadModule(
-      '/src/components/task-new-session.tsx',
-    )) as NewSessionModule;
+    tasksMod = (await vite.ssrLoadModule('/src/pages/tasks.tsx')) as TasksModule;
   });
 
   after(async () => {
     await vite?.close();
   });
 
-  test('router resolves /tasks/new distinctly from /tasks/:id', () => {
-    const rNew = routeOf(NEW_TASK_PATH, 'tasks');
-    assert.equal(rNew.place, 'tasks');
-    assert.equal(rNew.newTask, true);
-    assert.equal(rNew.taskId, undefined);
-
+  test('router resolves /tasks/:id cleanly without a separate new-session route', () => {
     const rTask = routeOf('/tasks/abc-123');
     assert.equal(rTask.place, 'tasks');
     assert.equal(rTask.taskId, 'abc-123');
-    assert.equal(rTask.newTask, undefined);
   });
 
-  test('TaskPage renders interleaved thought/text/tool-group/tool-step, live task.draft, and bottom-anchored approvals', () => {
-    const task = makeTask('t-single', { status: 'waiting', turnCount: 1 });
+  test('TaskPage collapses tool runs like Conversation, omits composer cockpit/mandate footer and workspace active/clean chrome', () => {
+    const task = makeTask('t-single', {
+      status: 'waiting',
+      turnCount: 1,
+      workspaceState: 'active',
+    });
     const approval: Approval = {
       id: 'ap-bottom',
       taskId: task.id,
@@ -197,41 +179,64 @@ describe('Single-session task UI and direct launcher', () => {
     const goalIdx = html.indexOf(task.goal);
     const thoughtIdx = html.indexOf(t('task.session.thoughtTitle'));
     const textIdx = html.indexOf('我先查看相关文件并验证测试。');
-    const readGroupIdx = html.indexOf(t('task.session.readGroupDone', { count: 2 }));
-    const editIdx = html.indexOf('修改 · src/a.ts');
+    const toolGroupIdx = html.indexOf(
+      t('task.session.toolGroupDone', { count: 3, latest: '修改 · src/a.ts' }),
+    );
     const draftIdx = html.indexOf('修改已完成，准备推送前请你确认。');
     const approvalIdx = html.indexOf('推送分支 fix/session 到远端');
 
     assert.ok(goalIdx > 0, 'Turn 1 user prompt renders');
     assert.ok(thoughtIdx > goalIdx, 'thought renders after Turn 1 user bubble');
     assert.ok(textIdx > thoughtIdx, 'interleaved text renders after thought');
-    assert.ok(readGroupIdx > textIdx, 'grouped exploratory tools render after narration');
-    assert.ok(editIdx > readGroupIdx, 'edit step renders individually after exploratory group');
-    assert.ok(draftIdx > editIdx, 'live task.draft renders at tail of turn');
+    assert.ok(toolGroupIdx > textIdx, 'all consecutive tool steps collapse into one quiet row');
+    assert.ok(
+      !html.includes('搜索 · handleStream'),
+      'intermediate steps stay collapsed by default',
+    );
+    assert.ok(draftIdx > toolGroupIdx, 'live task.draft renders at tail of turn');
     assert.ok(
       approvalIdx > draftIdx,
       'pending approval card is anchored at bottom after live stream',
     );
 
-    assert.ok(html.includes(t('task.session.modelPickerAria')));
-    assert.ok(html.includes('codex · gpt-5.4'));
-  });
+    // Composer does not include model/thinking picker or mandate footer.
+    assert.equal(html.includes(t('task.session.modelPickerAria')), false);
 
-  test('NewTaskSessionView renders targets, mandates, runtimes, cockpit, and example chips', () => {
-    const html = renderToStaticMarkup(
-      createElement(newSessionMod.NewTaskSessionView, {
-        state: makeState(),
-        inSplit: true,
-        onCreated: () => {},
+    // Ended active workspace omits "保留中" and inline cleanup button.
+    const doneTask = makeTask('t-done-active', {
+      status: 'done',
+      workspaceState: 'active',
+      summary: '已完成。',
+    });
+    const doneHtml = renderToStaticMarkup(
+      createElement(taskMod.TaskPage, {
+        id: doneTask.id,
+        state: makeState({ tasks: [doneTask] }),
+        initialTurns: [
+          { num: 1, at: doneTask.createdAt, prompt: doneTask.goal, reply: '已完成。' },
+        ],
+        initialSteps: [],
       }),
     );
-    assert.ok(html.includes(t('tasks.newSessionTitle')));
-    assert.ok(html.includes(t('tasks.newSessionTargetStandalone')));
-    assert.ok(html.includes('quokka-local'));
-    assert.ok(html.includes('Platform'));
-    assert.ok(html.includes(t('tasks.newSessionMandateWrite')));
-    assert.ok(html.includes(t('tasks.newSessionMandateInspect')));
-    assert.ok(html.includes(t('tasks.newSessionStart')));
-    assert.ok(html.includes(t('tasks.newSessionExample1')));
+    assert.equal(doneHtml.includes(t('task.p4.workspaceActive')), false);
+    assert.equal(doneHtml.includes(t('task.p4.workspaceCleanShort')), false);
+  });
+
+  test('TasksPage omits New Session button and directs empty state to Chat', () => {
+    const emptyHtml = renderToStaticMarkup(
+      createElement(tasksMod.TasksPage, {
+        state: makeState({ tasks: [] }),
+      }),
+    );
+    assert.equal(emptyHtml.includes(t('tasks.newSession')), false);
+    assert.ok(emptyHtml.includes(t('tasks.emptyAction')));
+
+    const listHtml = renderToStaticMarkup(
+      createElement(tasksMod.TasksPage, {
+        state: makeState({ tasks: [makeTask('t-1')] }),
+        split: true,
+      }),
+    );
+    assert.equal(listHtml.includes(t('tasks.newSession')), false);
   });
 });

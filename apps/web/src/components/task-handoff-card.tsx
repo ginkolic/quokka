@@ -354,20 +354,15 @@ export function TaskHandoffCard({
                   disabled={busy || offline}
                 />
               ) : proposal.repository ? (
-                proposal.mandate === 'readonly-inspect' ? (
-                  t('handoff.inspectCopy', { repo: proposal.repository })
-                ) : (
-                  <>
-                    <span className="font-mono">{proposal.repository}</span>
-                    {proposal.branch && (
-                      <>
-                        {' · '}
-                        {t('handoff.newBranch')}{' '}
-                        <span className="font-mono">{proposal.branch}</span>
-                      </>
-                    )}
-                  </>
-                )
+                <>
+                  <span className="font-mono">{proposal.repository}</span>
+                  {proposal.branch && (
+                    <>
+                      {' · '}
+                      {t('handoff.newBranch')} <span className="font-mono">{proposal.branch}</span>
+                    </>
+                  )}
+                </>
               ) : (
                 proposal.where
               )}

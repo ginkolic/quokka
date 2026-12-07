@@ -110,11 +110,9 @@ export interface WorkerStreamDelta {
 
 export interface WorkerTurn {
   taskId: string;
-  /** Immutable execution scope boundary for this task. */
+  /** Execution scope for this task (`readonly-compute` for builtin offline sandbox, or `workspace-write`). */
   mandate?: TaskMandate;
-  /** True when inspecting a detached repository copy under `readonly-inspect` (no branch). */
-  repoInspection?: boolean;
-  /** The task's workspace: a git worktree on its own branch, or an isolated directory. */
+  /** The task's workspace: a git worktree (named branch or detached) or an isolated directory. */
   cwd: string;
   /** The git branch the workspace is on; omitted for standalone (non-repository) tasks. */
   branch?: string;

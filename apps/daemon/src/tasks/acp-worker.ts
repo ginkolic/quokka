@@ -703,16 +703,6 @@ export function acpRuntime(
         hooks: {
           permission: async (request) => {
             askedIds.add(request.toolCall.toolCallId);
-            const rawKind = request.toolCall.kind;
-            // Under repository `readonly-inspect`, deny file-mutating permission requests
-            // directly without interrupting the user (#249).
-            if (
-              turn.mandate === 'readonly-inspect' &&
-              turn.repoInspection === true &&
-              (rawKind === 'edit' || rawKind === 'delete' || rawKind === 'move')
-            ) {
-              return false;
-            }
             const {
               taskId: _,
               runtime: __,

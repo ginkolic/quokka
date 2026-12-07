@@ -450,21 +450,21 @@ const startParams = obj({
     }),
   ),
   mandate: opt(
-    StringEnum(['readonly-compute', 'readonly-inspect', 'workspace-write'], {
+    StringEnum(['readonly-compute', 'workspace-write'], {
       description:
-        'Execution scope: "readonly-compute" for lightweight standalone work on builtin (auto-starts, ~25s inline); "readonly-inspect" for repository code review/audit or deep external-CLI research without modifying code (no branch, report in reply); "workspace-write" for coding, doc PRs, or writable local mounts.',
+        'Execution scope: "readonly-compute" for lightweight standalone work on builtin (auto-starts, ~25s inline); "workspace-write" (default) for external CLI tasks (repository inspection/review, coding, research, or local mounts).',
     }),
   ),
   repository: opt(
     str({
       description:
-        'The repository, as owner/name, whenever reading or modifying that repository (both `readonly-inspect` and `workspace-write`). Omit for non-repository tasks.',
+        'The repository, as owner/name, whenever reading or modifying that repository. Omit for non-repository tasks.',
     }),
   ),
   branch: opt(
     str({
       description:
-        'Optional planned new git branch name for `workspace-write` repository tasks (e.g. "fix-140-login"). Omit for `readonly-inspect` and non-repository tasks.',
+        'Optional planned new git branch name when you expect to edit code in a repository (e.g. "fix-140-login"). Omit for repository inspection/review/analysis (starts on an isolated detached copy and attaches a branch lazily if edits happen later) and non-repository tasks.',
     }),
   ),
   willAsk: opt(
@@ -1020,7 +1020,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'start_task',
       label: 'start_task',
       description:
-        'Delegate a job to a worker under an explicit mandate (`readonly-compute`, `readonly-inspect`, or `workspace-write`).',
+        'Delegate a job to a worker (`readonly-compute` for lightweight built-in inline work, or `workspace-write` for external CLI tasks).',
       parameters: startParams,
       execute: async (toolCallId, params) => {
         const p = params as {
@@ -1272,21 +1272,20 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const savedCfg = readWorkerConfig(ledger, runtime);
         const model = p.model?.trim() || savedCfg.model;
         const thinking = p.thinking?.trim() || savedCfg.thinking;
-        // Server-side mandate invariant: writable local mounts always force `workspace-write`.
-        // External CLI research / repository inspection may use `readonly-inspect` (no branch).
-        const effectiveMandate: TaskMandate =
-          !mountRequiresWrite && !multi && p.mandate === 'readonly-inspect'
-            ? 'readonly-inspect'
-            : 'workspace-write';
-        const isReadonlyInspect = effectiveMandate === 'readonly-inspect';
+        // Interactive external-CLI tasks always run under `workspace-write` so follow-up turns can
+        // naturally transition from inspection to editing in the same workspace. Single-repository
+        // tasks without an explicit `branch` start on a detached worktree and lazily attach a branch
+        // only when edits or commits actually occur.
+        const effectiveMandate: TaskMandate = 'workspace-write';
         const allImages =
           taskAttachments.length > 0 && taskAttachments.every((a) => isImageAttachment(a));
         const imageNote =
           taskAttachments.length > 0
             ? `\n\n[${t(allImages ? 'assistant.imageCount' : 'assistant.attachmentCount', { count: taskAttachments.length })}]`
             : '';
-        const branch =
-          !isReadonlyInspect && (multi || repository || resolvedMount?.mode === 'git-worktree')
+        const branch = multi
+          ? plannedBranchName(p.branch)
+          : (repository || resolvedMount?.mode === 'git-worktree') && p.branch?.trim()
             ? plannedBranchName(p.branch)
             : undefined;
         const where = multi
@@ -1304,6 +1303,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           goal,
           runtime,
           repository: repository || undefined,
+          ...(repository ? { branchPlanned: Boolean(branch) } : {}),
           mandate: effectiveMandate,
           workerApprovalMode: savedCfg.approvalMode,
           approvalMode: deps.gate.mode(),

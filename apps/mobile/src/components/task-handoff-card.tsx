@@ -406,33 +406,29 @@ export function TaskHandoffCard({
                   ]}
                 >
                   {proposal.repository ? (
-                    proposal.mandate === 'readonly-inspect' ? (
-                      t('handoff.inspectCopy', { repo: proposal.repository })
-                    ) : (
-                      <>
-                        <Text
-                          style={[
-                            monoStyle(theme, 'secondary'),
-                            { color: theme.color['text.primary'] },
-                          ]}
-                        >
-                          {proposal.repository}
-                        </Text>
-                        {proposal.branch ? (
-                          <>
-                            {` · ${t('handoff.newBranch')} `}
-                            <Text
-                              style={[
-                                monoStyle(theme, 'secondary'),
-                                { color: theme.color['text.primary'] },
-                              ]}
-                            >
-                              {proposal.branch}
-                            </Text>
-                          </>
-                        ) : null}
-                      </>
-                    )
+                    <>
+                      <Text
+                        style={[
+                          monoStyle(theme, 'secondary'),
+                          { color: theme.color['text.primary'] },
+                        ]}
+                      >
+                        {proposal.repository}
+                      </Text>
+                      {proposal.branch ? (
+                        <>
+                          {` · ${t('handoff.newBranch')} `}
+                          <Text
+                            style={[
+                              monoStyle(theme, 'secondary'),
+                              { color: theme.color['text.primary'] },
+                            ]}
+                          >
+                            {proposal.branch}
+                          </Text>
+                        </>
+                      ) : null}
+                    </>
                   ) : (
                     proposal.where
                   )}

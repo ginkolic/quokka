@@ -20,10 +20,10 @@ import { renderTaskBrief } from '../src/tasks/brief.ts';
 import { cleanReadonlyCaches, READONLY_CACHE_KEEP_MS } from '../src/tasks/cleanup.ts';
 import { resolveCodexNativeMode } from '../src/tasks/codex-worker.ts';
 import {
-  PI_GATE_EXTENSION_SOURCE,
-  PI_READONLY_INSPECT_ENV,
-} from '../src/tasks/pi-gate-extension.ts';
-import { hasWorkspaceChanges, prepareReadonlyWorkspace } from '../src/tasks/workspace.ts';
+  ensureWorkspaceBranch,
+  hasWorkspaceChanges,
+  prepareReadonlyWorkspace,
+} from '../src/tasks/workspace.ts';
 import { tempDir } from './helpers.ts';
 
 const git = (cwd: string, ...args: string[]) =>
@@ -155,45 +155,33 @@ test('prepareReadonlyWorkspace creates a detached worktree with no branch and de
   writeFileSync(join(target, '.quokka', 'research.json'), '{}');
   assert.equal(await hasWorkspaceChanges(target, ws.baseCommit), false);
 
-  // An unexpected worker write IS detected.
-  writeFileSync(join(target, 'REPORT.md'), '# accidental report\n');
+  // An edit IS detected, and ensureWorkspaceBranch lazily attaches a branch preserving edits.
+  writeFileSync(join(target, 'REPORT.md'), '# follow-up edit\n');
   assert.equal(await hasWorkspaceChanges(target, ws.baseCommit), true);
+
+  const attached = await ensureWorkspaceBranch(target, 'lazytest');
+  assert.equal(attached, 'quokka/lazytest');
+  assert.equal(git(target, 'symbolic-ref', '--short', 'HEAD'), 'quokka/lazytest');
+  assert.equal(readFileSync(join(target, 'REPORT.md'), 'utf8'), '# follow-up edit\n');
 });
 
-test('worker write guards: Codex tightens to readOnly on repo inspect; Pi extension blocks write/edit', () => {
-  const repoFullAccess = resolveCodexNativeMode({
+test('detached repo workspaces keep native worker permissions and flexible TaskBrief guidance', () => {
+  const fullAccess = resolveCodexNativeMode({
     workerApprovalMode: 'full-access',
     cwd: '/tmp/ws',
-    mandate: 'readonly-inspect',
-    repoInspection: true,
   });
-  assert.equal(repoFullAccess.sandbox, 'read-only');
-  assert.deepEqual(repoFullAccess.sandboxPolicy, { type: 'readOnly' });
-  assert.equal(repoFullAccess.approvalPolicy, 'never', 'preserves configured approvalPolicy');
+  assert.equal(fullAccess.sandbox, 'danger-full-access');
+  assert.equal(fullAccess.approvalPolicy, 'never');
 
-  const repoDefault = resolveCodexNativeMode({
+  const onRequest = resolveCodexNativeMode({
     workerApprovalMode: 'on-request',
     cwd: '/tmp/ws',
-    mandate: 'readonly-inspect',
-    repoInspection: true,
   });
-  assert.equal(repoDefault.sandbox, 'read-only');
-  assert.equal(repoDefault.approvalPolicy, 'on-request');
+  assert.equal(onRequest.sandbox, 'workspace-write');
+  assert.equal(onRequest.approvalPolicy, 'on-request');
 
-  // Standalone readonly-inspect stays writable (no repo to protect; may export files if asked).
-  const standalone = resolveCodexNativeMode({
-    workerApprovalMode: 'on-request',
-    cwd: '/tmp/ws',
-    mandate: 'readonly-inspect',
-    repoInspection: false,
-  });
-  assert.equal(standalone.sandbox, 'workspace-write');
-
-  // Pi gate extension carries the readonly-inspect tool_call blocker.
-  assert.ok(PI_GATE_EXTENSION_SOURCE.includes(PI_READONLY_INSPECT_ENV));
-  assert.ok(PI_GATE_EXTENSION_SOURCE.includes("const blockedTools = new Set(['write', 'edit'])"));
-
-  // TaskBrief for git-readonly skips .quokka/research.json and forbids edits/report files.
+  // TaskBrief for a detached repo worktree instructs reporting directly for review/analysis while
+  // allowing edits on a follow-up turn if requested.
   const prompt = renderTaskBrief({
     goal: '评估仓库架构',
     references: [],
@@ -201,18 +189,18 @@ test('worker write guards: Codex tightens to readOnly on repo inspect; Pi extens
     images: [],
     files: [],
     skills: [],
-    mandate: 'readonly-inspect',
-    workspace: { kind: 'git-readonly', repoName: 'ginkolic/quokka' },
+    mandate: 'workspace-write',
+    workspace: { kind: 'git', repoName: 'ginkolic/quokka' },
   });
-  assert.match(prompt, /isolated copy of ginkolic\/quokka \(no branch\)/);
-  assert.match(prompt, /Do not edit repository files/);
-  assert.equal(prompt.includes('.quokka/research.json'), false);
+  assert.match(prompt, /isolated git worktree of ginkolic\/quokka/);
+  assert.match(prompt, /deliver your complete report directly/);
+  assert.match(prompt, /Quokka will attach a branch automatically if needed/);
 });
 
-test('start_task(mandate="readonly-inspect") creates no branch, hides tracked files from /files, and flags dirty writes', async (t) => {
+test('branchless repo task starts detached with no branch, then lazily attaches a branch when a follow-up turn edits and commits', async (t) => {
   const { base, origin } = makeRepoWithOrigin(t);
-  let shouldWriteAccident = false;
-  let capturedTurn: { mandate?: string; repoInspection?: boolean; branch?: string } | undefined;
+  let turnMode: 'inspect' | 'edit-and-commit' = 'inspect';
+  let capturedTurn: { mandate?: string; branch?: string } | undefined;
 
   const faux = fauxProvider({ provider: 'faux' });
   const models = createModels();
@@ -233,17 +221,18 @@ test('start_task(mandate="readonly-inspect") creates no branch, hides tracked fi
     runtimes: {
       agy: {
         name: 'agy',
-        writeGuard: 'detect',
         async run(turn) {
           capturedTurn = {
             ...(turn.mandate ? { mandate: turn.mandate } : {}),
-            ...(turn.repoInspection !== undefined ? { repoInspection: turn.repoInspection } : {}),
             ...(turn.branch ? { branch: turn.branch } : {}),
           };
-          if (shouldWriteAccident) {
-            writeFileSync(join(turn.cwd, 'notes.md'), '# Accidental file\n');
+          if (turnMode === 'edit-and-commit') {
+            writeFileSync(join(turn.cwd, 'notes.md'), '# Follow-up fix\n');
+            git(turn.cwd, 'add', 'notes.md');
+            git(turn.cwd, 'commit', '-qm', 'add follow-up notes');
+            return { stopReason: 'end_turn', text: '已在工作区补充 notes.md 并提交。' };
           }
-          return { stopReason: 'end_turn', text: '## 评估结论\n\n无需修改代码。' };
+          return { stopReason: 'end_turn', text: '## 评估结论\n\n当前结构清晰，可按需修改。' };
         },
       },
     },
@@ -273,10 +262,18 @@ test('start_task(mandate="readonly-inspect") creates no branch, hides tracked fi
       await new Promise((r) => setTimeout(r, 10));
     assert.equal(running.assistant.view().replying, false);
   };
-  const waitDone = async (taskId: string) => {
+  const waitTurn = async (taskId: string, expectedTurns: number) => {
     for (let i = 0; i < 400; i++) {
       const task = running.ledger.tasks.get(taskId);
-      if (task && (task.status === 'done' || task.status === 'failed')) return task;
+      if (
+        task &&
+        (task.turnCount ?? 1) >= expectedTurns &&
+        (task.status === 'done' ||
+          task.status === 'failed' ||
+          (task.status === 'waiting' && task.closure?.stage === 'pending-next'))
+      ) {
+        return task;
+      }
       await new Promise((r) => setTimeout(r, 10));
     }
     throw new Error('task timed out');
@@ -287,17 +284,16 @@ test('start_task(mandate="readonly-inspect") creates no branch, hides tracked fi
       [
         fauxToolCall('start_task', {
           title: '调研 Quokka 架构',
-          summary: '只读梳理工具边界',
+          summary: '梳理工具边界',
           goal: '查看 tools.ts 与 gate.ts，直接输出分析结论。',
           repository: 'ginkolic/quokka',
-          mandate: 'readonly-inspect',
           runtime: 'agy',
         }),
       ],
       { stopReason: 'toolUse' },
     ),
     fauxAssistantMessage([fauxText('{"fits": false, "reason": "请确认后再开始"}')]),
-    fauxAssistantMessage([fauxText('确认后就开始只读调研。')]),
+    fauxAssistantMessage([fauxText('确认后就开始调研。')]),
   ]);
 
   await api('/assistant/messages', {
@@ -308,15 +304,12 @@ test('start_task(mandate="readonly-inspect") creates no branch, hides tracked fi
 
   const [card] = running.gate.list();
   assert.ok(card);
-  assert.equal(card.proposal?.mandate, 'readonly-inspect');
+  assert.equal(card.proposal?.mandate, 'workspace-write');
   assert.equal(card.proposal?.branch, undefined);
   assert.equal(card.proposal?.willAsk.includes(str('taskProposal.willAsk.pushBranch')), false);
-  assert.ok(
-    card.preview?.includes(str('handoff.inspectCopy', { repo: 'ginkolic/quokka' })),
-    'proposal preview names detached copy with no branch',
-  );
+  assert.ok(card.preview?.includes('ginkolic/quokka'));
 
-  // Approve and run cleanly.
+  // Turn 1: inspect cleanly -> settles directly to done, creates zero branches, hides tracked files.
   const startRes = await api(`/approvals/${card.id}/decision`, {
     method: 'POST',
     body: JSON.stringify({ answer: 'once' }),
@@ -326,47 +319,38 @@ test('start_task(mandate="readonly-inspect") creates no branch, hides tracked fi
   const taskId = started.proposal?.taskId;
   assert.ok(taskId);
 
-  const done = await waitDone(taskId);
+  const done = await waitTurn(taskId, 1);
   assert.equal(done.status, 'done');
-  assert.equal(done.mandate, 'readonly-inspect');
+  assert.equal(done.mandate, 'workspace-write');
   assert.equal(done.branch, undefined);
   assert.equal(done.workspaceState, 'active');
-  assert.deepEqual(capturedTurn, { mandate: 'readonly-inspect', repoInspection: true });
+  assert.deepEqual(capturedTurn, { mandate: 'workspace-write' });
 
-  // Clean detached repo worktree must NOT expose all tracked repo files via GET /files.
   const filesRes = await api(`/tasks/${taskId}/files`);
   assert.equal(filesRes.status, 200);
   const cleanFiles = (await filesRes.json()) as TaskFile[];
   assert.deepEqual(cleanFiles, []);
 
-  // Follow-up that accidentally writes a file marks the copy kept-dirty and exposes it in diff/files.
-  shouldWriteAccident = true;
+  // Turn 2: follow-up in the SAME task asks to edit & commit -> lazily attaches branch and enters pending-next!
+  turnMode = 'edit-and-commit';
   const followRes = await api(`/tasks/${taskId}/instruct`, {
     method: 'POST',
-    body: JSON.stringify({ text: '再检查一下' }),
+    body: JSON.stringify({ text: '顺手把 notes.md 加上并提交' }),
   });
   assert.equal(followRes.status, 200);
-  // Wait for turn 2 to finish.
-  for (let i = 0; i < 400; i++) {
-    const task = running.ledger.tasks.get(taskId);
-    if (task && task.turnCount === 2 && task.status === 'done') break;
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  const dirty = running.ledger.tasks.get(taskId)!;
-  assert.equal(dirty.workspaceState, 'kept-dirty');
+  const afterEdit = await waitTurn(taskId, 2);
+  assert.equal(afterEdit.status, 'waiting');
+  assert.equal(afterEdit.closure?.stage, 'pending-next');
+  assert.ok(
+    afterEdit.branch?.startsWith('quokka/'),
+    `expected lazy branch, got ${afterEdit.branch}`,
+  );
+  assert.equal(afterEdit.workspaceState, 'kept-unpushed');
 
   const diffRes = await api(`/tasks/${taskId}/diff`);
   assert.equal(diffRes.status, 200);
   const diff = (await diffRes.json()) as TaskDiff;
-  assert.ok(diff.patch.includes('notes.md'), 'dirty readonly-inspect copy exposes diff');
-
-  const dirtyFilesRes = await api(`/tasks/${taskId}/files`);
-  assert.equal(dirtyFilesRes.status, 200);
-  const dirtyFiles = (await dirtyFilesRes.json()) as TaskFile[];
-  assert.deepEqual(
-    dirtyFiles.map((f) => f.path),
-    ['notes.md'],
-  );
+  assert.ok(diff.patch.includes('notes.md'), 'lazy-branched task exposes committed diff');
 });
 
 test('cleanReadonlyCaches silently reclaims clean 7d caches, spares dirty/exported, and follow-up re-fetches latest', async (t) => {
