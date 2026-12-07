@@ -20,7 +20,7 @@
   "scripts": {
     "typecheck": "pnpm -r --no-bail typecheck",
     "build": "pnpm --filter @quokka/web build && pnpm --filter @quokka/desktop build",
-    "test": "pnpm -r --workspace-concurrency=1 test",
+    "test": "pnpm -r test",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "pnpm format:check && pnpm typecheck && pnpm build && pnpm test",

@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.ref_type == 'tag' || inputs.platforms == 'all') && '[{"name":"windows","runs-on":"windows-latest","pack":"pack:win","smoke":true},{"name":"macos","runs-on":"macos-latest","pack":"pack:mac","smoke":false},{"name":"linux","runs-on":"ubuntu-latest","pack":"pack:linux","smoke":true}]' || '[{"name":"windows","runs-on":"windows-latest","pack":"pack:win","smoke":true}]') }}
+        include: ${{ fromJSON((github.ref_type == 'tag' || inputs.platforms == 'all') && '[{"name":"windows","runs-on":"windows-latest","pack":"pack:win","smoke":true},{"name":"macos","runs-on":"macos-latest","pack":"pack:mac","smoke":false},{"name":"linux","runs-on":"ubuntu-latest","pack":"pack:linux","smoke":true}]' || '[{"name":"windows","runs-on":"windows-latest","pack":"pack:win:rolling","smoke":true}]') }}
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 30
     steps:
@@ -52,6 +52,33 @@ jobs:
         with:
           node-version-file: .node-version
           cache: pnpm
+      - name: Cache Electron and electron-builder downloads (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-builder-win-${{ hashFiles('apps/desktop/electron-builder.yml', 'apps/desktop/package.json') }}
+          restore-keys: electron-builder-win-
+      - name: Cache Electron and electron-builder downloads (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-builder-mac-${{ hashFiles('apps/desktop/electron-builder.yml', 'apps/desktop/package.json') }}
+          restore-keys: electron-builder-mac-
+      - name: Cache Electron and electron-builder downloads (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-builder-linux-${{ hashFiles('apps/desktop/electron-builder.yml', 'apps/desktop/package.json') }}
+          restore-keys: electron-builder-linux-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build web, desktop, and installer

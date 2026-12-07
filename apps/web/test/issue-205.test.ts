@@ -2,15 +2,13 @@
 // entries that named a path outside the workspace carry a "工作区外" mark, are never folded away
 // with workspace I/O, and the task page says what the runtime's own sandbox cannot enforce.
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import type { AuditEntry, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 type AuditModule = typeof import('../src/pages/settings-audit.tsx');
 type PartsModule = typeof import('../src/components/task-detail-parts.tsx');
 type UiModule = typeof import('../src/components/ui.tsx');
@@ -30,23 +28,13 @@ const entry = (id: number, overrides: Partial<AuditEntry> = {}): AuditEntry => (
 });
 
 describe('#205 reads outside the workspace are visible', () => {
-  let server: ViteDevServer;
   let audit: AuditModule;
   let parts: PartsModule;
   let ui: UiModule;
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      logLevel: 'error',
-      server: { middlewareMode: true, hmr: false },
-      appType: 'custom',
-    });
-    audit = (await server.ssrLoadModule('/src/pages/settings-audit.tsx')) as AuditModule;
-    parts = (await server.ssrLoadModule('/src/components/task-detail-parts.tsx')) as PartsModule;
-    ui = (await server.ssrLoadModule('/src/components/ui.tsx')) as UiModule;
-  });
-  after(async () => {
-    await server.close();
+    audit = await loadWebModule<AuditModule>('/src/pages/settings-audit.tsx');
+    parts = await loadWebModule<PartsModule>('/src/components/task-detail-parts.tsx');
+    ui = await loadWebModule<UiModule>('/src/components/ui.tsx');
   });
 
   test('an outside step is not folded into workspace I/O', () => {

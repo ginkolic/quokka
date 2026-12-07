@@ -1,11 +1,10 @@
 // Tests for Phase 0 shared web UI primitives and components: button kinds, Chip, Switch,
 // SegmentedControl (ARIA & keyboard), RowLink, and useSettle (DESIGN 7, 10, 14).
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import {
   buttonClass,
   chipClass,
@@ -22,8 +21,6 @@ import {
   type ButtonVariant,
   type SegmentedOption,
 } from '../src/lib/ui-primitives.ts';
-
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 
 type UiModule = typeof import('../src/components/ui.tsx');
 
@@ -275,21 +272,10 @@ describe('web ui primitives', () => {
 });
 
 describe('web ui components rendered markup', () => {
-  let server: ViteDevServer;
   let ui: UiModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    ui = (await server.ssrLoadModule('/src/components/ui.tsx')) as UiModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    ui = await loadWebModule<UiModule>('/src/components/ui.tsx');
   });
 
   test('Button renders each variant with its token classes', () => {

@@ -25,6 +25,7 @@ import {
   modelChoices,
   savedModels,
 } from '../src/assistant/config.ts';
+import { parseCliArgs } from '../src/cli.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { Ledger } from '../src/platform/ledger.ts';
 import { tempDir } from './helpers.ts';
@@ -625,10 +626,22 @@ test('`quokka assistant` takes the key on stdin, never as an argument', (t) => {
       .stderr,
     /没有这个思考等级：x/,
   );
-  assert.equal(run(['--thinking', 'high']).status, 1, 'a level goes with a model');
+  assert.throws(
+    () => parseCliArgs(['assistant', '--state', state, '--thinking', 'high']),
+    /用法：quokka/,
+    'a level goes with a model',
+  );
   assert.equal(set.stdout.includes('sk-or-cli'), false);
-  assert.equal(run(['--provider', 'openrouter']).status, 1, 'both or neither');
-  assert.equal(run(['--key', 'sk-or-cli']).status, 1, 'no key option');
+  assert.throws(
+    () => parseCliArgs(['assistant', '--state', state, '--provider', 'openrouter']),
+    /用法：quokka/,
+    'both or neither',
+  );
+  assert.throws(
+    () => parseCliArgs(['assistant', '--state', state, '--key', 'sk-or-cli']),
+    /用法：quokka/,
+    'no key option',
+  );
 });
 
 test('a message about a Needs you item shows its title, tells the model, and stays out of the request', async (t) => {

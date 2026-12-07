@@ -6,8 +6,7 @@
 // 3. Task detail folds running tool steps into a compact summary + recent steps, and defaults
 //    process steps collapsed once a task ends.
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import {
   clockTime,
   formatTaskStartedAt,
@@ -19,10 +18,8 @@ import type { Approval, ChatMessage, Task, TaskProposal, TaskStep } from '@quokk
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import { buildChatOutline, stableConversationEntryKey } from '../src/lib/chat-helpers.ts';
-
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 
 type ChatModule = typeof import('../src/pages/chat.tsx');
 type TaskModule = typeof import('../src/pages/task.tsx');
@@ -99,29 +96,16 @@ function makeState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
 }
 
 describe('Issue #147: message actions, task result card dedupe, and folded task steps', () => {
-  let server: ViteDevServer | undefined;
   let chatMod: ChatModule;
   let taskMod: TaskModule;
   let taskPartsMod: TaskPartsModule;
   let shellCtxMod: ShellContextModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    chatMod = (await server.ssrLoadModule('/src/pages/chat.tsx')) as ChatModule;
-    taskMod = (await server.ssrLoadModule('/src/pages/task.tsx')) as TaskModule;
-    taskPartsMod = (await server.ssrLoadModule(
-      '/src/components/task-parts.tsx',
-    )) as TaskPartsModule;
-    shellCtxMod = (await server.ssrLoadModule('/src/lib/shell-context.ts')) as ShellContextModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    chatMod = await loadWebModule<ChatModule>('/src/pages/chat.tsx');
+    taskMod = await loadWebModule<TaskModule>('/src/pages/task.tsx');
+    taskPartsMod = await loadWebModule<TaskPartsModule>('/src/components/task-parts.tsx');
+    shellCtxMod = await loadWebModule<ShellContextModule>('/src/lib/shell-context.ts');
   });
 
   test('Issue 1: multi-paragraph and multi-segment assistant replies render Copy/Reply once at the end and stay hidden while streaming', () => {

@@ -2,12 +2,11 @@
 // and reduced-motion CSS rules.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { after, before, describe, mock, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, mock, test } from 'node:test';
 import type { NeedsYouState } from '@quokka/client-core';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import {
   attachOnDemandScrollbar,
   ON_DEMAND_SCROLLBAR_CLASS,
@@ -17,7 +16,6 @@ import {
   type OnDemandScrollbarElement,
 } from '../src/lib/use-on-demand-scrollbar.ts';
 
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 type ChatModule = typeof import('../src/pages/chat.tsx');
 
 interface ListenerEntry {
@@ -223,21 +221,10 @@ describe('on-demand scrollbar controller', () => {
 });
 
 describe('chat outline navigation integration and CSS', () => {
-  let server: ViteDevServer | undefined;
   let chatMod: ChatModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    chatMod = (await server.ssrLoadModule('/src/pages/chat.tsx')) as ChatModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    chatMod = await loadWebModule<ChatModule>('/src/pages/chat.tsx');
   });
 
   test('desktop outline nav carries on-demand scrollbar class, keyboard focusability, and unclipped focus padding while chat scroller stays untouched', () => {

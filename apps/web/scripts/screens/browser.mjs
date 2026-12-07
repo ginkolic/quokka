@@ -85,6 +85,10 @@ export async function launch() {
   const pending = new Map();
   const listeners = new Map();
   const errors = [];
+  ws.addEventListener('close', () => {
+    for (const [, resolve] of pending) resolve({ error: { message: 'WebSocket closed' } });
+    pending.clear();
+  });
   ws.addEventListener('message', (event) => {
     const msg = JSON.parse(event.data);
     if (msg.id && pending.has(msg.id)) {
@@ -135,20 +139,30 @@ export async function launch() {
   const navigate = async (url) => {
     const loaded = once('Page.loadEventFired');
     await send('Page.navigate', { url });
-    await Promise.race([loaded, wait(15000)]);
+    let timer;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(resolve, 15000);
+      timer.unref();
+    });
+    await Promise.race([loaded, deadline]).finally(() => clearTimeout(timer));
   };
 
   const screenshot = async () => (await send('Page.captureScreenshot', { format: 'png' })).data;
 
   const close = async () => {
     try {
-      await send('Browser.close');
+      await Promise.race([send('Browser.close'), wait(1500)]);
     } catch {
-      child.kill();
+      // Browser often closes the CDP socket before replying to Browser.close.
     }
+    if (child.exitCode === null) child.kill();
     ws.close();
     await wait(300);
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      // Ignore transient temp-dir locks after browser shutdown.
+    }
   };
 
   return { send, run, navigate, screenshot, close, errors };

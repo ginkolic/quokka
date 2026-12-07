@@ -4,18 +4,15 @@
 // view hiding past-runs SegmentedControl until issue 110 data exists, "就着它聊" quote composer),
 // and search report deep-linking.
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import type { NeedsYouState } from '@quokka/client-core';
 import type { ChatMessage, Routine } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import { backLinkTarget, railPlaceOf, routeOf, routineReportPath } from '../src/lib/router.ts';
 import { buildSearchGroups } from '../src/lib/search.ts';
-
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 
 type RoutinesModule = typeof import('../src/pages/routines.tsx');
 type ReportModule = typeof import('../src/pages/report.tsx');
@@ -55,23 +52,12 @@ function makeState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
 }
 
 describe('Phase 5: Routines and Reports', () => {
-  let server: ViteDevServer | undefined;
   let routinesMod: RoutinesModule;
   let reportMod: ReportModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    reportMod = (await server.ssrLoadModule('/src/pages/report.tsx')) as ReportModule;
-    routinesMod = (await server.ssrLoadModule('/src/pages/routines.tsx')) as RoutinesModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    reportMod = await loadWebModule<ReportModule>('/src/pages/report.tsx');
+    routinesMod = await loadWebModule<RoutinesModule>('/src/pages/routines.tsx');
   });
 
   test('routes /routines/:id/runs/:runId cleanly, preserves origin BackLink, and highlights routines in rail', () => {

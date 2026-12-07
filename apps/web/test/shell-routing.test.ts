@@ -1,13 +1,12 @@
 // Tests for Phase 1 shell & navigation: routes, legacy redirects, origin back links,
 // rail place highlighting, badge exclusivity, search shortcut, and 4-category search overlay.
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import type { ChatMessage, Routine, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import {
   applyLegacyRedirect,
   backLinkTarget,
@@ -30,7 +29,6 @@ import {
   RAIL_PRIMARY_PLACES,
 } from '../src/lib/shell-nav.ts';
 
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 type UiModule = typeof import('../src/components/ui.tsx');
 type AppModule = typeof import('../src/app.tsx');
 type ActivityModule = typeof import('../src/components/chat-activity.tsx');
@@ -202,27 +200,14 @@ describe('web routing and redirects', () => {
 });
 
 describe('desktop rail, BackLink, and search overlay', () => {
-  let server: ViteDevServer | undefined;
   let ui: UiModule;
   let appMod: AppModule;
   let activityMod: ActivityModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    ui = (await server.ssrLoadModule('/src/components/ui.tsx')) as UiModule;
-    appMod = (await server.ssrLoadModule('/src/app.tsx')) as AppModule;
-    activityMod = (await server.ssrLoadModule(
-      '/src/components/chat-activity.tsx',
-    )) as ActivityModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    ui = await loadWebModule<UiModule>('/src/components/ui.tsx');
+    appMod = await loadWebModule<AppModule>('/src/app.tsx');
+    activityMod = await loadWebModule<ActivityModule>('/src/components/chat-activity.tsx');
   });
 
   test('BackLink renders origin label with href and returns empty markup when opened directly', () => {

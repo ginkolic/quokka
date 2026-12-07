@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc -p .",
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "node --test --test-isolation=none \"test/**/*.test.ts\""
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",

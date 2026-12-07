@@ -2,13 +2,12 @@
 // three outcomes (开始 / 改一下 / 先不用), replying-period revise disable & reason, live SSE
 // proposal merging, 500ms double-click settle guard, and rendered web markup.
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import type { Approval, ChatMessage, Task, TaskProposal } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import {
   collectOrphanProposals,
   collectProposalsForMessageIds,
@@ -25,7 +24,6 @@ import {
 } from '../src/lib/task-handoff.ts';
 import { createSettleGuard, SETTLE_MS } from '../src/lib/ui-primitives.ts';
 
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 type CardModule = typeof import('../src/components/task-handoff-card.tsx');
 
 function makeProposal(overrides: Partial<TaskProposal> = {}): TaskProposal {
@@ -392,21 +390,10 @@ describe('web task handoff logic and outcomes', () => {
 });
 
 describe('web TaskHandoffCard rendered markup', () => {
-  let server: ViteDevServer;
   let mod: CardModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    mod = (await server.ssrLoadModule('/src/components/task-handoff-card.tsx')) as CardModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    mod = await loadWebModule<CardModule>('/src/components/task-handoff-card.tsx');
   });
 
   test('renders waiting handoff card anatomy and disables 改一下 with reason while replying', () => {

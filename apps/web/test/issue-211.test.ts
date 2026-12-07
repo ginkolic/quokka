@@ -3,10 +3,10 @@
 // seen changes neither, so the section reads the list again on open and every minute while open.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { after, before, describe, mock, test } from 'node:test';
+import { before, describe, mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { DevicesSetup } from '@quokka/protocol';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
 type DevicesModule = typeof import('../src/pages/settings-devices.tsx');
@@ -26,19 +26,9 @@ const setup = (lastSeenAt?: string): DevicesSetup =>
   }) as unknown as DevicesSetup;
 
 describe('#211 device last seen stays current', () => {
-  let server: ViteDevServer;
   let mod: DevicesModule;
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      logLevel: 'error',
-      server: { middlewareMode: true, hmr: false },
-      appType: 'custom',
-    });
-    mod = (await server.ssrLoadModule('/src/pages/settings-devices.tsx')) as DevicesModule;
-  });
-  after(async () => {
-    await server.close();
+    mod = await loadWebModule<DevicesModule>('/src/pages/settings-devices.tsx');
   });
 
   test('reads the list at once and again every minute until stopped', async () => {

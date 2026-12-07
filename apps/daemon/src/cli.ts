@@ -1,11 +1,8 @@
 // The daemon's command line: start, stop, web, assistant, devices, backup and restore.
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { t } from '@quokka/strings';
-import { startDaemon } from './daemon.ts';
-import { backupToFile } from './platform/backup.ts';
-import { restoreBackup } from './platform/restore.ts';
-import { stopDaemon } from './platform/state-lock.ts';
-import { signInPath } from './api/web-session.ts';
 import {
   defaultStateDir,
   readApiToken,
@@ -14,13 +11,6 @@ import {
   STATE_LAYOUT,
 } from './platform/state.ts';
 import { UserError } from './shared/errors.ts';
-import {
-  GATEWAYS,
-  configureAssistant,
-  describeAssistant,
-  isThinkingLevel,
-} from './assistant/config.ts';
-import { Ledger } from './platform/ledger.ts';
 import type { Device, DevicesSetup } from '@quokka/protocol';
 
 /**
@@ -73,7 +63,7 @@ function usage(): UserError {
   return new UserError(t('cli.usage'));
 }
 
-function parse(args: string[]) {
+export function parseCliArgs(args: string[]) {
   const [command, ...rest] = args;
   if (!COMMANDS.includes(command as Command)) throw usage();
   try {
@@ -150,10 +140,11 @@ function parse(args: string[]) {
 }
 
 async function main(args: string[]): Promise<void> {
-  const options = parse(args);
+  const options = parseCliArgs(args);
   const paths = statePaths(options.stateDir);
   switch (options.command) {
     case 'start': {
+      const { startDaemon } = await import('./daemon.ts');
       const daemon = await startDaemon({
         stateDir: paths.root,
         port: options.port,
@@ -168,11 +159,13 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     case 'stop': {
+      const { stopDaemon } = await import('./platform/state-lock.ts');
       const stopped = await stopDaemon(paths.root, () => readStopToken(paths));
       console.log(stopped ? t('cli.stopped') : t('cli.notRunning'));
       return;
     }
     case 'web': {
+      const { signInPath } = await import('./api/web-session.ts');
       // The link is made here from the token on disk; the daemon on that port checks it.
       const url = `http://127.0.0.1:${options.port}${signInPath(readApiToken(paths))}`;
       console.log(t('cli.signIn', { url }));
@@ -200,6 +193,7 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     case 'backup': {
+      const { backupToFile } = await import('./platform/backup.ts');
       const manifest = await backupToFile(paths.root, STATE_LAYOUT, options.output!, {
         include: options.withWorkspaces ? ['workspaces'] : [],
       });
@@ -207,6 +201,7 @@ async function main(args: string[]): Promise<void> {
       return;
     }
     case 'restore': {
+      const { restoreBackup } = await import('./platform/restore.ts');
       const result = await restoreBackup(options.archive!, paths.root, STATE_LAYOUT);
       console.log(t('cli.restored', { root: result.root }));
       if (result.kept) console.log(t('cli.restoreKept', { kept: result.kept }));
@@ -229,6 +224,8 @@ async function assistantCommand(
     baseUrl: string | undefined;
   },
 ): Promise<void> {
+  const { GATEWAYS, configureAssistant, describeAssistant, isThinkingLevel } =
+    await import('./assistant/config.ts');
   const { provider, model, thinking, baseUrl } = options;
   if (thinking !== undefined && !isThinkingLevel(thinking))
     throw new UserError(t('assistant.badThinking', { thinking }));
@@ -311,6 +308,7 @@ async function assistantCommand(
       // Not running: fall back to the ledger directly.
     }
   }
+  const { Ledger } = await import('./platform/ledger.ts');
   const ledger = Ledger.open(paths.ledger);
   try {
     if (provider !== undefined && model !== undefined) {
@@ -437,6 +435,7 @@ async function devicesCommand(
     // Not running: the ledger is ours.
   }
   if (!setup) {
+    const { Ledger } = await import('./platform/ledger.ts');
     const ledger = Ledger.open(paths.ledger);
     try {
       if (remove !== undefined) {
@@ -468,11 +467,13 @@ async function devicesCommand(
   );
 }
 
-main(process.argv.slice(2)).then(
-  () => process.exit(0),
-  (err: unknown) => {
-    if (err instanceof UserError) console.error(err.message);
-    else console.error(err);
-    process.exit(1);
-  },
-);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).then(
+    () => process.exit(0),
+    (err: unknown) => {
+      if (err instanceof UserError) console.error(err.message);
+      else console.error(err);
+      process.exit(1);
+    },
+  );
+}

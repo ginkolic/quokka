@@ -1,38 +1,22 @@
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import type { Task, UsageSummary } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import { routeOf, settingsPath } from '../src/lib/router.ts';
-
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 
 type TaskDetailPartsModule = typeof import('../src/components/task-detail-parts.tsx');
 type UsagePageModule = typeof import('../src/pages/settings-usage.tsx');
 
 describe('token usage web UI', () => {
-  let server: ViteDevServer;
   let taskParts: TaskDetailPartsModule;
   let usagePage: UsagePageModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    taskParts = (await server.ssrLoadModule(
-      '/src/components/task-detail-parts.tsx',
-    )) as TaskDetailPartsModule;
-    usagePage = (await server.ssrLoadModule('/src/pages/settings-usage.tsx')) as UsagePageModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    taskParts = await loadWebModule<TaskDetailPartsModule>('/src/components/task-detail-parts.tsx');
+    usagePage = await loadWebModule<UsagePageModule>('/src/pages/settings-usage.tsx');
   });
 
   test('router maps /settings/usage cleanly', () => {
