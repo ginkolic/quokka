@@ -43,7 +43,7 @@ import {
   RAIL_FOOT_PLACES,
   RAIL_PRIMARY_PLACES,
 } from './lib/shell-nav.ts';
-import { useNeedsYou } from './lib/use-needs-you.ts';
+import { useNeedsYouWithDraft } from './lib/use-needs-you.ts';
 import { useNow } from './lib/use-now.ts';
 import { ChatPage } from './pages/chat.tsx';
 import { TodayPage } from './pages/today.tsx';
@@ -481,7 +481,7 @@ const WIDE_DETAIL_QUERY = '(min-width: 1280px)';
 export function App() {
   const route = useRoute();
   const place = route.place;
-  const needsYou = useNeedsYou();
+  const { state: needsYou, draftStore } = useNeedsYouWithDraft();
   const now = useNow(30_000);
   const count = needsYou.items?.length ?? 0;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -627,7 +627,7 @@ export function App() {
                     : 'qk-keep-alive-hidden min-h-0 min-w-0 flex-col overflow-hidden'
                 }
               >
-                <ChatPage state={needsYou} active={place === 'chat'} />
+                <ChatPage state={needsYou} draftStore={draftStore} active={place === 'chat'} />
               </div>
             )}
             {place !== 'chat' &&

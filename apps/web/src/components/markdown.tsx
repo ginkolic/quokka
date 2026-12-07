@@ -227,7 +227,7 @@ function buildComponents(options: {
   streaming: boolean;
   sectionPrefix?: string;
   sectionOffset?: number;
-  sectionTitles?: string[];
+  sectionTitlesRef: { current: string[] | undefined };
   headingCounter: { current: number };
 }): Components {
   const {
@@ -238,7 +238,7 @@ function buildComponents(options: {
     streaming,
     sectionPrefix,
     sectionOffset = 0,
-    sectionTitles,
+    sectionTitlesRef,
     headingCounter,
   } = options;
   const proseClass = compact ? 'text-secondary' : reading ? 'text-reading' : 'text-body';
@@ -295,6 +295,7 @@ function buildComponents(options: {
         </h3>
       ),
     h2: ({ children }) => {
+      const sectionTitles = sectionTitlesRef.current;
       const renderedTitle = extractNodeText(children).replace(/\s+/g, ' ').trim();
       let idx = sectionTitles ? sectionTitles.indexOf(renderedTitle) : -1;
       if (idx < 0) {
@@ -415,10 +416,22 @@ function buildComponents(options: {
 const plugins = { cjk };
 const rehypePlugins: [] = [];
 const linkSafety = { enabled: false } as const;
+// Quiet Ink streaming reveal (DESIGN 11): pure opacity fadeIn, <= 150ms, CJK-aware word/char
+// staggering with bounded backlog so fast models never fall behind.
+const STREAM_ANIMATE = {
+  animation: 'fadeIn',
+  duration: 150,
+  easing: 'ease-out',
+  sep: 'word',
+  stagger: 16,
+  maxBacklogMs: 220,
+} as const;
 
 export interface MarkdownProps {
   children: string;
   streaming?: boolean;
+  /** Render the inline pulsing streaming caret at the end of the active text block. */
+  showCaret?: boolean;
   /** Conversation reading mode: 17px / 1.75 body prose, 20px section headings, quiet tables. */
   reading?: boolean;
   /** Inside a block with its own heading (a task's result): headings stay at body size. */
@@ -436,6 +449,7 @@ export interface MarkdownProps {
 export const Markdown = memo(function Markdown({
   children,
   streaming = false,
+  showCaret = false,
   reading = false,
   nested = false,
   compact = false,
@@ -447,6 +461,10 @@ export const Markdown = memo(function Markdown({
     () => (sectionPrefix ? extractMarkdownSections(children).map((s) => s.title) : undefined),
     [children, sectionPrefix],
   );
+  // Keep sectionTitles in a ref so `components` stays referentially stable across streaming ticks
+  // and Streamdown's block-level memoization never re-renders or remounts completed blocks.
+  const sectionTitlesRef = useRef<string[] | undefined>(sectionTitles);
+  sectionTitlesRef.current = sectionTitles;
   const headingCounter = useRef(0);
   headingCounter.current = 0;
 
@@ -460,16 +478,17 @@ export const Markdown = memo(function Markdown({
         streaming,
         ...(sectionPrefix ? { sectionPrefix } : {}),
         sectionOffset,
-        ...(sectionTitles ? { sectionTitles } : {}),
+        sectionTitlesRef,
         headingCounter,
       }),
-    [reading, nested, compact, surface, streaming, sectionPrefix, sectionOffset, sectionTitles],
+    [reading, nested, compact, surface, streaming, sectionPrefix, sectionOffset],
   );
 
   return (
     <Streamdown
       mode={streaming ? 'streaming' : 'static'}
       isAnimating={streaming}
+      animated={streaming ? STREAM_ANIMATE : false}
       plugins={plugins}
       components={components}
       controls={false}
@@ -479,7 +498,8 @@ export const Markdown = memo(function Markdown({
       skipHtml
       className={
         'flex w-full min-w-0 max-w-full flex-col space-y-0 ' +
-        (compact ? 'gap-2' : reading ? 'gap-4' : 'gap-3')
+        (compact ? 'gap-2' : reading ? 'gap-4' : 'gap-3') +
+        (streaming && showCaret ? ' qk-stream-caret' : '')
       }
     >
       {children}

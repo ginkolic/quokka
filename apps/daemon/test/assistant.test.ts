@@ -436,6 +436,59 @@ test('the reply streams as drafts on the event stream, never kept as events', as
   );
 });
 
+test('the event stream sends incremental draft deltas when negotiated with ?draft=delta', async (t) => {
+  const { running, api } = await setup(t);
+  const controller = new AbortController();
+  const stream = await api('/events?draft=delta', {
+    headers: { accept: 'text/event-stream' },
+    signal: controller.signal,
+  });
+  const reader = stream.body!.getReader();
+  let raw = '';
+  const reading = (async () => {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        raw += new TextDecoder().decode(value);
+      }
+    } catch {
+      // Aborted below.
+    }
+  })();
+
+  // Exercise the live draft emitter directly with three progressive frames + clear.
+  const assistantInternals = running.assistant as unknown as {
+    setDraft(d: { text: string; status?: string }): void;
+  };
+  await until(() => (raw.includes('retry:') ? true : undefined), 'stream header');
+  assistantInternals.setDraft({ text: '第一句' });
+  assistantInternals.setDraft({ text: '第一句，第二句' });
+  assistantInternals.setDraft({ text: '第一句，第二句', status: '处理中' });
+  assistantInternals.setDraft({ text: '' });
+
+  await until(
+    () =>
+      raw.includes('"status":"处理中"') && raw.includes('data: {"text":""}') ? true : undefined,
+    'delta frames',
+  );
+  controller.abort();
+  await reading;
+
+  const frames = [...raw.matchAll(/event: draft\ndata: (\{[^\n]+\})/g)].map(
+    (m) => JSON.parse(m[1]!) as { text: string; delta?: string; status?: string },
+  );
+  assert.equal(frames[0]?.text, '第一句');
+  assert.equal(frames[0]?.delta, undefined);
+  assert.equal(frames[1]?.text, '');
+  assert.equal(frames[1]?.delta, '，第二句');
+  assert.equal(frames[2]?.text, '');
+  assert.equal(frames[2]?.delta, '');
+  assert.equal(frames[2]?.status, '处理中');
+  assert.equal(frames[3]?.text, '');
+  assert.equal(frames[3]?.delta, undefined);
+});
+
 test('the provider and model are checked and kept; the key is a private file never shown', async (t) => {
   const state = tempDir(t);
   const ledger = Ledger.open(join(state, 'ledger.sqlite'));

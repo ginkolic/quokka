@@ -8,7 +8,9 @@ import {
   CODE_FOLD_LINES,
   computeInitialRenderStart,
   computeSelectionToolbarPos,
+  computeSmoothScrollStep,
   countCodeLines,
+  createWebChatScrollController,
   extractMarkdownSections,
   holdQueueOnStop,
   INITIAL_CHAT_WINDOW,
@@ -367,4 +369,39 @@ test('appendLiveDraftToOutline appends streaming h2 sections without mutating ba
     { id: 'a-2-h-0', title: '已有小节' },
     { id: 'live-h-0', title: '新增小节' },
   ]);
+});
+
+test('computeSmoothScrollStep converges monotonically and onSmoothScrollStep keeps pin until user scrolls up', () => {
+  let top = 100;
+  const target = 200;
+  for (let i = 0; i < 20; i++) {
+    const next = computeSmoothScrollStep(top, target, 16.67);
+    assert.ok(next >= top && next <= target);
+    top = next;
+  }
+  assert.equal(top, target);
+  assert.equal(computeSmoothScrollStep(199.2, 200, 16.67), 200);
+
+  const ctrl = createWebChatScrollController();
+  ctrl.onEnterConversation({ scrollTop: 0, clientHeight: 500, scrollHeight: 800 });
+  const growth = ctrl.onContentGrowth(
+    { scrollTop: 300, clientHeight: 500, scrollHeight: 860 },
+    'streaming',
+  );
+  assert.equal(growth.shouldScrollToBottom, true);
+  assert.equal(growth.targetTop, 360);
+
+  // Intermediate damped scroll steps must not be misread as manual upward scrolling.
+  const step1 = computeSmoothScrollStep(300, 360, 16.67);
+  ctrl.onSmoothScrollStep(step1, 360);
+  const afterStep1 = ctrl.onScroll({ scrollTop: step1, clientHeight: 500, scrollHeight: 860 });
+  assert.equal(afterStep1.pinnedToBottom, true);
+
+  // A genuine manual upward scroll immediately unpins even while smooth follow is settling.
+  const afterUserUp = ctrl.onScroll({
+    scrollTop: step1 - 10,
+    clientHeight: 500,
+    scrollHeight: 860,
+  });
+  assert.equal(afterUserUp.pinnedToBottom, false);
 });

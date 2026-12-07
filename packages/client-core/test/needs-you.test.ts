@@ -5,6 +5,7 @@ import {
   redeemPairing,
   removeDevice,
   applyApproval,
+  applyDraftUpdate,
   applySettled,
   applyChat,
   applyRoutine,
@@ -12,8 +13,10 @@ import {
   applyTask,
   askNextTimeAuditEntry,
   auditPage,
+  createDraftStore,
   createQuokkaClient,
   decideApproval,
+  EMPTY_DRAFT,
   markRoutineRunRead,
   resumeTask,
   revokeAskRule,
@@ -21,6 +24,7 @@ import {
   routineRuns,
   undoAuditEntry,
   watchNeedsYou,
+  type DraftSnapshot,
   type EventSourceLike,
   type NeedsYouState,
   type WatchOptions,
@@ -701,4 +705,83 @@ test('decideApproval supports feedback; audit, task resume, and routine runs hit
     authorization: 'Bearer qkd_c',
     'content-type': 'application/json',
   });
+});
+
+test('applyDraftUpdate and createDraftStore decode snapshot and delta payloads with dedupe', () => {
+  const store = createDraftStore();
+  const seen: DraftSnapshot[] = [];
+  const off = store.subscribe(() => seen.push(store.getSnapshot()));
+
+  const s1 = applyDraftUpdate('', { text: '你好' });
+  assert.equal(s1.text, '你好');
+  store.set(s1);
+  // Duplicate payload does not notify listeners again.
+  store.set({ text: '你好' });
+  assert.equal(seen.length, 1);
+
+  const s2 = applyDraftUpdate(s1.text, { text: '', delta: '，世界' });
+  assert.equal(s2.text, '你好，世界');
+  store.set(s2);
+
+  // Empty status-only delta keeps prior text intact.
+  const s3 = applyDraftUpdate(s2.text, { text: '', delta: '', status: '工具执行中' });
+  assert.equal(s3.text, '你好，世界');
+  assert.equal(s3.status, '工具执行中');
+  store.set(s3);
+
+  // Explicit empty snapshot clears the draft back to EMPTY_DRAFT.
+  const cleared = applyDraftUpdate(s3.text, { text: '' });
+  assert.equal(cleared, EMPTY_DRAFT);
+  store.reset();
+  assert.equal(store.getSnapshot(), EMPTY_DRAFT);
+  off();
+});
+
+test('watchNeedsYou negotiates draft=delta and isolates high-frequency drafts when separateDraft is true', async () => {
+  FakeSource.opened.length = 0;
+  const states: NeedsYouState[] = [];
+  const drafts: DraftSnapshot[] = [];
+  const stop = watchNeedsYou({
+    fetch: async (url) => {
+      const path = url.split('/api/')[1]!;
+      const body =
+        path === 'assistant'
+          ? { replying: false, messages: [] }
+          : path === 'settings'
+            ? SETTINGS
+            : [];
+      return { ok: true, status: 200, headers: { get: () => '4' }, json: async () => body };
+    },
+    EventSource: FakeSource,
+    draftDelta: true,
+    separateDraft: true,
+    onDraftChange: (d) => drafts.push(d),
+    onChange: (s) => states.push(s),
+  });
+  await tick();
+  const [source] = FakeSource.opened;
+  assert.equal(source!.url, '/api/events?after=4&draft=delta');
+  source!.open();
+  source!.send({
+    seq: 5,
+    at: '2026-11-20T10:00:00.000Z',
+    data: { type: 'assistant.replying', replying: true },
+  });
+  const stateCountBeforeDrafts = states.length;
+
+  source!.named.get('draft')!({ data: JSON.stringify({ text: '第一段' }) });
+  source!.named.get('draft')!({ data: JSON.stringify({ text: '', delta: '，第二段' }) });
+  source!.named.get('draft')!({ data: JSON.stringify({ text: '', delta: '。' }) });
+
+  // Isolated draft updates never re-triggered global onChange.
+  assert.equal(states.length, stateCountBeforeDrafts);
+  assert.deepEqual(
+    drafts.map((d) => d.text),
+    ['第一段', '第一段，第二段', '第一段，第二段。'],
+  );
+
+  // Committing the finished assistant message clears the isolated draft channel.
+  source!.send(said(6, chat(1, 'assistant', '第一段，第二段。')));
+  assert.equal(drafts.at(-1)?.text, '');
+  stop();
 });

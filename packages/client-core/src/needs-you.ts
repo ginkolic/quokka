@@ -96,6 +96,69 @@ export interface ConversationState extends AssistantState {
   draftActivity?: ChatActivity[];
 }
 
+/** Live streaming draft state delivered independently of global app state. */
+export interface DraftSnapshot {
+  text: string;
+  status?: string;
+  activity?: ChatActivity[];
+}
+
+/** Lightweight external store for high-frequency streaming drafts (compatible with useSyncExternalStore). */
+export interface DraftStore {
+  getSnapshot(): DraftSnapshot;
+  subscribe(listener: () => void): () => void;
+  set(next: DraftSnapshot): void;
+  reset(): void;
+}
+
+export const EMPTY_DRAFT: DraftSnapshot = Object.freeze({ text: '' });
+
+/** Decode an incoming SSE `draft` payload (either a full snapshot or an incremental `delta` suffix). */
+export function applyDraftUpdate(prevText: string, payload: ChatDraft): DraftSnapshot {
+  const text = typeof payload.delta === 'string' ? prevText + payload.delta : payload.text;
+  const activity = payload.activity && payload.activity.length > 0 ? payload.activity : undefined;
+  if (!text && !payload.status && !activity) return EMPTY_DRAFT;
+  return {
+    text,
+    ...(payload.status ? { status: payload.status } : {}),
+    ...(activity ? { activity } : {}),
+  };
+}
+
+/** Create a lightweight subscribable store for live streaming drafts. */
+export function createDraftStore(): DraftStore {
+  let snapshot: DraftSnapshot = EMPTY_DRAFT;
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set(next) {
+      if (
+        next.text === snapshot.text &&
+        next.status === snapshot.status &&
+        next.activity === snapshot.activity
+      ) {
+        return;
+      }
+      snapshot = !next.text && !next.status && !next.activity ? EMPTY_DRAFT : next;
+      notify();
+    },
+    reset() {
+      if (snapshot === EMPTY_DRAFT) return;
+      snapshot = EMPTY_DRAFT;
+      notify();
+    },
+  };
+}
+
 /** The part of the browser's EventSource this needs. */
 export interface EventSourceLike {
   readonly readyState: number;
@@ -127,6 +190,12 @@ export interface WatchOptions {
   EventSource?: new (url: string, init?: { headers?: Record<string, string> }) => EventSourceLike;
   /** How long to wait before trying again after the daemon could not be reached. */
   retryMs?: number;
+  /** Request incremental SSE draft deltas (`?draft=delta`) to avoid re-sending full text each tick. */
+  draftDelta?: boolean;
+  /** When true, deliver `event: draft` updates only via `onDraftChange` without re-rendering full app state. */
+  separateDraft?: boolean;
+  /** Optional high-frequency draft callback (receives decoded full text, status, and activity). */
+  onDraftChange?(draft: DraftSnapshot): void;
   onChange(state: NeedsYouState): void;
 }
 
@@ -969,10 +1038,25 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
   let generation = 0;
   let stopped = false;
   let paused = false;
+  let currentDraft: DraftSnapshot = EMPTY_DRAFT;
 
   const set = (next: Partial<NeedsYouState>) => {
     state = { ...state, ...next };
     if (!stopped) options.onChange(state);
+  };
+  const emitDraft = (next: DraftSnapshot) => {
+    if (
+      next.text === currentDraft.text &&
+      next.status === currentDraft.status &&
+      next.activity === currentDraft.activity
+    ) {
+      return;
+    }
+    currentDraft = next;
+    if (!stopped) options.onDraftChange?.(currentDraft);
+  };
+  const clearLiveDraft = () => {
+    emitDraft(EMPTY_DRAFT);
   };
   const down = () => set({ connection: state.items ? 'reconnecting' : 'connecting' });
   const later = () => {
@@ -987,10 +1071,13 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     retry = undefined;
     source?.close();
     source = undefined;
+    const streamUrl = options.draftDelta
+      ? `${base}/events?after=${seq}&draft=delta`
+      : `${base}/events?after=${seq}`;
     const stream =
       options.token === undefined
-        ? new Source(`${base}/events?after=${seq}`)
-        : new Source(`${base}/events?after=${seq}`, { headers: authHeaders(options.token) });
+        ? new Source(streamUrl)
+        : new Source(streamUrl, { headers: authHeaders(options.token) });
     source = stream;
     stream.onopen = () => {
       if (source === stream && !stopped && !paused) set({ connection: 'live' });
@@ -1000,6 +1087,12 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
       const event = JSON.parse(message.data) as Event;
       if (typeof event.seq === 'number' && (lastSeq === undefined || event.seq > lastSeq)) {
         lastSeq = event.seq;
+      }
+      if (
+        (event.data.type === 'assistant.message' && event.data.message.role === 'assistant') ||
+        (event.data.type === 'assistant.replying' && !event.data.replying)
+      ) {
+        clearLiveDraft();
       }
       const nextLiveSteps = applyLiveSteps(state.liveSteps, event);
       set({
@@ -1016,15 +1109,19 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     };
     stream.addEventListener?.('draft', (message) => {
       if (source !== stream || stopped || paused) return;
-      const { text, status, activity } = JSON.parse(message.data) as ChatDraft;
-      if (state.assistant) {
+      const payload = JSON.parse(message.data) as ChatDraft;
+      const nextDraft = applyDraftUpdate(currentDraft.text, payload);
+      emitDraft(nextDraft);
+      if (!options.separateDraft && state.assistant) {
         const { draftStatus: _, draftActivity: __, ...rest } = state.assistant;
         set({
           assistant: {
             ...rest,
-            draft: text,
-            ...(status ? { draftStatus: status } : {}),
-            ...(activity && activity.length > 0 ? { draftActivity: activity } : {}),
+            draft: nextDraft.text,
+            ...(nextDraft.status ? { draftStatus: nextDraft.status } : {}),
+            ...(nextDraft.activity && nextDraft.activity.length > 0
+              ? { draftActivity: nextDraft.activity }
+              : {}),
           },
         });
       }
@@ -1088,6 +1185,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     const parsedSeq = Number(response.headers.get('Event-Seq') ?? '0');
     const seq = Number.isFinite(parsedSeq) ? parsedSeq : 0;
     lastSeq = seq;
+    clearLiveDraft();
     set({
       items,
       tasks,

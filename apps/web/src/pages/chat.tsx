@@ -11,6 +11,7 @@ import {
   clockTime,
   dayHeading,
   dayKey,
+  EMPTY_DRAFT,
   ended,
   entryAt,
   formatTaskStartedAt,
@@ -32,12 +33,15 @@ import {
   uploadAttachment,
   type ConversationEntry,
   type ConversationState,
+  type DraftSnapshot,
+  type DraftStore,
   type NeedsYouState,
   type ResolvedTaskResult,
 } from '@quokka/client-core';
 import type {
   Approval,
   ChatAbout,
+  ChatActivity,
   ChatAttachment,
   ChatMessage,
   Routine,
@@ -73,6 +77,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { ApprovalCard } from '../components/approval-card.tsx';
 import { ChatActivityGroup, ConversationLiveIndicator } from '../components/chat-activity.tsx';
@@ -91,7 +96,6 @@ import {
   MetaLine,
   OfflineBanner,
   ScrollToBottomButton,
-  StreamingCaret,
   useDelayedBusy,
   useSettle,
   WorkingRing,
@@ -104,6 +108,7 @@ import {
   CHAT_WINDOW_STEP,
   computeInitialRenderStart,
   computeSelectionToolbarPos,
+  computeSmoothScrollStep,
   computeStableRenderStart,
   createWebChatScrollController,
   extractMarkdownSections,
@@ -139,6 +144,7 @@ import { useShell } from '../lib/shell-context.ts';
 import { markChatSeen } from '../lib/since-left-seen.ts';
 import { useNow } from '../lib/use-now.ts';
 import { ON_DEMAND_SCROLLBAR_CLASS, useOnDemandScrollbar } from '../lib/use-on-demand-scrollbar.ts';
+import { useSmoothStream } from '../lib/use-smooth-stream.ts';
 
 /** A draft handed to the composer from elsewhere, and what it is about. */
 interface Prefill {
@@ -1939,14 +1945,185 @@ function OutgoingStatus() {
   );
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+const GET_EMPTY_DRAFT = (): DraftSnapshot => EMPTY_DRAFT;
+
+/** Subscribe to an isolated DraftStore with SSR/test fallback to state.assistant.draft. */
+function useLiveDraft(
+  draftStore: DraftStore | undefined,
+  fallbackText: string,
+  fallbackActivity: readonly ChatActivity[] | undefined,
+): { text: string; activity: readonly ChatActivity[] | undefined } {
+  const snapshot = useSyncExternalStore(
+    draftStore ? draftStore.subscribe : NOOP_SUBSCRIBE,
+    draftStore ? draftStore.getSnapshot : GET_EMPTY_DRAFT,
+    GET_EMPTY_DRAFT,
+  );
+  const hasStoreContent = Boolean(snapshot.text || snapshot.status || snapshot.activity?.length);
+  if (draftStore && hasStoreContent) {
+    return { text: snapshot.text, activity: snapshot.activity };
+  }
+  return { text: fallbackText, activity: fallbackActivity };
+}
+
+/**
+ * Extract only the `## ` heading lines from a live draft so the conversation outline updates when
+ * a new section heading appears without re-rendering the entire Conversation on every token.
+ */
+function useLiveDraftHeadingSource(
+  draftStore: DraftStore | undefined,
+  fallbackDraft: string,
+  replying: boolean,
+): string | undefined {
+  const compute = useCallback((text: string): string => {
+    if (!text || !text.includes('##')) return '';
+    const sections = extractMarkdownSections(text);
+    return sections.length > 0 ? sections.map((s) => `## ${s.title}`).join('\n') : '';
+  }, []);
+
+  const [headingSource, setHeadingSource] = useState(() =>
+    replying ? compute(draftStore?.getSnapshot().text || fallbackDraft) : '',
+  );
+
+  useEffect(() => {
+    if (!replying) {
+      setHeadingSource((prev) => (prev === '' ? prev : ''));
+      return;
+    }
+    const sync = () => {
+      const text = draftStore?.getSnapshot().text || fallbackDraft;
+      const next = compute(text);
+      setHeadingSource((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    if (!draftStore) return;
+    return draftStore.subscribe(sync);
+  }, [draftStore, fallbackDraft, replying, compute]);
+
+  return replying && headingSource ? headingSource : undefined;
+}
+
+/**
+ * Isolated live streaming reply component: subscribes directly to `draftStore` and runs the 60/120Hz
+ * adaptive smooth-stream buffer so token bursts never re-render historical messages or app chrome.
+ */
+const LiveReplySection = memo(function LiveReplySection({
+  draftStore,
+  fallbackDraft,
+  fallbackActivity,
+  livePrefixActivity,
+  replyStartedAt,
+  replying,
+  offline,
+  visibleLiveTaskIds,
+  tasks,
+  now,
+  liveReplyRef,
+  onLiveGrowth,
+}: {
+  draftStore: DraftStore | undefined;
+  fallbackDraft: string;
+  fallbackActivity: readonly ChatActivity[] | undefined;
+  livePrefixActivity: readonly ChatActivity[];
+  replyStartedAt: number | undefined;
+  replying: boolean;
+  offline: boolean;
+  visibleLiveTaskIds: string[];
+  tasks: Task[];
+  now: number;
+  liveReplyRef: React.RefObject<HTMLDivElement | null>;
+  onLiveGrowth: () => void;
+}) {
+  const liveDraft = useLiveDraft(draftStore, fallbackDraft, fallbackActivity);
+  const rawLiveActivities = useMemo(
+    () => [...livePrefixActivity, ...(liveDraft.activity ?? [])],
+    [livePrefixActivity, liveDraft.activity],
+  );
+  const livePhase = useMemo(() => resolveLiveReplyPhase(rawLiveActivities), [rawLiveActivities]);
+  const smoothDraft = useSmoothStream(liveDraft.text, replying && !offline, {
+    onAdvance: onLiveGrowth,
+  });
+
+  useEffect(() => {
+    onLiveGrowth();
+  }, [livePhase.kind, livePhase.hasRunningTool, visibleLiveTaskIds.length, onLiveGrowth]);
+
+  const hasVisibleText = Boolean(smoothDraft);
+
+  return (
+    <div ref={liveReplyRef} data-answer="live" className="flex min-w-0 flex-col gap-4">
+      {hasVisibleText ? (
+        <>
+          <div aria-hidden className="flex min-w-0 flex-col gap-2">
+            <RichText
+              streaming
+              reading
+              showCaret={!offline && !livePhase.hasRunningTool}
+              sectionPrefix="live"
+            >
+              {smoothDraft}
+            </RichText>
+          </div>
+          {!offline && livePhase.hasRunningTool && (
+            <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
+          )}
+        </>
+      ) : (
+        !offline && <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
+      )}
+      {offline && Boolean(liveDraft.text) && (
+        <span className="text-secondary text-text-muted">{t('chat.live.offlineCut')}</span>
+      )}
+      {visibleLiveTaskIds.length > 0 && <Tasks ids={visibleLiveTaskIds} tasks={tasks} now={now} />}
+    </div>
+  );
+});
+
+/** Quiet live status above composer when scrolled away, isolated from global Conversation renders. */
+const LiveComposerStatus = memo(function LiveComposerStatus({
+  draftStore,
+  fallbackDraft,
+  fallbackActivity,
+  livePrefixActivity,
+  offline,
+  liveInView,
+}: {
+  draftStore: DraftStore | undefined;
+  fallbackDraft: string;
+  fallbackActivity: readonly ChatActivity[] | undefined;
+  livePrefixActivity: readonly ChatActivity[];
+  offline: boolean;
+  liveInView: boolean;
+}) {
+  const liveDraft = useLiveDraft(draftStore, fallbackDraft, fallbackActivity);
+  const rawLiveActivities = useMemo(
+    () => [...livePrefixActivity, ...(liveDraft.activity ?? [])],
+    [livePrefixActivity, liveDraft.activity],
+  );
+  const livePhase = useMemo(() => resolveLiveReplyPhase(rawLiveActivities), [rawLiveActivities]);
+  if (!(!liveInView || (offline && !liveDraft.text))) return null;
+  return (
+    <div className="flex min-h-8 items-center gap-2 pl-1 text-secondary text-text-secondary">
+      {!offline && (
+        <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">
+          <span className="qk-working-ring size-2.5 rounded-full border-2 border-accent" />
+        </span>
+      )}
+      <span className="min-w-0 truncate">{livePhase.label}</span>
+    </div>
+  );
+});
+
 const Conversation = memo(
   function Conversation({
     conversation,
     state,
+    draftStore,
     active = true,
   }: {
     conversation: ConversationState;
     state: NeedsYouState;
+    draftStore?: DraftStore;
     active?: boolean;
   }) {
     const { scrollRef, taskPanelOpen } = useShell();
@@ -2009,6 +2186,8 @@ const Conversation = memo(
     const pressOrigin = useRef<{ x: number; y: number } | null>(null);
     const scrollRafRef = useRef<number | null>(null);
     const growthScrollRafRef = useRef<number | null>(null);
+    const smoothScrollRafRef = useRef<number | null>(null);
+    const smoothScrollLastTsRef = useRef<number | null>(null);
     const prependAnchorRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(
       null,
     );
@@ -2082,9 +2261,10 @@ const Conversation = memo(
       [visibleEntries, dayAnchorMs, state.tasks, taskCards],
     );
 
+    const liveDraftHeadingSource = useLiveDraftHeadingSource(draftStore, draft, replying);
     const outlineGroups = useMemo(
-      () => appendLiveDraftToOutline(baseOutlineGroups, replying ? draft : undefined),
-      [baseOutlineGroups, replying, draft],
+      () => appendLiveDraftToOutline(baseOutlineGroups, liveDraftHeadingSource),
+      [baseOutlineGroups, liveDraftHeadingSource],
     );
 
     const entryIdByMessageId = useMemo(() => {
@@ -2168,11 +2348,6 @@ const Conversation = memo(
       () => collectOrphanProposals(messages, state.approvals, state.settled, entryIdByMessageId),
       [messages, state.approvals, state.settled, entryIdByMessageId],
     );
-    const rawLiveActivities = useMemo(
-      () => [...grouped.livePrefixActivity, ...(draftActivity ?? [])],
-      [grouped.livePrefixActivity, draftActivity],
-    );
-    const livePhase = useMemo(() => resolveLiveReplyPhase(rawLiveActivities), [rawLiveActivities]);
     const cards = useMemo(
       () => Object.values(state.approvals).filter((a) => a.taskId === 'assistant' && !a.proposal),
       [state.approvals],
@@ -2228,7 +2403,16 @@ const Conversation = memo(
         if (pressTimer.current) clearTimeout(pressTimer.current);
         if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
         if (growthScrollRafRef.current !== null) cancelAnimationFrame(growthScrollRafRef.current);
+        if (smoothScrollRafRef.current !== null) cancelAnimationFrame(smoothScrollRafRef.current);
       };
+    }, []);
+
+    const cancelSmoothFollow = useCallback(() => {
+      if (smoothScrollRafRef.current !== null) {
+        cancelAnimationFrame(smoothScrollRafRef.current);
+        smoothScrollRafRef.current = null;
+      }
+      smoothScrollLastTsRef.current = null;
     }, []);
 
     const setEntryEl = useCallback((id: number, el: HTMLLIElement | null) => {
@@ -2271,14 +2455,54 @@ const Conversation = memo(
       [],
     );
 
+    const scheduleSmoothFollow = useCallback(() => {
+      if (!activeRef.current) return;
+      if (smoothScrollRafRef.current !== null) return;
+      const step = (ts: number) => {
+        smoothScrollRafRef.current = null;
+        const box = scrollerRef.current;
+        if (!box || !activeRef.current) {
+          smoothScrollLastTsRef.current = null;
+          return;
+        }
+        const metrics = readMetrics(box);
+        const decision = scrollCtrlRef.current.onContentGrowth(metrics, 'streaming');
+        setAway((prev) => (prev === decision.away ? prev : decision.away));
+        if (!decision.shouldScrollToBottom) {
+          smoothScrollLastTsRef.current = null;
+          return;
+        }
+        if (prefersReducedMotion()) {
+          box.scrollTop = decision.targetTop;
+          smoothScrollLastTsRef.current = null;
+          return;
+        }
+        const dt =
+          smoothScrollLastTsRef.current === null ? 16.67 : ts - smoothScrollLastTsRef.current;
+        smoothScrollLastTsRef.current = ts;
+        const nextTop = computeSmoothScrollStep(metrics.scrollTop, decision.targetTop, dt);
+        scrollCtrlRef.current.onSmoothScrollStep(nextTop, decision.targetTop);
+        box.scrollTop = nextTop;
+        if (decision.targetTop - nextTop > 0.5) {
+          smoothScrollRafRef.current = requestAnimationFrame(step);
+        } else {
+          smoothScrollLastTsRef.current = null;
+        }
+      };
+      smoothScrollRafRef.current = requestAnimationFrame(step);
+    }, [readMetrics]);
+
     const trackScroll = useCallback(() => {
       const box = scrollerRef.current;
       if (!box || !activeRef.current) return;
       const metrics = readMetrics(box);
       const { scrollTop, scrollHeight, clientHeight } = metrics;
       const scrollState = scrollCtrlRef.current.onScroll(metrics);
-      if (!scrollState.pinnedToBottom && anchorRef.current?.kind === 'end') {
-        anchorRef.current = null;
+      if (!scrollState.pinnedToBottom) {
+        cancelSmoothFollow();
+        if (anchorRef.current?.kind === 'end') {
+          anchorRef.current = null;
+        }
       }
       prevScrollMetricsRef.current = { top: scrollTop, height: scrollHeight };
 
@@ -2335,11 +2559,12 @@ const Conversation = memo(
     }, [trackScroll]);
 
     const releaseAnchor = useCallback(() => {
+      cancelSmoothFollow();
       anchorRef.current = null;
       pickedOutlineRef.current = '';
       scrollCtrlRef.current.onUserInteract();
       setToolbar((prev) => (prev && prev.press ? null : prev));
-    }, []);
+    }, [cancelSmoothFollow]);
 
     const handleWheel = useCallback(
       (event: React.WheelEvent<HTMLDivElement>) => {
@@ -2417,6 +2642,7 @@ const Conversation = memo(
             cancelAnimationFrame(growthScrollRafRef.current);
             growthScrollRafRef.current = null;
           }
+          cancelSmoothFollow();
         }
         return;
       }
@@ -2447,6 +2673,7 @@ const Conversation = memo(
       const needsLanding = !initializedRef.current || !wasActive;
       if (!box || !needsLanding) return;
       initializedRef.current = true;
+      cancelSmoothFollow();
       pickedOutlineRef.current = '';
       anchorRef.current = { kind: 'end' };
       const decision = scrollCtrlRef.current.onEnterConversation(readMetrics(box));
@@ -2473,6 +2700,7 @@ const Conversation = memo(
       if (!active || sendScrollSeq === 0) return;
       const box = scrollerRef.current;
       if (!box) return;
+      cancelSmoothFollow();
       pickedOutlineRef.current = '';
       anchorRef.current = { kind: 'end' };
       const decision = scrollCtrlRef.current.onSend(readMetrics(box));
@@ -2528,18 +2756,20 @@ const Conversation = memo(
 
     // Coalesced bottom-pin follow for new messages and streaming updates:
     // - Never pulls the user back once they manually scroll up; only reveals "回到底部".
-    // - At most one rAF adjustment per frame, and skips scrolling when scrollHeight did not grow.
+    // - Uses damped rAF follow while streaming so line wraps glide instead of snapping, and
+    //   direct pinning for discrete new messages or reduced motion.
     useEffect(() => {
       if (!active) return;
+      if (replying) {
+        scheduleSmoothFollow();
+        return;
+      }
       if (growthScrollRafRef.current !== null) return;
       growthScrollRafRef.current = requestAnimationFrame(() => {
         growthScrollRafRef.current = null;
         const box = scrollerRef.current;
         if (!box || !activeRef.current) return;
-        const decision = scrollCtrlRef.current.onContentGrowth(
-          readMetrics(box),
-          replyingRef.current ? 'streaming' : 'message',
-        );
+        const decision = scrollCtrlRef.current.onContentGrowth(readMetrics(box), 'message');
         if (decision.shouldScrollToBottom) {
           box.scrollTop = decision.targetTop;
         }
@@ -2547,13 +2777,11 @@ const Conversation = memo(
       });
     }, [
       active,
-      draft,
-      livePhase.kind,
-      livePhase.hasRunningTool,
       messages.length,
       visibleOutgoing.length,
       replying,
       readMetrics,
+      scheduleSmoothFollow,
     ]);
 
     // Keep the page from jumping when an approval card near the bottom collapses into an outcome row.
@@ -2805,6 +3033,7 @@ const Conversation = memo(
     const scrollToBottom = useCallback(() => {
       const box = scrollerRef.current;
       if (!box) return;
+      cancelSmoothFollow();
       pickedOutlineRef.current = '';
       anchorRef.current = { kind: 'end' };
       const decision = scrollCtrlRef.current.onJumpToBottom(readMetrics(box));
@@ -3546,37 +3775,20 @@ const Conversation = memo(
 
                 {/* Live streaming reply (Stop sits above the composer, never here or on Send). */}
                 {replying && (
-                  <div
-                    ref={liveReplyRef}
-                    data-answer="live"
-                    className="flex min-w-0 flex-col gap-4"
-                  >
-                    {draft ? (
-                      <>
-                        <div aria-hidden className="flex min-w-0 flex-col gap-2">
-                          <RichText streaming reading sectionPrefix="live">
-                            {draft}
-                          </RichText>
-                          {!offline && !livePhase.hasRunningTool && <StreamingCaret />}
-                        </div>
-                        {!offline && livePhase.hasRunningTool && (
-                          <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
-                        )}
-                      </>
-                    ) : (
-                      !offline && (
-                        <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
-                      )
-                    )}
-                    {offline && draft && (
-                      <span className="text-secondary text-text-muted">
-                        {t('chat.live.offlineCut')}
-                      </span>
-                    )}
-                    {visibleLiveTaskIds.length > 0 && (
-                      <Tasks ids={visibleLiveTaskIds} tasks={state.tasks} now={now} />
-                    )}
-                  </div>
+                  <LiveReplySection
+                    draftStore={draftStore}
+                    fallbackDraft={draft}
+                    fallbackActivity={draftActivity}
+                    livePrefixActivity={grouped.livePrefixActivity}
+                    replyStartedAt={replyStartedAt}
+                    replying={replying}
+                    offline={offline}
+                    visibleLiveTaskIds={visibleLiveTaskIds}
+                    tasks={state.tasks}
+                    now={now}
+                    liveReplyRef={liveReplyRef}
+                    onLiveGrowth={scheduleSmoothFollow}
+                  />
                 )}
 
                 {orphanProposals.length > 0 && (
@@ -3833,18 +4045,15 @@ const Conversation = memo(
                 )}
 
                 {/* Quiet live status above composer only when scrolled away (Stop lives in the single composer button). */}
-                {replying && !stopRequested && (!liveInView || (offline && !draft)) && (
-                  <div className="flex min-h-8 items-center gap-2 pl-1 text-secondary text-text-secondary">
-                    {!offline && (
-                      <span
-                        aria-hidden
-                        className="flex size-4 shrink-0 items-center justify-center"
-                      >
-                        <span className="qk-working-ring size-2.5 rounded-full border-2 border-accent" />
-                      </span>
-                    )}
-                    <span className="min-w-0 truncate">{livePhase.label}</span>
-                  </div>
+                {replying && !stopRequested && (
+                  <LiveComposerStatus
+                    draftStore={draftStore}
+                    fallbackDraft={draft}
+                    fallbackActivity={draftActivity}
+                    livePrefixActivity={grouped.livePrefixActivity}
+                    offline={offline}
+                    liveInView={liveInView}
+                  />
                 )}
 
                 <div className="mt-1 flex items-end gap-2">
@@ -3946,10 +4155,19 @@ const Conversation = memo(
     (!prev.active && !next.active) ||
     (prev.active === next.active &&
       prev.conversation === next.conversation &&
-      prev.state === next.state),
+      prev.state === next.state &&
+      prev.draftStore === next.draftStore),
 );
 
-export function ChatPage({ state, active = true }: { state: NeedsYouState; active?: boolean }) {
+export function ChatPage({
+  state,
+  draftStore,
+  active = true,
+}: {
+  state: NeedsYouState;
+  draftStore?: DraftStore;
+  active?: boolean;
+}) {
   const { assistant: conversation, connection } = state;
 
   if (connection === 'signedOut') {
@@ -3997,7 +4215,14 @@ export function ChatPage({ state, active = true }: { state: NeedsYouState; activ
     );
   }
 
-  return <Conversation conversation={conversation} state={state} active={active} />;
+  return (
+    <Conversation
+      conversation={conversation}
+      state={state}
+      {...(draftStore ? { draftStore } : {})}
+      active={active}
+    />
+  );
 }
 
 export { ChatPage as AssistantPage };

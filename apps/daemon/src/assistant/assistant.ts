@@ -70,8 +70,8 @@ export interface AssistantOptions extends Omit<
 /** How many of the user's latest messages the approval model reads as their request. */
 const INTENT_MESSAGES = 3;
 const TEXT_MAX = 8000;
-/** Drafts go out at most this often. */
-const DRAFT_MS = 80;
+/** Drafts go out at most this often (~40 Hz; paired with client rAF smoothing and SSE delta mode). */
+const DRAFT_MS = 24;
 /** Max length of a task summary quoted in a lightweight completion notice. */
 const TASK_NOTICE_SUMMARY_MAX = 140;
 /** Max length of quoted message text passed to the model in an `[about]` block. */

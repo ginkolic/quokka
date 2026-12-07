@@ -237,6 +237,7 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
         if (!stream) return json(res, ledger.events.after(after));
         return streamEvents(req, res, ledger, after, streams, caller.device, {
           heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS,
+          draftDelta: url.searchParams.get('draft') === 'delta',
           ...(assistant ? { assistant } : {}),
         });
       }
@@ -967,7 +968,11 @@ function streamEvents(
   after: number,
   streams: Map<() => void, string | undefined>,
   device: string | undefined,
-  { heartbeatMs, assistant }: { heartbeatMs: number; assistant?: MainAssistant },
+  {
+    heartbeatMs,
+    assistant,
+    draftDelta = false,
+  }: { heartbeatMs: number; assistant?: MainAssistant; draftDelta?: boolean },
 ): void {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -994,9 +999,23 @@ function streamEvents(
   for (let page = ledger.events.after(last); page.length > 0; page = ledger.events.after(last))
     page.forEach(send);
   // The reply so far, while it streams: named `draft`, with no id, so it is never replayed.
-  const unsubscribeDrafts = assistant?.subscribeDrafts((draft) =>
-    write(`event: draft\ndata: ${JSON.stringify(draft)}\n\n`),
-  );
+  // When the client negotiates `?draft=delta`, pure extensions send only the appended suffix so
+  // high-frequency streaming stays tiny even on long replies.
+  let lastDraftText = '';
+  const unsubscribeDrafts = assistant?.subscribeDrafts((draft) => {
+    let payload = draft;
+    if (draftDelta) {
+      if (lastDraftText.length > 0 && draft.text.startsWith(lastDraftText)) {
+        const added = draft.text.slice(lastDraftText.length);
+        lastDraftText = draft.text;
+        const { text: _full, ...rest } = draft;
+        payload = { text: '', delta: added, ...rest };
+      } else {
+        lastDraftText = draft.text;
+      }
+    }
+    write(`event: draft\ndata: ${JSON.stringify(payload)}\n\n`);
+  });
   const heartbeat = setInterval(() => write(': keep-alive\n\n'), heartbeatMs);
   const end = () => {
     unsubscribe();
