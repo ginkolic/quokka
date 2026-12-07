@@ -2134,7 +2134,7 @@ export function resolveConversationTaskCards(input: {
       resultKey: taskResultKey(taskId, resultId),
     });
     cardAnchoredTaskIds.add(taskId);
-    if (ended(winner.task)) {
+    if (ended(winner.task) || isPendingNextTask(winner.task)) {
       resultCardTaskIds.add(taskId);
     }
     for (const item of uniqueByMsg) {

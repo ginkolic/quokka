@@ -13,25 +13,21 @@ export interface TaskNextCardProps {
   task: Task;
   offline?: boolean | undefined;
   settle?: SettleGuard | undefined;
-  /** Optional callback after an `executor: 'assistant'` action hands off to Conversation. */
-  onAssistantHandoff?: (() => void) | undefined;
 }
 
-function actorBadgeLabel(action: DynamicNextAction): string {
-  if (action.executor === 'worker') return t('task.closure.executorWorker');
-  if (action.executor === 'tool') return t('task.closure.executorTool');
-  if (action.capabilityHint) {
-    return t('task.closure.executorAssistantWithCap', { capability: action.capabilityHint });
+function actionBadgeLabel(action: DynamicNextAction): string | undefined {
+  if (action.executor === 'tool' || action.crossesBoundary) {
+    return action.capabilityHint
+      ? t('task.closure.executorConfirmWithCap', { capability: action.capabilityHint })
+      : t('task.closure.executorTool');
   }
-  return t('task.closure.executorAssistant');
+  if (action.capabilityHint) {
+    return t('task.closure.executorWithCap', { capability: action.capabilityHint });
+  }
+  return undefined;
 }
 
-export function TaskNextCard({
-  task,
-  offline = false,
-  settle,
-  onAssistantHandoff,
-}: TaskNextCardProps) {
+export function TaskNextCard({ task, offline = false, settle }: TaskNextCardProps) {
   const closure = task.closure;
   const [busyId, setBusyId] = useState<string | undefined>();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -134,12 +130,8 @@ export function TaskNextCard({
   const altActions = primaryAction ? actions.filter((a) => a.id !== primaryAction.id) : [];
 
   const triggerDynamic = (action: DynamicNextAction) => {
-    void runAction(
-      `action:${action.id}`,
-      () => advanceTaskNext(task.id, { kind: 'action', actionId: action.id }),
-      () => {
-        if (action.executor === 'assistant') onAssistantHandoff?.();
-      },
+    void runAction(`action:${action.id}`, () =>
+      advanceTaskNext(task.id, { kind: 'action', actionId: action.id }),
     );
   };
 
@@ -189,41 +181,50 @@ export function TaskNextCard({
 
         {actions.length > 0 && (
           <div className="flex flex-col gap-2">
-            {primaryAction && (
-              <div className="flex flex-col gap-3 rounded-row bg-surface-sunken p-3 tablet:flex-row tablet:items-center tablet:justify-between tablet:gap-4 tablet:px-3.5">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-body font-semibold text-text-primary">
-                    {primaryAction.crossesBoundary && (
-                      <LockSimple
-                        aria-hidden
-                        size={16}
-                        className="shrink-0 text-status-needs-you"
-                      />
-                    )}
-                    <span className="min-w-0 [overflow-wrap:anywhere]">{primaryAction.label}</span>
+            {primaryAction &&
+              (() => {
+                const badge = actionBadgeLabel(primaryAction);
+                return (
+                  <div className="flex flex-col gap-3 rounded-row bg-surface-sunken p-3 tablet:flex-row tablet:items-center tablet:justify-between tablet:gap-4 tablet:px-3.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-body font-semibold text-text-primary">
+                        {primaryAction.crossesBoundary && (
+                          <LockSimple
+                            aria-hidden
+                            size={16}
+                            className="shrink-0 text-status-needs-you"
+                          />
+                        )}
+                        <span className="min-w-0 [overflow-wrap:anywhere]">
+                          {primaryAction.label}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-text-secondary">
+                        {badge && (
+                          <span className="inline-flex items-center rounded-mark border border-line bg-surface-card px-2 py-0.5 text-caption font-medium text-text-secondary">
+                            {badge}
+                          </span>
+                        )}
+                        <span className="[overflow-wrap:anywhere]">{primaryAction.summary}</span>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      disabled={offline || busy}
+                      loading={busyId === `action:${primaryAction.id}`}
+                      onClick={guard(() => triggerDynamic(primaryAction), true)}
+                      className="w-full shrink-0 tablet:w-auto"
+                    >
+                      {primaryAction.label}
+                    </Button>
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-text-secondary">
-                    <span className="inline-flex items-center rounded-mark border border-line bg-surface-card px-2 py-0.5 text-caption font-medium text-text-secondary">
-                      {actorBadgeLabel(primaryAction)}
-                    </span>
-                    <span className="[overflow-wrap:anywhere]">{primaryAction.summary}</span>
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="primary"
-                  disabled={offline || busy}
-                  loading={busyId === `action:${primaryAction.id}`}
-                  onClick={guard(() => triggerDynamic(primaryAction), true)}
-                  className="w-full shrink-0 tablet:w-auto"
-                >
-                  {primaryAction.label}
-                </Button>
-              </div>
-            )}
+                );
+              })()}
 
             {altActions.map((action) => {
               const isBusy = busyId === `action:${action.id}`;
+              const badge = actionBadgeLabel(action);
               return (
                 <button
                   key={action.id}
@@ -244,9 +245,11 @@ export function TaskNextCard({
                       <span className="min-w-0 [overflow-wrap:anywhere]">{action.label}</span>
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-caption text-text-secondary">
-                      <span className="inline-flex items-center rounded-mark bg-surface-sunken px-2 py-0.5 text-caption font-medium text-text-secondary">
-                        {actorBadgeLabel(action)}
-                      </span>
+                      {badge && (
+                        <span className="inline-flex items-center rounded-mark bg-surface-sunken px-2 py-0.5 text-caption font-medium text-text-secondary">
+                          {badge}
+                        </span>
+                      )}
                       <span className="[overflow-wrap:anywhere]">{action.summary}</span>
                     </div>
                   </div>

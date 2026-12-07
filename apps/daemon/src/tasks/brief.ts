@@ -355,8 +355,8 @@ export function renderTaskBrief(
     ruleLines.push(
       '',
       `Optional handoff file (${HANDOFF_FILE_REL}${branch ? ', excluded from git; do not commit it' : ''}): if the user's goal still needs a decision or follow-up step after this turn (for example unpushed commits, exported drafts, or choosing between options), write concise JSON:`,
-      '{"settled":false,"headline":"one-line factual status","reasonLabel":"short tag","pendingChecks":["optional verification item"],"nextActions":[{"id":"a1","label":"short verb","summary":"what happens and who acts","executor":"worker|assistant","instruction":"concrete follow-up instruction","crossesBoundary":false,"primary":true}]}',
-      'At most 3 pendingChecks and 3 nextActions; omit when the goal is completely finished with nothing pending.',
+      '{"settled":false,"headline":"one-line factual status","reasonLabel":"short tag","pendingChecks":["optional verification item"],"nextActions":[{"id":"a1","label":"short verb","summary":"what happens if clicked","executor":"worker","instruction":"concrete follow-up instruction for the next turn in this task","crossesBoundary":false,"primary":true}]}',
+      'Every nextAction continues inside this task (including external plugin/MCP calls via the task gateway, with crossesBoundary:true); at most 3 pendingChecks and 3 nextActions; omit when the goal is completely finished with nothing pending.',
     );
   }
 

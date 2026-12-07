@@ -8,6 +8,7 @@ import {
   ended,
   formatTaskStartedAt,
   initialRepoEdits,
+  isPendingNextTask,
   repoChoices,
   taskLineSaysStatus,
   taskResultKey,
@@ -199,7 +200,7 @@ export function TaskHandoffCard({
     // Once the task has ended, yield silently when a separate notice-anchored TaskResultCard
     // already represents it, or swap in-place to TaskResultCard so the task stays at one stable
     // position across its entire lifecycle (active -> ended -> follow-up -> ended).
-    if (task && ended(task)) {
+    if (task && (ended(task) || isPendingNextTask(task))) {
       if (resultCardTaskIds?.has(task.id)) return null;
       return (
         <TaskResultCard

@@ -364,12 +364,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         watchdogRef?.check();
         if (!meta.inlineCompleted) assistantRef?.notifyTaskEnded(task);
       },
-      onAssistantHandoff: async (task, instruction) => {
-        if (!assistantRef || !assistantRef.view().runtime) {
-          throw new UserError(t('task.closure.noAssistant'));
-        }
-        await assistantRef.send(instruction, { taskId: task.id });
-      },
       enabledCapabilities: () =>
         (pluginsRef?.list() ?? []).filter((p) => p.on).map((p) => p.name || p.id),
       ...(closureSuggester ? { suggestClosureNext: closureSuggester } : {}),

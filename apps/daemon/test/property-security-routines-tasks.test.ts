@@ -319,7 +319,7 @@ test('Property P17: detectDirectNextIntent always respects negations and avoids 
     id: 'custom',
     label: 'Run custom',
     summary: 'Custom step',
-    executor: 'assistant',
+    executor: 'worker',
     instruction: 'Run custom step',
     capabilityHint: 'in',
   };

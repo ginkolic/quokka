@@ -14,7 +14,7 @@ import type { DynamicNextAction, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { ArrowBendUpRight, CaretRight } from '@phosphor-icons/react';
 import { memo, useState } from 'react';
-import { navigateTo, PATHS, taskPath } from '../lib/router.ts';
+import { taskPath } from '../lib/router.ts';
 import { useShell } from '../lib/shell-context.ts';
 import { StatusMark } from './task-parts.tsx';
 import { Alert, Button, cardClass, MetaLine } from './ui.tsx';
@@ -146,10 +146,7 @@ export const TaskResultCard = memo(function TaskResultCard({
       ? await advanceTaskNext(task.id, { kind: 'action', actionId: action.id })
       : await advanceTaskNext(task.id, { kind: 'settle' });
     setBusyKey(undefined);
-    if (res.ok) {
-      if (action?.executor === 'assistant') navigateTo(PATHS.chat, 'chat');
-      return;
-    }
+    if (res.ok) return;
     setActionError(
       res.status === 0 ? t('needsYou.actOffline') : res.message || t('needsYou.itemFailed'),
     );
