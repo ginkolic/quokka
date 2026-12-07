@@ -17,7 +17,7 @@ import { ProjectStore } from './projects.ts';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import {
   EFFECT_KINDS,
   type ApprovalMode,
@@ -39,7 +39,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 41;
+export const LEDGER_SCHEMA = 42;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1051,6 +1051,32 @@ const MIGRATIONS: Record<number, MigrationStep> = {
     addColumnIfMissing(db, 'task_proposal', 'project', 'TEXT');
     addColumnIfMissing(db, 'task_proposal', 'repositories', 'TEXT');
   },
+  42: (db) => {
+    db.exec(`
+      -- O(log N) lookup table mapping (source_kind, source_id) -> history_fts.rowid so FTS5 updates
+      -- never perform full linear scans over UNINDEXED columns.
+      CREATE TABLE IF NOT EXISTS history_fts_doc (
+        source_kind TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        fts_rowid INTEGER NOT NULL,
+        PRIMARY KEY (source_kind, source_id)
+      );
+      DELETE FROM history_fts_doc;
+      INSERT OR REPLACE INTO history_fts_doc (source_kind, source_id, fts_rowid)
+        SELECT source_kind, source_id, rowid FROM history_fts;
+
+      CREATE INDEX IF NOT EXISTS task_status_updated ON task (status, updated_at);
+      CREATE INDEX IF NOT EXISTS task_step_external
+        ON task_step (task_id, external_id)
+        WHERE external_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS audit_at ON audit (at, id);
+      CREATE INDEX IF NOT EXISTS audit_decision_at ON audit (decision, at, id);
+      CREATE INDEX IF NOT EXISTS chat_message_task_ids
+        ON chat_message (task_ids)
+        WHERE task_ids IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS needs_you_dismissed_source ON needs_you_dismissed (source);
+    `);
+  },
 };
 
 let module: typeof import('node:sqlite') | undefined;
@@ -1091,6 +1117,17 @@ export class Ledger {
   readonly usage: UsageStore;
   private depth = 0;
   private committed: (() => void)[] = [];
+  private readonly statements = new Map<string, StatementSync>();
+
+  /** Return a cached prepared statement for `sql`, avoiding repeated SQLite SQL parsing/planning. */
+  stmt(sql: string): StatementSync {
+    let cached = this.statements.get(sql);
+    if (!cached) {
+      cached = this.db.prepare(sql);
+      this.statements.set(sql, cached);
+    }
+    return cached;
+  }
 
   private constructor(db: DatabaseSync) {
     this.db = db;
@@ -1110,21 +1147,19 @@ export class Ledger {
 
   /** A value from the setting table, or undefined. */
   setting(key: string): string | undefined {
-    const row = this.db.prepare('SELECT value FROM setting WHERE key = ?').get(key) as
+    const row = this.stmt('SELECT value FROM setting WHERE key = ?').get(key) as
       { value: string } | undefined;
     return row?.value;
   }
 
   setSetting(key: string, value: string): void {
-    this.db
-      .prepare(
-        'INSERT INTO setting (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = ?',
-      )
-      .run(key, value, value);
+    this.stmt(
+      'INSERT INTO setting (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = ?',
+    ).run(key, value, value);
   }
 
   deleteSetting(key: string): void {
-    this.db.prepare('DELETE FROM setting WHERE key = ?').run(key);
+    this.stmt('DELETE FROM setting WHERE key = ?').run(key);
   }
 
   /** Open (or create) the ledger and bring its schema up to date. */
@@ -1132,7 +1167,9 @@ export class Ledger {
     mkdirSync(dirname(path), { recursive: true });
     const db = new (sqlite().DatabaseSync)(path);
     try {
-      db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+      db.exec(
+        'PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;',
+      );
       const ledger = new Ledger(db);
       ledger.migrate();
       return ledger;
@@ -1152,16 +1189,17 @@ export class Ledger {
     // chat_attachment) require foreign_keys OFF outside the transaction, verified before commit.
     this.db.exec('PRAGMA foreign_keys = OFF');
     try {
-      for (let next = version + 1; next <= LEDGER_SCHEMA; next++) {
-        this.atomic(() => {
+      this.atomic(() => {
+        for (let next = version + 1; next <= LEDGER_SCHEMA; next++) {
           const step = MIGRATIONS[next]!;
           if (typeof step === 'function') step(this.db);
           else this.db.exec(step);
-          const violations = this.db.prepare('PRAGMA foreign_key_check').all();
-          if (violations.length > 0) throw new Error(`migration ${next}: foreign key check failed`);
-          this.db.exec(`PRAGMA user_version = ${next}`);
-        });
-      }
+        }
+        const violations = this.db.prepare('PRAGMA foreign_key_check').all();
+        if (violations.length > 0)
+          throw new Error(`migration ${LEDGER_SCHEMA}: foreign key check failed`);
+        this.db.exec(`PRAGMA user_version = ${LEDGER_SCHEMA}`);
+      });
     } finally {
       this.db.exec('PRAGMA foreign_keys = ON');
     }
@@ -1209,6 +1247,7 @@ export class Ledger {
   }
 
   close(): void {
+    this.statements.clear();
     if (this.db.isOpen) this.db.close();
   }
 }
@@ -1478,7 +1517,9 @@ export class Audit {
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (options.taskId !== undefined) {
-      where.push('(a.task_id = ? OR m.subject_task_id = ?)');
+      where.push(
+        'a.id IN (SELECT id FROM audit WHERE task_id = ? UNION SELECT audit_id FROM audit_meta WHERE subject_task_id = ?)',
+      );
       params.push(options.taskId, options.taskId);
     }
     if (includeBefore && options.before !== undefined) {

@@ -335,11 +335,11 @@ export class ChatStore {
     });
   }
 
-  /** The latest messages the user sees, oldest first. */
+  /** The latest messages the user sees, oldest first. Excludes multi-MB `body` payloads. */
   recent(limit = 200): ChatMessage[] {
-    const rows = this.ledger.db
-      .prepare(
-        `SELECT * FROM (SELECT * FROM chat_message WHERE role != 'toolResult' AND internal = 0
+    const rows = this.ledger
+      .stmt(
+        `SELECT * FROM (SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, context_scope FROM chat_message WHERE role != 'toolResult' AND internal = 0
            ORDER BY id DESC LIMIT ?) ORDER BY id`,
       )
       .all(limit) as unknown as Row[];
@@ -379,8 +379,11 @@ export class ChatStore {
 
   /** One visible message by id (never a toolResult or internal notice), with its attachments and proposals. */
   get(id: number): ChatMessage | undefined {
-    const row = this.ledger.db
-      .prepare(`SELECT * FROM chat_message WHERE id = ? AND role != 'toolResult' AND internal = 0`)
+    const row = this.ledger
+      .stmt(
+        `SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, context_scope
+         FROM chat_message WHERE id = ? AND role != 'toolResult' AND internal = 0`,
+      )
       .get(id) as unknown as Row | undefined;
     if (!row) return undefined;
     const attRows = this.ledger.db
@@ -403,8 +406,8 @@ export class ChatStore {
    * emitting duplicate visible completion notices or SSE/channel spam).
    */
   hasVisibleTaskEndedNotice(taskId: string, title: string): boolean {
-    const rows = this.ledger.db
-      .prepare(
+    const rows = this.ledger
+      .stmt(
         `SELECT text FROM chat_message
          WHERE role = 'notice'
            AND internal = 0

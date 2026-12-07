@@ -2252,7 +2252,9 @@ export class TaskRunner {
     const laterInstructions = tasks.instructions(taskId).slice(-LATER_INSTRUCTIONS_MAX);
     const mandate = current.mandate ?? 'workspace-write';
     const memoryBlock =
-      mandate === 'readonly-compute' ? undefined : ledger.memory.workerMemory(current.repoName);
+      mandate === 'readonly-compute'
+        ? undefined
+        : ledger.memory.workerMemory(current.repoName, current.project);
     const referencedTasks = this.collectReferencedTasks(contextTaskIds, stagedContextFiles);
 
     let briefSkills = stagedSkills;

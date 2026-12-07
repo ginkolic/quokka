@@ -724,28 +724,28 @@ export class ApprovalGate {
       if (askRule) {
         matchedAskRule = true;
       } else {
-        const insideWorkspace =
-          op.boundary === 'inside' && (op.effect === 'read-only' || op.effect === 'local-write');
-        const freeReadOnly = op.effect === 'read-only' && op.boundary !== 'outside';
-        if (insideWorkspace)
-          return {
-            run: true,
-            auditId: record('allowed', 'mode', {
-              reason: 'workspace',
-              reasonCode: 'auto_allowed_workspace',
-            }),
-            decidedBy: 'mode',
-          };
-        if (freeReadOnly)
-          return {
-            run: true,
-            auditId: record('allowed', 'mode', {
-              reason: 'mode',
-              reasonCode: 'auto_allowed_read_only',
-            }),
-            decidedBy: 'mode',
-          };
         if (!isProposal) {
+          const insideWorkspace =
+            op.boundary === 'inside' && (op.effect === 'read-only' || op.effect === 'local-write');
+          const freeReadOnly = op.effect === 'read-only' && op.boundary !== 'outside';
+          if (insideWorkspace)
+            return {
+              run: true,
+              auditId: record('allowed', 'mode', {
+                reason: 'workspace',
+                reasonCode: 'auto_allowed_workspace',
+              }),
+              decidedBy: 'mode',
+            };
+          if (freeReadOnly)
+            return {
+              run: true,
+              auditId: record('allowed', 'mode', {
+                reason: 'mode',
+                reasonCode: 'auto_allowed_read_only',
+              }),
+              decidedBy: 'mode',
+            };
           const grantId = this.matchingGrantId(scope, op.taskId);
           if (grantId !== undefined)
             return {
@@ -950,7 +950,11 @@ export class ApprovalGate {
     options.signal?.removeEventListener('abort', abort);
 
     if (row.state === 'approved') {
-      if (options.stillCurrent && !(await options.stillCurrent())) {
+      if (options.signal?.aborted || (options.stillCurrent && !(await options.stillCurrent()))) {
+        this.voidApproved(id, auditId);
+        return { run: false, reason: 'void', auditId, approvalId: id };
+      }
+      if (options.signal?.aborted) {
         this.voidApproved(id, auditId);
         return { run: false, reason: 'void', auditId, approvalId: id };
       }
@@ -1158,11 +1162,15 @@ export class ApprovalGate {
   private hasActiveTaskForRepo(repository: string): boolean {
     const wanted = repository.trim().toLowerCase();
     if (!wanted) return false;
-    return this.ledger.tasks.list().some((task) => {
-      if (ENDED.includes(task.status)) return false;
-      const slug = (task.repoName ?? task.repository ?? '').trim().toLowerCase();
-      return slug !== '' && slug === wanted;
-    });
+    const row = this.ledger
+      .stmt(
+        `SELECT 1 AS hit FROM task
+         WHERE status NOT IN ('done', 'failed', 'stopped')
+           AND LOWER(TRIM(COALESCE(repo_name, repository))) = ?
+         LIMIT 1`,
+      )
+      .get(wanted) as { hit: number } | undefined;
+    return row !== undefined;
   }
 
   /** A task's user intent (never external logs), for the approval model; undefined for anything else. */
@@ -1313,6 +1321,14 @@ export class ApprovalGate {
       this.ledger.db
         .prepare("UPDATE approval SET state = 'void', decided_at = ? WHERE id = ?")
         .run(now, id);
+      // Roll back any standing grant created by this voided approval so a stale card never
+      // leaves an active grant behind.
+      const deleted = this.ledger.db
+        .prepare('DELETE FROM approval_grant WHERE approval_id = ?')
+        .run(id);
+      if (Number(deleted.changes) > 0) {
+        this.ledger.events.append({ type: 'settings.changed' }, now);
+      }
       if (this.proposalRow(id)) {
         this.ledger.db
           .prepare("UPDATE task_proposal SET state = 'void', settled_at = ? WHERE approval_id = ?")

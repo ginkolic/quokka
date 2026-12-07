@@ -46,7 +46,7 @@ import {
 import { useNeedsYou } from './lib/use-needs-you.ts';
 import { useNow } from './lib/use-now.ts';
 import { ChatPage } from './pages/chat.tsx';
-import { NeedsYouPage } from './pages/needs-you.tsx';
+import { TodayPage } from './pages/today.tsx';
 import { ReportPage } from './pages/report.tsx';
 import { RoutinesPage } from './pages/routines.tsx';
 import { SettingsPage } from './pages/settings.tsx';
@@ -645,7 +645,7 @@ export function App() {
                     className={`mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+72px)] tablet:px-8 tablet:pt-6 tablet:pb-8 ${widthOf(place, route.taskId)}`}
                   >
                     {place === 'today' ? (
-                      <NeedsYouPage state={needsYou} />
+                      <TodayPage state={needsYou} />
                     ) : place === 'tasks' ? (
                       <TasksPage state={needsYou} />
                     ) : route.routineId && route.runId ? (

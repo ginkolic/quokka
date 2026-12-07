@@ -118,7 +118,13 @@ export function startFolder(
   const under = (roots: readonly string[]) =>
     roots.some((root) => {
       const rel = path.win32.relative(root, dir);
-      return rel === '' || (!rel.startsWith('..') && !path.win32.isAbsolute(rel));
+      return (
+        rel === '' ||
+        (rel !== '..' &&
+          !rel.startsWith('..\\') &&
+          !rel.startsWith('../') &&
+          !path.win32.isAbsolute(rel))
+      );
     });
   if (under(filesystem.readwritePaths) || under(filesystem.deniedPaths) || !isDirectory(dir))
     return { command, cwd };

@@ -18,16 +18,6 @@ import type {
 } from '@quokka/protocol';
 import type { Ledger } from '../platform/ledger.ts';
 
-export const USAGE_SOURCES = [
-  'assistant',
-  'task',
-  'routine-check',
-  'approval-judge',
-  'epoch-summary',
-  'dreaming',
-  'triage',
-] as const satisfies readonly UsageSource[];
-
 export const BACKGROUND_USAGE_SOURCES: readonly UsageSource[] = [
   'routine-check',
   'dreaming',
@@ -368,8 +358,14 @@ export class UsageStore {
     };
   }
 
-  /** Batch-aggregated token usage keyed by task id (avoids N+1 queries in `TaskStore.list()`). */
-  forAllTasks(): Map<string, TaskUsageSummary> {
+  /** Batch-aggregated token usage keyed by task id, optionally scoped to `taskIds`. */
+  forAllTasks(taskIds?: readonly string[]): Map<string, TaskUsageSummary> {
+    if (taskIds !== undefined && taskIds.length === 0) return new Map();
+    const filterSql =
+      taskIds !== undefined
+        ? `task_id IN (${taskIds.map(() => '?').join(', ')})`
+        : 'task_id IS NOT NULL';
+    const params = taskIds ?? [];
     const rows = this.ledger.db
       .prepare(
         `SELECT
@@ -382,10 +378,10 @@ export class UsageStore {
            SUM(CASE WHEN reported = 1 THEN total_tokens ELSE 0 END) AS total_tokens,
            SUM(CASE WHEN reported = 1 THEN calls ELSE 0 END) AS calls
          FROM token_usage
-         WHERE task_id IS NOT NULL
+         WHERE ${filterSql}
          GROUP BY task_id`,
       )
-      .all() as unknown as {
+      .all(...params) as unknown as {
       task_id: string;
       reported_rows: number | null;
       input_tokens: number | null;
@@ -402,13 +398,13 @@ export class UsageStore {
         `SELECT task_id, COUNT(*) AS n FROM (
            SELECT task_id, COALESCE(turn_num, -id) AS turn_key
            FROM token_usage
-           WHERE task_id IS NOT NULL
+           WHERE ${filterSql}
            GROUP BY task_id, turn_key
            HAVING MAX(reported) = 0
          )
          GROUP BY task_id`,
       )
-      .all() as unknown as { task_id: string; n: number }[];
+      .all(...params) as unknown as { task_id: string; n: number }[];
     const unreportedByTask = new Map(unreportedRows.map((r) => [r.task_id, Number(r.n)]));
 
     const out = new Map<string, TaskUsageSummary>();

@@ -148,12 +148,53 @@ async function removeReposFolder(
     rmSync(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
 }
 
+function markWorkspaceKept(
+  ledger: Ledger,
+  taskId: string,
+  reason: 'dirty' | 'unpushed',
+  detail?: string,
+): void {
+  ledger.tasks.step(taskId, {
+    externalId: KEPT_STEP,
+    kind: 'tool',
+    title: t(reason === 'dirty' ? 'task.cleanup.keptDirty' : 'task.cleanup.kept'),
+    status: 'done',
+    ...(detail ? { detail } : {}),
+  });
+  ledger.tasks.setWorkspaceState(taskId, reason === 'dirty' ? 'kept-dirty' : 'kept-unpushed');
+}
+
+function recordWorkspaceRemoved(
+  ledger: Ledger,
+  task: TaskRecord,
+  path: string,
+  options: { standalone: boolean; manual: boolean },
+): void {
+  ledger.atomic(() => {
+    const auditId = ledger.audit.record({
+      taskId: task.id,
+      actor: options.manual ? 'user' : 'quokka',
+      tool: 'workspace.remove',
+      effect: 'local-write',
+      what: t(options.standalone ? 'task.cleanup.whatStandalone' : 'task.cleanup.what', {
+        title: task.title,
+      }),
+      target: path,
+      decision: 'allowed',
+      decidedBy: options.manual ? 'user' : 'mode',
+    });
+    ledger.audit.settle(auditId, 'done');
+    ledger.tasks.forgetWorkspace(task.id, options.manual);
+  });
+}
+
 /** Remove the workspaces of tasks that ended before `now - keepMs`. One failure skips that task. */
 export async function cleanWorkspaces(
   ledger: Ledger,
-  options: { now?: number; keepMs?: number; signal?: AbortSignal } = {},
+  options: { now?: number; keepMs?: number; signal?: AbortSignal; workspacesRoot?: string } = {},
 ): Promise<CleanupResult> {
   const before = (options.now ?? Date.now()) - (options.keepMs ?? WORKSPACE_KEEP_MS);
+  const { workspacesRoot } = options;
   const result: CleanupResult = { removed: [], kept: [] };
   for (const task of ledger.tasks.withWorkspace()) {
     if (options.signal?.aborted) break;
@@ -161,106 +202,47 @@ export async function cleanWorkspaces(
     if (task.closure?.stage === 'pending-next' || task.closure?.stage === 'watching') continue;
     const path = task.workspace!;
     const repo = task.repositoryPath;
+    const managed = isManagedWorkspacePath(path, workspacesRoot);
     try {
       if (isMultiRepo(task)) {
         const reason = existsSync(path) ? await reposKeepReason(task) : undefined;
         if (reason !== undefined) {
           result.kept.push(task.id);
-          ledger.tasks.step(task.id, {
-            externalId: KEPT_STEP,
-            kind: 'tool',
-            title: t(reason === 'dirty' ? 'task.cleanup.keptDirty' : 'task.cleanup.kept'),
-            status: 'done',
-          });
-          ledger.tasks.setWorkspaceState(
-            task.id,
-            reason === 'dirty' ? 'kept-dirty' : 'kept-unpushed',
-          );
+          markWorkspaceKept(ledger, task.id, reason);
           continue;
         }
-        await removeReposFolder(task, isManagedWorkspacePath(path));
+        await removeReposFolder(task, managed);
         removeTaskSessionFiles(path, task.id);
-        ledger.atomic(() => {
-          const auditId = ledger.audit.record({
-            taskId: task.id,
-            actor: 'quokka',
-            tool: 'workspace.remove',
-            effect: 'local-write',
-            what: t('task.cleanup.what', { title: task.title }),
-            target: path,
-            decision: 'allowed',
-            decidedBy: 'mode',
-          });
-          ledger.audit.settle(auditId, 'done');
-          ledger.tasks.forgetWorkspace(task.id);
-        });
+        recordWorkspaceRemoved(ledger, task, path, { standalone: false, manual: false });
         result.removed.push(task.id);
         continue;
       }
       if (!repo) {
         // Never delete a user-owned mounted local directory outside `<stateDir>/workspaces/`.
-        if (isManagedWorkspacePath(path)) {
+        if (managed) {
           if (existsSync(path)) rmSync(path, { recursive: true, force: true });
           removeTaskSessionFiles(path, task.id);
         }
-        ledger.atomic(() => {
-          const auditId = ledger.audit.record({
-            taskId: task.id,
-            actor: 'quokka',
-            tool: 'workspace.remove',
-            effect: 'local-write',
-            what: t('task.cleanup.whatStandalone', { title: task.title }),
-            target: path,
-            decision: 'allowed',
-            decidedBy: 'mode',
-          });
-          ledger.audit.settle(auditId, 'done');
-          ledger.tasks.forgetWorkspace(task.id);
-        });
+        recordWorkspaceRemoved(ledger, task, path, { standalone: true, manual: false });
         result.removed.push(task.id);
         continue;
       }
       // A managed directory without `.git` is what an earlier, half finished removal left: that
       // removal already found nothing to lose, and git can no longer look inside it.
-      const remnant =
-        isManagedWorkspacePath(path) && existsSync(path) && !existsSync(join(path, '.git'));
+      const remnant = managed && existsSync(path) && !existsSync(join(path, '.git'));
       if (existsSync(path) && !remnant) {
         const reason = await keepReason(task);
         if (reason !== undefined) {
           result.kept.push(task.id);
-          // Said once: the same step is updated on later rounds.
-          ledger.tasks.step(task.id, {
-            externalId: KEPT_STEP,
-            kind: 'tool',
-            title: t(reason === 'dirty' ? 'task.cleanup.keptDirty' : 'task.cleanup.kept'),
-            status: 'done',
-            detail: path,
-          });
-          ledger.tasks.setWorkspaceState(
-            task.id,
-            reason === 'dirty' ? 'kept-dirty' : 'kept-unpushed',
-          );
+          markWorkspaceKept(ledger, task.id, reason, path);
           continue;
         }
       }
       // Also covers one removed by hand, or half removed by an earlier try.
-      await removeWorktree(repo, path, isManagedWorkspacePath(path));
+      await removeWorktree(repo, path, managed);
       if (task.branch) await git(repo, ['branch', '-D', task.branch]).catch(() => undefined);
       removeTaskSessionFiles(path, task.id);
-      ledger.atomic(() => {
-        const auditId = ledger.audit.record({
-          taskId: task.id,
-          actor: 'quokka',
-          tool: 'workspace.remove',
-          effect: 'local-write',
-          what: t('task.cleanup.what', { title: task.title }),
-          target: path,
-          decision: 'allowed',
-          decidedBy: 'mode',
-        });
-        ledger.audit.settle(auditId, 'done');
-        ledger.tasks.forgetWorkspace(task.id);
-      });
+      recordWorkspaceRemoved(ledger, task, path, { standalone: false, manual: false });
       result.removed.push(task.id);
     } catch (err) {
       console.error(`workspace cleanup skipped ${task.id}: ${(err as Error).message}`);
@@ -277,9 +259,10 @@ export async function cleanWorkspaces(
  */
 export async function cleanReadonlyCaches(
   ledger: Ledger,
-  options: { now?: number; keepMs?: number; signal?: AbortSignal } = {},
+  options: { now?: number; keepMs?: number; signal?: AbortSignal; workspacesRoot?: string } = {},
 ): Promise<CleanupResult> {
   const before = (options.now ?? Date.now()) - (options.keepMs ?? READONLY_CACHE_KEEP_MS);
+  const { workspacesRoot } = options;
   const result: CleanupResult = { removed: [], kept: [] };
   for (const task of ledger.tasks.withWorkspace()) {
     if (options.signal?.aborted) break;
@@ -287,36 +270,24 @@ export async function cleanReadonlyCaches(
     if (task.branch) continue;
     if (task.workspaceState === 'kept-dirty' || task.workspaceState === 'kept-unpushed') continue;
     if (!ENDED.includes(task.status) || Date.parse(task.updatedAt) > before) continue;
+    if (task.closure?.stage === 'pending-next' || task.closure?.stage === 'watching') continue;
     const path = task.workspace!;
     const repo = task.repositoryPath;
+    const managed = isManagedWorkspacePath(path, workspacesRoot);
     try {
       if (!repo) {
-        if (!isManagedWorkspacePath(path)) continue;
+        if (!managed) continue;
         if (existsSync(path) && listWorkspaceFiles(path).length > 0) {
           result.kept.push(task.id);
           continue;
         }
         if (existsSync(path)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
         removeTaskSessionFiles(path, task.id);
-        ledger.atomic(() => {
-          const auditId = ledger.audit.record({
-            taskId: task.id,
-            actor: 'quokka',
-            tool: 'workspace.remove',
-            effect: 'local-write',
-            what: t('task.cleanup.whatStandalone', { title: task.title }),
-            target: path,
-            decision: 'allowed',
-            decidedBy: 'mode',
-          });
-          ledger.audit.settle(auditId, 'done');
-          ledger.tasks.forgetWorkspace(task.id);
-        });
+        recordWorkspaceRemoved(ledger, task, path, { standalone: true, manual: false });
         result.removed.push(task.id);
         continue;
       }
-      const remnant =
-        isManagedWorkspacePath(path) && existsSync(path) && !existsSync(join(path, '.git'));
+      const remnant = managed && existsSync(path) && !existsSync(join(path, '.git'));
       if (existsSync(path) && !remnant) {
         if (await hasWorkspaceChanges(path, task.baseCommit)) {
           ledger.tasks.setWorkspaceState(task.id, 'kept-dirty');
@@ -324,22 +295,9 @@ export async function cleanReadonlyCaches(
           continue;
         }
       }
-      await removeWorktree(repo, path, isManagedWorkspacePath(path));
+      await removeWorktree(repo, path, managed);
       removeTaskSessionFiles(path, task.id);
-      ledger.atomic(() => {
-        const auditId = ledger.audit.record({
-          taskId: task.id,
-          actor: 'quokka',
-          tool: 'workspace.remove',
-          effect: 'local-write',
-          what: t('task.cleanup.what', { title: task.title }),
-          target: path,
-          decision: 'allowed',
-          decidedBy: 'mode',
-        });
-        ledger.audit.settle(auditId, 'done');
-        ledger.tasks.forgetWorkspace(task.id);
-      });
+      recordWorkspaceRemoved(ledger, task, path, { standalone: false, manual: false });
       result.removed.push(task.id);
     } catch (err) {
       console.error(`readonly cache cleanup skipped ${task.id}: ${(err as Error).message}`);
@@ -360,62 +318,24 @@ export async function removeTaskWorkspace(
     return;
   }
   const repo = task.repositoryPath;
+  const managed = isManagedWorkspacePath(path, workspacesRoot);
   if (isMultiRepo(task)) {
-    await removeReposFolder(task, isManagedWorkspacePath(path, workspacesRoot));
+    await removeReposFolder(task, managed);
     removeTaskSessionFiles(path, task.id);
-    ledger.atomic(() => {
-      const auditId = ledger.audit.record({
-        taskId: task.id,
-        actor: 'user',
-        tool: 'workspace.remove',
-        effect: 'local-write',
-        what: t('task.cleanup.what', { title: task.title }),
-        target: path,
-        decision: 'allowed',
-        decidedBy: 'user',
-      });
-      ledger.audit.settle(auditId, 'done');
-      ledger.tasks.forgetWorkspace(task.id, true);
-    });
+    recordWorkspaceRemoved(ledger, task, path, { standalone: false, manual: true });
     return;
   }
   if (!repo) {
     // Never delete a user-owned mounted local directory outside `<stateDir>/workspaces/`.
-    if (isManagedWorkspacePath(path, workspacesRoot)) {
+    if (managed) {
       if (existsSync(path)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
       removeTaskSessionFiles(path, task.id);
     }
-    ledger.atomic(() => {
-      const auditId = ledger.audit.record({
-        taskId: task.id,
-        actor: 'user',
-        tool: 'workspace.remove',
-        effect: 'local-write',
-        what: t('task.cleanup.whatStandalone', { title: task.title }),
-        target: path,
-        decision: 'allowed',
-        decidedBy: 'user',
-      });
-      ledger.audit.settle(auditId, 'done');
-      ledger.tasks.forgetWorkspace(task.id, true);
-    });
+    recordWorkspaceRemoved(ledger, task, path, { standalone: true, manual: true });
     return;
   }
-  await removeWorktree(repo, path, isManagedWorkspacePath(path, workspacesRoot));
+  await removeWorktree(repo, path, managed);
   if (task.branch) await git(repo, ['branch', '-D', task.branch]).catch(() => undefined);
   removeTaskSessionFiles(path, task.id);
-  ledger.atomic(() => {
-    const auditId = ledger.audit.record({
-      taskId: task.id,
-      actor: 'user',
-      tool: 'workspace.remove',
-      effect: 'local-write',
-      what: t('task.cleanup.what', { title: task.title }),
-      target: path,
-      decision: 'allowed',
-      decidedBy: 'user',
-    });
-    ledger.audit.settle(auditId, 'done');
-    ledger.tasks.forgetWorkspace(task.id, true);
-  });
+  recordWorkspaceRemoved(ledger, task, path, { standalone: false, manual: true });
 }

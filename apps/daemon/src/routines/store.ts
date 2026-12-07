@@ -273,6 +273,7 @@ export class RoutineStore {
       startedAt?: number;
     },
     now = Date.now(),
+    options: { manual?: boolean } = {},
   ): Routine | undefined {
     return this.ledger.atomic(() => {
       const routine = this.get(id);
@@ -292,9 +293,19 @@ export class RoutineStore {
         )
         .run(runId, id, startedAt, finishedAt, outcome.status, summary, content, error);
       this.pruneRoutine(id, undefined, 1, ROUTINE_RUN_MAX_PER_ROUTINE);
-      // A one-off has run, whenever that was.
-      const next =
-        routine.schedule.type === 'once' ? null : (nextRun(routine.schedule, now) ?? null);
+      // A scheduled one-off has run and finishes; a manual runNow preserves a still-future one-off slot.
+      const existingNext = routine.nextRunAt ? Date.parse(routine.nextRunAt) : null;
+      const keepFutureOnce =
+        options.manual === true &&
+        routine.schedule.type === 'once' &&
+        routine.enabled &&
+        existingNext !== null &&
+        existingNext > now;
+      const next = keepFutureOnce
+        ? existingNext
+        : routine.schedule.type === 'once'
+          ? null
+          : (nextRun(routine.schedule, now) ?? null);
       this.ledger.db
         .prepare(
           `UPDATE routine SET last_run_at = ?, last_status = ?, last_result = ?, next_run_at = ?,

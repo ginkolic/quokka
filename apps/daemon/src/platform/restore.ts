@@ -163,7 +163,7 @@ function parseManifest(body: Buffer): BackupManifest {
   } catch {
     throw bad(t('restore.why.manifestUnreadable'));
   }
-  if (m?.format !== BACKUP_FORMAT || !Number.isInteger(m.version))
+  if (m?.format !== BACKUP_FORMAT || !Number.isInteger(m.version) || m.version! < 1)
     throw bad(t('restore.why.manifestWrong'));
   if (m.version! > BACKUP_VERSION) throw bad(t('restore.why.newer'));
   if (

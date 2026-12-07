@@ -503,30 +503,57 @@ function routineRoutes(
   return problem(res, 404, t('api.notFound'));
 }
 
+interface RouteResponder {
+  failed: (err: unknown) => void;
+  answer: (work: () => unknown, status?: number) => void;
+  withBody: (work: (body: unknown) => unknown, max?: number, status?: number) => void;
+}
+
+/** Shared error/JSON/body wrapper for daemon domain route handlers. */
+function createResponder(
+  req: IncomingMessage,
+  res: ServerResponse,
+  options: {
+    domainError?: (
+      err: unknown,
+    ) => { status: 400 | 401 | 404 | 409 | 429 | 500; message: string } | undefined;
+    transform?: (value: unknown) => unknown;
+  } = {},
+): RouteResponder {
+  const failed = (err: unknown) => {
+    const mapped = options.domainError?.(err);
+    if (mapped) return problem(res, mapped.status, mapped.message);
+    if (err instanceof UserError) return problem(res, 400, err.message);
+    console.error(err);
+    if (!res.headersSent) res.writeHead(500).end();
+  };
+  const answer = (work: () => unknown, status = 200) => {
+    try {
+      void Promise.resolve(work()).then(
+        (value) => json(res, options.transform ? options.transform(value) : value, status),
+        failed,
+      );
+    } catch (err) {
+      failed(err);
+    }
+  };
+  const withBody = (work: (body: unknown) => unknown, max = MAX_BODY, status = 200) =>
+    void readJson(req, max).then(
+      (body) => answer(() => work(body), status),
+      () => problem(res, 400, t('api.badBody')),
+    );
+  return { failed, answer, withBody };
+}
+
 function memoryRoutes(
   req: IncomingMessage,
   res: ServerResponse,
   path: string,
   memory: MemoryControl,
 ): void {
-  const failed = (err: unknown) => {
-    if (err instanceof MemoryError) return problem(res, err.status, err.message);
-    if (err instanceof UserError) return problem(res, 400, err.message);
-    console.error(err);
-    if (!res.headersSent) res.writeHead(500).end();
-  };
-  const answer = (work: () => unknown) => {
-    try {
-      void Promise.resolve(work()).then((value) => json(res, value), failed);
-    } catch (err) {
-      failed(err);
-    }
-  };
-  const withBody = (work: (body: unknown) => unknown) =>
-    void readJson(req).then(
-      (body) => answer(() => work(body)),
-      () => problem(res, 400, t('api.badBody')),
-    );
+  const { failed, answer, withBody } = createResponder(req, res, {
+    domainError: (err) => (err instanceof MemoryError ? err : undefined),
+  });
 
   if (req.method === 'GET' && path === '/memory') return answer(() => memory.view());
   if (req.method === 'POST' && path === '/memory/dream') return answer(() => memory.dreamNow());
@@ -556,24 +583,9 @@ function skillRoutes(
   path: string,
   skills: SkillControl,
 ): void {
-  const failed = (err: unknown) => {
-    if (err instanceof SkillError) return problem(res, err.status, err.message);
-    if (err instanceof UserError) return problem(res, 400, err.message);
-    console.error(err);
-    if (!res.headersSent) res.writeHead(500).end();
-  };
-  const answer = (work: () => unknown, status = 200) => {
-    try {
-      void Promise.resolve(work()).then((value) => json(res, value, status), failed);
-    } catch (err) {
-      failed(err);
-    }
-  };
-  const withBody = (work: (body: unknown) => unknown, max = MAX_BODY, status = 200) =>
-    void readJson(req, max).then(
-      (body) => answer(() => work(body), status),
-      () => problem(res, 400, t('api.badBody')),
-    );
+  const { failed, answer, withBody } = createResponder(req, res, {
+    domainError: (err) => (err instanceof SkillError ? err : undefined),
+  });
 
   if (req.method === 'GET' && path === '/skills') return answer(() => skills.list());
   if (req.method === 'POST' && path === '/skills')
@@ -603,12 +615,6 @@ function settingsRoutes(
   settings: SettingsControl,
   thisDevice: string | undefined,
 ): void {
-  const failed = (err: unknown) => {
-    if (err instanceof SettingsError) return problem(res, err.status, err.message);
-    if (err instanceof UserError) return problem(res, 400, err.message);
-    console.error(err);
-    if (!res.headersSent) res.writeHead(500).end();
-  };
   // Settings are the same for everyone but for which device is asking.
   const own = (value: unknown) => {
     const devices = (value as { devices?: object } | undefined)?.devices;
@@ -616,18 +622,10 @@ function settingsRoutes(
       ? { ...(value as object), devices: { ...devices, thisDevice } }
       : value;
   };
-  const answer = (work: () => unknown) => {
-    try {
-      void Promise.resolve(work()).then((value) => json(res, own(value)), failed);
-    } catch (err) {
-      failed(err);
-    }
-  };
-  const withBody = (work: (body: unknown) => unknown) =>
-    void readJson(req).then(
-      (body) => answer(() => work(body)),
-      () => problem(res, 400, t('api.badBody')),
-    );
+  const { failed, answer, withBody } = createResponder(req, res, {
+    domainError: (err) => (err instanceof SettingsError ? err : undefined),
+    transform: own,
+  });
   if (req.method === 'GET' && path === '/audit')
     return answer(() =>
       settings.audit(query.get('before'), query.get('limit'), query.get('filter'), query.get('q'), {
@@ -731,19 +729,9 @@ function deviceRoutes(
   thisDevice: string | undefined,
   dev?: { allowLocalAdmin?: boolean; devLocalOrigin?: string | undefined },
 ): void {
-  const failed = (err: unknown) => {
-    if (err instanceof SettingsError) return problem(res, err.status, err.message);
-    if (err instanceof UserError) return problem(res, 400, err.message);
-    console.error(err);
-    if (!res.headersSent) res.writeHead(500).end();
-  };
-  const answer = (work: () => unknown) => {
-    try {
-      void Promise.resolve(work()).then((value) => json(res, value), failed);
-    } catch (err) {
-      failed(err);
-    }
-  };
+  const { answer } = createResponder(req, res, {
+    domainError: (err) => (err instanceof SettingsError ? err : undefined),
+  });
   if (req.method === 'GET' && path === '/devices') return answer(() => devices.view(thisDevice));
   if (req.method === 'POST' && path === '/devices/ssh' && dev?.allowLocalAdmin)
     return void readJson(req).then(

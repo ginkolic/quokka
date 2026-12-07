@@ -1,7 +1,9 @@
 // Fail-closed classification for read-only CLI commands that can be reliably identified by
 // HTTP method (currently `gh api` GET/HEAD requests with no write/input flags or shell chaining).
 
-const SHELL_CHAIN_OR_REDIRECT = /[;&|><`\r\n]|\$\(/;
+// Fail-closed: reject shell chaining, redirects, command substitution, and backslashes
+// (backslashes desync between POSIX sh and Windows PowerShell quoting rules).
+const SHELL_CHAIN_OR_REDIRECT = /[;&|><`\r\n\\]|\$\(/;
 
 const WRITE_OR_INPUT_FLAGS = new Set([
   '-f',
@@ -21,7 +23,6 @@ const FLAGS_WITH_VALUE = new Set([
   '-t',
   '--template',
   '--cache',
-  '--hostname',
   '-p',
   '--preview',
 ]);
@@ -150,7 +151,12 @@ export function isReadOnlyGhApiCommand(command: string): boolean {
   }
 
   if (!endpoint) return false;
-  if (endpoint.toLowerCase() === 'graphql' || endpoint.toLowerCase().endsWith('/graphql')) {
+  // Never allow absolute URLs or protocol-relative URLs (prevents arbitrary-host exfiltration).
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(endpoint) || endpoint.startsWith('//')) {
+    return false;
+  }
+  const normalizedPath = endpoint.toLowerCase().split(/[?#]/, 1)[0]!.replace(/\/+$/, '');
+  if (normalizedPath === 'graphql' || normalizedPath.endsWith('/graphql')) {
     return false;
   }
   if (method !== undefined && method !== 'GET' && method !== 'HEAD') {

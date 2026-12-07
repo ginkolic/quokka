@@ -627,7 +627,7 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
 }
 
 const NEGATED_PUSH_RE =
-  /(?:不要|别|不用|无需|暂不|先不|先别|切勿|禁止)\s*(?:直接|自动|帮我)?\s*(?:推送|推上去|推到远端|推分支|push)|(?:do\s+not|don't|never|without)\s+(?:auto[- ]?)?push/i;
+  /(?:不要|别|不用|无需|暂不|先不|先别|切勿|禁止)\s*(?:直接|自动|帮我)?\s*(?:推送|推上去|推到远端|推分支|git\s+push|push)|(?:do\s+not|don't|never|without)\s+(?:auto[- ]?|git\s+)?push/i;
 const NEGATED_PR_RE =
   /(?:不要|别|不用|无需|暂不|先不|先别|切勿|禁止)\s*(?:直接|自动|帮我)?\s*(?:提|创建|发|开)\s*(?:个|一个)?\s*pr|(?:do\s+not|don't|never|without)\s+(?:open|create|submit|raise)\s+(?:a\s+)?(?:pr|pull\s+request)/i;
 const NEGATED_SEND_RE =
@@ -685,7 +685,14 @@ export function detectDirectNextIntent(
   if (!CHAIN_CONNECTOR_RE.test(raw)) return false;
 
   const hint = action.capabilityHint?.trim().toLowerCase();
-  if (hint && hint.length >= 2 && lower.includes(hint)) return true;
+  if (hint && hint.length >= 2) {
+    // Require word boundaries for ASCII hints so short substrings like "in" never falsely match.
+    const matched = /^[a-z0-9_-]+$/.test(hint)
+      ? hint.length >= 3 &&
+        new RegExp(`\\b${hint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(lower)
+      : lower.includes(hint);
+    if (matched) return true;
+  }
 
   const actionText = `${action.label} ${action.summary}`.toLowerCase();
   return TARGET_KEYWORDS.some((kw) => lower.includes(kw) && actionText.includes(kw));

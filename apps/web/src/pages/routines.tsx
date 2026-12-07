@@ -93,16 +93,6 @@ const problem = (result: Result) =>
       ? t('needsYou.actOffline')
       : (result.message ?? t('routines.failed'));
 
-const pad2 = (n: number) => String(n).padStart(2, '0');
-
-function isSameLocalDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
-}
-
 /** Build the header summary line: "下一次是 09:00 的每日简报。". */
 export function nextRoutineSummary(
   routines: readonly Routine[],

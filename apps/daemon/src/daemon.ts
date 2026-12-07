@@ -562,6 +562,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const housekeeping = new Housekeeping({
       ledger,
       workspaceDays: () => workspaceDays(opened, CLEANUP_KEY),
+      workspacesRoot: paths.workspaces,
       pruneAttachments: (beforeMs) => attachments.pruneOrphans(beforeMs),
       ...(options.housekeepingFirstMs === undefined
         ? {}

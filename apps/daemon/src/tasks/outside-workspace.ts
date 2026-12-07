@@ -58,12 +58,13 @@ const APP_DATA = /(?:\$env:(?:APPDATA|LOCALAPPDATA)|%(?:APPDATA|LOCALAPPDATA)%)/
 /** Device paths that read or write nothing. */
 const HARMLESS = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '/dev/stdin', '/dev/tty']);
 
-/** JSON escapes doubled backslashes; a trailing ellipsis or dot ends a cut title or a sentence. */
+/** JSON escapes doubled backslashes; preserve UNC `\\server\share` prefixes and drop trailing punctuation. */
 function clean(token: string): string {
-  return token
-    .replace(/\\\\/g, '\\')
-    .replace(/…$/, '')
-    .replace(/[.:]+$/, '');
+  const isUnc = token.startsWith('\\\\');
+  const unescaped = isUnc
+    ? '\\\\' + token.slice(2).replace(/\\\\/g, '\\')
+    : token.replace(/\\\\/g, '\\');
+  return unescaped.replace(/…$/, '').replace(/[.:]+$/, '');
 }
 
 /** Absolute paths and home references named in `text`, as local paths. */

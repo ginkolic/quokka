@@ -17,6 +17,8 @@ export interface HousekeepingOptions {
   firstMs?: number;
   /** Days an ended task keeps its workspace; undefined when the user has not turned cleanup on. */
   workspaceDays: () => number | undefined;
+  /** Managed `<stateDir>/workspaces` root; prevents ever deleting user-owned directories named `workspaces`. */
+  workspacesRoot?: string;
   eventKeepMs?: number;
   /** Prune unbound conversation attachments older than the cutoff. */
   pruneAttachments?: (beforeMs: number) => void;
@@ -65,9 +67,13 @@ export class Housekeeping {
         await cleanWorkspaces(ledger, {
           keepMs: days * 24 * 60 * 60_000,
           signal: this.stopping.signal,
+          ...(this.options.workspacesRoot ? { workspacesRoot: this.options.workspacesRoot } : {}),
         });
       if (!this.stopping.signal.aborted) {
-        await cleanReadonlyCaches(ledger, { signal: this.stopping.signal });
+        await cleanReadonlyCaches(ledger, {
+          signal: this.stopping.signal,
+          ...(this.options.workspacesRoot ? { workspacesRoot: this.options.workspacesRoot } : {}),
+        });
       }
       if (!this.stopping.signal.aborted) {
         const now = Date.now();

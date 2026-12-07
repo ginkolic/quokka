@@ -72,12 +72,18 @@ const RANK: Record<EffectKind, number> = {
   money: 6,
 };
 
+/** Normalize camelCase/PascalCase tool names (e.g. `deleteIssue` -> `delete_issue`) for verb matching. */
+function normalizeToolName(name: string): string {
+  return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2');
+}
+
 function inferFromName(name: string): EffectKind | undefined {
-  if (DELETE_VERBS.test(name)) return 'irreversible';
-  if (PUBLIC_VERBS.test(name)) return 'public';
-  if (SEND_VERBS.test(name)) return 'sends-as-user';
-  if (WRITE_VERBS.test(name)) return 'external-write';
-  if (READ_VERBS.test(name)) return 'read-only';
+  const normalized = normalizeToolName(name);
+  if (DELETE_VERBS.test(normalized)) return 'irreversible';
+  if (PUBLIC_VERBS.test(normalized)) return 'public';
+  if (SEND_VERBS.test(normalized)) return 'sends-as-user';
+  if (WRITE_VERBS.test(normalized)) return 'external-write';
+  if (READ_VERBS.test(normalized)) return 'read-only';
   return undefined;
 }
 

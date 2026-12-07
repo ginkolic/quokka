@@ -169,53 +169,12 @@ export function rowLinkTokens(t: MobileTokenSource) {
   };
 }
 
-/** Clicks within 500ms after the layout under the pointer shifts are ignored (Today plan 4.4.2). */
-export const SETTLE_MS = 500;
-
-export interface SettleOptions {
-  windowMs?: number;
-  now?: () => number;
-}
-
-export interface SettleGuard {
-  /** Record that the layout under the pointer just moved; taps within windowMs are ignored. */
-  moved(): void;
-  /** True while taps are currently ignored after a recent layout shift. */
-  settling(): boolean;
-  /**
-   * Wrap a handler so taps within windowMs of moved() are ignored.
-   * Pass `{ moves: true }` when the handler itself moves the layout under the pointer.
-   */
-  guard<Args extends unknown[]>(
-    handler: ((...args: Args) => void) | undefined,
-    options?: { moves?: boolean },
-  ): (...args: Args) => void;
-}
-
-export function createSettleGuard(options: SettleOptions = {}): SettleGuard {
-  const windowMs = options.windowMs ?? SETTLE_MS;
-  const now = options.now ?? Date.now;
-  let movedAt = -Infinity;
-
-  const moved = () => {
-    movedAt = now();
-  };
-
-  const settling = () => now() - movedAt < windowMs;
-
-  const guard = <Args extends unknown[]>(
-    handler: ((...args: Args) => void) | undefined,
-    guardOptions?: { moves?: boolean },
-  ) => {
-    return (...args: Args) => {
-      if (settling()) return;
-      if (guardOptions?.moves) moved();
-      handler?.(...args);
-    };
-  };
-
-  return { moved, settling, guard };
-}
+export {
+  SETTLE_MS,
+  createSettleGuard,
+  type SettleGuard,
+  type SettleOptions,
+} from '@quokka/client-core';
 
 /** Modal transition: fade instead of slide when reduced motion is enabled (DESIGN 11, 14; #119). */
 export function modalAnimationType(reducedMotion: boolean): 'fade' | 'slide' {

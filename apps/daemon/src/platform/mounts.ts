@@ -58,6 +58,14 @@ function forbiddenRoots(stateRoot?: string): string[] {
           process.env['ProgramFiles'] || 'C:\\Program Files',
           process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
           process.env['ProgramData'] || 'C:\\ProgramData',
+          ...(process.env['APPDATA'] ? [process.env['APPDATA']] : []),
+          ...(process.env['LOCALAPPDATA']
+            ? [
+                join(process.env['LOCALAPPDATA'], 'Microsoft'),
+                join(process.env['LOCALAPPDATA'], 'Google'),
+                join(process.env['LOCALAPPDATA'], 'Packages'),
+              ]
+            : []),
           join(home, 'AppData', 'Roaming'),
           join(home, 'AppData', 'LocalLow'),
           join(home, 'AppData', 'Local', 'Microsoft'),
@@ -71,11 +79,16 @@ function forbiddenRoots(stateRoot?: string): string[] {
           '/bin',
           '/sbin',
           '/lib',
+          '/root',
+          '/proc',
+          '/sys',
+          '/dev',
           '/System',
           '/Library',
           '/private/etc',
           '/private/var',
           join(home, 'Library', 'Keychains'),
+          join(home, 'Library', 'Application Support'),
         ]),
     join(home, '.ssh'),
     join(home, '.aws'),
@@ -85,6 +98,10 @@ function forbiddenRoots(stateRoot?: string): string[] {
     join(home, '.config'),
     join(home, '.docker'),
     join(home, '.quokka'),
+    join(home, '.codex'),
+    join(home, '.claude'),
+    join(home, '.pi'),
+    join(home, '.mozilla'),
   ];
   if (stateRoot) roots.push(safeRealpath(stateRoot));
   return roots.map((r) => safeRealpath(r));
@@ -212,11 +229,18 @@ export class MountStore {
     return Number(res.changes) > 0;
   }
 
-  /** Resolve a mount by alias for a worker, verifying it still exists on disk. */
-  resolveForWorker(alias: string): { alias: string; mode: LocalMountMode; realPath: string } {
+  /** Resolve a mount by alias for a worker, verifying it still exists and is not sensitive on disk. */
+  resolveForWorker(
+    alias: string,
+    stateRoot?: string,
+  ): { alias: string; mode: LocalMountMode; realPath: string } {
     const mount = this.get(alias);
     if (!mount) throw new UserError(t('mounts.notFound', { alias }));
     if (!mount.available) throw new UserError(t('mounts.unavailable', { alias }));
-    return { alias: mount.alias, mode: mount.mode, realPath: safeRealpath(mount.path) };
+    const realPath = safeRealpath(mount.path);
+    if (isSensitiveMountPath(realPath, stateRoot)) {
+      throw new UserError(t('mounts.sensitivePath'));
+    }
+    return { alias: mount.alias, mode: mount.mode, realPath };
   }
 }

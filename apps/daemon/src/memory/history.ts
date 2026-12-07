@@ -71,7 +71,7 @@ export class HistorySearch {
     this.ledger = ledger;
   }
 
-  /** Insert or update one document in the FTS5 index. */
+  /** Insert or update one document in the FTS5 index in O(log N) via `history_fts_doc`. */
   index(entry: {
     kind: HistorySourceKind;
     id: string;
@@ -82,23 +82,45 @@ export class HistorySearch {
   }): void {
     const content = entry.content.trim().slice(0, MAX_CONTENT_INDEX);
     const title = entry.title.trim().slice(0, 300);
-    this.ledger.db
-      .prepare('DELETE FROM history_fts WHERE source_kind = ? AND source_id = ?')
-      .run(entry.kind, entry.id);
-    if (!content && !title) return;
-    this.ledger.db
-      .prepare(
+    const prev = this.ledger
+      .stmt('SELECT fts_rowid FROM history_fts_doc WHERE source_kind = ? AND source_id = ?')
+      .get(entry.kind, entry.id) as { fts_rowid: number } | undefined;
+    if (prev) {
+      this.ledger.stmt('DELETE FROM history_fts WHERE rowid = ?').run(prev.fts_rowid);
+    }
+    if (!content && !title) {
+      if (prev) {
+        this.ledger
+          .stmt('DELETE FROM history_fts_doc WHERE source_kind = ? AND source_id = ?')
+          .run(entry.kind, entry.id);
+      }
+      return;
+    }
+    const inserted = this.ledger
+      .stmt(
         `INSERT INTO history_fts (source_kind, source_id, ref_id, title, content, created_at)
          VALUES (?, ?, ?, ?, ?, ?)`,
       )
       .run(entry.kind, entry.id, entry.refId ?? '', title, content, entry.at);
+    this.ledger
+      .stmt(
+        `INSERT OR REPLACE INTO history_fts_doc (source_kind, source_id, fts_rowid)
+         VALUES (?, ?, ?)`,
+      )
+      .run(entry.kind, entry.id, Number(inserted.lastInsertRowid));
   }
 
-  /** Remove one document from the FTS5 index. */
+  /** Remove one document from the FTS5 index in O(log N). */
   remove(kind: HistorySourceKind, id: string): void {
-    this.ledger.db
-      .prepare('DELETE FROM history_fts WHERE source_kind = ? AND source_id = ?')
-      .run(kind, id);
+    const prev = this.ledger
+      .stmt('SELECT fts_rowid FROM history_fts_doc WHERE source_kind = ? AND source_id = ?')
+      .get(kind, id) as { fts_rowid: number } | undefined;
+    if (prev) {
+      this.ledger.stmt('DELETE FROM history_fts WHERE rowid = ?').run(prev.fts_rowid);
+      this.ledger
+        .stmt('DELETE FROM history_fts_doc WHERE source_kind = ? AND source_id = ?')
+        .run(kind, id);
+    }
   }
 
   /** Search past conversations and tasks. Supports CJK, English, and 1-2 character short terms. */

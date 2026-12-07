@@ -1,5 +1,5 @@
-// main.tsp -> generated/openapi.yaml -> src/api.ts. The test checks the committed copies match.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+// main.tsp -> ephemeral OpenAPI 3 spec (tmpdir) -> src/api.ts. The test checks src/api.ts matches.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -22,9 +22,8 @@ export async function generate(): Promise<Record<string, string>> {
     });
     const errors = program.diagnostics.filter((d) => d.severity === 'error');
     if (errors.length) throw new Error(errors.map((d) => d.message).join('\n'));
-    const yaml = readFileSync(join(out, 'openapi.yaml'), 'utf8');
     const ast = await openapiTS(pathToFileURL(join(out, 'openapi.yaml')));
-    return { 'generated/openapi.yaml': yaml, 'src/api.ts': HEADER + astToString(ast) };
+    return { 'src/api.ts': HEADER + astToString(ast) };
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
