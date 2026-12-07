@@ -16,6 +16,9 @@ const TITLE_MAX = 80;
 
 /** Resolve symlinks and Windows 8.3 short paths consistently with `fs/promises.realpath`. */
 function canonical(file: string): string {
+  // Never call realpathSync on UNC network paths (\\server\share): on Windows that performs a
+  // blocking SMB lookup (freezing the daemon and risking outbound NTLM leakage to untrusted hosts).
+  if (/^\\\\[^?.\s]/.test(file)) return file;
   try {
     return realpathSync.native(file);
   } catch {
@@ -26,7 +29,15 @@ function canonical(file: string): string {
 
 /** Some agents write Windows paths as /C:/Users/...; also strip file:// URLs. */
 export function localPath(path: string): string {
-  let p = path.startsWith('file://') ? decodeURIComponent(path.slice('file://'.length)) : path;
+  let p = path;
+  if (p.startsWith('file://')) {
+    const raw = p.slice('file://'.length);
+    try {
+      p = decodeURIComponent(raw);
+    } catch {
+      p = raw;
+    }
+  }
   if (/^\/[A-Za-z]:[\\/]/.test(p)) p = p.slice(1);
   return resolve(p);
 }
@@ -44,7 +55,7 @@ export function isProtectedPath(workspace: string, path: string): boolean {
   const rel = relative(canonical(resolve(workspace)), canonical(localPath(path)));
   if (rel === '' || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) return false;
   return rel.split(/[\\/]/).some((part) => {
-    const lower = part.toLowerCase();
+    const lower = part.toLowerCase().replace(/(?:::\$data|[. ])+$/g, '');
     return PROTECTED_WRITES.includes(lower) || lower === '.pi' || lower === '.codex';
   });
 }

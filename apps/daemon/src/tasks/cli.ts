@@ -146,6 +146,9 @@ export interface FindCommandOptions {
   platform?: NodeJS.Platform;
 }
 
+const FIND_COMMAND_TTL_MS = 15_000;
+const findCommandCache = new Map<string, { at: number; value: string | undefined }>();
+
 /**
  * Find an executable command on PATH or common CLI installation directories (or verify an
  * explicit path). Returns the resolved path, or undefined when not installed.
@@ -163,6 +166,14 @@ export function findCommand(
     return resolveCandidate(trimmed, exts, platform);
   }
   const pathEnv = env['PATH'] ?? env['Path'] ?? env['path'] ?? '';
+  const useCache = env === process.env;
+  const cacheKey = useCache
+    ? `${platform}\0${options.includeCommonDirs !== false ? '1' : '0'}\0${exts.join(',')}\0${pathEnv}\0${trimmed}`
+    : '';
+  if (useCache) {
+    const cached = findCommandCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < FIND_COMMAND_TTL_MS) return cached.value;
+  }
   const sep = platform === 'win32' ? ';' : ':';
   const seen = new Set<string>();
   const searchDirs: string[] = [];
@@ -178,11 +189,16 @@ export function findCommand(
   if (options.includeCommonDirs !== false) {
     for (const extraDir of commonCliDirs(env, platform)) pushDir(extraDir);
   }
+  let resolved: string | undefined;
   for (const dir of searchDirs) {
     const hit = resolveCandidate(join(dir, trimmed), exts, platform);
-    if (hit) return hit;
+    if (hit) {
+      resolved = hit;
+      break;
+    }
   }
-  return undefined;
+  if (useCache) findCommandCache.set(cacheKey, { at: Date.now(), value: resolved });
+  return resolved;
 }
 
 /** Linear-time backslash/quote escaping for Windows command-line parsing (avoids regex backtracking). */

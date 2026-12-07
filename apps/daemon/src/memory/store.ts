@@ -87,13 +87,32 @@ export function parseMemoryUri(raw: string): { uri: string; scope: MemoryScope }
   if (cleaned === 'user/profile') return { uri: 'user/profile', scope: 'user' };
   const parts = cleaned.split('/');
   if (parts[0] === 'repos') {
-    if (parts.length === 2 && REPO_SEGMENT.test(parts[1]!))
+    if (parts.length === 2 && parts[1] !== '.' && REPO_SEGMENT.test(parts[1]!))
       return { uri: `repos/${parts[1]!}`, scope: 'repo' };
-    if (parts.length === 3 && REPO_SEGMENT.test(parts[1]!) && REPO_SEGMENT.test(parts[2]!))
+    if (
+      parts.length === 3 &&
+      parts[1] !== '.' &&
+      parts[2] !== '.' &&
+      REPO_SEGMENT.test(parts[1]!) &&
+      REPO_SEGMENT.test(parts[2]!)
+    )
       return { uri: `repos/${parts[1]!}/${parts[2]!}`, scope: 'repo' };
     return undefined;
   }
-  if (parts[0] === 'topics' && parts.length === 2 && TOPIC_SLUG.test(parts[1]!)) {
+  if (
+    parts[0] === 'projects' &&
+    parts.length === 2 &&
+    parts[1] !== '.' &&
+    TOPIC_SLUG.test(parts[1]!)
+  ) {
+    return { uri: `projects/${parts[1]!}`, scope: 'repo' };
+  }
+  if (
+    parts[0] === 'topics' &&
+    parts.length === 2 &&
+    parts[1] !== '.' &&
+    TOPIC_SLUG.test(parts[1]!)
+  ) {
     return { uri: `topics/${parts[1]!}`, scope: 'topic' };
   }
   return undefined;
@@ -195,15 +214,20 @@ function sanitizeText(raw: string, max: number): string {
 /** Token-aware text truncation using `estimateTextTokens` so English/code and CJK both stay within budget. */
 function truncateToTokens(text: string, maxTokens: number): string {
   const trimmed = text.trim();
+  if (maxTokens <= 0) return '';
   if (estimateTextTokens(trimmed) <= maxTokens) return trimmed;
+  const suffix = '\n…';
+  if (estimateTextTokens(suffix) > maxTokens) return '…';
   let lo = 0;
   let hi = trimmed.length;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (estimateTextTokens(trimmed.slice(0, mid)) <= maxTokens) lo = mid;
+    const candidate = `${trimmed.slice(0, mid).trimEnd()}${suffix}`;
+    if (estimateTextTokens(candidate) <= maxTokens) lo = mid;
     else hi = mid - 1;
   }
-  return `${trimmed.slice(0, Math.max(1, lo)).trimEnd()}\n…`;
+  if (lo === 0) return '…';
+  return `${trimmed.slice(0, lo).trimEnd()}${suffix}`;
 }
 
 export class MemoryStore {
@@ -467,7 +491,7 @@ export class MemoryStore {
       this.ledger.db
         .prepare(
           `UPDATE memory_node
-           SET status = 'active', valid_from = ?, last_seen_at = ?, updated_at = ?
+           SET status = 'active', valid_from = ?, superseded_at = NULL, superseded_by = NULL, last_seen_at = ?, updated_at = ?
            WHERE id = ?`,
         )
         .run(now, now, now, id);
@@ -520,10 +544,13 @@ export class MemoryStore {
       this.ledger.db
         .prepare(
           `UPDATE memory_node
-           SET abstract = ?, overview = ?, status = ?, last_seen_at = ?, updated_at = ?
+           SET abstract = ?, overview = ?, status = ?,
+               superseded_at = CASE WHEN ? = 'active' THEN NULL ELSE superseded_at END,
+               superseded_by = CASE WHEN ? = 'active' THEN NULL ELSE superseded_by END,
+               last_seen_at = ?, updated_at = ?
            WHERE id = ?`,
         )
-        .run(abstract, overview, nextStatus, now, now, id);
+        .run(abstract, overview, nextStatus, nextStatus, nextStatus, now, now, id);
 
       const updated = this.get(id)!;
       if (updated.status === 'active') this.indexNode(updated, now);
@@ -735,16 +762,27 @@ export class MemoryStore {
 
   /**
    * Compile a bounded L1 `<quokka-memory>` context block for an external CLI worker.
-   * Includes active `user/profile` and (when given) `repos/<repoName>`, capped at 800 tokens,
-   * with independent per-section budgets so a long profile never truncates repo conventions.
+   * Includes active `user/profile`, optional `repos/<repoName>`, and optional `projects/<project>`,
+   * capped at 800 tokens, with independent per-section budgets so a long profile never truncates
+   * repository/project conventions.
    */
-  workerMemory(repoName?: string): string | undefined {
+  workerMemory(repoName?: string, projectName?: string): string | undefined {
     const profile = this.activeByUri('user/profile');
     const repo = repoName ? this.activeByUri(`repos/${repoName}`) : undefined;
-    if (!profile && !repo) return undefined;
+    const projectSlug = projectName
+      ?.trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._\-\u4e00-\u9fff]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    const project = projectSlug ? this.activeByUri(`projects/${projectSlug}`) : undefined;
+    if (!profile && !repo && !project) return undefined;
 
     const profileBlock = profile ? `## ${profile.uri}\n${profile.overview}` : undefined;
-    const repoBlock = repo ? `## ${repo.uri}\n${repo.overview}` : undefined;
+    const contextSections = [
+      ...(project ? [`## ${project.uri}\n${project.overview}`] : []),
+      ...(repo ? [`## ${repo.uri}\n${repo.overview}`] : []),
+    ];
+    const repoBlock = contextSections.length > 0 ? contextSections.join('\n\n') : undefined;
 
     const parts: string[] = [];
     if (profileBlock && repoBlock) {

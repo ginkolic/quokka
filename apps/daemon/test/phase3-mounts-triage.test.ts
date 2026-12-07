@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, parse as parsePath } from 'node:path';
 import { test } from 'node:test';
@@ -19,7 +19,7 @@ import { startDaemon } from '../src/daemon.ts';
 import { removeTaskWorkspace } from '../src/tasks/cleanup.ts';
 import { BUILTIN_RUNTIME_NAME, builtinRuntime } from '../src/tasks/builtin-worker.ts';
 import type { WorkerRuntime } from '../src/tasks/worker.ts';
-import { tempDir } from './helpers.ts';
+import { mountTempDir, tempDir } from './helpers.ts';
 
 function makeFauxRuntime() {
   const faux = fauxProvider({ provider: 'faux' });
@@ -75,12 +75,7 @@ function makeFakeWebPlugin(calls: string[]): Plugin {
 test('Settings mounts API validates paths, blocks sensitive host dirs, supports git-worktree, and records audit', async (t) => {
   const root = tempDir(t);
   const stateDir = join(root, 'state');
-  // Place mount fixtures under $HOME rather than os.tmpdir(): on macOS tmpdir resolves to
-  // /private/var/folders/..., which mounts.ts intentionally blocks as a sensitive host path.
-  const mountParent = join(homedir(), 'quokka-test', 'mounts');
-  mkdirSync(mountParent, { recursive: true });
-  const mountRoot = mkdtempSync(join(mountParent, 'api-'));
-  t.after(() => rmSync(mountRoot, { recursive: true, force: true }));
+  const mountRoot = mountTempDir(t);
   const notesDir = join(mountRoot, 'notes');
   const repoDir = join(mountRoot, 'local-repo');
   mkdirSync(notesDir, { recursive: true });
@@ -167,8 +162,9 @@ test('Settings mounts API validates paths, blocks sensitive host dirs, supports 
 test('read-only mount works inline in builtin with Rule of Two taint; writable mount forces proposal card and survives cleanup', async (t) => {
   const root = tempDir(t);
   const stateDir = join(root, 'state');
-  const notesDir = join(root, 'notes');
-  const scratchDir = join(root, 'scratch');
+  const mountRoot = mountTempDir(t);
+  const notesDir = join(mountRoot, 'notes');
+  const scratchDir = join(mountRoot, 'scratch');
   mkdirSync(notesDir, { recursive: true });
   mkdirSync(scratchDir, { recursive: true });
   writeFileSync(join(notesDir, 'plan.md'), 'Q4_BUDGET_9900\n', 'utf8');

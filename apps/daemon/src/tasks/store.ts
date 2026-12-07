@@ -390,24 +390,70 @@ export class TaskStore {
     });
   }
 
-  /** Newest first. */
-  list(limit = 200): TaskRecord[] {
-    const rows = this.ledger.db
-      .prepare('SELECT * FROM task ORDER BY created_at DESC, id LIMIT ?')
-      .all(limit) as unknown as Row[];
-    const researchByTask = this.allResearch();
-    const usageByTask = this.ledger.usage.forAllTasks();
+  /** Hydrate a batch of task rows in O(1) SQL queries instead of 3N+2 N+1 queries. */
+  private hydrateRows(rows: Row[], includeUsage: boolean): TaskRecord[] {
+    if (rows.length === 0) return [];
+    const ids = rows.map((r) => r.id);
+    const placeholders = ids.map(() => '?').join(', ');
+
+    const turnCounts = new Map<string, number>();
+    for (const r of this.ledger.db
+      .prepare(
+        `SELECT task_id, COUNT(*) AS n FROM task_turn WHERE task_id IN (${placeholders}) GROUP BY task_id`,
+      )
+      .all(...ids) as unknown as { task_id: string; n: number }[]) {
+      turnCounts.set(r.task_id, Number(r.n));
+    }
+
+    const reposByTask = new Map<string, TaskRepoRecord[]>();
+    for (const r of this.ledger.db
+      .prepare(`SELECT * FROM task_repo WHERE task_id IN (${placeholders}) ORDER BY task_id, idx`)
+      .all(...ids) as unknown as (RepoRow & { task_id: string })[]) {
+      const list = reposByTask.get(r.task_id) ?? [];
+      list.push(toRepo(r));
+      reposByTask.set(r.task_id, list);
+    }
+
+    const queuedByTask = new Map<string, QueuedInstruction[]>();
+    for (const r of this.ledger.db
+      .prepare(
+        `SELECT id, task_id, at, text FROM task_queue WHERE task_id IN (${placeholders}) ORDER BY task_id, at, id`,
+      )
+      .all(...ids) as unknown as { id: string; task_id: string; at: number; text: string }[]) {
+      const list = queuedByTask.get(r.task_id) ?? [];
+      list.push({ id: r.id, text: r.text, at: iso(r.at) });
+      queuedByTask.set(r.task_id, list);
+    }
+
+    const researchByTask = new Map<string, TaskResearch>();
+    for (const r of this.ledger.db
+      .prepare(`SELECT task_id, data FROM task_research WHERE task_id IN (${placeholders})`)
+      .all(...ids) as unknown as { task_id: string; data: string }[]) {
+      const parsed = parseStoredTaskResearch(r.data);
+      if (parsed) researchByTask.set(r.task_id, parsed.research);
+    }
+
+    const usageByTask = includeUsage ? this.ledger.usage.forAllTasks(ids) : undefined;
+
     return rows.map((row) => {
       const research = researchByTask.get(row.id);
-      const usage = usageByTask.get(row.id);
+      const usage = usageByTask?.get(row.id);
       return toRecord(row, {
-        turnCount: this.turnCount(row.id),
-        repos: this.repos(row.id),
-        queued: this.queued(row.id),
+        turnCount: turnCounts.get(row.id) ?? 0,
+        repos: reposByTask.get(row.id) ?? [],
+        queued: queuedByTask.get(row.id) ?? [],
         ...(research ? { research } : {}),
         ...(usage ? { usage } : {}),
       });
     });
+  }
+
+  /** Newest first. */
+  list(limit = 200): TaskRecord[] {
+    const rows = this.ledger
+      .stmt('SELECT * FROM task ORDER BY created_at DESC, id LIMIT ?')
+      .all(limit) as unknown as Row[];
+    return this.hydrateRows(rows, true);
   }
 
   /** The repositories of a task on several repositories, in order; empty for any other task. */
@@ -605,12 +651,12 @@ export class TaskStore {
     return this.ledger.atomic(() => {
       let id: number;
       if (step.externalId !== undefined) {
-        const existing = this.ledger.db
-          .prepare('SELECT id FROM task_step WHERE task_id = ? AND external_id = ?')
+        const existing = this.ledger
+          .stmt('SELECT id FROM task_step WHERE task_id = ? AND external_id = ?')
           .get(taskId, step.externalId) as { id: number } | undefined;
         if (existing) {
-          this.ledger.db
-            .prepare(
+          this.ledger
+            .stmt(
               "UPDATE task_step SET title = COALESCE(NULLIF(?, ''), title), status = ?, detail = COALESCE(?, detail), outside_workspace = MAX(outside_workspace, ?) WHERE id = ?",
             )
             .run(title, step.status, detail, outside, existing.id);
@@ -620,8 +666,8 @@ export class TaskStore {
           return id;
         }
       }
-      const result = this.ledger.db
-        .prepare(
+      const result = this.ledger
+        .stmt(
           `INSERT INTO task_step (task_id, external_id, at, kind, title, status, detail, turn, outside_workspace)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
@@ -637,14 +683,24 @@ export class TaskStore {
           outside,
         );
       id = Number(result.lastInsertRowid);
-      const stored = this.stepById(id);
-      if (stored) this.ledger.events.append({ type: 'task.step', step: stored }, now);
+      const stored: TaskStep = {
+        id,
+        taskId,
+        at: iso(now),
+        kind: step.kind,
+        title,
+        status: step.status,
+        ...(detail === null ? {} : { detail }),
+        ...(step.turn === undefined ? {} : { turn: step.turn }),
+        ...(outside === 1 ? { outsideWorkspace: true } : {}),
+      };
+      this.ledger.events.append({ type: 'task.step', step: stored }, now);
       return id;
     });
   }
 
   private stepById(id: number): TaskStep | undefined {
-    const row = this.ledger.db.prepare('SELECT * FROM task_step WHERE id = ?').get(id) as
+    const row = this.ledger.stmt('SELECT * FROM task_step WHERE id = ?').get(id) as
       | {
           id: number;
           task_id: string;
@@ -929,19 +985,10 @@ export class TaskStore {
 
   /** Tasks that still have a workspace, oldest first. */
   withWorkspace(): TaskRecord[] {
-    const rows = this.ledger.db
-      .prepare('SELECT * FROM task WHERE workspace IS NOT NULL ORDER BY updated_at')
+    const rows = this.ledger
+      .stmt('SELECT * FROM task WHERE workspace IS NOT NULL ORDER BY updated_at')
       .all() as unknown as Row[];
-    const researchByTask = this.allResearch();
-    return rows.map((row) => {
-      const research = researchByTask.get(row.id);
-      return toRecord(row, {
-        turnCount: this.turnCount(row.id),
-        repos: this.repos(row.id),
-        queued: this.queued(row.id),
-        ...(research ? { research } : {}),
-      });
-    });
+    return this.hydrateRows(rows, false);
   }
 
   /** Record why a workspace was kept without changing when the task ended (`updated_at`). */
@@ -975,21 +1022,12 @@ export class TaskStore {
 
   /** Tasks that were running when the daemon stopped: their worker is gone. */
   interrupted(): TaskRecord[] {
-    const rows = this.ledger.db
-      .prepare("SELECT * FROM task WHERE status IN ('queued', 'running', 'waiting')")
+    const rows = this.ledger
+      .stmt("SELECT * FROM task WHERE status IN ('queued', 'running', 'waiting')")
       .all() as unknown as Row[];
-    const researchByTask = this.allResearch();
-    return rows
-      .map((row) => {
-        const research = researchByTask.get(row.id);
-        return toRecord(row, {
-          turnCount: this.turnCount(row.id),
-          repos: this.repos(row.id),
-          queued: this.queued(row.id),
-          ...(research ? { research } : {}),
-        });
-      })
-      .filter((task) => !(task.status === 'waiting' && task.closure?.stage === 'pending-next'));
+    return this.hydrateRows(rows, false).filter(
+      (task) => !(task.status === 'waiting' && task.closure?.stage === 'pending-next'),
+    );
   }
 
   private indexTask(record: TaskRecord, at: number): void {

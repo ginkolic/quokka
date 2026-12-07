@@ -257,11 +257,6 @@ export function normalizeCommit(raw: unknown): string | undefined {
   return COMMIT_RE.test(trimmed) ? trimmed.toLowerCase() : undefined;
 }
 
-export function shortCommit(commit: string | undefined): string | undefined {
-  const normalized = normalizeCommit(commit);
-  return normalized ? normalized.slice(0, 7) : undefined;
-}
-
 export function readDesktopBuildInfo(appDir: string, fallbackVersion: string): DesktopBuildInfo {
   const filePath = join(appDir, 'build-info.json');
   try {

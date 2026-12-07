@@ -102,7 +102,14 @@ export async function ensureRepo(
   gate: ApprovalGate,
   taskId: string,
 ): Promise<string> {
-  if (!NAME.test(repository) || repository.includes('..'))
+  const parts = repository.split('/');
+  if (
+    !NAME.test(repository) ||
+    repository.includes('..') ||
+    parts.length !== 2 ||
+    parts[0] === '.' ||
+    parts[1] === '.'
+  )
     throw new UserError(t('repo.badName', { repo: repository }));
   const path = join(reposDir, ...repository.split('/'));
   return serialized(path, async () => {
@@ -162,7 +169,14 @@ export async function fetchRepoRef(
   gate: ApprovalGate,
   taskId: string,
 ): Promise<string> {
-  if (!NAME.test(repository) || repository.includes('..'))
+  const parts = repository.split('/');
+  if (
+    !NAME.test(repository) ||
+    repository.includes('..') ||
+    parts.length !== 2 ||
+    parts[0] === '.' ||
+    parts[1] === '.'
+  )
     throw new UserError(t('repo.badName', { repo: repository }));
   if (!FETCHABLE_REMOTE_REF.test(remoteRef) || !isSafeRef(remoteRef) || remoteRef.includes('//')) {
     throw new UserError(t('task.noBase', { base: remoteRef }));

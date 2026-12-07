@@ -53,11 +53,6 @@ async function readListed(file: string, listed: FileId): Promise<Buffer | undefi
   }
 }
 
-export function backupFilename(now = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `quokka-backup-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.tar.gz`;
-}
-
 /** Capture small rewritable files now; stream larger, append-only files at their listed size. */
 export async function writeBackup(root: string, layout: BackupLayout, options: BackupOptions = {}) {
   const include = [...(options.include ?? [])];

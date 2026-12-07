@@ -4,6 +4,7 @@
 // secret file and never returned or recorded.
 import { dirname } from 'node:path';
 import type {
+  ApprovalMode,
   AskRule,
   AuditAllowReason,
   AuditAskNextTimeResult,
@@ -1255,6 +1256,10 @@ export class SettingsControl {
     row: AuditRow,
     undone: boolean,
     taskTitleCache: Map<string, { title: string; runtime?: string } | null>,
+    preloaded?: {
+      mode: ApprovalMode;
+      askRules: readonly AskRule[];
+    },
   ): AuditEntry {
     let taskTitle: string | undefined;
     if (
@@ -1264,7 +1269,9 @@ export class SettingsControl {
       row.taskId !== 'routine'
     ) {
       if (!taskTitleCache.has(row.taskId)) {
-        const found = this.ledger.tasks.get(row.taskId);
+        const found = this.ledger
+          .stmt('SELECT title, runtime FROM task WHERE id = ?')
+          .get(row.taskId) as { title: string; runtime: string } | undefined;
         taskTitleCache.set(
           row.taskId,
           found ? { title: found.title, runtime: found.runtime } : null,
@@ -1276,16 +1283,23 @@ export class SettingsControl {
     const allowReason = this.inferAllowReason(row);
     const undoCheck = assessAuditUndo(row, this.ledger, undone);
     const autoAllowed = row.decision === 'allowed' && row.decidedBy !== 'user';
-    const askRule = autoAllowed ? this.gate.matchingAskRule(row.tool, row.scope) : undefined;
+    const askRule = autoAllowed
+      ? preloaded
+        ? preloaded.askRules.find(
+            (r) => r.tool === row.tool && (r.scope === undefined || r.scope === row.scope),
+          )
+        : this.gate.matchingAskRule(row.tool, row.scope)
+      : undefined;
     const grantStillActive =
       autoAllowed && row.decidedBy === 'grant'
         ? this.gate.hasActiveGrant(row.grantId, row.scope, row.taskId)
         : false;
+    const gateMode = preloaded ? preloaded.mode : this.gate.mode();
     const canAskNextTime =
       autoAllowed &&
       row.effect !== 'read-only' &&
       !askRule &&
-      (row.decidedBy !== 'grant' || grantStillActive || this.gate.mode() !== 'ask');
+      (row.decidedBy !== 'grant' || grantStillActive || gateMode !== 'ask');
 
     return {
       id: row.id,
@@ -1431,8 +1445,10 @@ export class SettingsControl {
       ...(taskId === undefined ? {} : { taskId }),
     };
 
-    const total = this.ledger.audit.count(listOpts);
+    // Derive `total` directly from `effectCounts()` (each row lands in exactly one bucket),
+    // eliminating a redundant full scan of `audit`.
     const effects = this.ledger.audit.effectCounts(listOpts);
+    const total = effects.readOnly + effects.workspace + effects.outside;
     // One more than asked, to know whether older entries exist.
     const rows = this.ledger.audit.list({
       ...listOpts,
@@ -1442,8 +1458,32 @@ export class SettingsControl {
     const page = rows.slice(0, max);
     const undone = this.ledger.audit.undoneIds(page.map((r) => r.id));
     const taskTitleCache = new Map<string, { title: string; runtime?: string } | null>();
+    const uniqueTaskIds = [
+      ...new Set(
+        page
+          .map((r) => r.taskId)
+          .filter(
+            (id): id is string =>
+              Boolean(id) && id !== 'assistant' && id !== 'user' && id !== 'routine',
+          ),
+      ),
+    ];
+    if (uniqueTaskIds.length > 0) {
+      const placeholders = uniqueTaskIds.map(() => '?').join(', ');
+      const taskRows = this.ledger.db
+        .prepare(`SELECT id, title, runtime FROM task WHERE id IN (${placeholders})`)
+        .all(...uniqueTaskIds) as unknown as { id: string; title: string; runtime: string }[];
+      for (const id of uniqueTaskIds) taskTitleCache.set(id, null);
+      for (const tr of taskRows) {
+        taskTitleCache.set(tr.id, { title: tr.title, runtime: tr.runtime });
+      }
+    }
+    const preloaded = {
+      mode: this.gate.mode(),
+      askRules: this.gate.askRules(),
+    };
     const entries = page.map((row) =>
-      this.formatAuditEntry(row, undone.has(row.id), taskTitleCache),
+      this.formatAuditEntry(row, undone.has(row.id), taskTitleCache, preloaded),
     );
     return {
       entries,

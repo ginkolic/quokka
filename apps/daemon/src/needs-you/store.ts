@@ -238,12 +238,16 @@ export class NeedsYouStore {
         return true;
       });
       const keep = new Set(entries.map((entry) => entry.id));
-      for (const { id } of this.rows('SELECT id FROM needs_you WHERE source = ?', source))
-        if (!keep.has(id)) this.remove(id, now);
+      const existingRows = this.rows('SELECT * FROM needs_you WHERE source = ?', source);
+      const existingById = new Map<string, NeedsYouItem>();
+      for (const row of existingRows) {
+        if (!keep.has(row.id)) this.remove(row.id, now);
+        else existingById.set(row.id, toItem(toEntry(row)));
+      }
       for (const entry of entries) {
         // A task started from an item stays named on it; the source does not know about tasks.
         // Similarly, a read-only triage stays attached while the item's timestamp has not changed.
-        const prev = this.get(entry.id);
+        const prev = existingById.get(entry.id) ?? this.get(entry.id);
         const taskId = entry.taskId ?? prev?.taskId;
         const triage =
           entry.triage ??

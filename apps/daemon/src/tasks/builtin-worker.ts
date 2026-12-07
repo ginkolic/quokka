@@ -190,23 +190,56 @@ function hasStagedPrivateContext(workspace: string): boolean {
   );
 }
 
-function loadSavedSession(workspace: string): AgentMessage[] {
+interface SavedBuiltinSession {
+  messages: AgentMessage[];
+  privateTainted: boolean;
+}
+
+function loadSavedSession(workspace: string): SavedBuiltinSession {
   const file = join(workspace, SESSION_FILE_REL);
-  if (!existsSync(file)) return [];
+  if (!existsSync(file)) return { messages: [], privateTainted: false };
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8'));
-    if (!Array.isArray(parsed)) return [];
-    return (parsed as AgentMessage[]).slice(-SESSION_MAX_MESSAGES);
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+    if (Array.isArray(parsed)) {
+      return {
+        messages: (parsed as AgentMessage[]).slice(-SESSION_MAX_MESSAGES),
+        privateTainted: false,
+      };
+    }
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      Array.isArray((parsed as { messages?: unknown }).messages)
+    ) {
+      const obj = parsed as { messages: AgentMessage[]; privateTainted?: unknown };
+      return {
+        messages: obj.messages.slice(-SESSION_MAX_MESSAGES),
+        privateTainted: obj.privateTainted === true,
+      };
+    }
+    return { messages: [], privateTainted: false };
   } catch {
-    return [];
+    return { messages: [], privateTainted: false };
   }
 }
 
-function saveSession(workspace: string, messages: readonly AgentMessage[]): void {
+function saveSession(
+  workspace: string,
+  messages: readonly AgentMessage[],
+  privateTainted: boolean,
+): void {
   try {
     const file = join(workspace, SESSION_FILE_REL);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify(messages.slice(-SESSION_MAX_MESSAGES)), { mode: 0o600 });
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 2,
+        privateTainted,
+        messages: messages.slice(-SESSION_MAX_MESSAGES),
+      }),
+      { mode: 0o600 },
+    );
   } catch {
     // Best effort: never fail a completed turn if session persistence cannot write.
   }
@@ -350,6 +383,7 @@ export function builtinRuntime(options: BuiltinWorkerOptions): WorkerRuntime {
         privateTainted:
           Boolean(turn.mount) ||
           (turn.images !== undefined && turn.images.length > 0) ||
+          (turn.followUpImages !== undefined && turn.followUpImages.length > 0) ||
           hasStagedPrivateContext(turn.cwd),
         readOutside: false,
       };
@@ -651,7 +685,9 @@ export function builtinRuntime(options: BuiltinWorkerOptions): WorkerRuntime {
       const wantsResume = Boolean(turn.sessionId && turn.followUpPrompt);
       let priorMessages: AgentMessage[] = [];
       if (wantsResume) {
-        priorMessages = loadSavedSession(turn.cwd);
+        const saved = loadSavedSession(turn.cwd);
+        priorMessages = saved.messages;
+        if (saved.privateTainted) taint.privateTainted = true;
         if (priorMessages.length === 0) {
           throw new SessionResumeError('saved builtin session missing or empty');
         }
@@ -820,7 +856,7 @@ export function builtinRuntime(options: BuiltinWorkerOptions): WorkerRuntime {
         throw new Error(redact(lastMsg.errorMessage ?? 'builtin worker model error'));
       }
 
-      saveSession(turn.cwd, agent.state.messages);
+      saveSession(turn.cwd, agent.state.messages, taint.privateTainted);
       turn.onSessionId?.(SESSION_FILE_REL);
 
       const finalText = lastAssistantReply(agent.state.messages);

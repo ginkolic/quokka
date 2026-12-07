@@ -302,10 +302,24 @@ function readManagedMeta(skillDir: string): ManagedMeta {
   }
 }
 
+interface CachedSkillEntry extends StagedSkillSource {
+  content: string;
+}
+
+const SKILL_CACHE_TTL_MS = 5_000;
+
 export class SkillRegistry {
   private readonly ledger: Ledger;
   readonly managedDir: string;
   private readonly externalDirs: string[];
+  private cache:
+    | {
+        at: number;
+        dirSig: string;
+        entries: CachedSkillEntry[];
+        byId: Map<string, CachedSkillEntry>;
+      }
+    | undefined;
 
   constructor(options: SkillRegistryOptions) {
     this.ledger = options.ledger;
@@ -313,15 +327,42 @@ export class SkillRegistry {
     this.externalDirs = (options.externalDirs ?? defaultExternalSkillDirs()).map((d) => resolve(d));
   }
 
-  private isEnabled(id: string, origin: SkillOrigin): boolean {
-    const stored = this.ledger.setting(enabledSettingKey(id));
-    if (stored === '1') return true;
-    if (stored === '0') return false;
-    // Managed skills default to enabled; discovered host skills are opt-in (disabled by default).
-    return origin === 'managed';
+  private invalidateCache(): void {
+    this.cache = undefined;
   }
 
-  private scanDir(baseDir: string, origin: SkillOrigin, usedIds: Set<string>): StagedSkillSource[] {
+  private dirSignature(): string {
+    const dirs = [this.managedDir, ...this.externalDirs];
+    let sig = '';
+    for (const d of dirs) {
+      try {
+        sig += `${d}:${lstatSync(d).mtimeMs}|`;
+      } catch {
+        sig += `${d}:-|`;
+      }
+    }
+    return sig;
+  }
+
+  private loadEnabledMap(): Map<string, boolean> {
+    const rows = this.ledger
+      .stmt("SELECT key, value FROM setting WHERE key LIKE 'skill.enabled.%'")
+      .all() as unknown as { key: string; value: string }[];
+    const map = new Map<string, boolean>();
+    const prefixLen = 'skill.enabled.'.length;
+    for (const r of rows) {
+      if (r.value === '1') map.set(r.key.slice(prefixLen), true);
+      else if (r.value === '0') map.set(r.key.slice(prefixLen), false);
+    }
+    return map;
+  }
+
+  private scanDir(
+    baseDir: string,
+    origin: SkillOrigin,
+    usedIds: Set<string>,
+    enabledMap: Map<string, boolean>,
+  ): CachedSkillEntry[] {
     if (!existsSync(baseDir)) return [];
     let entries;
     try {
@@ -330,7 +371,7 @@ export class SkillRegistry {
       return [];
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
-    const found: StagedSkillSource[] = [];
+    const found: CachedSkillEntry[] = [];
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue;
       const slug = entry.name.toLowerCase();
@@ -363,13 +404,14 @@ export class SkillRegistry {
       const files = listSkillFiles(dir);
       const scriptFiles = files.filter(isScriptPath);
       const meta = origin === 'managed' ? readManagedMeta(dir) : {};
+      const storedEnabled = enabledMap.get(id);
       found.push({
         id,
         slug,
         name: parsed.name,
         description: parsed.description,
         origin,
-        enabled: this.isEnabled(id, origin),
+        enabled: storedEnabled ?? origin === 'managed',
         hasScripts: scriptFiles.length > 0,
         scriptFiles,
         files,
@@ -377,48 +419,59 @@ export class SkillRegistry {
         ...(meta.installedAt ? { installedAt: meta.installedAt } : {}),
         ...(meta.installedBy ? { installedBy: meta.installedBy } : {}),
         dir,
+        content: parsed.content,
       });
     }
     return found;
   }
 
-  private scanAll(): StagedSkillSource[] {
-    const usedIds = new Set<string>();
-    const managed = this.scanDir(this.managedDir, 'managed', usedIds);
-    const external: StagedSkillSource[] = [];
-    for (const dir of this.externalDirs) {
-      external.push(...this.scanDir(dir, 'external', usedIds));
+  private loadCached(): { entries: CachedSkillEntry[]; byId: Map<string, CachedSkillEntry> } {
+    const now = Date.now();
+    const sig = this.dirSignature();
+    if (this.cache && this.cache.dirSig === sig && now - this.cache.at < SKILL_CACHE_TTL_MS) {
+      return this.cache;
     }
-    return [...managed, ...external];
+    const enabledMap = this.loadEnabledMap();
+    const usedIds = new Set<string>();
+    const managed = this.scanDir(this.managedDir, 'managed', usedIds, enabledMap);
+    const external: CachedSkillEntry[] = [];
+    for (const dir of this.externalDirs) {
+      external.push(...this.scanDir(dir, 'external', usedIds, enabledMap));
+    }
+    const entries = [...managed, ...external];
+    const byId = new Map(entries.map((e) => [e.id, e]));
+    this.cache = { at: now, dirSig: sig, entries, byId };
+    return this.cache;
   }
 
-  private stripDir(entry: StagedSkillSource): SkillSummary {
-    const { dir: _dir, ...summary } = entry;
+  private stripDir(entry: CachedSkillEntry | StagedSkillSource): SkillSummary {
+    const { dir: _dir, ...rest } = entry as CachedSkillEntry;
+    const { content: _content, ...summary } = rest;
     return summary;
   }
 
   /** List all managed and discovered external skills (without leaking host paths). */
   list(): SkillSummary[] {
-    return this.scanAll().map((entry) => this.stripDir(entry));
+    return this.loadCached().entries.map((entry) => this.stripDir(entry));
   }
 
   /** Enabled skills with their on-disk directories, for worker workspace staging. */
   listEnabledWithDirs(): StagedSkillSource[] {
-    return this.scanAll().filter((entry) => entry.enabled);
+    return this.loadCached()
+      .entries.filter((entry) => entry.enabled)
+      .map(({ content: _content, ...staged }) => staged);
   }
 
   /** Read one skill's summary and SKILL.md body. */
   get(id: string): SkillDetail | undefined {
-    const entry = this.scanAll().find((s) => s.id === id);
+    const entry = this.loadCached().byId.get(id);
     if (!entry) return undefined;
-    const raw = readFileSync(join(entry.dir, SKILL_FILE_NAME), 'utf8');
-    const parsed = parseSkillMarkdown(raw, entry.slug);
-    return { ...this.stripDir(entry), content: parsed.content };
+    return { ...this.stripDir(entry), content: entry.content };
   }
 
   /** Read one relative file (e.g. `references/guide.md`) inside a skill directory safely. */
   readFile(id: string, relPath: string): { path: string; content: string; isScript: boolean } {
-    const entry = this.scanAll().find((s) => s.id === id);
+    const entry = this.loadCached().byId.get(id);
     if (!entry) throw new UserError(t('skill.notFound', { id }));
     const clean = normalizeSkillRelativePath(relPath);
     const rootReal = realpathSync(entry.dir);
@@ -496,24 +549,27 @@ export class SkillRegistry {
 
     const enabled = input.enabled !== false;
     this.ledger.setSetting(enabledSettingKey(id), enabled ? '1' : '0');
+    this.invalidateCache();
     return this.get(id)!;
   }
 
   /** Enable or disable any managed or discovered external skill. */
   setEnabled(id: string, enabled: boolean): SkillSummary {
-    const entry = this.scanAll().find((s) => s.id === id);
+    const entry = this.loadCached().byId.get(id);
     if (!entry) throw new UserError(t('skill.notFound', { id }));
     this.ledger.setSetting(enabledSettingKey(entry.id), enabled ? '1' : '0');
+    this.invalidateCache();
     return { ...this.stripDir(entry), enabled };
   }
 
   /** Remove a managed skill; external host skills are read-only and cannot be deleted. */
   remove(id: string): SkillSummary {
-    const entry = this.scanAll().find((s) => s.id === id);
+    const entry = this.loadCached().byId.get(id);
     if (!entry) throw new UserError(t('skill.notFound', { id }));
     if (entry.origin !== 'managed') throw new UserError(t('skill.externalReadOnly'));
     rmSync(entry.dir, { recursive: true, force: true });
     this.ledger.deleteSetting(enabledSettingKey(entry.id));
+    this.invalidateCache();
     return this.stripDir(entry);
   }
 
@@ -522,7 +578,7 @@ export class SkillRegistry {
    * Empty string when no skills are enabled so zero extra tokens are spent.
    */
   formatForAssistantPrompt(): string {
-    const enabled = this.scanAll().filter((s) => s.enabled);
+    const enabled = this.loadCached().entries.filter((s) => s.enabled);
     if (enabled.length === 0) return '';
     const lines = enabled.slice(0, MAX_PROMPT_SKILLS).map((s) => {
       const desc = s.description.length > 200 ? `${s.description.slice(0, 200)}…` : s.description;

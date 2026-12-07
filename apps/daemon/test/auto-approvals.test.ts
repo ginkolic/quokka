@@ -20,7 +20,7 @@ import {
 } from '../src/approvals/judge.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { Ledger } from '../src/platform/ledger.ts';
-import { tempDir } from './helpers.ts';
+import { mountTempDir, tempDir } from './helpers.ts';
 
 /** A judge that answers as told and remembers what it was asked. */
 function fakeJudge(answer: (input: JudgeInput) => Judgement | Promise<Judgement>, ready = true) {
@@ -473,7 +473,7 @@ test('approved task proposals give the approval model the confirmed task intent 
 
 test('in Auto mode, watched start_task follows the approval model, marks read-write mounts irreversible, and fails closed when unwatched', async (t) => {
   const root = tempDir(t);
-  const scratchDir = join(root, 'scratch');
+  const scratchDir = join(mountTempDir(t), 'scratch');
   mkdirSync(scratchDir, { recursive: true });
   const faux = fauxProvider({ provider: 'faux' });
   const models = createModels();

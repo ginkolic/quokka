@@ -22,8 +22,21 @@ export interface CustomMcpRecord {
 }
 
 function isBlockedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+  const host = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata.goog' ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
   const ipKind = isIP(host);
   if (ipKind === 4) {
     const parts = host.split('.').map(Number);
@@ -35,8 +48,19 @@ function isBlockedHost(hostname: string): boolean {
     if (a === 100 && b >= 64 && b <= 127) return true;
   } else if (ipKind === 6) {
     if (host === '::1' || host === '::') return true;
-    if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) return true;
-    if (host.startsWith('::ffff:')) return isBlockedHost(host.slice(7));
+    if (/^(?:fc|fd|fe[89ab])[0-9a-f]{0,2}:/i.test(host)) return true;
+    if (host.startsWith('64:ff9b:') || host.startsWith('2002:')) return true;
+    if (host.startsWith('::ffff:')) {
+      const rest = host.slice(7);
+      if (isIP(rest) === 4) return isBlockedHost(rest);
+      const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(rest);
+      if (hex) {
+        const hi = parseInt(hex[1]!, 16);
+        const lo = parseInt(hex[2]!, 16);
+        return isBlockedHost(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+      }
+      return true;
+    }
   }
   return false;
 }

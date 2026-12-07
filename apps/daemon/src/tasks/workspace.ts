@@ -286,17 +286,6 @@ export async function stageWorkspaceAttachments(
   return { images, files };
 }
 
-/**
- * Copy reference images into `<workspace>/.quokka/attachments/` (legacy wrapper).
- */
-export async function stageWorkspaceImages(
-  workspace: Workspace,
-  images: { mimeType: ImageMimeType; bytes: Buffer }[],
-): Promise<WorkerImage[]> {
-  const staged = await stageWorkspaceAttachments(workspace, images);
-  return staged.images;
-}
-
 /** Reload previously staged reference images from `<workspace>/.quokka/attachments/` on follow-up turns. */
 export function listStagedWorkspaceImages(workspacePath: string): WorkerImage[] {
   const absDir = join(workspacePath, '.quokka', 'attachments');
@@ -1075,8 +1064,13 @@ export async function pushFingerprint(path: string, branch: string): Promise<str
   hash.update(`hooks\0${hooks}\0`);
   if (hooks && existsSync(hooks)) {
     const files: string[] = [];
+    const seen = new Set<string>();
+    let truncated = false;
     const walk = (dir: string, depth: number) => {
-      if (depth > 3 || files.length >= HOOK_FILES_MAX) return;
+      if (depth > 3) {
+        truncated = true;
+        return;
+      }
       let entries;
       try {
         entries = readdirSync(dir, { withFileTypes: true });
@@ -1084,17 +1078,41 @@ export async function pushFingerprint(path: string, branch: string): Promise<str
         return;
       }
       for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+        if (files.length >= HOOK_FILES_MAX) {
+          truncated = true;
+          return;
+        }
         const full = join(dir, entry.name);
         if (entry.isDirectory()) walk(full, depth + 1);
-        else files.push(full);
+        else {
+          files.push(full);
+          seen.add(full);
+        }
       }
     };
     walk(hooks, 0);
+    // Always include push-relevant git hooks even when `HOOK_FILES_MAX` is reached by dummy files.
+    for (const critical of ['pre-push', 'reference-transaction', 'update', 'pre-receive']) {
+      const candidate = join(hooks, critical);
+      if (!seen.has(candidate) && existsSync(candidate)) {
+        files.push(candidate);
+        seen.add(candidate);
+      }
+    }
+    hash.update(`hooks_truncated\0${truncated ? '1' : '0'}\0`);
     for (const file of files) {
       hash.update(`hook\0${relative(hooks, file)}\0`);
       try {
         const st = lstatSync(file);
-        hash.update(st.isSymbolicLink() ? `link\0${realpathSync(file)}` : readFileSync(file));
+        if (st.isSymbolicLink()) {
+          // Hash BOTH the resolved target path and its target file bytes so mutating a symlink's
+          // target voids the push card.
+          const target = realpathSync(file);
+          hash.update(`link\0${target}\0`);
+          hash.update(readFileSync(target));
+        } else {
+          hash.update(readFileSync(file));
+        }
         hash.update(`\0${st.mode}\0`);
       } catch {
         hash.update('unreadable\0');
@@ -1141,49 +1159,11 @@ export function listWorkspaceFiles(root: string): TaskFile[] {
   return out;
 }
 
-/** Read a text preview of one workspace file, rejecting traversal and binary files. */
-export function readWorkspaceFile(root: string, relPath: string): TaskFileContent {
-  const clean = relPath.replaceAll('\\', '/').trim();
-  if (!clean || clean.startsWith('/') || clean.includes('\0') || clean.split('/').includes('..'))
-    throw new UserError(t('task.filesBadPath'));
-  const base = resolve(root);
-  const full = resolve(base, clean);
-  if (full !== base && !full.startsWith(base + sep)) throw new UserError(t('task.filesBadPath'));
-  let st;
-  try {
-    st = statSync(full);
-  } catch {
-    throw new UserError(t('task.filesNotFound'));
-  }
-  if (!st.isFile()) throw new UserError(t('task.filesNotFound'));
-  const buf = readFileSync(full);
-  const sample = buf.subarray(0, Math.min(buf.length, 4096));
-  if (sample.includes(0)) throw new UserError(t('task.filesBinary'));
-  const text = buf.toString('utf8');
-  if (text.length > FILE_PREVIEW_MAX) {
-    return {
-      path: relative(base, full).replaceAll('\\', '/'),
-      size: st.size,
-      content: text.slice(0, FILE_PREVIEW_MAX),
-      truncated: true,
-    };
-  }
-  return {
-    path: relative(base, full).replaceAll('\\', '/'),
-    size: st.size,
-    content: text,
-  };
-}
-
-export interface WorkspaceDownloadFile {
-  path: string;
-  filename: string;
-  bytes: Buffer;
-  mimeType: string;
-}
-
-/** Read raw bytes of a workspace file for safe attachment download (supports binary & text). */
-export function readWorkspaceFileRaw(root: string, relPath: string): WorkspaceDownloadFile {
+/** Resolve a workspace-relative path safely, rejecting traversal, `.git`/`.quokka`, and symlink escapes. */
+function resolveSafeWorkspaceFile(
+  root: string,
+  relPath: string,
+): { realFull: string; relNorm: string; size: number } {
   const clean = relPath.replaceAll('\\', '/').trim();
   if (!clean || clean.startsWith('/') || clean.includes('\0') || clean.split('/').includes('..'))
     throw new UserError(t('task.filesBadPath'));
@@ -1191,7 +1171,7 @@ export function readWorkspaceFileRaw(root: string, relPath: string): WorkspaceDo
   const full = resolve(base, clean);
   if (full !== base && !full.startsWith(base + sep)) throw new UserError(t('task.filesBadPath'));
   const relNorm = relative(base, full).replaceAll('\\', '/');
-  const firstSeg = relNorm.split('/')[0];
+  const firstSeg = (relNorm.split('/')[0] ?? '').toLowerCase().replace(/(?:::\$data|[. ])+$/g, '');
   if (firstSeg === '.git' || firstSeg === '.quokka') throw new UserError(t('task.filesBadPath'));
   let lst;
   try {
@@ -1209,7 +1189,42 @@ export function readWorkspaceFileRaw(root: string, relPath: string): WorkspaceDo
     throw new UserError(t('task.filesNotFound'));
   }
   if (!realFull.startsWith(realBase + sep)) throw new UserError(t('task.filesBadPath'));
-  if (lst.size > DOWNLOAD_MAX_BYTES) throw new UserError(t('task.filesTooLarge'));
+  return { realFull, relNorm, size: lst.size };
+}
+
+/** Read a text preview of one workspace file, rejecting traversal, symlinks, and binary files. */
+export function readWorkspaceFile(root: string, relPath: string): TaskFileContent {
+  const { realFull, relNorm, size } = resolveSafeWorkspaceFile(root, relPath);
+  const buf = readFileSync(realFull);
+  const sample = buf.subarray(0, Math.min(buf.length, 4096));
+  if (sample.includes(0)) throw new UserError(t('task.filesBinary'));
+  const text = buf.toString('utf8');
+  if (text.length > FILE_PREVIEW_MAX) {
+    return {
+      path: relNorm,
+      size,
+      content: text.slice(0, FILE_PREVIEW_MAX),
+      truncated: true,
+    };
+  }
+  return {
+    path: relNorm,
+    size,
+    content: text,
+  };
+}
+
+export interface WorkspaceDownloadFile {
+  path: string;
+  filename: string;
+  bytes: Buffer;
+  mimeType: string;
+}
+
+/** Read raw bytes of a workspace file for safe attachment download (supports binary & text). */
+export function readWorkspaceFileRaw(root: string, relPath: string): WorkspaceDownloadFile {
+  const { realFull, relNorm, size } = resolveSafeWorkspaceFile(root, relPath);
+  if (size > DOWNLOAD_MAX_BYTES) throw new UserError(t('task.filesTooLarge'));
   const bytes = readFileSync(realFull);
   const ext = extname(realFull).toLowerCase();
   const mimeType = EXT_TO_DOWNLOAD_MIME[ext] ?? 'application/octet-stream';

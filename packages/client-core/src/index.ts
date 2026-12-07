@@ -284,3 +284,5 @@ export {
   type RepoChangeFile,
   type RepoChanges,
 } from './repo-edits.ts';
+export { SETTLE_MS, createSettleGuard, type SettleGuard, type SettleOptions } from './settle.ts';
+export * from './task-handoff.ts';

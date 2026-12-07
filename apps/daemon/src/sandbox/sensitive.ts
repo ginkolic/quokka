@@ -149,8 +149,13 @@ export const ENV_DENY_GLOBS = ['.[eE][nN][vV]', '.[eE][nN][vV].*'];
 function norm(p: string, windows: boolean): string {
   let n = p.toLowerCase();
   if (windows) {
-    n = n.replaceAll('\\', '/').replace(/(?:::\$data)?[. ]*(?=\/|$)/g, '');
+    n = n
+      .replaceAll('\\', '/')
+      .replace(/^\/\/[?.]\//, '')
+      .replace(/(?:::\$data|[. ])+(?=\/|$)/g, '');
   }
+  n = n.replace(/\/+/g, '/').replace(/\/(?:\.\/)+/g, '/');
+  if (n.length > 2 && n.endsWith('/.')) n = n.slice(0, -2);
   return n.length > 1 ? n.replace(/\/+$/, '') : n;
 }
 
@@ -195,17 +200,6 @@ export function reviewableStatePath(abs: string, options: SensitiveOptions): boo
   return isReviewableStatePath(options.physical(abs), set);
 }
 
-/**
- * Whether a recursive read of this directory would go through a secret directory. Without
- * `hidden`, the read skips dot files and directories.
- */
-export function holdsSensitive(abs: string, set: SensitiveSet, hidden = true): boolean {
-  const n = norm(abs, set.windows);
-  return [...set.roots, ...set.state].some(
-    (r) => n !== r && inside(r, n) && (hidden || !r.slice(n.length).includes('/.')),
-  );
-}
-
 /** One path part of a glob as a regex. In a shell, a leading wildcard skips a leading dot. */
 function partRegex(part: string, matchDot = false): RegExp {
   let re = !matchDot && /^[*?[]/.test(part) ? '(?!\\.)' : '';
@@ -241,25 +235,41 @@ function partMatchesEnv(part: string, matchDot: boolean): boolean {
   return ENV_NAMES.some((n) => re.test(n));
 }
 
-/** Whether a search filter's file name glob could match an env file; these match dots. */
-export function globMatchesEnv(name: string): boolean {
-  return partMatchesEnv(name.toLowerCase(), true);
+/** Whether glob segments `parts` could match a path prefix equal to or inside `want`. */
+function globSegmentsReach(parts: readonly string[], want: readonly string[]): boolean {
+  const memo = new Map<number, boolean>();
+  const match = (pi: number, wi: number): boolean => {
+    // Reached the end of `want`: glob matches `want` itself or something under `want`.
+    if (wi === want.length) return true;
+    // Ran out of glob parts before reaching `want`: glob matches an ancestor directory of `want`.
+    if (pi === parts.length) return true;
+    const key = pi * (want.length + 1) + wi;
+    const cached = memo.get(key);
+    if (cached !== undefined) return cached;
+    let ok = false;
+    const part = parts[pi]!;
+    if (part === '**') {
+      // `**` matches zero or more path segments.
+      ok = match(pi + 1, wi) || match(pi, wi + 1);
+    } else if (partRegex(part).test(want[wi]!)) {
+      ok = match(pi + 1, wi + 1);
+    }
+    memo.set(key, ok);
+    return ok;
+  };
+  return match(0, 0);
 }
 
 /** Whether a shell glob of an absolute path could match a secret, or a directory holding one. */
 export function globIsSensitive(glob: string, set: SensitiveSet): boolean {
   const parts = norm(glob, set.windows).split('/');
   if (partMatchesEnv(parts.at(-1)!, false)) return true;
-  const literal = parts.slice(0, parts.findIndex(hasGlob)).join('/') || '/';
+  const firstGlob = parts.findIndex(hasGlob);
+  const literal = (firstGlob < 0 ? parts : parts.slice(0, firstGlob)).join('/') || '/';
   const inState = set.state.some((s) => inside(literal, s));
   if (inState && isSensitive(literal, set)) return true;
   const roots = inState ? set.roots : [...set.roots, ...set.state];
-  return roots.some((root) => {
-    const want = root.split('/');
-    return parts
-      .slice(0, want.length)
-      .every((part, k) => (part === '**' ? true : partRegex(part).test(want[k]!)));
-  });
+  return roots.some((root) => globSegmentsReach(parts, root.split('/')));
 }
 
 /**

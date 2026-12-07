@@ -102,18 +102,6 @@ export function extractTaskQuestionThreads(
   return pairs;
 }
 
-/** Format worker runtime list for the Tasks page subtitle ("codex 和 pi", etc.). */
-export function formatWorkerNames(workers: readonly string[]): string | undefined {
-  const unique = [...new Set(workers.map((w) => w.trim()).filter(Boolean))];
-  if (unique.length === 0) return undefined;
-  if (unique.length === 1) return unique[0];
-  if (unique.length === 2) {
-    return t('tasks.p4.workerJoinAnd', { a: unique[0]!, b: unique[1]! });
-  }
-  const head = unique.slice(0, -1).join(t('tasks.p4.workerJoinSep'));
-  return t('tasks.p4.workerJoinAnd', { a: head, b: unique.at(-1)! });
-}
-
 /** Concise right-column time for desktop task rows (Today redesign §5.5, Tasks.dc.html). */
 export function formatTaskRowWhen(task: Task, now: number): { short: string; full: string } {
   const base = taskRowTime(task, now);

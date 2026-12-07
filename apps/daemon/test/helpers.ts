@@ -1,10 +1,22 @@
 // Test helpers. tempDir is ported from ginkolic/devbot@24976df test/helpers.ts.
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export function tempDir(t: { after(fn: () => void | Promise<void>): void }): string {
   const dir = mkdtempSync(join(tmpdir(), 'quokka-test-'));
+  t.after(() => rmTemp(dir));
+  return dir;
+}
+
+/**
+ * Temp dir under `$HOME` for local mount fixtures: on macOS `os.tmpdir()` resolves to
+ * `/private/var/folders/...`, which `mounts.ts` intentionally rejects as a sensitive host path.
+ */
+export function mountTempDir(t: { after(fn: () => void | Promise<void>): void }): string {
+  const parent = join(homedir(), 'quokka-test', 'mounts');
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, 'mount-'));
   t.after(() => rmTemp(dir));
   return dir;
 }

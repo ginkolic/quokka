@@ -1,6 +1,6 @@
 # packages/protocol
 
-The single source of the API and event spec, written in TypeSpec (`main.tsp`). It generates `generated/openapi.yaml` and the TypeScript types in `src/api.ts`; `src/index.ts` gives the main schemas names. Clients import the types from here.
+The single source of the API and event spec, written in TypeSpec (`main.tsp`). `scripts/generate.ts` compiles it to an ephemeral OpenAPI 3 document in a temporary directory and generates the TypeScript types in `src/api.ts`; `src/index.ts` gives the main schemas names. Clients import the types from here.
 
 After editing `main.tsp`:
 

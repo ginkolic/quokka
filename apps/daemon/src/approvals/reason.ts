@@ -71,11 +71,6 @@ export function reasonDetailText(code: ApprovalReasonCode): string {
   return t(`approval.reason.${snakeToCamel(code)}.detail`);
 }
 
-/** Localized label for an approval mode (`ask` / `auto` / `full`). */
-export function approvalModeLabel(mode: ApprovalMode): string {
-  return t(`approval.mode.${mode}`);
-}
-
 const REASON_DETAIL_MAX = 200;
 
 // Patterns that could expose internal filesystem paths or local daemon directories.

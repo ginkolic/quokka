@@ -135,14 +135,19 @@ export class Scheduler {
     schedule(this.options.firstMs ?? STARTUP_DELAY_MS);
   }
 
+  /** Original scheduled slot timestamp preserved across busy-retry postponements so grace windows cannot drift. */
+  private readonly originalScheduledAt = new Map<string, number>();
+
   /** Run what is due now (or record missed if past its grace window). Never throws. */
   tick(now = Date.now()): Promise<void> {
     return (this.ticking ??= (async () => {
       for (const routine of this.options.ledger.routines.due(now)) {
         if (this.stopped) return;
         if (this.running.has(routine.id)) continue;
-        const scheduledAt = routine.nextRunAt ? Date.parse(routine.nextRunAt) : now;
+        const nextMs = routine.nextRunAt ? Date.parse(routine.nextRunAt) : now;
+        const scheduledAt = this.originalScheduledAt.get(routine.id) ?? nextMs;
         if (!isWithinGraceWindow(routine, scheduledAt, now)) {
+          this.originalScheduledAt.delete(routine.id);
           this.recordMissed(routine, scheduledAt, now);
           continue;
         }
@@ -204,8 +209,14 @@ export class Scheduler {
     }
     if (outcome === 'busy') {
       ledger.routines.clearRunning(routine.id, false);
-      ledger.routines.postpone(routine.id, now + RETRY_MS, now);
+      if (scheduledAt !== undefined) {
+        if (!this.originalScheduledAt.has(routine.id)) {
+          this.originalScheduledAt.set(routine.id, scheduledAt);
+        }
+        ledger.routines.postpone(routine.id, now + RETRY_MS, now);
+      }
     } else {
+      this.originalScheduledAt.delete(routine.id);
       const elapsed = Math.max(0, Date.now() - wallStart);
       ledger.routines.ran(
         routine.id,
@@ -214,6 +225,7 @@ export class Scheduler {
           startedAt,
         },
         startedAt + elapsed,
+        { manual: scheduledAt === undefined },
       );
       ledger.routines.clearRunning(routine.id, false);
       try {

@@ -193,14 +193,19 @@ function isPdfBuffer(buf: Buffer): boolean {
 }
 
 function isLikelyUtf8Text(buf: Buffer): boolean {
-  const sample = buf.subarray(0, Math.min(buf.length, 8192));
-  if (sample.includes(0)) return false;
+  if (buf.includes(0)) return false;
   try {
-    new TextDecoder('utf-8', { fatal: true }).decode(sample);
+    new TextDecoder('utf-8', { fatal: true }).decode(buf);
     return true;
   } catch {
     return false;
   }
+}
+
+function normalizedExt(filename: string | undefined): string {
+  if (!filename) return '';
+  const cleaned = filename.replace(/[. ]+$/, '');
+  return extname(cleaned).toLowerCase();
 }
 
 function inspectFileAttachment(
@@ -208,7 +213,7 @@ function inspectFileAttachment(
   declaredMime: string,
   filename: string | undefined,
 ): { mimeType: string; filename?: string } | undefined {
-  const ext = filename ? extname(filename).toLowerCase() : '';
+  const ext = normalizedExt(filename);
   if (ext && BLOCKED_EXTENSIONS.has(ext)) return undefined;
   if (declaredMime === 'text/html' || declaredMime === 'image/svg+xml') return undefined;
 
@@ -333,6 +338,10 @@ export class AttachmentStore {
     if (bytes.length > ATTACHMENT_MAX_BYTES) throw new UserError(t('assistant.attachmentTooBig'));
     const declaredMime = declaredContentType?.split(';', 1)[0]?.trim().toLowerCase() ?? '';
     const filename = sanitizeFilename(rawFilename);
+    const blockedExt = normalizedExt(filename);
+    if (blockedExt && BLOCKED_EXTENSIONS.has(blockedExt)) {
+      throw new UserError(t('assistant.badAttachment'));
+    }
 
     let attachmentMeta: Omit<ChatAttachment, 'id' | 'bytes'>;
     const imageInfo = inspectImage(bytes);

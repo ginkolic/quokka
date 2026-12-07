@@ -6,7 +6,7 @@
 import { t } from '@quokka/strings';
 import type { NeedsYouEntry } from '../needs-you/store.ts';
 import type { Ledger } from '../platform/ledger.ts';
-import { ENDED, type TaskRecord } from './store.ts';
+import { type TaskRecord } from './store.ts';
 
 export const WATCHDOG_SOURCE = 'watchdog';
 export const WATCHDOG_INTERVAL_MS = 30_000;
@@ -55,42 +55,63 @@ interface ActiveEpisode {
 
 const watchdogItemId = (taskId: string) => `${WATCHDOG_SOURCE}:${taskId}`;
 
-function lastProgressMs(ledger: Ledger, task: TaskRecord): number {
-  let latest = Date.parse(task.startedAt ?? task.createdAt);
-  const updated = Date.parse(task.updatedAt);
-  if (Number.isFinite(updated) && updated > latest) latest = updated;
-  const steps = ledger.tasks.steps(task.id);
-  const lastStep = steps.at(-1);
-  if (lastStep) {
-    const stepAt = Date.parse(lastStep.at);
-    if (Number.isFinite(stepAt) && stepAt > latest) latest = stepAt;
-  }
-  const turns = ledger.tasks.turns(task.id);
-  const lastTurn = turns.at(-1);
-  if (lastTurn) {
-    const turnAt = Date.parse(lastTurn.at);
-    if (Number.isFinite(turnAt) && turnAt > latest) latest = turnAt;
-  }
+interface WatchdogTaskRow {
+  id: string;
+  title: string;
+  status: 'queued' | 'running';
+  created_at: number;
+  started_at: number | null;
+  updated_at: number;
+  currentStep: string | null;
+  repository: string;
+}
+
+function lastProgressMs(ledger: Ledger, task: WatchdogTaskRow): number {
+  let latest = task.started_at ?? task.created_at;
+  if (task.updated_at > latest) latest = task.updated_at;
+  const lastStep = ledger
+    .stmt('SELECT at FROM task_step WHERE task_id = ? ORDER BY id DESC LIMIT 1')
+    .get(task.id) as { at: number } | undefined;
+  if (lastStep && lastStep.at > latest) latest = lastStep.at;
+  const lastTurn = ledger
+    .stmt('SELECT at FROM task_turn WHERE task_id = ? ORDER BY num DESC LIMIT 1')
+    .get(task.id) as { at: number } | undefined;
+  if (lastTurn && lastTurn.at > latest) latest = lastTurn.at;
   return latest;
 }
 
 function trailingToolFailures(
   ledger: Ledger,
   taskId: string,
+  failureThreshold: number,
 ): { count: number; firstStepId: number; lastTitle?: string } {
-  const steps = ledger.tasks.steps(taskId);
-  if (steps.length === 0) return { count: 0, firstStepId: 0 };
-  const turns = ledger.tasks.turns(taskId);
-  const currentTurn = turns.at(-1)?.num;
-  const relevant =
+  const latestTurnRow = ledger
+    .stmt('SELECT num FROM task_turn WHERE task_id = ? ORDER BY num DESC LIMIT 1')
+    .get(taskId) as { num: number } | undefined;
+  const currentTurn = latestTurnRow?.num;
+  // Fetch only lightweight columns (never 4 KB `detail` blobs) in reverse order.
+  const limit = Math.max(failureThreshold * 4, 32);
+  const steps = (
     currentTurn === undefined
-      ? steps.filter((s) => s.kind === 'tool')
-      : steps.filter((s) => s.kind === 'tool' && (s.turn === undefined || s.turn === currentTurn));
+      ? ledger
+          .stmt(
+            `SELECT id, title, status FROM task_step
+             WHERE task_id = ? AND kind = 'tool'
+             ORDER BY id DESC LIMIT ?`,
+          )
+          .all(taskId, limit)
+      : ledger
+          .stmt(
+            `SELECT id, title, status FROM task_step
+             WHERE task_id = ? AND kind = 'tool' AND (turn IS NULL OR turn = ?)
+             ORDER BY id DESC LIMIT ?`,
+          )
+          .all(taskId, currentTurn, limit)
+  ) as { id: number; title: string; status: string }[];
   let count = 0;
   let firstStepId = 0;
   let lastTitle: string | undefined;
-  for (let i = relevant.length - 1; i >= 0; i--) {
-    const step = relevant[i]!;
+  for (const step of steps) {
     if (step.status === 'failed') {
       if (count === 0) lastTitle = step.title;
       firstStepId = step.id;
@@ -147,18 +168,23 @@ export class TaskWatchdog {
     const queuedStallMs = this.options.queuedStallMs ?? WATCHDOG_QUEUED_STALL_MS;
     const failureThreshold = this.options.failureLoopThreshold ?? WATCHDOG_FAILURE_LOOP;
 
-    const tasks = ledger.tasks.list();
+    // Query only active (`queued` / `running`) tasks using the `task_status_updated` index,
+    // avoiding hydrating all historical tasks on every 30-second tick.
+    const tasks = ledger
+      .stmt(
+        `SELECT id, title, status, created_at, started_at, updated_at,
+                current_step AS currentStep, COALESCE(repo_name, repository) AS repository
+         FROM task WHERE status IN ('queued', 'running')`,
+      )
+      .all() as unknown as WatchdogTaskRow[];
     const activeIds = new Set<string>();
     const entries: NeedsYouEntry[] = [];
     const newlyTriggered: WatchdogAlert[] = [];
 
     for (const task of tasks) {
-      // Never flag ended tasks or tasks already waiting on a human approval card.
-      if (ENDED.includes(task.status) || task.status === 'waiting') continue;
-
       const lastAt = lastProgressMs(ledger, task);
       const idleMs = Math.max(0, now - lastAt);
-      const failures = trailingToolFailures(ledger, task.id);
+      const failures = trailingToolFailures(ledger, task.id, failureThreshold);
 
       let kind: WatchdogKind | undefined;
       let episodeKey: string | undefined;

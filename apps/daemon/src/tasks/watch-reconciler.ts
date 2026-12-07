@@ -190,6 +190,8 @@ export class TaskWatchReconciler {
           status.state === 'merged' ? 'task.closure.watchPrMerged' : 'task.closure.watchPrClosed',
         );
         ledger.atomic(() => {
+          const fresh = ledger.tasks.get(task.id);
+          if (!fresh || fresh.status !== 'done' || fresh.closure?.stage !== 'watching') return;
           const auditId = ledger.audit.record(
             {
               taskId: task.id,
@@ -288,6 +290,8 @@ export class TaskWatchReconciler {
     const { ledger } = this.options;
     const primary = closure.nextActions.find((a) => a.primary) ?? closure.nextActions[0];
     ledger.atomic(() => {
+      const fresh = ledger.tasks.get(task.id);
+      if (!fresh || fresh.status !== 'done' || fresh.closure?.stage !== 'watching') return;
       ledger.tasks.update(
         task.id,
         {

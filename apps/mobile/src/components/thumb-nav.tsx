@@ -53,10 +53,6 @@ import { bottomBarPadding, BottomSheet, ConnectionState, StatusMark, useSettle }
 
 export const THUMB_ORB_SIZE = 52;
 
-export function thumbBarClearance(bottomInset: number): number {
-  return THUMB_ORB_SIZE + bottomBarPadding(bottomInset) + 16;
-}
-
 const PLACE_META: Record<MobilePlace, { icon: PhosphorIcon; label: () => string }> = {
   today: { icon: SunHorizon, label: () => t('nav.today') },
   chat: { icon: ChatCircle, label: () => t('nav.chat') },
