@@ -14,6 +14,7 @@ import {
   type TaskResultSummary,
   type TaskStatus,
   type TaskStep,
+  type TaskStepCategory,
   type TaskTurn,
   type TaskUsageSummary,
 } from '@quokka/protocol';
@@ -29,6 +30,8 @@ import {
 
 /** Long tool output in the record is cut to this many characters. */
 const DETAIL_MAX = 4000;
+/** Interleaved prose/thought segments keep full text up to a generous safety bound. */
+const PROSE_DETAIL_MAX = 120_000;
 
 export const ENDED: readonly TaskStatus[] = ['done', 'failed', 'stopped'];
 
@@ -147,7 +150,8 @@ export const isMultiRepo = (task: TaskRecord): task is TaskRecord & { repos: Tas
   (task.repos?.length ?? 0) > 0;
 
 const iso = (ms: number) => new Date(ms).toISOString();
-const cut = (text: string) => (text.length > DETAIL_MAX ? `${text.slice(0, DETAIL_MAX)}\n…` : text);
+const cut = (text: string, max = DETAIL_MAX) =>
+  text.length > max ? `${text.slice(0, max)}\n…` : text;
 
 function displayRepo(repoName: string | null, repositoryPath: string): string | undefined {
   if (repoName) return repoName;
@@ -635,7 +639,8 @@ export class TaskStore {
     taskId: string,
     step: {
       externalId?: string;
-      kind: 'tool' | 'message';
+      kind: TaskStep['kind'];
+      category?: TaskStepCategory;
       title: string;
       status: TaskStep['status'];
       detail?: string;
@@ -646,8 +651,10 @@ export class TaskStore {
     now = Date.now(),
   ): number {
     const outside = step.outsideWorkspace ? 1 : 0;
-    const detail = step.detail === undefined ? null : cut(redact(step.detail));
+    const maxLen = step.kind === 'text' || step.kind === 'thought' ? PROSE_DETAIL_MAX : DETAIL_MAX;
+    const detail = step.detail === undefined ? null : cut(redact(step.detail), maxLen);
     const title = redact(step.title);
+    const category = step.category ?? null;
     return this.ledger.atomic(() => {
       let id: number;
       if (step.externalId !== undefined) {
@@ -657,9 +664,9 @@ export class TaskStore {
         if (existing) {
           this.ledger
             .stmt(
-              "UPDATE task_step SET title = COALESCE(NULLIF(?, ''), title), status = ?, detail = COALESCE(?, detail), outside_workspace = MAX(outside_workspace, ?) WHERE id = ?",
+              "UPDATE task_step SET title = COALESCE(NULLIF(?, ''), title), status = ?, detail = COALESCE(?, detail), category = COALESCE(?, category), outside_workspace = MAX(outside_workspace, ?) WHERE id = ?",
             )
-            .run(title, step.status, detail, outside, existing.id);
+            .run(title, step.status, detail, category, outside, existing.id);
           id = existing.id;
           const stored = this.stepById(id);
           if (stored) this.ledger.events.append({ type: 'task.step', step: stored }, now);
@@ -668,14 +675,15 @@ export class TaskStore {
       }
       const result = this.ledger
         .stmt(
-          `INSERT INTO task_step (task_id, external_id, at, kind, title, status, detail, turn, outside_workspace)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO task_step (task_id, external_id, at, kind, category, title, status, detail, turn, outside_workspace)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           taskId,
           step.externalId ?? null,
           now,
           step.kind,
+          category,
           title,
           step.status,
           detail,
@@ -688,6 +696,7 @@ export class TaskStore {
         taskId,
         at: iso(now),
         kind: step.kind,
+        ...(category === null ? {} : { category }),
         title,
         status: step.status,
         ...(detail === null ? {} : { detail }),
@@ -705,7 +714,8 @@ export class TaskStore {
           id: number;
           task_id: string;
           at: number;
-          kind: 'tool' | 'message';
+          kind: TaskStep['kind'];
+          category: TaskStepCategory | null;
           title: string;
           status: TaskStep['status'];
           detail: string | null;
@@ -719,6 +729,7 @@ export class TaskStore {
       taskId: row.task_id,
       at: iso(row.at),
       kind: row.kind,
+      ...(row.category === null ? {} : { category: row.category }),
       title: row.title,
       status: row.status,
       ...(row.detail === null ? {} : { detail: row.detail }),
@@ -734,7 +745,8 @@ export class TaskStore {
       id: number;
       task_id: string;
       at: number;
-      kind: 'tool' | 'message';
+      kind: TaskStep['kind'];
+      category: TaskStepCategory | null;
       title: string;
       status: TaskStep['status'];
       detail: string | null;
@@ -746,6 +758,7 @@ export class TaskStore {
       taskId: row.task_id,
       at: iso(row.at),
       kind: row.kind,
+      ...(row.category === null ? {} : { category: row.category }),
       title: row.title,
       status: row.status,
       ...(row.detail === null ? {} : { detail: row.detail }),

@@ -39,7 +39,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 42;
+export const LEDGER_SCHEMA = 43;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1075,6 +1075,36 @@ const MIGRATIONS: Record<number, MigrationStep> = {
         ON chat_message (task_ids)
         WHERE task_ids IS NOT NULL;
       CREATE INDEX IF NOT EXISTS needs_you_dismissed_source ON needs_you_dismissed (source);
+    `);
+  },
+  43: (db: DatabaseSync) => {
+    // Single-session task timeline: allow `thought` and `text` interleaved items on `task_step`
+    // alongside `tool` and `message`, and add semantic `category` for grouping read/search steps.
+    db.exec(`
+      CREATE TABLE task_step_v43 (
+        id INTEGER PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES task (id),
+        external_id TEXT,
+        at INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('tool', 'message', 'thought', 'text')),
+        category TEXT CHECK (category IS NULL OR category IN ('read', 'search', 'edit', 'command', 'web', 'mcp')),
+        title TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed')),
+        detail TEXT,
+        turn INTEGER,
+        outside_workspace INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO task_step_v43
+        (id, task_id, external_id, at, kind, title, status, detail, turn, outside_workspace)
+      SELECT
+        id, task_id, external_id, at, kind, title, status, detail, turn, outside_workspace
+      FROM task_step;
+      DROP TABLE task_step;
+      ALTER TABLE task_step_v43 RENAME TO task_step;
+      CREATE INDEX task_step_task ON task_step (task_id, id);
+      CREATE INDEX task_step_external
+        ON task_step (task_id, external_id)
+        WHERE external_id IS NOT NULL;
     `);
   },
 };

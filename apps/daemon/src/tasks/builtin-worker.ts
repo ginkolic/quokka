@@ -32,6 +32,7 @@ import type { AssistantMessage, ImageContent, Message, TextContent } from '@eare
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
 import type { PluginTool } from '@quokka/plugin-sdk';
 import type { TaskMandate } from '@quokka/protocol';
+import type { TaskStepCategory } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { reasonShortText } from '../approvals/reason.ts';
 import type { AssistantRuntime } from '../assistant/config.ts';
@@ -769,27 +770,91 @@ export function builtinRuntime(options: BuiltinWorkerOptions): WorkerRuntime {
         return toolName;
       };
 
+      const stepCategoryFor = (toolName: string): TaskStepCategory | undefined => {
+        if (toolName === 'list_files' || toolName === 'read_file' || toolName === 'read_skill') {
+          return 'read';
+        }
+        if (toolName === 'write_file') return 'edit';
+        if (toolName === 'exec_sandbox') return 'command';
+        if (
+          toolName.startsWith('web.') ||
+          toolName.includes('search') ||
+          toolName.includes('fetch')
+        ) {
+          return 'web';
+        }
+        return 'mcp';
+      };
+
+      let messageSeq = 0;
+
       agent.subscribe((event) => {
+        if (event.type === 'message_update') {
+          const ev = event.assistantMessageEvent;
+          if (ev.type === 'text_delta' && ev.delta) {
+            turn.onDelta?.({ itemId: `builtin-text:${messageSeq}`, kind: 'text', delta: ev.delta });
+          } else if (ev.type === 'thinking_delta' && ev.delta) {
+            turn.onDelta?.({
+              itemId: `builtin-thought:${messageSeq}`,
+              kind: 'thought',
+              delta: ev.delta,
+            });
+          }
+        }
+        if (event.type === 'message_end' && event.message.role === 'assistant') {
+          const seq = messageSeq++;
+          const msg = event.message as AssistantMessage;
+          const thinking = msg.content
+            .flatMap((b) => (b.type === 'thinking' && b.thinking ? [b.thinking] : []))
+            .join('\n')
+            .trim();
+          const text = msg.content
+            .flatMap((b) => (b.type === 'text' && b.text ? [b.text] : []))
+            .join('')
+            .trim();
+          if (thinking) {
+            turn.step({
+              id: `builtin-thought:${seq}`,
+              kind: 'thought',
+              title: t('task.session.thoughtTitle'),
+              status: 'done',
+              detail: thinking,
+            });
+          }
+          if (text) {
+            turn.step({
+              id: `builtin-text:${seq}`,
+              kind: 'text',
+              title: '',
+              status: 'done',
+              detail: text,
+            });
+          }
+        }
         if (event.type === 'tool_execution_start') {
           const args = (event.args ?? {}) as Record<string, unknown>;
           const title = stepTitleFor(event.toolName, args);
+          const category = stepCategoryFor(event.toolName);
           liveToolTitles.set(event.toolCallId, title);
           liveToolArgs.set(event.toolCallId, `${event.toolName}:${JSON.stringify(args)}`);
           turn.step({
             id: event.toolCallId,
             kind: 'tool',
+            ...(category ? { category } : {}),
             title,
             status: 'running',
           });
         }
         if (event.type === 'tool_execution_end') {
           const title = liveToolTitles.get(event.toolCallId) ?? event.toolName;
+          const category = stepCategoryFor(event.toolName);
           const sig = liveToolArgs.get(event.toolCallId) ?? event.toolName;
           const isError = event.isError === true;
           const contentText = extractToolResultText(event.result);
           turn.step({
             id: event.toolCallId,
             kind: 'tool',
+            ...(category ? { category } : {}),
             title,
             status: isError ? 'failed' : 'done',
             ...(contentText ? { detail: cut(redact(contentText), 1500) } : {}),

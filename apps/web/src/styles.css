@@ -847,7 +847,7 @@
     justify-content: center;
     gap: 40px;
   }
-  .qk-task-main {
+  .qk-task-layout > .qk-task-main {
     flex: 1 1 0;
     margin-inline: 0;
   }

@@ -289,6 +289,7 @@ export function TaskRow({
   from,
   selected = false,
   hideChevron = false,
+  compact = false,
   onSelect,
 }: {
   task: Task;
@@ -296,16 +297,18 @@ export function TaskRow({
   from?: Place;
   selected?: boolean;
   hideChevron?: boolean;
+  /** Compact layout for narrow desktop split sidebars (keeps title wide and stacks metadata). */
+  compact?: boolean;
   onSelect?: ((task: Task) => void) | undefined;
 }) {
   const statusLabel = t(`task.status.${task.status}`);
   const detail = formatTaskRowDetail(task);
   const detailClass =
     task.status === 'waiting'
-      ? 'truncate text-secondary text-status-needs-you'
+      ? `truncate ${compact ? 'text-caption' : 'text-secondary'} text-status-needs-you`
       : task.status === 'failed'
-        ? 'truncate text-secondary text-status-failed'
-        : 'truncate text-secondary text-text-secondary';
+        ? `truncate ${compact ? 'text-caption' : 'text-secondary'} text-status-failed`
+        : `truncate ${compact ? 'text-caption' : 'text-secondary'} text-text-secondary`;
   const time = formatTaskRowWhen(task, now);
   const where = formatTaskWhere(task);
   const showSrStatus = !taskLineSaysStatus(task) && detail !== statusLabel;
@@ -331,22 +334,36 @@ export function TaskRow({
           onLinkClick(taskPath(task.id), from)(event);
         }}
         className={
-          'group flex min-h-19 items-center gap-4 px-5 py-3 transition-colors hover:bg-surface-sunken focus-visible:-outline-offset-2 tablet:min-h-16 tablet:pr-4 tablet:pl-5 ' +
+          (compact
+            ? 'group flex min-h-14 items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-surface-sunken focus-visible:-outline-offset-2 '
+            : 'group flex min-h-19 items-center gap-4 px-5 py-3 transition-colors hover:bg-surface-sunken focus-visible:-outline-offset-2 tablet:min-h-16 tablet:pr-4 tablet:pl-5 ') +
           (selected ? 'bg-surface-sunken' : '')
         }
       >
-        <span className="flex size-5 shrink-0 items-center justify-center">
-          <StatusMark status={task.status} phoneScale />
+        <span
+          className={
+            'flex size-5 shrink-0 items-center justify-center ' + (compact ? 'mt-0.5' : '')
+          }
+        >
+          <StatusMark status={task.status} phoneScale={!compact} />
         </span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex items-baseline gap-3">
-            <span className="min-w-0 flex-1 line-clamp-2 font-semibold [overflow-wrap:anywhere] text-text-primary">
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex items-baseline gap-2">
+            <span
+              className={
+                'min-w-0 flex-1 line-clamp-2 font-semibold [overflow-wrap:anywhere] text-text-primary ' +
+                (compact ? 'text-secondary' : '')
+              }
+            >
               {task.title}
             </span>
             <time
               dateTime={ended(task) ? task.updatedAt : (task.startedAt ?? task.createdAt)}
               title={time.full}
-              className="shrink-0 text-caption text-text-muted tabular-nums tablet:hidden"
+              className={
+                'shrink-0 text-caption text-text-muted tabular-nums ' +
+                (compact ? '' : 'tablet:hidden')
+              }
             >
               <span aria-hidden>{time.short}</span>
               <span className="sr-only">{time.full}</span>
@@ -358,20 +375,27 @@ export function TaskRow({
               {detail}
             </span>
           )}
+          {compact && (
+            <span className="truncate font-mono text-caption text-text-muted" title={where}>
+              {where}
+            </span>
+          )}
         </span>
-        <span className="hidden shrink-0 flex-col items-end text-caption text-text-muted tabular-nums tablet:flex">
-          <time
-            dateTime={ended(task) ? task.updatedAt : (task.startedAt ?? task.createdAt)}
-            title={time.full}
-          >
-            <span aria-hidden>{time.short}</span>
-            <span className="sr-only">{time.full}</span>
-          </time>
-          <span className="max-w-52 truncate font-mono" title={where}>
-            {where}
+        {!compact && (
+          <span className="hidden shrink-0 flex-col items-end text-caption text-text-muted tabular-nums tablet:flex">
+            <time
+              dateTime={ended(task) ? task.updatedAt : (task.startedAt ?? task.createdAt)}
+              title={time.full}
+            >
+              <span aria-hidden>{time.short}</span>
+              <span className="sr-only">{time.full}</span>
+            </time>
+            <span className="max-w-52 truncate font-mono" title={where}>
+              {where}
+            </span>
           </span>
-        </span>
-        {!hideChevron && (
+        )}
+        {!hideChevron && !compact && (
           <CaretRight
             aria-hidden
             size={16}

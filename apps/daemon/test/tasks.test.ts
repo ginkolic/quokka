@@ -392,6 +392,7 @@ test('a task runs in its own worktree; unpushed commits pause in pending-next un
     steps.map((s) => [s.kind, s.status]),
     [
       ['tool', 'done'],
+      ['text', 'done'],
       ['message', 'done'],
       ['tool', 'done'],
     ],
@@ -915,7 +916,7 @@ test('a resumed ACP turn ignores the history the agent replays on session/load',
 
   const second = await runTurn(first.seen.sessionId);
   assert.equal(second.result.text, 'Reply 2.');
-  assert.deepEqual(second.seen.steps, ['fetch-2', 'edit-2']);
+  assert.deepEqual(second.seen.steps, ['fetch-2', 'edit-2', 'acp-text:0']);
   assert.deepEqual(second.seen.plans, ['Step 2']);
   assert.equal(second.seen.sources.length, 1);
   assert.match(second.seen.sources[0]!, /page-2$/);

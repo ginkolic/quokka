@@ -70,6 +70,8 @@ export interface Route {
   place: Place;
   /** On a task's own page. */
   taskId?: string;
+  /** On the direct new task session launcher (/tasks/new). */
+  newTask?: boolean;
   /** On a routine report page (/routines/:id/runs/:runId). */
   routineId?: string;
   runId?: string;
@@ -79,6 +81,7 @@ export interface Route {
   from?: Place;
 }
 
+export const NEW_TASK_PATH = '/tasks/new';
 export const taskPath = (id: string) => `/tasks/${encodeURIComponent(id)}`;
 export const routineReportPath = (id: string, runId = 'latest') =>
   `/routines/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`;
@@ -121,6 +124,9 @@ export function canonicalizePath(path: string): string {
 /** The route for a path. Today is the default place (DESIGN 2). */
 export function routeOf(pathname: string, from?: Place): Route {
   const origin = from ? { from } : {};
+  if (/^\/tasks\/new\/?$/.test(pathname)) {
+    return { place: 'tasks', newTask: true, ...origin };
+  }
   const task = pathname.match(/^\/tasks\/([^/]+)\/?$/);
   if (task) {
     try {
@@ -173,7 +179,7 @@ export const railPlaceOf = (route: Route): Place => route.place;
 /** Back link target: shown when opened from another place, or on direct task links; hidden from sidebar. */
 export function backLinkTarget(route: Route): Place | undefined {
   if (route.from) return route.from;
-  if (route.taskId) return 'tasks';
+  if (route.taskId || route.newTask) return 'tasks';
   if (route.routineId) return 'routines';
   return undefined;
 }

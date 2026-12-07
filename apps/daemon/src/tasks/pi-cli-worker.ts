@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import type { WorkerModelCatalog, WorkerModelChoice } from '@quokka/protocol';
+import type { TaskStepCategory, WorkerModelCatalog, WorkerModelChoice } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { isReadOnlyGhApiCommand } from '../approvals/command-classify.ts';
 import { reasonShortText } from '../approvals/reason.ts';
@@ -332,6 +332,35 @@ function extractTextFromContent(content: unknown): string {
     .trim();
 }
 
+function piToolCategory(
+  toolName: string,
+  mcpToolNames: ReadonlySet<string>,
+): TaskStepCategory | undefined {
+  const lower = toolName.toLowerCase();
+  if (lower === 'read' || lower === 'ls' || lower === 'find') return 'read';
+  if (lower === 'grep') return 'search';
+  if (lower === 'edit' || lower === 'write') return 'edit';
+  if (lower === 'bash' || lower === 'powershell') return 'command';
+  if (lower.includes('web') || lower.includes('fetch') || lower.includes('search')) return 'web';
+  if (mcpToolNames.has(toolName)) return 'mcp';
+  return undefined;
+}
+
+function extractThinkingFromContent(content: unknown): string {
+  if (!Array.isArray(content)) return '';
+  return content
+    .flatMap((part) => {
+      if (!part || typeof part !== 'object') return [];
+      const rec = part as Record<string, unknown>;
+      if (rec['type'] === 'thinking' && typeof rec['thinking'] === 'string') {
+        return [rec['thinking']];
+      }
+      return [];
+    })
+    .join('\n')
+    .trim();
+}
+
 export interface PiCliConfig {
   /** The runtime name shown in tasks, cards and Settings; `'pi'` by default. */
   name?: string;
@@ -490,6 +519,7 @@ async function runPiSession(
   let prompted = false;
   let lastAssistant: PiAssistantMessage | undefined;
   let lastAssistantText = '';
+  let messageSeq = 0;
   const mcpToolNames = new Set((turn.mcpGateway?.tools ?? []).map((tool) => tool.name));
   const pendingAudit = new Map<string, Allowed>();
   const deniedTools = new Set<string>();
@@ -578,9 +608,11 @@ async function runPiSession(
     if (toolCallId && !toolArgs.has(toolCallId)) {
       toolArgs.set(toolCallId, input);
     }
+    const category = piToolCategory(toolName, mcpToolNames);
     turn.step({
       id: stepId,
       kind: 'tool',
+      ...(category ? { category } : {}),
       title: stepTitle,
       status: 'running',
       detail: cut(action.preview, STEP_DETAIL_MAX),
@@ -658,14 +690,36 @@ async function runPiSession(
           : {};
       if (toolCallId) {
         const title = formatPiStepTitle(toolName, args, turn.cwd);
+        const category = piToolCategory(toolName, mcpToolNames);
         stepTitles.set(toolCallId, title);
         toolArgs.set(toolCallId, args);
         turn.step({
           id: toolCallId,
           kind: 'tool',
+          ...(category ? { category } : {}),
           title,
           status: 'running',
         });
+      }
+      return;
+    }
+    if (type === 'tool_execution_update') {
+      const toolCallId = asString(record['toolCallId']);
+      const partial = record['partialResult'] as { content?: unknown } | undefined;
+      const chunk = extractTextFromContent(partial?.content);
+      if (toolCallId && chunk) {
+        turn.onDelta?.({ itemId: toolCallId, kind: 'tool_output', delta: chunk });
+      }
+      return;
+    }
+    if (type === 'message_update') {
+      const ev = record['assistantMessageEvent'] as Record<string, unknown> | undefined;
+      const evType = asString(ev?.['type']);
+      const delta = typeof ev?.['delta'] === 'string' ? ev['delta'] : '';
+      if (delta && evType === 'text_delta') {
+        turn.onDelta?.({ itemId: `pi-text:${messageSeq}`, kind: 'text', delta });
+      } else if (delta && evType === 'thinking_delta') {
+        turn.onDelta?.({ itemId: `pi-thought:${messageSeq}`, kind: 'thought', delta });
       }
       return;
     }
@@ -691,9 +745,11 @@ async function runPiSession(
           : output
             ? cut(output, STEP_DETAIL_MAX)
             : undefined;
+        const category = piToolCategory(toolName, mcpToolNames);
         turn.step({
           id: toolCallId,
           kind: 'tool',
+          ...(category ? { category } : {}),
           title,
           status: isError || wasDenied ? 'failed' : 'done',
           ...(detail ? { detail } : {}),
@@ -731,6 +787,28 @@ async function runPiSession(
         lastAssistant = msg;
         const text = extractTextFromContent(msg.content);
         if (text) lastAssistantText = text;
+        if (type === 'message_end') {
+          const seq = messageSeq++;
+          const thinking = extractThinkingFromContent(msg.content);
+          if (thinking) {
+            turn.step({
+              id: `pi-thought:${seq}`,
+              kind: 'thought',
+              title: t('task.session.thoughtTitle'),
+              status: 'done',
+              detail: thinking,
+            });
+          }
+          if (text) {
+            turn.step({
+              id: `pi-text:${seq}`,
+              kind: 'text',
+              title: '',
+              status: 'done',
+              detail: text,
+            });
+          }
+        }
         // Record usage only on `turn_end` (pi emits both `message_end` and `turn_end` for each
         // assistant turn, so reading both would double-count).
         if (type === 'turn_end') {

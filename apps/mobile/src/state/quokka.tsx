@@ -4,12 +4,16 @@ import {
   answered,
   createDraftStore,
   createQuokkaClient,
+  createTaskDraftStore,
   EMPTY_DRAFT,
+  EMPTY_TASK_DRAFTS,
   type Connection,
   type DraftSnapshot,
   type DraftStore,
   type NeedsYouState,
   type QuokkaClient,
+  type TaskDraftSnapshot,
+  type TaskDraftStore,
   type WatcherHandle,
 } from '@quokka/client-core';
 import type { Approval, ChatAbout } from '@quokka/protocol';
@@ -61,6 +65,7 @@ interface QuokkaContextValue {
   client: QuokkaClient | undefined;
   state: NeedsYouState;
   draftStore: DraftStore;
+  taskDraftStore: TaskDraftStore;
   showOfflineBanner: boolean;
   reconnect: () => void;
   setSession: (next: MobileSession) => Promise<void>;
@@ -82,6 +87,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
   const [signedOutReason, setSignedOutReason] = useState(false);
   const [state, setState] = useState<NeedsYouState>(EMPTY_STATE);
   const [draftStore] = useState(createDraftStore);
+  const [taskDraftStore] = useState(createTaskDraftStore);
   const [showOfflineBanner, setShowOfflineBanner] = useState(false);
   const [prefill, setPrefill] = useState<AssistantPrefill | undefined>();
   const [updateStatus, setUpdateStatus] = useState<
@@ -124,11 +130,12 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       setSessionState(undefined);
       setInitialSnapshot(undefined);
       draftStore.reset();
+      taskDraftStore.reset();
       setState(EMPTY_STATE);
       setUpdateStatus('idle');
       setSignedOutReason(fromRevoke);
     },
-    [draftStore],
+    [draftStore, taskDraftStore],
   );
 
   const checkForUpdate = useCallback(async (): Promise<UpdateCheckStatus> => {
@@ -169,6 +176,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
     if (!client) {
       connectionRef.current = EMPTY_STATE.connection;
       draftStore.reset();
+      taskDraftStore.reset();
       setState(EMPTY_STATE);
       setShowOfflineBanner(false);
       return;
@@ -181,6 +189,11 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       draftDelta: true,
       separateDraft: true,
       onDraftChange: (draft) => draftStore.set(draft),
+      onTaskDraftChange: (draft) => taskDraftStore.apply(draft),
+      onTaskDraftReset: (taskId) => {
+        if (taskId) taskDraftStore.clearTask(taskId);
+        else taskDraftStore.reset();
+      },
       onChange: (next) => {
         connectionRef.current = next.connection;
         bannerGate.update(next.connection, foregroundRef.current);
@@ -221,7 +234,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       handle.stop();
       if (watcherRef.current === handle) watcherRef.current = undefined;
     };
-  }, [client, draftStore, initialSnapshot, signOut]);
+  }, [client, draftStore, taskDraftStore, initialSnapshot, signOut]);
 
   const reconnect = useCallback(() => {
     watcherRef.current?.reconnect();
@@ -255,6 +268,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       client,
       state,
       draftStore,
+      taskDraftStore,
       showOfflineBanner,
       reconnect,
       setSession,
@@ -273,6 +287,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       client,
       state,
       draftStore,
+      taskDraftStore,
       showOfflineBanner,
       reconnect,
       setSession,
@@ -319,6 +334,24 @@ export function useAssistantDraft(): DraftSnapshot {
       ? { activity: fallback.draftActivity }
       : {}),
   };
+}
+
+const GET_EMPTY_TASK_DRAFTS = (): TaskDraftSnapshot => EMPTY_TASK_DRAFTS;
+
+/** Subscribe to high-frequency live task streaming drafts (`event: task.draft`) scoped to one task. */
+export function useTaskDrafts(taskId: string): TaskDraftSnapshot {
+  const ctx = useContext(QuokkaContext);
+  const store = ctx?.taskDraftStore;
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      store && taskId ? store.subscribeTask(taskId, listener) : NOOP_DRAFT_SUB(),
+    [store, taskId],
+  );
+  const getSnapshot = useCallback(
+    () => (store && taskId ? store.getTaskSnapshot(taskId) : EMPTY_TASK_DRAFTS),
+    [store, taskId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, GET_EMPTY_TASK_DRAFTS);
 }
 
 /** Whether OfflineBanner should show after the foreground quiet-resume grace window. */

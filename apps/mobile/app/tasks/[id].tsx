@@ -5,6 +5,7 @@
 import {
   approvalModeText,
   approvalReasonText,
+  buildTaskSessionStream,
   cacheHitPercent,
   canAskAssistant,
   classifyTaskFilePreview,
@@ -12,7 +13,6 @@ import {
   clockTime,
   composerPlaceholder,
   fetchTaskAutoAllowedCounts,
-  compactStepTitle,
   dayAndTime,
   dayKey,
   duration,
@@ -24,7 +24,6 @@ import {
   isPendingNextTask,
   mergeTaskSteps,
   parseDiffFiles,
-  plainGoalPreview,
   previewableSourceFilePath,
   proposalOutcomeText,
   runtimeLimitNote,
@@ -32,11 +31,9 @@ import {
   selectTaskPlanWindow,
   selectTaskSourcesWindow,
   selectTaskWatchdogAlert,
-  selectVisibleTaskSteps,
   selectWorkspaceFilesWindow,
   shouldShowWorkspaceRow,
   taskAutoAllowedText,
-  taskBoundaryMessage,
   taskElapsedMs,
   taskMandateLabel,
   taskOriginMessage,
@@ -106,6 +103,11 @@ import { TaskReposBlock } from '../../src/components/task-repos-card.tsx';
 import { ImagePreviewModal } from '../../src/components/image-preview-modal.tsx';
 import { Markdown } from '../../src/components/markdown.tsx';
 import { MobileTaskNextCard } from '../../src/components/task-next-card.tsx';
+import {
+  MobileTaskCockpitPicker,
+  MobileTaskSessionBlockItem,
+  MobileTaskTurnUserBubble,
+} from '../../src/components/task-session-blocks.tsx';
 import { NavOrb, PullUpBar } from '../../src/components/thumb-nav.tsx';
 import {
   Alert,
@@ -134,7 +136,7 @@ import { copyToClipboard } from '../../src/lib/clipboard.ts';
 import { remoteAttachmentSource, type MobileImageSource } from '../../src/lib/images.ts';
 import { cycleThreadTarget } from '../../src/lib/mobile-events.ts';
 import { useMobileNav } from '../../src/state/mobile-nav.tsx';
-import { useNow, useQuokka, useSettledCards } from '../../src/state/quokka.tsx';
+import { useNow, useQuokka, useSettledCards, useTaskDrafts } from '../../src/state/quokka.tsx';
 import { monoStyle, textStyle, useTheme } from '../../src/theme/index.tsx';
 
 const THINKING_LABELS = {
@@ -153,12 +155,6 @@ const formatThinking = (level: string) => {
   const key = THINKING_LABELS[level as keyof typeof THINKING_LABELS];
   return key ? t(key) : level;
 };
-
-function formatClock(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -216,29 +212,6 @@ function extractResearchData(task: Task): TaskResearch | undefined {
   const hasSources = Array.isArray(research.sources) && research.sources.length > 0;
   if (!hasPlan && !hasFindings && !hasSources) return undefined;
   return research;
-}
-
-/** A quiet word mark for a step that named a path outside the workspace (#205; DESIGN 5). */
-function OutsideWorkspaceTag() {
-  const theme = useTheme();
-  return (
-    <Text
-      accessibilityLabel={t('task.outsideWorkspaceLabel')}
-      style={[
-        textStyle(theme, 'caption', 'regular'),
-        {
-          color: theme.color['text.muted'],
-          backgroundColor: theme.color['surface.sunken'],
-          borderRadius: theme.radius.mark,
-          paddingHorizontal: theme.space['2'],
-          paddingVertical: 2,
-          overflow: 'hidden',
-        },
-      ]}
-    >
-      {t('task.outsideWorkspace')}
-    </Text>
-  );
 }
 
 function SectionLabel({ text }: { text: string }) {
@@ -843,475 +816,6 @@ function PhoneApprovalSummaryCard({
   );
 }
 
-function InitialGoalCard({
-  task,
-  expandedByDefault = false,
-  resetKey,
-}: {
-  task: Pick<Task, 'goal' | 'mandate' | 'repository'>;
-  expandedByDefault?: boolean;
-  resetKey?: string | undefined;
-}) {
-  const theme = useTheme();
-  const [open, setOpen] = useState(expandedByDefault);
-  useEffect(() => {
-    setOpen(expandedByDefault);
-  }, [resetKey, expandedByDefault]);
-
-  const boundaryNote = taskBoundaryMessage(task);
-  const previewGoal = plainGoalPreview(task.goal);
-
-  if (expandedByDefault) {
-    return (
-      <View style={{ gap: theme.space['2'] }}>
-        <SectionLabel text={t('task.p4.askedTitle')} />
-        <Card style={{ borderWidth: 0, padding: theme.space['4'], gap: theme.space['3'] }}>
-          <Markdown>{task.goal}</Markdown>
-          <View style={[styles.stepRow, { gap: theme.space['2'] }]}>
-            <LockSimple size={16} color={theme.color['text.secondary']} style={{ marginTop: 2 }} />
-            <Text
-              style={[
-                textStyle(theme, 'secondary', 'regular'),
-                styles.flex1,
-                { color: theme.color['text.secondary'] },
-              ]}
-            >
-              {boundaryNote}
-            </Text>
-          </View>
-        </Card>
-      </View>
-    );
-  }
-
-  return (
-    <Card style={{ borderWidth: 0, overflow: 'hidden' }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        onPress={() => setOpen((v) => !v)}
-        style={({ pressed }) => [
-          styles.inlineRow,
-          styles.spaceBetween,
-          {
-            minHeight: theme.size.touch,
-            paddingHorizontal: theme.space['4'],
-            gap: theme.space['2'],
-            backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
-          },
-        ]}
-      >
-        <View style={[styles.inlineRow, styles.flex1, { gap: theme.space['2'] }]}>
-          <Text
-            style={[textStyle(theme, 'caption', 'medium'), { color: theme.color['text.muted'] }]}
-          >
-            {t('task.goalLabel')}
-          </Text>
-          {!open && previewGoal ? (
-            <Text
-              numberOfLines={1}
-              style={[
-                textStyle(theme, 'secondary', 'regular'),
-                styles.flex1,
-                { color: theme.color['text.secondary'] },
-              ]}
-            >
-              {previewGoal}
-            </Text>
-          ) : null}
-        </View>
-        <View style={open ? styles.rotated : undefined}>
-          <CaretDown size={16} color={theme.color['text.muted']} />
-        </View>
-      </Pressable>
-      {open && (
-        <View
-          style={{
-            borderTopWidth: StyleSheet.hairlineWidth,
-            borderTopColor: theme.color.line,
-            padding: theme.space['4'],
-            gap: theme.space['2'],
-          }}
-        >
-          <Markdown compact>{task.goal}</Markdown>
-          <View style={[styles.stepRow, { gap: theme.space['2'] }]}>
-            <LockSimple size={16} color={theme.color['text.muted']} style={{ marginTop: 2 }} />
-            <Text
-              style={[
-                textStyle(theme, 'caption', 'regular'),
-                styles.flex1,
-                { color: theme.color['text.muted'] },
-              ]}
-            >
-              {boundaryNote}
-            </Text>
-          </View>
-        </View>
-      )}
-    </Card>
-  );
-}
-
-/** Shared step timeline card powered by `@quokka/client-core`'s `selectVisibleTaskSteps`. */
-function ProgressStepsCard({
-  heading,
-  summaryLabel,
-  steps,
-  currentStep,
-  running,
-  defaultCollapsed = false,
-  waitingStep,
-  resetKey,
-}: {
-  heading?: string | undefined;
-  summaryLabel?: string | undefined;
-  steps: readonly TaskStep[];
-  currentStep?: string | undefined;
-  running: boolean;
-  defaultCollapsed?: boolean;
-  waitingStep?: { title: string; subtitle: string } | undefined;
-  resetKey?: string | undefined;
-}) {
-  const theme = useTheme();
-  const [expanded, setExpanded] = useState<Record<number, boolean>>({});
-  const [expandedAll, setExpandedAll] = useState(false);
-
-  useEffect(() => {
-    setExpanded({});
-    setExpandedAll(false);
-  }, [resetKey]);
-
-  useEffect(() => {
-    if (defaultCollapsed) setExpandedAll(false);
-  }, [defaultCollapsed]);
-
-  const toolSteps = useMemo(() => filterToolSteps([...steps]), [steps]);
-  const cleanCurrent = currentStep ? compactStepTitle(currentStep) : undefined;
-  const view = useMemo(
-    () =>
-      selectVisibleTaskSteps({
-        toolSteps,
-        currentStep,
-        running,
-        defaultCollapsed,
-        expandedAll,
-      }),
-    [toolSteps, currentStep, running, defaultCollapsed, expandedAll],
-  );
-
-  if (view.totalCount === 0 && !waitingStep) return null;
-
-  const showList =
-    view.visibleSteps.length > 0 || view.showSyntheticCurrent || Boolean(waitingStep);
-  const summaryText =
-    summaryLabel ??
-    (view.totalCount > 0 ? t('task.p4.stepsExecuted', { count: view.totalCount }) : undefined);
-  const toggleLabel = defaultCollapsed
-    ? t(expandedAll ? 'task.p4.stepsHideProcess' : 'task.p4.stepsShowProcess')
-    : t(expandedAll ? 'task.p4.stepsCollapse' : 'task.p4.stepsExpandAll', {
-        count: view.totalCount,
-      });
-
-  return (
-    <View style={{ gap: theme.space['2'] }}>
-      {heading && <SectionLabel text={heading} />}
-      <Card style={{ borderWidth: 0, overflow: 'hidden' }}>
-        {summaryText && (
-          <View
-            style={[
-              styles.inlineRow,
-              styles.spaceBetween,
-              {
-                minHeight: theme.size.touch,
-                paddingHorizontal: theme.space['4'],
-                borderBottomWidth: showList ? StyleSheet.hairlineWidth : 0,
-                borderBottomColor: theme.color.line,
-                gap: theme.space['2'],
-              },
-            ]}
-          >
-            {defaultCollapsed && view.canToggle ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ expanded: expandedAll }}
-                onPress={() => setExpandedAll((v) => !v)}
-                style={[
-                  styles.inlineRow,
-                  styles.spaceBetween,
-                  styles.flex1,
-                  { minHeight: theme.size.touch, gap: theme.space['2'] },
-                ]}
-              >
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    textStyle(theme, 'secondary', 'medium'),
-                    styles.flex1,
-                    { color: theme.color['text.primary'] },
-                  ]}
-                >
-                  {summaryText}
-                </Text>
-                <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
-                  <Text
-                    style={[
-                      textStyle(theme, 'secondary', 'regular'),
-                      { color: theme.color['text.secondary'] },
-                    ]}
-                  >
-                    {toggleLabel}
-                  </Text>
-                  <View style={expandedAll ? styles.rotated : undefined}>
-                    <CaretDown size={16} color={theme.color['text.muted']} />
-                  </View>
-                </View>
-              </Pressable>
-            ) : (
-              <>
-                <View
-                  style={[
-                    styles.inlineRow,
-                    styles.flex1,
-                    { gap: theme.space['1'], flexWrap: 'wrap' },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      textStyle(theme, 'secondary', 'medium'),
-                      { color: theme.color['text.secondary'] },
-                    ]}
-                  >
-                    {summaryText}
-                  </Text>
-                  {view.hiddenCount > 0 && (
-                    <Text
-                      style={[
-                        textStyle(theme, 'caption', 'regular'),
-                        { color: theme.color['text.muted'] },
-                      ]}
-                    >
-                      {`· ${t('task.p4.stepsHiddenHint', { count: view.hiddenCount })}`}
-                    </Text>
-                  )}
-                </View>
-                {view.canToggle && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ expanded: expandedAll }}
-                    onPress={() => setExpandedAll((v) => !v)}
-                    style={[
-                      styles.inlineRow,
-                      { minHeight: theme.size.touch, gap: theme.space['1'] },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        textStyle(theme, 'secondary', 'regular'),
-                        { color: theme.color['text.secondary'] },
-                      ]}
-                    >
-                      {toggleLabel}
-                    </Text>
-                    <View style={expandedAll ? styles.rotated : undefined}>
-                      <CaretDown size={16} color={theme.color['text.muted']} />
-                    </View>
-                  </Pressable>
-                )}
-              </>
-            )}
-          </View>
-        )}
-
-        {showList && (
-          <View
-            style={{
-              paddingHorizontal: theme.space['4'],
-              paddingVertical: theme.space['3'],
-              gap: theme.space['1'],
-            }}
-          >
-            {view.visibleSteps.map((step) => {
-              const title = compactStepTitle(step.title);
-              const failed = step.status === 'failed';
-              const isOpen = expanded[step.id] ?? false;
-              const clock = formatClock(step.at);
-              const icon =
-                step.status === 'done' ? (
-                  <Check size={16} color={theme.color['status.done']} />
-                ) : failed ? (
-                  <X size={16} color={theme.color['status.failed']} />
-                ) : (
-                  <WorkingRing size={12} borderWidth={2} color={theme.color.accent} />
-                );
-
-              return (
-                <View key={step.id}>
-                  {step.detail ? (
-                    <>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityState={{ expanded: isOpen }}
-                        onPress={() => setExpanded((prev) => ({ ...prev, [step.id]: !isOpen }))}
-                        style={[
-                          styles.inlineRow,
-                          { gap: theme.space['3'], minHeight: theme.size.touch },
-                        ]}
-                      >
-                        <View style={styles.stepIcon}>{icon}</View>
-                        <Text
-                          numberOfLines={isOpen ? undefined : 2}
-                          style={[
-                            textStyle(theme, 'body', 'regular'),
-                            styles.flex1,
-                            {
-                              color: failed
-                                ? theme.color['status.failed']
-                                : theme.color['text.primary'],
-                            },
-                          ]}
-                        >
-                          {title}
-                        </Text>
-                        {step.outsideWorkspace ? <OutsideWorkspaceTag /> : null}
-                        {clock ? (
-                          <Text
-                            style={[
-                              textStyle(theme, 'caption', 'regular'),
-                              { color: theme.color['text.muted'] },
-                            ]}
-                          >
-                            {clock}
-                          </Text>
-                        ) : null}
-                        <View style={isOpen ? styles.rotated : undefined}>
-                          <CaretDown size={16} color={theme.color['text.muted']} />
-                        </View>
-                      </Pressable>
-                      {isOpen && (
-                        <ScrollView
-                          nestedScrollEnabled
-                          style={{
-                            maxHeight: 200,
-                            marginTop: theme.space['1'],
-                            marginLeft: theme.space['8'],
-                            backgroundColor: theme.color['surface.sunken'],
-                            borderRadius: theme.radius.mark,
-                          }}
-                        >
-                          <ScrollView
-                            horizontal
-                            nestedScrollEnabled
-                            showsHorizontalScrollIndicator
-                            contentContainerStyle={{ padding: theme.space['2'] }}
-                          >
-                            <Text
-                              selectable
-                              style={[
-                                monoStyle(theme, 'caption'),
-                                {
-                                  color: failed
-                                    ? theme.color['status.failed']
-                                    : theme.color['text.secondary'],
-                                },
-                              ]}
-                            >
-                              {step.detail}
-                            </Text>
-                          </ScrollView>
-                        </ScrollView>
-                      )}
-                    </>
-                  ) : (
-                    <View
-                      style={[
-                        styles.stepRow,
-                        { gap: theme.space['3'], paddingVertical: theme.space['2'] },
-                      ]}
-                    >
-                      <View style={styles.stepIcon}>{icon}</View>
-                      <View style={[styles.inlineRow, styles.flex1, { gap: theme.space['2'] }]}>
-                        <Text
-                          numberOfLines={2}
-                          style={[
-                            textStyle(theme, 'body', 'regular'),
-                            styles.flex1,
-                            { color: theme.color['text.primary'] },
-                          ]}
-                        >
-                          {title}
-                        </Text>
-                        {step.outsideWorkspace ? <OutsideWorkspaceTag /> : null}
-                        {clock ? (
-                          <Text
-                            style={[
-                              textStyle(theme, 'caption', 'regular'),
-                              { color: theme.color['text.muted'] },
-                            ]}
-                          >
-                            {clock}
-                          </Text>
-                        ) : null}
-                      </View>
-                    </View>
-                  )}
-                </View>
-              );
-            })}
-            {view.showSyntheticCurrent && cleanCurrent && (
-              <View style={[styles.stepRow, { gap: theme.space['3'] }]}>
-                <View style={styles.stepIcon}>
-                  <WorkingRing size={12} borderWidth={2} color={theme.color.accent} />
-                </View>
-                <Text
-                  style={[
-                    textStyle(theme, 'body', 'regular'),
-                    styles.flex1,
-                    { color: theme.color['text.primary'] },
-                  ]}
-                >
-                  {cleanCurrent}
-                </Text>
-              </View>
-            )}
-            {waitingStep && (
-              <View style={[styles.stepRow, { gap: theme.space['3'] }]}>
-                <View style={styles.stepIcon}>
-                  <View
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: theme.radius.full,
-                      backgroundColor: theme.color['status.needsYou'],
-                    }}
-                  />
-                </View>
-                <View style={styles.flex1}>
-                  <Text
-                    style={[
-                      textStyle(theme, 'body', 'regular'),
-                      { color: theme.color['text.primary'] },
-                    ]}
-                  >
-                    {waitingStep.title}
-                  </Text>
-                  <Text
-                    style={[
-                      textStyle(theme, 'secondary', 'regular'),
-                      { color: theme.color['status.needsYou'] },
-                    ]}
-                  >
-                    {waitingStep.subtitle}
-                  </Text>
-                </View>
-              </View>
-            )}
-          </View>
-        )}
-      </Card>
-    </View>
-  );
-}
-
 function InlineCleanupBlock({
   standaloneDirty,
   confirming,
@@ -1639,8 +1143,15 @@ function TaskComposer({
   const keyboardVisible = useKeyboardVisible();
   const { client, state } = useQuokka();
   const [text, setText] = useState('');
+  const [nextModel, setNextModel] = useState<string | undefined>();
+  const [nextThinking, setNextThinking] = useState<string | undefined>();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | undefined>();
+
+  useEffect(() => {
+    setNextModel(undefined);
+    setNextThinking(undefined);
+  }, [task.id, task.runtime]);
 
   const over = ended(task);
   const blocked = over && task.canRunAgain === false;
@@ -1681,6 +1192,8 @@ function TaskComposer({
       const result = await client.instructTask(task.id, value || undefined, {
         mode,
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+        ...(nextModel !== undefined ? { model: nextModel } : {}),
+        ...(nextThinking !== undefined ? { thinking: nextThinking } : {}),
       });
       if (result.ok) {
         setText('');
@@ -1768,6 +1281,21 @@ function TaskComposer({
             onOpenSettings={imageDraft.openSystemSettings}
             onRetryAll={() => void imageDraft.prepareAndUploadAll()}
           />
+          <View style={[styles.inlineRow, styles.spaceBetween, { gap: theme.space['2'] }]}>
+            <MobileTaskCockpitPicker
+              client={client}
+              runtime={task.runtime}
+              currentModel={task.model}
+              currentThinking={task.thinking}
+              selectedModel={nextModel}
+              selectedThinking={nextThinking}
+              disabled={sending || offline}
+              onChange={(next) => {
+                setNextModel(next.model);
+                setNextThinking(next.thinking);
+              }}
+            />
+          </View>
           <View style={[styles.composerRow, { gap: theme.space['2'] }]}>
             <View
               style={[
@@ -2064,6 +1592,7 @@ export default function TaskDetailScreen() {
 
   const liveSteps = state.liveSteps?.[id];
   const steps = useMemo(() => mergeTaskSteps(fetchedSteps, liveSteps), [fetchedSteps, liveSteps]);
+  const taskDrafts = useTaskDrafts(id);
   const cards = useMemo(
     () => Object.values(state.approvals).filter((a) => a.taskId === id),
     [state.approvals, id],
@@ -2210,8 +1739,10 @@ export default function TaskDetailScreen() {
     () => (task ? taskTurnView(task, turns, steps) : undefined),
     [task, turns, steps],
   );
-  const turnEntries = turnView?.turnEntries ?? [];
-  const isMultiTurn = turnView?.isMultiTurn ?? false;
+  const sessionStream = useMemo(
+    () => (task ? buildTaskSessionStream({ task, turns, steps, drafts: taskDrafts }) : undefined),
+    [task, turns, steps, taskDrafts],
+  );
   const activeStepLabel = turnView?.activeStepLabel;
   const canCleanWorkspace =
     Boolean(task) &&
@@ -2284,7 +1815,6 @@ export default function TaskDetailScreen() {
   );
   // On narrow phone screens, fold the initial goal quietly above Turn 1 (DESIGN 4) so live
   // progress is visible above the fold immediately.
-  const expandInitialGoal = false;
 
   return (
     <>
@@ -2593,9 +2123,228 @@ export default function TaskDetailScreen() {
                 )}
               </View>
 
-              {/* 2. Top Action Zone: Watchdog -> Pending Approvals -> Settled -> Recovery */}
+              {/* 2. Top Watchdog Alert */}
               {watchdogAlert && <WatchdogBanner alert={watchdogAlert} />}
 
+              {/* 3. Unified Single-Session Chronological Stream (Turn 1 = Turn 2+, interleaved blocks) */}
+              <View style={{ gap: theme.space['4'] }}>
+                {(sessionStream?.turns ?? []).map((entry) => {
+                  const { turn, isFirst, isLatest, isInFlight, blocks } = entry;
+                  const showTurnPlan =
+                    isLatest &&
+                    Boolean(researchData?.plan && researchData.plan.length > 0) &&
+                    (isInFlight || task.status === 'stopped');
+                  const lastCommittedTextIdx = blocks.findLastIndex(
+                    (b) => b.kind === 'text' && !b.streaming,
+                  );
+                  const hasRunningBlock = blocks.some(
+                    (b) =>
+                      (b.kind === 'thought' && b.streaming) ||
+                      (b.kind === 'text' && b.streaming) ||
+                      (b.kind === 'tool-group' && b.running) ||
+                      (b.kind === 'tool-step' && b.step.status === 'running'),
+                  );
+
+                  return (
+                    <View
+                      key={turn.num}
+                      style={[
+                        { gap: theme.space['3'] },
+                        !isFirst
+                          ? {
+                              borderTopWidth: StyleSheet.hairlineWidth,
+                              borderTopColor: theme.color.line,
+                              paddingTop: theme.space['4'],
+                            }
+                          : undefined,
+                      ]}
+                    >
+                      <MobileTaskTurnUserBubble task={task} turn={turn} isFirst={isFirst} />
+
+                      {turn.stopped && (
+                        <Text
+                          style={[
+                            textStyle(theme, 'caption', 'regular'),
+                            { color: theme.color['text.muted'] },
+                          ]}
+                        >
+                          {task.status === 'done'
+                            ? t('task.turn.stoppedPriorKept')
+                            : t('task.turn.stoppedBadge')}
+                        </Text>
+                      )}
+
+                      {turn.sessionFresh && (
+                        <Text
+                          style={[
+                            textStyle(theme, 'caption', 'regular'),
+                            { color: theme.color['text.muted'] },
+                          ]}
+                        >
+                          {t('task.turnSessionFreshNotice')}
+                        </Text>
+                      )}
+
+                      {showTurnPlan && researchData?.plan && (
+                        <ResearchPlanCard
+                          heading={
+                            isInFlight
+                              ? t('task.p4.progressTitle')
+                              : t('task.p4.progressWhereTitle')
+                          }
+                          plan={researchData.plan}
+                          resetKey={`${task.id}:${turn.num}`}
+                        />
+                      )}
+
+                      {blocks.map((block, blockIdx) => (
+                        <MobileTaskSessionBlockItem
+                          key={block.id}
+                          block={block}
+                          isTurnConclusion={
+                            block.kind === 'text' &&
+                            !block.streaming &&
+                            blockIdx === lastCommittedTextIdx
+                          }
+                        />
+                      ))}
+
+                      {isInFlight && !hasRunningBlock && (
+                        <View
+                          style={[
+                            styles.inlineRow,
+                            { gap: theme.space['2'], paddingVertical: theme.space['1'] },
+                          ]}
+                        >
+                          <WorkingRing size={12} borderWidth={2} color={theme.color.accent} />
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              textStyle(theme, 'secondary', 'regular'),
+                              styles.flex1,
+                              { color: theme.color['text.secondary'] },
+                            ]}
+                          >
+                            {activeStepLabel
+                              ? cleanStepTitle(activeStepLabel)
+                              : t('task.step.working')}
+                          </Text>
+                        </View>
+                      )}
+
+                      {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
+                        <Text
+                          style={[
+                            textStyle(theme, 'caption', 'regular'),
+                            { color: theme.color['text.muted'] },
+                          ]}
+                        >
+                          {t('task.usage.turnTokens', { tokens: formatTokens(turn.usage.total) })}
+                        </Text>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+
+              {showLiveResearchFindings && researchData && (
+                <ResearchFindingsBlock data={researchData} />
+              )}
+
+              {/* Queued follow-up bubbles */}
+              {task.queued && task.queued.length > 0 && client && (
+                <View style={{ gap: theme.space['3'] }}>
+                  {task.queued.map((item) => (
+                    <View key={item.id} style={[styles.userWrap, { gap: theme.space['1'] }]}>
+                      <View
+                        style={{
+                          maxWidth: '88%',
+                          backgroundColor: theme.color['accent.soft'],
+                          borderRadius: theme.radius.sheet,
+                          paddingHorizontal: theme.space['4'],
+                          paddingVertical: theme.space['2'],
+                          opacity: 0.8,
+                        }}
+                      >
+                        <CollapsibleText
+                          text={item.text}
+                          maxLines={4}
+                          maxChars={220}
+                          selectable
+                          style={[
+                            textStyle(theme, 'body', 'regular'),
+                            { color: theme.color['text.primary'] },
+                          ]}
+                        />
+                      </View>
+                      <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
+                        <Text
+                          style={[
+                            textStyle(theme, 'caption', 'regular'),
+                            { color: theme.color['text.muted'] },
+                          ]}
+                        >
+                          {t('task.queuedLabel')}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={actionBusy !== undefined || offline}
+                          onPress={actionSettle.guard(
+                            () =>
+                              void runAction(`promote:${item.id}`, () =>
+                                client.promoteQueuedInstruction(task.id, item.id),
+                              ),
+                            { moves: true },
+                          )}
+                          style={{
+                            minHeight: theme.size.touch,
+                            justifyContent: 'center',
+                            paddingHorizontal: theme.space['1'],
+                            opacity: actionBusy !== undefined || offline ? 0.5 : 1,
+                          }}
+                        >
+                          <Text
+                            style={[
+                              textStyle(theme, 'caption', 'medium'),
+                              { color: theme.color['status.needsYou'] },
+                            ]}
+                          >
+                            {t('task.queuedRunNow')}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={actionBusy !== undefined || offline}
+                          onPress={actionSettle.guard(
+                            () =>
+                              void runAction(`cancel:${item.id}`, () =>
+                                client.cancelQueuedInstruction(task.id, item.id),
+                              ),
+                            { moves: true },
+                          )}
+                          style={{
+                            minHeight: theme.size.touch,
+                            justifyContent: 'center',
+                            paddingHorizontal: theme.space['1'],
+                            opacity: actionBusy !== undefined || offline ? 0.5 : 1,
+                          }}
+                        >
+                          <Text
+                            style={[
+                              textStyle(theme, 'caption', 'regular'),
+                              { color: theme.color['text.secondary'] },
+                            ]}
+                          >
+                            {t('task.queuedCancel')}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              )}
+
+              {/* 4. Bottom-Anchored Action & Closure Zone (directly below the live stream, DESIGN 4) */}
               {cards.length > 0 && (
                 <View style={{ gap: theme.space['3'] }}>
                   {cards.map((approval) => (
@@ -2791,236 +2540,6 @@ export default function TaskDetailScreen() {
               )}
 
               <Alert message={actionError} />
-
-              {/* 3. Unified Chronological Timeline: Initial Goal -> Turns -> Queued */}
-              <InitialGoalCard
-                task={task}
-                expandedByDefault={expandInitialGoal}
-                resetKey={task.id}
-              />
-
-              <View style={{ gap: theme.space['4'] }}>
-                {turnEntries.map((entry) => {
-                  const { turn, toolSteps: turnToolSteps, isLatest, isInFlight, isWaiting } = entry;
-                  const isFirstTurn = turn.num === 1;
-                  const showTurnPlan =
-                    isLatest &&
-                    Boolean(researchData?.plan && researchData.plan.length > 0) &&
-                    (isInFlight || task.status === 'stopped');
-                  const waitingStep =
-                    isWaiting && cards[0]
-                      ? { title: cards[0].what, subtitle: t('task.p4.waitingPushStep') }
-                      : undefined;
-                  const turnStepsCollapsed =
-                    !isInFlight && !(isWaiting && !turn.reply && Boolean(waitingStep));
-                  const turnUsageSuffix =
-                    turn.usage?.reported && turn.usage.total > 0
-                      ? ` · ${t('task.usage.turnTokens', { tokens: formatTokens(turn.usage.total) })}`
-                      : '';
-                  const turnStepsSummary =
-                    (task.status === 'done' || (isWaiting && Boolean(turn.reply)) || !isLatest) &&
-                    turnToolSteps.length > 0
-                      ? `${t('task.turnSteps', { count: turnToolSteps.length })}${turnUsageSuffix}`
-                      : undefined;
-                  const turnStepsHeading = isInFlight
-                    ? t('task.p4.progressTitle')
-                    : isLatest && (task.status === 'failed' || task.status === 'stopped')
-                      ? t('task.p4.progressWhereTitle')
-                      : undefined;
-
-                  return (
-                    <View key={turn.num} style={{ gap: theme.space['3'] }}>
-                      {!isFirstTurn && (
-                        <View style={[styles.userWrap, { gap: theme.space['1'] }]}>
-                          <Text
-                            style={[
-                              textStyle(theme, 'caption', 'regular'),
-                              { color: theme.color['text.muted'] },
-                            ]}
-                          >
-                            {`${t('task.turnYou')} · ${formatClock(turn.at)}${turn.interruptedPrev ? ` · ${t('task.turnInterrupted')}` : ''}${turn.sessionFresh ? ` · ${t('task.turnSessionFresh')}` : ''}`}
-                          </Text>
-                          <View
-                            style={{
-                              maxWidth: '88%',
-                              backgroundColor: theme.color['accent.soft'],
-                              borderRadius: theme.radius.sheet,
-                              paddingHorizontal: theme.space['4'],
-                              paddingVertical: theme.space['2'],
-                            }}
-                          >
-                            <CollapsibleText
-                              text={turn.prompt}
-                              maxLines={8}
-                              maxChars={400}
-                              selectable
-                              style={[
-                                textStyle(theme, 'body', 'regular'),
-                                { color: theme.color['text.primary'] },
-                              ]}
-                            />
-                          </View>
-                        </View>
-                      )}
-
-                      {turn.sessionFresh && (
-                        <Text
-                          style={[
-                            textStyle(theme, 'caption', 'regular'),
-                            { color: theme.color['text.muted'] },
-                          ]}
-                        >
-                          {t('task.turnSessionFreshNotice')}
-                        </Text>
-                      )}
-
-                      {turn.reply && (
-                        <View style={{ gap: theme.space['2'] }}>
-                          <View style={[styles.inlineRow, styles.spaceBetween]}>
-                            <SectionLabel
-                              text={
-                                isFirstTurn
-                                  ? t('task.p4.conclusionTitle', { runtime: task.runtime })
-                                  : t('task.p4.turnLabel', { num: turn.num })
-                              }
-                            />
-                            <CopyIconButton
-                              text={turn.reply}
-                              label={t('task.p4.copyConclusion')}
-                              copiedLabel={t('task.p4.copiedConclusion')}
-                            />
-                          </View>
-                          <Card style={{ borderWidth: 0, padding: theme.space['4'] }}>
-                            <Markdown>{turn.reply}</Markdown>
-                          </Card>
-                        </View>
-                      )}
-
-                      {showTurnPlan && researchData?.plan ? (
-                        <ResearchPlanCard
-                          heading={
-                            isInFlight
-                              ? t('task.p4.progressTitle')
-                              : t('task.p4.progressWhereTitle')
-                          }
-                          plan={researchData.plan}
-                          resetKey={`${task.id}:${turn.num}`}
-                        />
-                      ) : (
-                        (turnToolSteps.length > 0 || isInFlight || Boolean(waitingStep)) && (
-                          <ProgressStepsCard
-                            heading={turnStepsHeading}
-                            summaryLabel={turnStepsSummary}
-                            steps={turnToolSteps}
-                            currentStep={isInFlight ? activeStepLabel : undefined}
-                            running={isInFlight && task.status === 'running'}
-                            defaultCollapsed={turnStepsCollapsed}
-                            waitingStep={!turn.reply ? waitingStep : undefined}
-                            resetKey={`${task.id}:${turn.num}`}
-                          />
-                        )
-                      )}
-                    </View>
-                  );
-                })}
-              </View>
-
-              {showLiveResearchFindings && researchData && (
-                <ResearchFindingsBlock data={researchData} />
-              )}
-
-              {/* Queued follow-up bubbles */}
-              {task.queued && task.queued.length > 0 && client && (
-                <View style={{ gap: theme.space['3'] }}>
-                  {task.queued.map((item) => (
-                    <View key={item.id} style={[styles.userWrap, { gap: theme.space['1'] }]}>
-                      <View
-                        style={{
-                          maxWidth: '88%',
-                          backgroundColor: theme.color['accent.soft'],
-                          borderRadius: theme.radius.sheet,
-                          paddingHorizontal: theme.space['4'],
-                          paddingVertical: theme.space['2'],
-                          opacity: 0.8,
-                        }}
-                      >
-                        <CollapsibleText
-                          text={item.text}
-                          maxLines={4}
-                          maxChars={220}
-                          selectable
-                          style={[
-                            textStyle(theme, 'body', 'regular'),
-                            { color: theme.color['text.primary'] },
-                          ]}
-                        />
-                      </View>
-                      <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
-                        <Text
-                          style={[
-                            textStyle(theme, 'caption', 'regular'),
-                            { color: theme.color['text.muted'] },
-                          ]}
-                        >
-                          {t('task.queuedLabel')}
-                        </Text>
-                        <Pressable
-                          accessibilityRole="button"
-                          disabled={actionBusy !== undefined || offline}
-                          onPress={actionSettle.guard(
-                            () =>
-                              void runAction(`promote:${item.id}`, () =>
-                                client.promoteQueuedInstruction(task.id, item.id),
-                              ),
-                            { moves: true },
-                          )}
-                          style={{
-                            minHeight: theme.size.touch,
-                            justifyContent: 'center',
-                            paddingHorizontal: theme.space['1'],
-                            opacity: actionBusy !== undefined || offline ? 0.5 : 1,
-                          }}
-                        >
-                          <Text
-                            style={[
-                              textStyle(theme, 'caption', 'medium'),
-                              { color: theme.color['status.needsYou'] },
-                            ]}
-                          >
-                            {t('task.queuedRunNow')}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          accessibilityRole="button"
-                          disabled={actionBusy !== undefined || offline}
-                          onPress={actionSettle.guard(
-                            () =>
-                              void runAction(`cancel:${item.id}`, () =>
-                                client.cancelQueuedInstruction(task.id, item.id),
-                              ),
-                            { moves: true },
-                          )}
-                          style={{
-                            minHeight: theme.size.touch,
-                            justifyContent: 'center',
-                            paddingHorizontal: theme.space['1'],
-                            opacity: actionBusy !== undefined || offline ? 0.5 : 1,
-                          }}
-                        >
-                          <Text
-                            style={[
-                              textStyle(theme, 'caption', 'regular'),
-                              { color: theme.color['text.secondary'] },
-                            ]}
-                          >
-                            {t('task.queuedCancel')}
-                          </Text>
-                        </Pressable>
-                      </View>
-                    </View>
-                  ))}
-                </View>
-              )}
 
               {/* 4. Artifacts, Read Sources & Task Metadata */}
               {task.repositories?.length ? (
