@@ -19,8 +19,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BrandMark } from './components/brand-mark.tsx';
 import { CommandPalette } from './components/command-palette.tsx';
-import { ConnectionState, NeedsYouCount } from './components/parts.tsx';
+import { EmptyState, ConnectionState, NeedsYouCount } from './components/parts.tsx';
 import { preloadMarkdown } from './components/rich-text.tsx';
+import { NewTaskSessionView } from './components/task-new-session.tsx';
 import { StatusMark } from './components/task-parts.tsx';
 import { BackLink, useSettle } from './components/ui.tsx';
 import { desktopBridge, type DesktopTitleBar } from './lib/desktop.ts';
@@ -28,6 +29,7 @@ import { formatPoliteAnnouncement, nextNeedsYouAnnouncement } from './lib/live-a
 import {
   backLinkTarget,
   navigateTo,
+  NEW_TASK_PATH,
   onLinkClick,
   PATHS,
   PLACE_LABEL_KEYS,
@@ -481,7 +483,7 @@ const WIDE_DETAIL_QUERY = '(min-width: 1280px)';
 export function App() {
   const route = useRoute();
   const place = route.place;
-  const { state: needsYou, draftStore } = useNeedsYouWithDraft();
+  const { state: needsYou, draftStore, taskDraftStore } = useNeedsYouWithDraft();
   const now = useNow(30_000);
   const count = needsYou.items?.length ?? 0;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -587,14 +589,22 @@ export function App() {
   const shellValue = useMemo(
     () => ({
       scrollRef,
+      taskDraftStore,
       panelTaskId,
       taskPanelOpen: showPanel,
       panelFocusToken,
       openTaskPanel,
       closeTaskPanel,
     }),
-    [panelTaskId, showPanel, panelFocusToken, openTaskPanel, closeTaskPanel],
+    [taskDraftStore, panelTaskId, showPanel, panelFocusToken, openTaskPanel, closeTaskPanel],
   );
+
+  const defaultSplitTaskId = useMemo(() => {
+    const grouped = groupTasks(needsYou.tasks);
+    return grouped.active[0]?.id ?? grouped.ended[0]?.id;
+  }, [needsYou.tasks]);
+  const splitTaskId = route.newTask ? undefined : (route.taskId ?? defaultSplitTaskId);
+  const showTasksWorkbench = place === 'tasks' && wideSplit;
 
   return (
     <ShellContext.Provider value={shellValue}>
@@ -631,7 +641,50 @@ export function App() {
               </div>
             )}
             {place !== 'chat' &&
-              (route.taskId ? (
+              (showTasksWorkbench ? (
+                <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <aside
+                    aria-label={t('tasks.list')}
+                    className="qk-gutter flex h-full w-70 shrink-0 flex-col overflow-x-hidden overflow-y-auto border-r border-line bg-surface-page px-3 py-4"
+                  >
+                    <TasksPage
+                      state={needsYou}
+                      split
+                      selectedTaskId={splitTaskId}
+                      newSessionActive={Boolean(route.newTask)}
+                      onSelectTask={(task) => navigateTo(taskPath(task.id))}
+                      onNewSession={() => navigateTo(NEW_TASK_PATH)}
+                    />
+                  </aside>
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                    {route.newTask ||
+                    (!route.taskId &&
+                      needsYou.tasks.length === 0 &&
+                      needsYou.items !== undefined) ? (
+                      <NewTaskSessionView
+                        state={needsYou}
+                        inSplit
+                        onCreated={(task) => navigateTo(taskPath(task.id))}
+                      />
+                    ) : splitTaskId ? (
+                      <TaskPage id={splitTaskId} state={needsYou} inSplit />
+                    ) : (
+                      <div className="flex min-h-0 flex-1 items-center justify-center p-8">
+                        <EmptyState icon={ListChecks} title={t('tasks.splitEmptyTitle')}>
+                          <p className="max-w-90 text-secondary text-text-secondary">
+                            {t('tasks.splitEmptyBody')}
+                          </p>
+                        </EmptyState>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : route.newTask ? (
+                <NewTaskSessionView
+                  state={needsYou}
+                  onCreated={(task) => navigateTo(taskPath(task.id), 'tasks')}
+                />
+              ) : route.taskId ? (
                 <TaskPage id={route.taskId} state={needsYou} />
               ) : (
                 <div

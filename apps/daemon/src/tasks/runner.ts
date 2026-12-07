@@ -9,6 +9,7 @@ import {
   TASK_SUMMARY_MAX_OUTPUTS,
   validateTaskResultSummary,
   type TaskClosure,
+  type TaskDraft,
   type TaskFile,
   type TaskMandate,
   type TaskNextRequest,
@@ -57,6 +58,7 @@ import {
   type WorkerMount,
   type WorkerRuntime,
   type WorkerStep,
+  type WorkerStreamDelta,
   type WorkerTurn,
   type WorkerUpdateRun,
 } from './worker.ts';
@@ -257,6 +259,120 @@ export class TaskRunner {
   private readonly creatingPr = new Set<string>();
   private readonly directNextControllers = new Map<string, AbortController>();
   private readonly closing = new AbortController();
+  private readonly taskDraftListeners = new Set<(draft: TaskDraft) => void>();
+  private readonly activeDrafts = new Map<string, Map<string, TaskDraft>>();
+  private readonly draftFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /**
+   * Subscribe to ephemeral live streaming updates (`event: task.draft`) across active tasks.
+   * Immediately replays any currently active streaming items so clients joining mid-turn see
+   * live prose/thinking/tool output with zero blank gap.
+   */
+  subscribeTaskDrafts(listener: (draft: TaskDraft) => void): () => void {
+    this.taskDraftListeners.add(listener);
+    for (const items of this.activeDrafts.values()) {
+      for (const draft of items.values()) {
+        try {
+          listener(draft);
+        } catch {
+          // Listener errors must never disrupt other subscribers.
+        }
+      }
+    }
+    return () => {
+      this.taskDraftListeners.delete(listener);
+    };
+  }
+
+  private broadcastTaskDraft(draft: TaskDraft): void {
+    for (const listener of this.taskDraftListeners) {
+      try {
+        listener(draft);
+      } catch {
+        // Ignore broken listener; stream close handler unsubscribes it.
+      }
+    }
+  }
+
+  private pushTaskDraftDelta(taskId: string, turn: number, update: WorkerStreamDelta): void {
+    const key = `${taskId}:${update.itemId}`;
+    let perTask = this.activeDrafts.get(taskId);
+    if (!perTask) {
+      perTask = new Map();
+      this.activeDrafts.set(taskId, perTask);
+    }
+    const existing = perTask.get(update.itemId);
+    const maxLen = update.kind === 'tool_output' ? 16_000 : 120_000;
+    const combined = (existing?.text ?? '') + update.delta;
+    const bounded =
+      update.kind === 'tool_output' && combined.length > maxLen
+        ? combined.slice(-maxLen)
+        : combined.slice(0, maxLen);
+
+    if (update.done) {
+      const pendingTimer = this.draftFlushTimers.get(key);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        this.draftFlushTimers.delete(key);
+      }
+      perTask.delete(update.itemId);
+      if (perTask.size === 0) this.activeDrafts.delete(taskId);
+      this.broadcastTaskDraft({
+        taskId,
+        turn,
+        itemId: update.itemId,
+        kind: update.kind,
+        text: '',
+        done: true,
+      });
+      return;
+    }
+
+    if (!update.delta) return;
+    const next: TaskDraft = {
+      taskId,
+      turn,
+      itemId: update.itemId,
+      kind: update.kind,
+      text: bounded,
+    };
+    perTask.set(update.itemId, next);
+    if (!this.draftFlushTimers.has(key)) {
+      // Send first chunk promptly, then coalesce high-frequency token bursts every 50ms.
+      if (!existing) {
+        this.broadcastTaskDraft(next);
+      }
+      const timer = setTimeout(() => {
+        this.draftFlushTimers.delete(key);
+        const latest = this.activeDrafts.get(taskId)?.get(update.itemId);
+        if (latest) this.broadcastTaskDraft(latest);
+      }, 50);
+      timer.unref?.();
+      this.draftFlushTimers.set(key, timer);
+    }
+  }
+
+  private clearTaskDrafts(taskId: string): void {
+    for (const [key, timer] of this.draftFlushTimers) {
+      if (key.startsWith(`${taskId}:`)) {
+        clearTimeout(timer);
+        this.draftFlushTimers.delete(key);
+      }
+    }
+    const perTask = this.activeDrafts.get(taskId);
+    if (!perTask) return;
+    this.activeDrafts.delete(taskId);
+    for (const draft of perTask.values()) {
+      this.broadcastTaskDraft({
+        taskId: draft.taskId,
+        turn: draft.turn,
+        itemId: draft.itemId,
+        kind: draft.kind,
+        text: '',
+        done: true,
+      });
+    }
+  }
 
   constructor(options: RunnerOptions) {
     this.options = options;
@@ -482,11 +598,32 @@ export class TaskRunner {
     id: string,
     text?: string,
     mode: 'queue' | 'interrupt' = 'queue',
-    options?: { freshSession?: boolean; attachments?: TaskAttachmentInput[] },
+    options?: {
+      freshSession?: boolean;
+      attachments?: TaskAttachmentInput[];
+      model?: string;
+      thinking?: string;
+    },
   ): TaskRecord {
     const { ledger } = this.options;
     const task = ledger.tasks.get(id);
     if (!task) throw new UserError(t('task.notFound'));
+    const nextModel =
+      options?.model !== undefined
+        ? options.model.trim()
+          ? options.model.trim()
+          : null
+        : undefined;
+    const nextThinking =
+      options?.thinking !== undefined
+        ? options.thinking.trim()
+          ? options.thinking.trim()
+          : null
+        : undefined;
+    const modelUpdate: { model?: string | null; thinking?: string | null } = {
+      ...(nextModel !== undefined ? { model: nextModel } : {}),
+      ...(nextThinking !== undefined ? { thinking: nextThinking } : {}),
+    };
     const said = text?.trim() ?? '';
     if (said.length > INSTRUCTION_MAX) throw new UserError(t('task.instructionTooLong'));
     const extraAttachments =
@@ -510,6 +647,9 @@ export class TaskRunner {
     if (!effectiveSaid && !idle) throw new UserError(t('task.instructionEmpty'));
 
     if (!idle) {
+      if (modelUpdate.model !== undefined || modelUpdate.thinking !== undefined) {
+        ledger.tasks.update(id, modelUpdate);
+      }
       if (mode === 'queue') {
         const queued = ledger.tasks.enqueue(id, effectiveSaid);
         if (extraAttachments) this.queuedAttachments.set(queued.id, extraAttachments);
@@ -553,6 +693,7 @@ export class TaskRunner {
         startedAt: now,
         sessionResumeFailed: false,
         closure: null,
+        ...modelUpdate,
         ...(freshSession ? { sessionId: null, sessionKept: false } : {}),
       },
       now,
@@ -1705,6 +1846,7 @@ export class TaskRunner {
         try {
           turn = await runtime.run(builtTurn);
         } finally {
+          this.clearTaskDrafts(task.id);
           grantedMcp?.revoke();
           research.checkFile({ force: true });
         }
@@ -2399,29 +2541,51 @@ export class TaskRunner {
         };
       },
       step: (step) => {
+        const kind = step.kind ?? 'tool';
         // The title names the command or file; while a step runs its detail is the tool's input.
         // Once it settles the detail is output, which can name any path, so it is not read then.
         const outsideWorkspace =
-          step.kind !== 'message' &&
+          kind === 'tool' &&
           reachesOutside(workspace.path, [
             step.title,
             step.status === 'running' ? step.detail : undefined,
           ]);
         tasks.step(taskId, {
           externalId: step.id,
-          kind: step.kind ?? 'tool',
+          kind,
+          ...(step.category ? { category: step.category } : {}),
           title: step.title,
           status: step.status,
           ...(step.detail === undefined ? {} : { detail: step.detail }),
           turn: turnNum,
           ...(outsideWorkspace ? { outsideWorkspace } : {}),
         });
-        if (step.kind !== 'message' && step.status === 'running' && step.title)
+        if ((kind === 'text' || kind === 'thought') && step.status !== 'running') {
+          this.pushTaskDraftDelta(taskId, turnNum, {
+            itemId: step.id,
+            kind: kind === 'thought' ? 'thought' : 'text',
+            delta: '',
+            done: true,
+          });
+        } else if (kind === 'tool' && step.status !== 'running') {
+          this.pushTaskDraftDelta(taskId, turnNum, {
+            itemId: step.id,
+            kind: 'tool_output',
+            delta: '',
+            done: true,
+          });
+        }
+        if (kind === 'tool' && step.status === 'running' && step.title)
           tasks.update(taskId, { currentStep: step.title });
-        this.inlineWaiters.get(taskId)?.onStep?.(step);
-        if (step.kind !== 'message' && (step.status === 'done' || step.status === 'failed')) {
+        if (kind === 'tool') {
+          this.inlineWaiters.get(taskId)?.onStep?.(step);
+        }
+        if (kind === 'tool' && (step.status === 'done' || step.status === 'failed')) {
           research?.checkFile();
         }
+      },
+      onDelta: (delta) => {
+        this.pushTaskDraftDelta(taskId, turnNum, delta);
       },
       onPlan: (entries) => {
         research?.setNativePlan(entries);

@@ -356,15 +356,40 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     );
   });
 
-  test('Mobile task detail folds initial goal, compacts deep step paths, aligns step icons, and uses PaperPlaneTilt send icon', () => {
+  test('Mobile task detail renders single-session live stream, bottom-anchored approvals, cockpit picker, and direct new session', () => {
     const taskSrc = read('app/tasks/[id].tsx');
-    assert.match(taskSrc, /const expandInitialGoal = false;/);
-    assert.match(taskSrc, /\bcompactStepTitle\b/);
+    const blocksSrc = read('src/components/task-session-blocks.tsx');
+    const newSessionSrc = read('app/tasks/new.tsx');
+    const stateSrc = read('src/state/quokka.tsx');
+    const tasksPaneSrc = read('src/components/tasks-pane.tsx');
+
+    assert.match(stateSrc, /\bcreateTaskDraftStore\b/);
+    assert.match(stateSrc, /\bonTaskDraftChange\b/);
+    assert.match(stateSrc, /\buseTaskDrafts\b/);
+
+    assert.match(taskSrc, /\bbuildTaskSessionStream\b/);
+    assert.match(taskSrc, /\buseTaskDrafts\b/);
+    assert.match(taskSrc, /\bMobileTaskTurnUserBubble\b/);
+    assert.match(taskSrc, /\bMobileTaskSessionBlockItem\b/);
+    assert.match(taskSrc, /\bMobileTaskCockpitPicker\b/);
     assert.match(taskSrc, /\bPaperPlaneTilt\b/);
+    const streamIdx = taskSrc.indexOf('MobileTaskSessionBlockItem');
+    const approvalIdx = taskSrc.indexOf('PhoneApprovalSummaryCard');
+    assert.ok(
+      streamIdx > 0 && approvalIdx > streamIdx,
+      'mobile pending approvals must be anchored at the bottom after the live single-session stream',
+    );
+
+    assert.match(blocksSrc, /\bcompactStepTitle\b/);
+    assert.match(blocksSrc, /\buseMobileSmoothStream\b/);
     assert.match(
-      taskSrc,
+      blocksSrc,
       /<Pressable[\s\S]*?accessibilityState=\{\{ expanded: isOpen \}\}[\s\S]*?<View style=\{styles\.stepIcon\}>\{icon\}<\/View>/,
       'mobile expandable step row must place status icon inside Pressable for vertical alignment',
     );
+
+    assert.match(newSessionSrc, /\bclient\.createTask\b/);
+    assert.match(newSessionSrc, /\bMobileTaskCockpitPicker\b/);
+    assert.match(tasksPaneSrc, /\/tasks\/new/);
   });
 });

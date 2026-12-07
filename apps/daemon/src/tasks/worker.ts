@@ -8,7 +8,10 @@ import type {
   EffectKind,
   ImageMimeType,
   LocalMountMode,
+  TaskDraftKind,
   TaskMandate,
+  TaskStep,
+  TaskStepCategory,
   WorkerApprovalModeChoice,
   WorkerModelCatalog,
 } from '@quokka/protocol';
@@ -90,10 +93,19 @@ export interface WorkerUsageSample {
 /** One line in the task's record. Reporting the same id again updates it. */
 export interface WorkerStep {
   id: string;
-  kind?: 'tool' | 'message';
+  kind?: TaskStep['kind'];
+  category?: TaskStepCategory;
   title: string;
   status: 'running' | 'done' | 'failed';
   detail?: string;
+}
+
+/** Ephemeral live streaming delta emitted during a worker turn (text, thought, or tool output). */
+export interface WorkerStreamDelta {
+  itemId: string;
+  kind: TaskDraftKind;
+  delta: string;
+  done?: boolean;
 }
 
 export interface WorkerTurn {
@@ -147,6 +159,8 @@ export interface WorkerTurn {
   /** Ask the gate; undefined when the action may not run. */
   ask(action: WorkerAction): Promise<Allowed | undefined>;
   step(step: WorkerStep): void;
+  /** Emit ephemeral live streaming deltas (`text`, `thought`, `tool_output`) during a turn. */
+  onDelta?(delta: WorkerStreamDelta): void;
   /** Report a native plan update from the runtime (e.g. Codex `turn/plan/updated`, ACP `plan`). */
   onPlan?(entries: readonly RawPlanEntry[]): void;
   /** Report daemon-observed read sources (fetched/browsed URLs, read file paths). */

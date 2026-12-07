@@ -25,6 +25,9 @@ import { ApprovalError, type ApprovalGate } from '../approvals/gate.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import { UserError } from '../shared/errors.ts';
 import { isMultiRepo, publicTask } from '../tasks/store.ts';
+import { REPOSITORY, type RepoTasks } from '../tasks/repo-tasks.ts';
+import { resolveRepoSet } from '../tasks/repo-set.ts';
+import { BUILTIN_RUNTIME_NAME } from '../tasks/builtin-worker.ts';
 import {
   listChangedReposFiles,
   listChangedWorkspaceFiles,
@@ -91,6 +94,8 @@ export interface ApiOptions {
   ledger: Ledger;
   gate: ApprovalGate;
   tasks: TaskRunner;
+  /** Repository task launcher (GitHub/provider + multi-repo); optional in minimal test servers. */
+  repoTasks?: RepoTasks;
   actions: NeedsYouActions;
   /** The main assistant; without it, /assistant is not found. */
   assistant?: MainAssistant;
@@ -238,6 +243,7 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
         return streamEvents(req, res, ledger, after, streams, caller.device, {
           heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS,
           draftDelta: url.searchParams.get('draft') === 'delta',
+          tasks,
           ...(assistant ? { assistant } : {}),
         });
       }
@@ -399,7 +405,16 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
       if (assistant && (path === '/assistant' || path.startsWith('/assistant/')))
         return assistantRoutes(req, res, path, url.searchParams, assistant);
       if (path === '/tasks' || path.startsWith('/tasks/'))
-        return taskRoutes(req, res, path, url.searchParams, ledger, tasks, assistant);
+        return taskRoutes(
+          req,
+          res,
+          path,
+          url.searchParams,
+          ledger,
+          tasks,
+          assistant,
+          options.repoTasks,
+        );
       if (path.startsWith('/mobile-updates/')) {
         const origin = `${remote ? 'https' : 'http'}://${host}`;
         void serveMobileUpdates(req, res, path, url, origin, {
@@ -971,8 +986,14 @@ function streamEvents(
   {
     heartbeatMs,
     assistant,
+    tasks,
     draftDelta = false,
-  }: { heartbeatMs: number; assistant?: MainAssistant; draftDelta?: boolean },
+  }: {
+    heartbeatMs: number;
+    assistant?: MainAssistant;
+    tasks?: TaskRunner;
+    draftDelta?: boolean;
+  },
 ): void {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -1016,10 +1037,31 @@ function streamEvents(
     }
     write(`event: draft\ndata: ${JSON.stringify(payload)}\n\n`);
   });
+  const lastTaskDraftTexts = new Map<string, string>();
+  const unsubscribeTaskDrafts = tasks?.subscribeTaskDrafts((draft) => {
+    const key = `${draft.taskId}:${draft.itemId}`;
+    let payload = draft;
+    if (draft.done) {
+      lastTaskDraftTexts.delete(key);
+    } else if (draftDelta) {
+      const prev = lastTaskDraftTexts.get(key) ?? '';
+      if (prev.length > 0 && draft.text.startsWith(prev)) {
+        const added = draft.text.slice(prev.length);
+        if (added.length === 0) return;
+        lastTaskDraftTexts.set(key, draft.text);
+        const { text: _full, ...rest } = draft;
+        payload = { text: '', delta: added, ...rest };
+      } else {
+        lastTaskDraftTexts.set(key, draft.text);
+      }
+    }
+    write(`event: task.draft\ndata: ${JSON.stringify(payload)}\n\n`);
+  });
   const heartbeat = setInterval(() => write(': keep-alive\n\n'), heartbeatMs);
   const end = () => {
     unsubscribe();
     unsubscribeDrafts?.();
+    unsubscribeTaskDrafts?.();
     clearInterval(heartbeat);
     streams.delete(end);
     res.end();
@@ -1053,18 +1095,19 @@ function taskRoutes(
   ledger: Ledger,
   tasks: TaskRunner,
   assistant?: MainAssistant,
+  repoTasks?: RepoTasks,
 ): void {
   if (req.method === 'GET' && path === '/tasks')
     return json(res, ledger.tasks.list().map(publicTask));
   if (req.method === 'POST' && path === '/tasks') {
-    void readJson(req)
+    void readJson(req, MESSAGE_BODY)
       .then(
         (body) => {
           const input = (body ?? {}) as Record<string, unknown>;
           const field = (name: string, max: number) => {
             const value = input[name];
             return typeof value === 'string' && value.trim() && value.length <= max
-              ? value
+              ? value.trim()
               : undefined;
           };
           const title = field('title', 200);
@@ -1075,31 +1118,198 @@ function taskRoutes(
           const runtime = input['runtime'] === undefined ? undefined : field('runtime', 64);
           const model = input['model'] === undefined ? undefined : field('model', 200);
           const thinking = input['thinking'] === undefined ? undefined : field('thinking', 64);
+          const project = input['project'] === undefined ? undefined : field('project', 120);
+          const rawMandate = input['mandate'];
+          const mandate =
+            rawMandate === undefined
+              ? undefined
+              : rawMandate === 'workspace-write' ||
+                  rawMandate === 'readonly-inspect' ||
+                  rawMandate === 'readonly-compute'
+                ? rawMandate
+                : null;
+          const rawRepos = input['repositories'];
+          let parsedRepos: { repo: string; readonly?: boolean }[] | undefined;
+          if (rawRepos !== undefined) {
+            if (!Array.isArray(rawRepos) || rawRepos.length > 20) {
+              return problem(res, 400, t('task.badInput'));
+            }
+            parsedRepos = [];
+            for (const entry of rawRepos) {
+              if (!entry || typeof entry !== 'object') {
+                return problem(res, 400, t('task.badInput'));
+              }
+              const rec = entry as Record<string, unknown>;
+              const name =
+                typeof rec['name'] === 'string' && rec['name'].trim()
+                  ? rec['name'].trim()
+                  : undefined;
+              const access = rec['access'];
+              if (!name || (access !== 'write' && access !== 'readonly')) {
+                return problem(res, 400, t('task.badInput'));
+              }
+              parsedRepos.push({ repo: name, readonly: access === 'readonly' });
+            }
+          }
+          const rawAttIds = input['attachmentIds'];
+          const taskAttachments: TaskAttachmentInput[] = [];
+          if (rawAttIds !== undefined) {
+            if (
+              !Array.isArray(rawAttIds) ||
+              !rawAttIds.every((item) => typeof item === 'string' && item.length <= 64)
+            )
+              return problem(res, 400, t('assistant.attachmentMissing'));
+            const uniqueIds = [...new Set(rawAttIds.map((item) => item.trim()).filter(Boolean))];
+            if (uniqueIds.length > ATTACHMENTS_PER_MESSAGE)
+              return problem(
+                res,
+                400,
+                t('assistant.tooManyAttachments', { max: ATTACHMENTS_PER_MESSAGE }),
+              );
+            for (const attId of uniqueIds) {
+              const found = assistant?.readAttachment(attId);
+              if (!found) return problem(res, 400, t('assistant.attachmentMissing'));
+              taskAttachments.push({
+                ...(found.meta.kind ? { kind: found.meta.kind } : {}),
+                ...(found.meta.filename ? { filename: found.meta.filename } : {}),
+                mimeType: found.meta.mimeType,
+                bytes: found.bytes,
+              });
+            }
+          }
           if (
             !title ||
             !goal ||
+            mandate === null ||
             (input['repository'] !== undefined && !repository) ||
             (input['base'] !== undefined && (!base || !repository)) ||
             (input['runtime'] !== undefined && !runtime) ||
             (input['model'] !== undefined && !model) ||
-            (input['thinking'] !== undefined && !thinking)
+            (input['thinking'] !== undefined && !thinking) ||
+            (input['project'] !== undefined && !project)
           )
             return problem(res, 400, t('task.badInput'));
           try {
-            json(
-              res,
-              publicTask(
-                tasks.start({
+            const origin = { kind: 'manual' as const, label: t('task.session.originManual') };
+            const effectiveRuntime =
+              runtime ??
+              (mandate === 'readonly-compute' && tasks.hasBuiltin()
+                ? BUILTIN_RUNTIME_NAME
+                : undefined);
+            let created;
+            if (project || (parsedRepos && parsedRepos.length > 0)) {
+              const resolved = resolveRepoSet(ledger, project, parsedRepos);
+              if (!resolved || resolved.repos.length === 0) {
+                throw new UserError(t('task.session.noAvailableTarget'));
+              }
+              if (!repoTasks && resolved.repos.some((r) => r.source === 'provider')) {
+                throw new UserError(t('repo.noProvider'));
+              }
+              created = repoTasks
+                ? repoTasks.startMulti({
+                    title,
+                    goal,
+                    intent: goal,
+                    origin,
+                    ...(resolved.project ? { project: resolved.project } : {}),
+                    repos: resolved.repos,
+                    ...(mandate ? { mandate } : {}),
+                    ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+                    ...(model ? { model } : {}),
+                    ...(thinking ? { thinking } : {}),
+                    ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
+                  })
+                : tasks.start({
+                    title,
+                    goal,
+                    intent: goal,
+                    origin,
+                    ...(resolved.project ? { project: resolved.project } : {}),
+                    repos: resolved.repos,
+                    ...(mandate ? { mandate } : {}),
+                    ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+                    ...(model ? { model } : {}),
+                    ...(thinking ? { thinking } : {}),
+                    ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
+                  });
+            } else if (repository) {
+              const localMount = ledger.mounts.get(repository);
+              if (localMount && localMount.mode === 'git-worktree') {
+                if (!localMount.available) {
+                  throw new UserError(t('mounts.unavailable', { alias: localMount.alias }));
+                }
+                created = tasks.start({
                   title,
                   goal,
-                  ...(repository ? { repository } : {}),
+                  intent: goal,
+                  origin,
+                  repository: localMount.path,
+                  repoName: localMount.alias,
                   ...(base ? { base } : {}),
-                  ...(runtime ? { runtime } : {}),
+                  ...(mandate ? { mandate } : {}),
+                  ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
                   ...(model ? { model } : {}),
                   ...(thinking ? { thinking } : {}),
-                }),
-              ),
-            );
+                  ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
+                });
+              } else if (
+                REPOSITORY.test(repository) &&
+                !repository.includes('..') &&
+                !existsSync(repository)
+              ) {
+                if (!repoTasks) throw new UserError(t('repo.noProvider'));
+                created = repoTasks.start({
+                  title,
+                  goal,
+                  intent: goal,
+                  origin,
+                  repository,
+                  ...(mandate ? { mandate } : {}),
+                  ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+                  ...(model ? { model } : {}),
+                  ...(thinking ? { thinking } : {}),
+                  ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
+                });
+              } else {
+                created = tasks.start({
+                  title,
+                  goal,
+                  intent: goal,
+                  origin,
+                  repository,
+                  ...(base ? { base } : {}),
+                  ...(mandate ? { mandate } : {}),
+                  ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+                  ...(model ? { model } : {}),
+                  ...(thinking ? { thinking } : {}),
+                  ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
+                });
+              }
+            } else {
+              created = tasks.start({
+                title,
+                goal,
+                intent: goal,
+                origin,
+                ...(mandate ? { mandate } : {}),
+                ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+                ...(model ? { model } : {}),
+                ...(thinking ? { thinking } : {}),
+                ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
+              });
+            }
+            const auditId = ledger.audit.record({
+              taskId: created.id,
+              actor: 'user',
+              tool: 'task.start',
+              effect: created.mandate === 'workspace-write' ? 'local-write' : 'read-only',
+              what: t('task.session.auditDirectStart', { title: created.title }),
+              target: created.repoName ?? created.project ?? created.title,
+              decision: 'allowed',
+              decidedBy: 'user',
+            });
+            ledger.audit.settle(auditId, 'done');
+            json(res, publicTask(created));
           } catch (err) {
             if (!(err instanceof UserError)) throw err;
             problem(res, 400, err.message);
@@ -1229,16 +1439,24 @@ function taskRoutes(
             mode?: unknown;
             freshSession?: unknown;
             attachmentIds?: unknown;
+            model?: unknown;
+            thinking?: unknown;
           };
           const text = parsed.text;
           const mode = parsed.mode;
           const freshSession = parsed.freshSession;
           const attachmentIds = parsed.attachmentIds;
+          const model = parsed.model;
+          const thinking = parsed.thinking;
           if (text !== undefined && typeof text !== 'string')
             return problem(res, 400, t('task.instructionEmpty'));
           if (mode !== undefined && mode !== 'queue' && mode !== 'interrupt')
             return problem(res, 400, t('api.badBody'));
           if (freshSession !== undefined && typeof freshSession !== 'boolean')
+            return problem(res, 400, t('api.badBody'));
+          if (model !== undefined && (typeof model !== 'string' || model.length > 200))
+            return problem(res, 400, t('api.badBody'));
+          if (thinking !== undefined && (typeof thinking !== 'string' || thinking.length > 64))
             return problem(res, 400, t('api.badBody'));
           const taskAttachments: TaskAttachmentInput[] = [];
           if (attachmentIds !== undefined) {
@@ -1268,11 +1486,16 @@ function taskRoutes(
             }
           }
           const instructOptions =
-            freshSession === undefined && taskAttachments.length === 0
+            freshSession === undefined &&
+            taskAttachments.length === 0 &&
+            model === undefined &&
+            thinking === undefined
               ? undefined
               : {
                   ...(freshSession !== undefined ? { freshSession } : {}),
                   ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
+                  ...(model !== undefined ? { model } : {}),
+                  ...(thinking !== undefined ? { thinking } : {}),
                 };
           try {
             json(res, publicTask(tasks.instruct(id, text, mode ?? 'queue', instructOptions)));

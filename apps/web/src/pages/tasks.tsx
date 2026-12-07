@@ -10,7 +10,7 @@ import {
 } from '@quokka/client-core';
 import type { Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { ArrowUp, ListChecks, MagnifyingGlass, X } from '@phosphor-icons/react';
+import { ArrowUp, ListChecks, MagnifyingGlass, Plus, X } from '@phosphor-icons/react';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { EmptyState, LinkButton, SignedOut, SkeletonRows } from '../components/parts.tsx';
 import { TaskRow } from '../components/task-parts.tsx';
@@ -22,7 +22,7 @@ import {
   WorkingRing,
   type SegmentedOption,
 } from '../components/ui.tsx';
-import { navigateTo, onLinkClick, PATHS } from '../lib/router.ts';
+import { navigateTo, NEW_TASK_PATH, onLinkClick, PATHS } from '../lib/router.ts';
 import { useNow } from '../lib/use-now.ts';
 import { setAssistantPrefill } from './chat.tsx';
 
@@ -167,12 +167,16 @@ export function TasksPage({
   state,
   selectedTaskId,
   split = false,
+  newSessionActive = false,
   onSelectTask,
+  onNewSession,
 }: {
   state: NeedsYouState;
   selectedTaskId?: string | undefined;
   split?: boolean;
+  newSessionActive?: boolean;
   onSelectTask?: ((task: Task) => void) | undefined;
+  onNewSession?: (() => void) | undefined;
 }) {
   const now = useNow(30_000);
   const isPhone = useIsPhone();
@@ -204,50 +208,81 @@ export function TasksPage({
   return (
     <div
       className={
-        'flex min-h-0 min-w-0 flex-1 flex-col gap-6 tablet:gap-8 ' +
+        'flex min-h-0 min-w-0 flex-1 flex-col ' +
         (split
-          ? ''
-          : '-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+72px)] bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+72px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:p-0')
+          ? 'gap-4'
+          : '-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+72px)] gap-6 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+72px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:gap-8 tablet:bg-transparent tablet:p-0')
       }
     >
-      <div className="flex min-w-0 flex-1 flex-col gap-6 tablet:gap-8">
+      <div className={'flex min-w-0 flex-1 flex-col ' + (split ? 'gap-4' : 'gap-6 tablet:gap-8')}>
         {state.connection === 'reconnecting' && <OfflineBanner message={t('tasks.offline')} />}
 
         <header className="flex flex-col gap-2">
-          <div className="flex items-center gap-4 px-1 tablet:px-0">
-            {!split && (
-              <a
-                href={PATHS.today}
-                onClick={onLinkClick('today')}
-                className="flex min-h-11 items-center text-display font-semibold text-text-muted transition-colors hover:text-text-primary tablet:hidden"
-              >
-                {t('nav.today')}
-              </a>
-            )}
-            {!split && (
-              <h1 className="flex-1 text-display font-semibold text-text-primary">
-                {t('nav.tasks')}
-              </h1>
-            )}
-            {!split && hasTasks && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFinding((prev) => {
-                    if (prev) setQuery('');
-                    return !prev;
-                  });
-                }}
-                aria-label={t('tasks.p4.searchToggle')}
-                title={t('tasks.p4.searchToggle')}
-                aria-expanded={finding}
-                className={
-                  'flex size-11 shrink-0 items-center justify-center rounded-full text-text-primary transition-colors tablet:hidden ' +
-                  (finding ? 'bg-surface-card' : 'bg-transparent hover:bg-surface-card')
-                }
-              >
-                <MagnifyingGlass aria-hidden size={24} />
-              </button>
+          <div className="flex items-center gap-3 px-1 tablet:px-0">
+            {split ? (
+              <>
+                <h1 className="flex-1 text-title font-semibold text-text-primary">
+                  {t('nav.tasks')}
+                </h1>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onNewSession) onNewSession();
+                    else navigateTo(NEW_TASK_PATH);
+                  }}
+                  aria-current={newSessionActive ? 'page' : undefined}
+                  className={
+                    'inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-caption font-semibold transition-colors ' +
+                    (newSessionActive
+                      ? 'bg-accent text-accent-on'
+                      : 'border border-line bg-surface-card text-text-primary hover:bg-surface-sunken')
+                  }
+                >
+                  <Plus aria-hidden size={14} weight="bold" />
+                  <span>{t('tasks.newSession')}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <a
+                  href={PATHS.today}
+                  onClick={onLinkClick('today')}
+                  className="flex min-h-11 items-center text-display font-semibold text-text-muted transition-colors hover:text-text-primary tablet:hidden"
+                >
+                  {t('nav.today')}
+                </a>
+                <h1 className="flex-1 text-display font-semibold text-text-primary">
+                  {t('nav.tasks')}
+                </h1>
+                <a
+                  href={NEW_TASK_PATH}
+                  onClick={onLinkClick(NEW_TASK_PATH, 'tasks')}
+                  className="inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-accent px-3.5 text-secondary font-semibold text-accent-on transition-opacity hover:opacity-90"
+                >
+                  <Plus aria-hidden size={16} weight="bold" />
+                  <span>{t('tasks.newSession')}</span>
+                </a>
+                {hasTasks && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFinding((prev) => {
+                        if (prev) setQuery('');
+                        return !prev;
+                      });
+                    }}
+                    aria-label={t('tasks.p4.searchToggle')}
+                    title={t('tasks.p4.searchToggle')}
+                    aria-expanded={finding}
+                    className={
+                      'flex size-11 shrink-0 items-center justify-center rounded-full text-text-primary transition-colors tablet:hidden ' +
+                      (finding ? 'bg-surface-card' : 'bg-transparent hover:bg-surface-card')
+                    }
+                  >
+                    <MagnifyingGlass aria-hidden size={24} />
+                  </button>
+                )}
+              </>
             )}
           </div>
         </header>
@@ -337,9 +372,18 @@ export function TasksPage({
           >
             <EmptyState icon={ListChecks} title={t('tasks.emptyTitle')}>
               <p className="max-w-100 text-secondary text-text-secondary">{t('tasks.emptyBody')}</p>
-              <LinkButton href={PATHS.chat} onClick={onLinkClick('chat', 'tasks')} primary>
-                {t('tasks.emptyAction')}
-              </LinkButton>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <LinkButton
+                  href={NEW_TASK_PATH}
+                  onClick={onLinkClick(NEW_TASK_PATH, 'tasks')}
+                  primary
+                >
+                  {t('tasks.newSession')}
+                </LinkButton>
+                <LinkButton href={PATHS.chat} onClick={onLinkClick('chat', 'tasks')}>
+                  {t('tasks.emptyAction')}
+                </LinkButton>
+              </div>
             </EmptyState>
           </section>
         ) : filtered.length === 0 ? (
@@ -381,6 +425,7 @@ export function TasksPage({
                       from="tasks"
                       selected={split && selectedTaskId === task.id}
                       hideChevron={split}
+                      compact={split}
                       onSelect={split ? onSelectTask : undefined}
                     />
                   ))}
@@ -401,6 +446,7 @@ export function TasksPage({
                       from="tasks"
                       selected={split && selectedTaskId === task.id}
                       hideChevron={split}
+                      compact={split}
                       onSelect={split ? onSelectTask : undefined}
                     />
                   ))}
@@ -411,7 +457,7 @@ export function TasksPage({
         )}
       </div>
 
-      <TasksBottomComposer state={state} split={split} isPhone={isPhone} />
+      {!split && <TasksBottomComposer state={state} split={split} isPhone={isPhone} />}
     </div>
   );
 }

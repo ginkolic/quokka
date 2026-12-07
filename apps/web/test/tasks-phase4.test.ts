@@ -228,12 +228,12 @@ describe('Phase 4: Tasks list and Task detail', () => {
       'Ask Assistant button should not render on the task page',
     );
 
-    // Waiting state sections: Conclusion, Diff, folded Goal / Steps, and active composer.
+    // Waiting state sections: Turn 1 user bubble, Conclusion prose, Diff, Steps, and active composer.
     // (ApprovalCard itself uses client-only usePlace() inside CardQuestion, verified live in browser.)
-    assert.ok(headerHtml.includes(t('task.p4.conclusionTitle', { runtime: 'codex' })));
+    assert.ok(headerHtml.includes(task.goal));
+    assert.ok(headerHtml.includes(task.summary!));
     assert.ok(headerHtml.includes('test/date.test.ts'));
-    assert.ok(headerHtml.includes(t('task.goalLabel')));
-    assert.ok(headerHtml.includes(t('task.turnSteps', { count: 2 })));
+    assert.ok(headerHtml.includes('运行全部测试'));
     assert.ok(headerHtml.includes(t('task.p4.composerActive')));
 
     // Back link also honors other origins (e.g. chat, tasks).
@@ -301,11 +301,10 @@ describe('Phase 4: Tasks list and Task detail', () => {
         initialSteps: steps,
       }),
     );
-    assert.ok(withoutResearchData.includes(t('task.p4.progressTitle')));
+    assert.ok(withoutResearchData.includes(research.goal));
     assert.ok(withoutResearchData.includes('定下三个候选'));
     assert.ok(withoutResearchData.includes('正在读 sqlite-vec 的文档'));
-    assert.ok(withoutResearchData.includes(t('task.p4.askedTitle')));
-    assert.ok(withoutResearchData.includes(t('task.p4.boundaryStandalone')));
+    assert.ok(withoutResearchData.includes(t('task.p4.mandateWorkspaceWrite')));
     // #111 sections must be hidden when daemon does not provide structured research data.
     assert.ok(!withoutResearchData.includes(t('task.p4.findingsTitle')));
     assert.ok(!withoutResearchData.includes('读过的资料'));
@@ -414,7 +413,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
       }),
     );
     assert.ok(doneHtml.includes(t('task.p4.statusDone')));
-    assert.ok(doneHtml.includes(t('task.p4.conclusionTitle', { runtime: 'codex' })));
+    assert.ok(doneHtml.includes('补了 6 个键盘导航用例，全部通过。'));
     assert.ok(!doneHtml.includes(t('task.p4.nextTitle')));
     assert.ok(doneHtml.includes(t('task.p4.composerEnded')));
     assert.ok(!doneHtml.includes(`>${t('task.stop')}<`), 'Ended task must not show Stop');
@@ -458,7 +457,8 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.ok(failedHtml.includes(t('task.p4.retry')));
     assert.ok(failedHtml.includes(t('task.p4.tryOtherWorker', { runtime: 'pi' })));
     assert.ok(failedHtml.includes(t('task.p4.viewRawLog')));
-    assert.ok(failedHtml.includes(t('task.p4.progressWhereTitle')));
+    assert.ok(failedHtml.includes('安装依赖'));
+    assert.ok(failedHtml.includes('ETIMEDOUT registry.npmjs.org'));
 
     // 2b. Failed before workspace creation: hides retry and switch-worker buttons, blocks composer
     const prepFailedTask = makeTask('t-prep-failed', {
@@ -761,11 +761,13 @@ describe('Phase 4: Tasks list and Task detail', () => {
         ],
       }),
     );
+    const runStep1Idx = runningHtml.indexOf('第一轮的旧步骤');
     const runR1Idx = runningHtml.indexOf(turn1Reply);
     const runP2Idx = runningHtml.indexOf(turn2Prompt);
     const runStep2Idx = runningHtml.indexOf('第二轮的实时步骤');
-    assert.ok(runR1Idx >= 0 && runP2Idx > runR1Idx && runStep2Idx > runP2Idx);
-    assert.equal(runningHtml.includes('第一轮的旧步骤'), false);
+    assert.ok(
+      runStep1Idx >= 0 && runR1Idx > runStep1Idx && runP2Idx > runR1Idx && runStep2Idx > runP2Idx,
+    );
 
     // Waiting after Turn 2: Turn 1 stays at top and Turn 2 reply appears once after Turn 2 prompt.
     const waitingTask = makeTask('t-multi-wait', {
@@ -863,18 +865,19 @@ describe('Phase 4: Tasks list and Task detail', () => {
   });
 
   test('TaskPage folds long progress steps, research plans, and read sources by default with expand/collapse controls', () => {
-    // 1. Long real tool step timeline (8 steps -> folded summary + latest 3 steps inline).
+    // 1. Consecutive exploratory read steps (8 steps) group into one compact collapsed strip.
     const longStepsTask = makeTask('t-long-steps', {
       title: '重构全部接口测试',
       status: 'running',
-      currentStep: '步骤 8：处理文件 8',
+      currentStep: '读取 · src/file-8.ts',
     });
     const manySteps: TaskStep[] = Array.from({ length: 8 }, (_, idx) => ({
       id: idx + 1,
       taskId: longStepsTask.id,
       at: `2026-12-01T08:0${idx}:00Z`,
       kind: 'tool',
-      title: `步骤 ${idx + 1}：处理文件 ${idx + 1}`,
+      category: 'read',
+      title: `读取 · src/file-${idx + 1}.ts`,
       status: idx === 7 ? 'running' : 'done',
     }));
     const stepsHtml = renderToStaticMarkup(
@@ -885,11 +888,14 @@ describe('Phase 4: Tasks list and Task detail', () => {
         initialSteps: manySteps,
       }),
     );
-    assert.ok(stepsHtml.includes(t('task.p4.stepsExpandAll', { count: 8 })));
-    assert.ok(stepsHtml.includes(t('task.p4.stepsHiddenHint', { count: 5 })));
+    assert.ok(
+      stepsHtml.includes(
+        t('task.session.readGroupCurrent', { current: '读取 · src/file-8.ts', count: 8 }),
+      ),
+    );
     assert.ok(stepsHtml.includes('aria-expanded="false"'));
-    assert.ok(!stepsHtml.includes('步骤 1：处理文件 1'));
-    assert.ok(stepsHtml.includes('步骤 8：处理文件 8'));
+    assert.ok(!stepsHtml.includes('src/file-1.ts'));
+    assert.ok(stepsHtml.includes('src/file-8.ts'));
 
     // 2. Long structured research plan (7 steps) and read sources (6 sources) both fold by default.
     const longResearchTask = makeTask('t-long-research', {
@@ -1007,7 +1013,6 @@ describe('Phase 4: Tasks list and Task detail', () => {
     );
     assert.ok(stalledHtml.includes(t('task.p4.watchdogTitle')));
     assert.ok(stalledHtml.includes('已超过 10 分钟没有新进展'));
-    assert.ok(stalledHtml.includes(t('task.p4.boundaryReadonly')));
     assert.ok(stalledHtml.includes(t('task.p4.mandateReadonly')));
 
     // Done multi-turn task keeps chronological order BEFORE right-rail delivery/diff/sources,
@@ -1169,12 +1174,12 @@ describe('Phase 4: Tasks list and Task detail', () => {
       }),
     );
 
-    // 1. Initial goal is folded by default in narrow embedded panel so Progress sits near top.
-    assert.ok(embeddedHtml.includes(t('task.goalLabel')));
+    // 1. Embedded side panel renders Turn 1 as a unified user bubble (no expanded 交代给它的 card).
+    assert.ok(embeddedHtml.includes(runningTask.goal));
     assert.equal(
       embeddedHtml.includes(t('task.p4.askedTitle')),
       false,
-      'embedded side panel should fold initial goal instead of showing expanded 交代给它的 card',
+      'embedded side panel should not render the legacy expanded 交代给它的 card',
     );
 
     // 2. Status appears once on the action bar with Stop (no Ask Assistant entry point).
@@ -1191,16 +1196,12 @@ describe('Phase 4: Tasks list and Task detail', () => {
       'status label must appear once in embedded header, not duplicated',
     );
 
-    // 3. Progress step compacts deep path so filename stays visible, and puts icon inside the expandable button.
+    // 3. Consecutive read steps group cleanly in embedded panel and compact the deep path.
     assert.ok(
-      embeddedHtml.includes('components/task-handoff-card.tsx'),
+      embeddedHtml.includes('test/shared.test.ts'),
       'embedded panel should compact deep paths so filenames stay visible',
     );
-    assert.match(
-      embeddedHtml,
-      /<button[^>]*aria-expanded="false"[^>]*>[\s\S]*?text-status-done[\s\S]*?components\/task-handoff-card\.tsx[\s\S]*?<\/button>/,
-      'status icon must sit inside the expandable step button for vertical alignment',
-    );
+    assert.ok(embeddedHtml.includes('aria-expanded="false"'));
 
     // 4. Queued follow-up highlights 立即执行 distinctly from muted 排队中 status.
     assert.match(embeddedHtml, new RegExp(`text-status-needs-you[^>]*>${t('task.queuedRunNow')}<`));

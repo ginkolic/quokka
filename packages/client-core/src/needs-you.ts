@@ -43,8 +43,10 @@ import type {
   NeedsYouBatchResult,
   NeedsYouItem,
   NewChatMessage,
+  NewTask,
   Task,
   TaskDiff,
+  TaskDraft,
   TaskFile,
   TaskFileContent,
   TaskNextRequest,
@@ -159,6 +161,128 @@ export function createDraftStore(): DraftStore {
   };
 }
 
+/** Live streaming drafts for one task, keyed by itemId. */
+export type TaskDraftSnapshot = Readonly<Record<string, TaskDraft>>;
+
+export const EMPTY_TASK_DRAFTS: TaskDraftSnapshot = Object.freeze({});
+
+/** Lightweight external store for high-frequency per-task streaming drafts (`event: task.draft`). */
+export interface TaskDraftStore {
+  getTaskSnapshot(taskId: string): TaskDraftSnapshot;
+  subscribe(listener: () => void): () => void;
+  subscribeTask(taskId: string, listener: () => void): () => void;
+  apply(draft: TaskDraft): void;
+  clearTask(taskId: string): void;
+  reset(): void;
+}
+
+/** Decode an incoming SSE `task.draft` payload (full snapshot or incremental `delta` suffix). */
+export function applyTaskDraftUpdate(prev: TaskDraft | undefined, payload: TaskDraft): TaskDraft {
+  const canAppend =
+    typeof payload.delta === 'string' &&
+    prev !== undefined &&
+    prev.taskId === payload.taskId &&
+    prev.itemId === payload.itemId &&
+    prev.kind === payload.kind;
+  const text = canAppend ? prev.text + payload.delta : payload.text;
+  return {
+    taskId: payload.taskId,
+    turn: payload.turn,
+    itemId: payload.itemId,
+    kind: payload.kind,
+    text,
+    ...(payload.done ? { done: true } : {}),
+  };
+}
+
+/** Create a per-task subscribable store for live `event: task.draft` updates. */
+export function createTaskDraftStore(): TaskDraftStore {
+  const byTask = new Map<string, TaskDraftSnapshot>();
+  const globalListeners = new Set<() => void>();
+  const taskListeners = new Map<string, Set<() => void>>();
+
+  const notifyTask = (taskId: string) => {
+    const scoped = taskListeners.get(taskId);
+    if (scoped) {
+      for (const listener of scoped) listener();
+    }
+    for (const listener of globalListeners) listener();
+  };
+
+  const notifyAll = (affectedTaskIds: Iterable<string>) => {
+    const notified = new Set<() => void>();
+    for (const taskId of affectedTaskIds) {
+      const scoped = taskListeners.get(taskId);
+      if (!scoped) continue;
+      for (const listener of scoped) {
+        if (!notified.has(listener)) {
+          notified.add(listener);
+          listener();
+        }
+      }
+    }
+    for (const listener of globalListeners) {
+      if (!notified.has(listener)) {
+        notified.add(listener);
+        listener();
+      }
+    }
+  };
+
+  return {
+    getTaskSnapshot: (taskId) => byTask.get(taskId) ?? EMPTY_TASK_DRAFTS,
+    subscribe(listener) {
+      globalListeners.add(listener);
+      return () => {
+        globalListeners.delete(listener);
+      };
+    },
+    subscribeTask(taskId, listener) {
+      let set = taskListeners.get(taskId);
+      if (!set) {
+        set = new Set();
+        taskListeners.set(taskId, set);
+      }
+      set.add(listener);
+      return () => {
+        const current = taskListeners.get(taskId);
+        if (!current) return;
+        current.delete(listener);
+        if (current.size === 0) taskListeners.delete(taskId);
+      };
+    },
+    apply(draft) {
+      const current = byTask.get(draft.taskId);
+      if (draft.done) {
+        if (!current || !(draft.itemId in current)) return;
+        const { [draft.itemId]: _, ...rest } = current;
+        if (Object.keys(rest).length === 0) byTask.delete(draft.taskId);
+        else byTask.set(draft.taskId, rest);
+        notifyTask(draft.taskId);
+        return;
+      }
+      const prev = current?.[draft.itemId];
+      const next = applyTaskDraftUpdate(prev, draft);
+      if (prev && prev.text === next.text && prev.kind === next.kind && prev.turn === next.turn) {
+        return;
+      }
+      byTask.set(draft.taskId, { ...(current ?? {}), [draft.itemId]: next });
+      notifyTask(draft.taskId);
+    },
+    clearTask(taskId) {
+      if (!byTask.has(taskId)) return;
+      byTask.delete(taskId);
+      notifyTask(taskId);
+    },
+    reset() {
+      if (byTask.size === 0) return;
+      const affected = [...byTask.keys()];
+      byTask.clear();
+      notifyAll(affected);
+    },
+  };
+}
+
 /** The part of the browser's EventSource this needs. */
 export interface EventSourceLike {
   readonly readyState: number;
@@ -196,6 +320,10 @@ export interface WatchOptions {
   separateDraft?: boolean;
   /** Optional high-frequency draft callback (receives decoded full text, status, and activity). */
   onDraftChange?(draft: DraftSnapshot): void;
+  /** Optional high-frequency task streaming draft callback (`event: task.draft`). */
+  onTaskDraftChange?(draft: TaskDraft): void;
+  /** Called when live task drafts are cleared (for one task or all tasks on full resync). */
+  onTaskDraftReset?(taskId?: string): void;
   onChange(state: NeedsYouState): void;
 }
 
@@ -399,6 +527,10 @@ export const batchNeedsYou = (
 export const restoreNeedsYouItems = (ids: string[], options: CallOptions = {}) =>
   batchNeedsYou('restore', ids, options);
 
+/** Create and start a new task session directly from the Tasks surface (`POST /tasks`). */
+export const createTask = (input: NewTask, options: CallOptions = {}) =>
+  call<Task>('/tasks', { method: 'POST', body: input }, options);
+
 export const stopTask = (id: string, options: CallOptions = {}) =>
   call<Task>(`/tasks/${encodeURIComponent(id)}/stop`, { method: 'POST' }, options);
 
@@ -417,19 +549,25 @@ export const instructTask = (
     mode?: 'queue' | 'interrupt';
     freshSession?: boolean;
     attachmentIds?: string[];
+    model?: string;
+    thinking?: string;
   } = {},
 ) => {
-  const { mode, freshSession, attachmentIds, ...callOpts } = options;
+  const { mode, freshSession, attachmentIds, model, thinking, ...callOpts } = options;
   const body: {
     text?: string;
     mode?: 'queue' | 'interrupt';
     freshSession?: boolean;
     attachmentIds?: string[];
+    model?: string;
+    thinking?: string;
   } = {};
   if (text) body.text = text;
   if (mode) body.mode = mode;
   if (freshSession !== undefined) body.freshSession = freshSession;
   if (attachmentIds && attachmentIds.length > 0) body.attachmentIds = attachmentIds;
+  if (model !== undefined) body.model = model;
+  if (thinking !== undefined) body.thinking = thinking;
   return call<Task>(
     `/tasks/${encodeURIComponent(id)}/instruct`,
     { method: 'POST', body },
@@ -1039,6 +1177,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
   let stopped = false;
   let paused = false;
   let currentDraft: DraftSnapshot = EMPTY_DRAFT;
+  const currentTaskDrafts = new Map<string, Map<string, TaskDraft>>();
 
   const set = (next: Partial<NeedsYouState>) => {
     state = { ...state, ...next };
@@ -1057,6 +1196,17 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
   };
   const clearLiveDraft = () => {
     emitDraft(EMPTY_DRAFT);
+  };
+  const clearTaskDrafts = (taskId?: string) => {
+    if (taskId) {
+      if (!currentTaskDrafts.has(taskId)) return;
+      currentTaskDrafts.delete(taskId);
+      if (!stopped) options.onTaskDraftReset?.(taskId);
+      return;
+    }
+    if (currentTaskDrafts.size === 0) return;
+    currentTaskDrafts.clear();
+    if (!stopped) options.onTaskDraftReset?.();
   };
   const down = () => set({ connection: state.items ? 'reconnecting' : 'connecting' });
   const later = () => {
@@ -1094,6 +1244,12 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
       ) {
         clearLiveDraft();
       }
+      if (event.data.type === 'task.updated') {
+        const st = event.data.task.status;
+        if (st === 'done' || st === 'failed' || st === 'stopped') {
+          clearTaskDrafts(event.data.task.id);
+        }
+      }
       const nextLiveSteps = applyLiveSteps(state.liveSteps, event);
       set({
         items: applyEvent(state.items ?? [], event),
@@ -1125,6 +1281,32 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
           },
         });
       }
+    });
+    stream.addEventListener?.('task.draft', (message) => {
+      if (source !== stream || stopped || paused) return;
+      const payload = JSON.parse(message.data) as TaskDraft;
+      if (payload.done) {
+        const perTask = currentTaskDrafts.get(payload.taskId);
+        perTask?.delete(payload.itemId);
+        if (perTask && perTask.size === 0) currentTaskDrafts.delete(payload.taskId);
+        options.onTaskDraftChange?.({
+          taskId: payload.taskId,
+          turn: payload.turn,
+          itemId: payload.itemId,
+          kind: payload.kind,
+          text: '',
+          done: true,
+        });
+        return;
+      }
+      let perTask = currentTaskDrafts.get(payload.taskId);
+      if (!perTask) {
+        perTask = new Map();
+        currentTaskDrafts.set(payload.taskId, perTask);
+      }
+      const decoded = applyTaskDraftUpdate(perTask.get(payload.itemId), payload);
+      perTask.set(payload.itemId, decoded);
+      options.onTaskDraftChange?.(decoded);
     });
     stream.addEventListener?.('reset', () => {
       if (source === stream && !stopped && !paused) void sync();
@@ -1186,6 +1368,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     const seq = Number.isFinite(parsedSeq) ? parsedSeq : 0;
     lastSeq = seq;
     clearLiveDraft();
+    clearTaskDrafts();
     set({
       items,
       tasks,
@@ -1284,6 +1467,7 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
     batchNeedsYou: (action: NeedsYouBatchAction, ids: string[], o?: CallOptions) =>
       batchNeedsYou(action, ids, opts(o)),
     restoreNeedsYouItems: (ids: string[], o?: CallOptions) => restoreNeedsYouItems(ids, opts(o)),
+    createTask: (input: NewTask, o?: CallOptions) => createTask(input, opts(o)),
     stopTask: (id: string, o?: CallOptions) => stopTask(id, opts(o)),
     resumeTask: (id: string, o?: CallOptions) => resumeTask(id, opts(o)),
     instructTask: (
@@ -1293,6 +1477,8 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
         mode?: 'queue' | 'interrupt';
         freshSession?: boolean;
         attachmentIds?: string[];
+        model?: string;
+        thinking?: string;
       },
     ) => instructTask(id, text, opts(o)),
     promoteQueuedInstruction: (id: string, queueId: string, o?: CallOptions) =>

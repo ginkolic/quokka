@@ -14,6 +14,7 @@ import {
   type ToolKind,
 } from '@agentclientprotocol/sdk';
 import type {
+  TaskStepCategory,
   WorkerApprovalModeChoice,
   WorkerModelCatalog,
   WorkerModelChoice,
@@ -670,6 +671,19 @@ export function acpRuntime(
       const pendingSources = new Map<string, ObservedSource[]>();
       const inputs = new Map<string, CallInput>();
       const { mode: resolvedMode, autonomous } = resolveAcpMode(config, turn);
+      const recordState: RecordState = {
+        pending,
+        kinds,
+        askedIds,
+        recordedIds,
+        pendingSources,
+        inputs,
+        autonomous,
+        textBuf: '',
+        textSeq: 0,
+        thoughtBuf: '',
+        thoughtSeq: 0,
+      };
       const result = await runTurn(config, {
         cwd: turn.cwd,
         prompt: turn.prompt,
@@ -714,18 +728,10 @@ export function acpRuntime(
             if (allowed) pending.set(request.toolCall.toolCallId, allowed);
             return allowed !== undefined;
           },
-          update: (update) =>
-            record(turn, update, {
-              pending,
-              kinds,
-              askedIds,
-              recordedIds,
-              pendingSources,
-              inputs,
-              autonomous,
-            }),
+          update: (update) => record(turn, update, recordState),
         },
       });
+      flushAcpStreams(turn, recordState);
       return { stopReason: result.stopReason, text: result.text };
     },
   };
@@ -834,6 +840,54 @@ interface RecordState {
   /** What each call was asked to do, for classifying it once it has run. */
   inputs: Map<string, CallInput>;
   autonomous: boolean;
+  textBuf: string;
+  textSeq: number;
+  thoughtBuf: string;
+  thoughtSeq: number;
+}
+
+function acpCategory(kind: ToolKind | undefined): TaskStepCategory | undefined {
+  if (kind === 'read') return 'read';
+  if (kind === 'search') return 'search';
+  if (kind === 'edit' || kind === 'delete' || kind === 'move') return 'edit';
+  if (kind === 'execute') return 'command';
+  if (kind === 'fetch') return 'web';
+  return undefined;
+}
+
+function flushAcpThought(turn: WorkerTurn, state: RecordState): void {
+  const thought = state.thoughtBuf.trim();
+  if (!thought) return;
+  const itemId = `acp-thought:${state.thoughtSeq}`;
+  state.thoughtBuf = '';
+  state.thoughtSeq += 1;
+  turn.step({
+    id: itemId,
+    kind: 'thought',
+    title: t('task.session.thoughtTitle'),
+    status: 'done',
+    detail: thought,
+  });
+}
+
+function flushAcpText(turn: WorkerTurn, state: RecordState): void {
+  const text = state.textBuf.trim();
+  if (!text) return;
+  const itemId = `acp-text:${state.textSeq}`;
+  state.textBuf = '';
+  state.textSeq += 1;
+  turn.step({
+    id: itemId,
+    kind: 'text',
+    title: '',
+    status: 'done',
+    detail: text,
+  });
+}
+
+function flushAcpStreams(turn: WorkerTurn, state: RecordState): void {
+  flushAcpThought(turn, state);
+  flushAcpText(turn, state);
 }
 
 interface CallInput {
@@ -909,10 +963,37 @@ function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): vo
     }
     return;
   }
+  if (update.sessionUpdate === 'agent_thought_chunk' && update.content.type === 'text') {
+    const chunk = update.content.text;
+    if (chunk) {
+      state.thoughtBuf += chunk;
+      turn.onDelta?.({
+        itemId: `acp-thought:${state.thoughtSeq}`,
+        kind: 'thought',
+        delta: chunk,
+      });
+    }
+    return;
+  }
+  if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
+    const chunk = update.content.text;
+    if (chunk) {
+      flushAcpThought(turn, state);
+      state.textBuf += chunk;
+      turn.onDelta?.({
+        itemId: `acp-text:${state.textSeq}`,
+        kind: 'text',
+        delta: chunk,
+      });
+    }
+    return;
+  }
   if (update.sessionUpdate === 'tool_call') {
+    flushAcpStreams(turn, state);
     kinds.set(update.toolCallId, update.kind);
     rememberInput(state.inputs, update.toolCallId, update);
     const formattedTitle = formatAcpStepTitle(update.title, update.kind);
+    const category = acpCategory(update.kind);
     const sources = extractAcpSources(update, update.kind, turn.cwd);
     if (update.status === 'completed') {
       if (sources.length > 0) turn.onSources?.(sources);
@@ -922,6 +1003,7 @@ function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): vo
     turn.step({
       id: update.toolCallId,
       kind: 'tool',
+      ...(category ? { category } : {}),
       title: formattedTitle,
       status:
         update.status === 'failed' ? 'failed' : update.status === 'completed' ? 'done' : 'running',
@@ -961,9 +1043,11 @@ function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): vo
     );
     const title = update.title ? formatAcpStepTitle(update.title, kind) : '';
     const detail = output.length ? output.join('\n') : undefined;
+    const category = acpCategory(kind ?? undefined);
     turn.step({
       id: update.toolCallId,
       kind: 'tool',
+      ...(category ? { category } : {}),
       title,
       status: update.status === 'completed' ? 'done' : 'failed',
       ...(detail ? { detail } : {}),

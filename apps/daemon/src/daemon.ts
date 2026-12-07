@@ -527,6 +527,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ledger,
       gate,
       tasks,
+      repoTasks,
       actions,
       assistant,
       routines: new RoutineControl({ ledger, gate, scheduler }),

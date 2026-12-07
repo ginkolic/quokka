@@ -1043,70 +1043,100 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     assert.equal(foldedEnded.visibleSteps.length, 0);
     assert.equal(foldedEnded.canToggle, true);
 
-    // 1. Running TaskPage: shows "已执行 8 步", hidden count, expand toggle, and ONLY recent 3 steps.
+    // 1. Running TaskPage: consecutive exploratory read steps group into one collapsed strip,
+    //    while high-signal edit/command steps remain individually scannable (DESIGN 4).
     const runningTask = makeTask('t-run', {
       status: 'running',
-      currentStep: '工具步骤 8',
+      currentStep: '读取 · src/file-8.ts',
     });
+    const exploratorySteps: TaskStep[] = Array.from({ length: 8 }, (_, idx) => ({
+      id: idx + 1,
+      taskId: runningTask.id,
+      at: `2026-12-03T10:0${Math.min(idx, 9)}:00Z`,
+      kind: 'tool',
+      category: 'read',
+      title: `读取 · src/file-${idx + 1}.ts`,
+      status: idx === 7 ? 'running' : 'done',
+    }));
     const runningHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: runningTask.id,
         from: 'tasks',
         state: makeState({ tasks: [runningTask] }),
-        initialSteps: eightSteps,
+        initialSteps: exploratorySteps,
       }),
     );
-    assert.ok(runningHtml.includes(t('task.p4.stepsExecuted', { count: 8 })));
-    assert.ok(runningHtml.includes(t('task.p4.stepsHiddenHint', { count: 5 })));
-    assert.ok(runningHtml.includes(t('task.p4.stepsExpandAll', { count: 8 })));
-    assert.ok(!runningHtml.includes('工具步骤 1'), 'earlier steps must be folded while running');
-    assert.ok(!runningHtml.includes('工具步骤 5'), 'earlier steps must be folded while running');
-    assert.ok(runningHtml.includes('工具步骤 6'));
-    assert.ok(runningHtml.includes('工具步骤 7'));
-    assert.ok(runningHtml.includes('工具步骤 8'));
+    assert.ok(
+      runningHtml.includes(
+        t('task.session.readGroupCurrent', { current: '读取 · src/file-8.ts', count: 8 }),
+      ),
+    );
+    assert.ok(runningHtml.includes('aria-expanded="false"'));
+    assert.ok(
+      !runningHtml.includes('src/file-1.ts'),
+      'earlier read steps stay folded inside group',
+    );
+    assert.ok(
+      !runningHtml.includes('src/file-5.ts'),
+      'earlier read steps stay folded inside group',
+    );
 
-    // 2. Done TaskPage: conclusion shown prominently; steps folded inside closed <details>.
+    // 2. Done TaskPage: conclusion shown prominently; exploratory read steps collapsed into one row.
     const doneTask = makeTask('t-done', {
       status: 'done',
       summary: '已完成全部修复并通过验证。',
     });
+    const doneExploratorySteps: TaskStep[] = exploratorySteps.map((s) => ({
+      ...s,
+      taskId: doneTask.id,
+      status: 'done',
+    }));
     const doneHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: doneTask.id,
         from: 'tasks',
         state: makeState({ tasks: [doneTask] }),
-        initialSteps: makeSteps('t-done', 8, 'done'),
+        initialSteps: doneExploratorySteps,
       }),
     );
     assert.ok(doneHtml.includes('已完成全部修复并通过验证。'));
-    assert.ok(doneHtml.includes(t('task.turnSteps', { count: 8 })));
-    assert.doesNotMatch(
-      doneHtml,
-      /<details[^>]*\bopen\b/,
-      'done task process must default collapsed',
-    );
+    assert.ok(doneHtml.includes(t('task.session.readGroupDone', { count: 8 })));
+    assert.ok(!doneHtml.includes('src/file-1.ts'), 'done exploratory reads default collapsed');
 
-    // 3. Failed TaskPage: error summary shown prominently; progress steps collapsed by default.
+    // 3. Failed TaskPage: error summary shown prominently; exploratory reads collapsed, failed step visible.
     const failedTask = makeTask('t-fail', {
       status: 'failed',
       error: '测试超时',
     });
+    const failedSteps: TaskStep[] = [
+      ...exploratorySteps
+        .slice(0, 7)
+        .map((s) => ({ ...s, taskId: failedTask.id, status: 'done' as const })),
+      {
+        id: 8,
+        taskId: failedTask.id,
+        at: '2026-12-03T10:08:00Z',
+        kind: 'tool',
+        category: 'command',
+        title: '运行 · pnpm test',
+        status: 'failed',
+        detail: 'command failed',
+      },
+    ];
     const failedHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: failedTask.id,
         from: 'tasks',
         state: makeState({ tasks: [failedTask] }),
-        initialSteps: makeSteps('t-fail', 8, 'failed'),
+        initialSteps: failedSteps,
       }),
     );
     assert.ok(failedHtml.includes('测试超时'));
-    assert.ok(failedHtml.includes('data-steps-collapsed="true"'));
-    assert.ok(failedHtml.includes(t('task.p4.stepsExecuted', { count: 8 })));
-    assert.ok(failedHtml.includes(t('task.p4.stepsShowProcess')));
-    assert.ok(!failedHtml.includes('工具步骤 1'), 'failed task steps must default collapsed');
-    assert.ok(!failedHtml.includes('工具步骤 8'), 'failed task steps must default collapsed');
+    assert.ok(failedHtml.includes(t('task.session.readGroupDone', { count: 7 })));
+    assert.ok(!failedHtml.includes('src/file-1.ts'), 'exploratory reads stay collapsed');
+    assert.ok(failedHtml.includes('运行 · pnpm test'), 'failed command step stays visible');
 
-    // 4. Stopped TaskPage: stopped summary shown prominently; progress steps collapsed by default.
+    // 4. Stopped TaskPage: stopped summary shown prominently; exploratory reads collapsed by default.
     const stoppedTask = makeTask('t-stop', {
       status: 'stopped',
       summary: '已处理一半后手动停止。',
@@ -1116,12 +1146,15 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
         id: stoppedTask.id,
         from: 'tasks',
         state: makeState({ tasks: [stoppedTask] }),
-        initialSteps: makeSteps('t-stop', 8, 'done'),
+        initialSteps: exploratorySteps.map((s) => ({
+          ...s,
+          taskId: stoppedTask.id,
+          status: 'done' as const,
+        })),
       }),
     );
     assert.ok(stoppedHtml.includes('已处理一半后手动停止。'));
-    assert.ok(stoppedHtml.includes('data-steps-collapsed="true"'));
-    assert.ok(stoppedHtml.includes(t('task.p4.stepsShowProcess')));
-    assert.ok(!stoppedHtml.includes('工具步骤 1'), 'stopped task steps must default collapsed');
+    assert.ok(stoppedHtml.includes(t('task.session.readGroupDone', { count: 8 })));
+    assert.ok(!stoppedHtml.includes('src/file-1.ts'), 'stopped exploratory reads stay collapsed');
   });
 });

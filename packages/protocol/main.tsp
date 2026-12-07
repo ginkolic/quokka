@@ -321,15 +321,54 @@ enum TaskStepStatus {
   failed: "failed",
 }
 
-/** One entry in a task's record: a tool call the worker made, or a message it wrote. */
+/** Semantic category for a worker tool step, enabling low-noise grouping in session timelines. */
+enum TaskStepCategory {
+  read: "read",
+  search: "search",
+  edit: "edit",
+  command: "command",
+  web: "web",
+  mcp: "mcp",
+}
+
+/** Ephemeral streaming content kind for an active task turn (`event: task.draft`). */
+enum TaskDraftKind {
+  text: "text",
+  thought: "thought",
+  toolOutput: "tool_output",
+}
+
+/**
+ * Ephemeral live streaming update for an active task turn, sent as SSE `event: task.draft` and
+ * never persisted to the event log. When `?draft=delta` is negotiated, `delta` carries the
+ * incremental suffix to append to the previous buffer for `(taskId, itemId)`.
+ */
+model TaskDraft {
+  taskId: string;
+  /** 1-based turn number this streaming item belongs to. */
+  turn: int32;
+  /** Stable identifier for this streaming segment or running tool step within the turn. */
+  itemId: string;
+  kind: TaskDraftKind;
+  /** Full text so far (empty when `delta` is set); cleared when `done` is true. */
+  text: string;
+  /** Incremental suffix to append when `?draft=delta` is negotiated. */
+  delta?: string;
+  /** True once this streaming item finishes or is replaced by a persisted `TaskStep`. */
+  done?: boolean;
+}
+
+/** One entry in a task's chronological record: a tool call, thinking block, narration text, or message. */
 model TaskStep {
   id: int64;
   taskId: string;
   at: utcDateTime;
-  kind: "tool" | "message";
+  kind: "tool" | "message" | "thought" | "text";
+  /** Optional semantic tool category when `kind` is `"tool"`. */
+  category?: TaskStepCategory;
   title: string;
   status: TaskStepStatus;
-  /** The command, the change or the text; long output is cut. */
+  /** The command, the change or the text; long tool output is cut while prose segments keep full text. */
   detail?: string;
   /** Which turn (1-based) this step belongs to. */
   turn?: int32;
@@ -382,15 +421,24 @@ model TaskDiff {
   truncated?: boolean;
 }
 
-/** A task the user starts by hand, until the main assistant starts them. */
+/** A task started directly by the user from Tasks or API. */
 model NewTask {
   title: string;
   goal: string;
-  /** A local git repository; when omitted, the task runs in an isolated empty workspace. */
+  /** A local git path, registered local alias, or GitHub `owner/name`; omitted runs standalone. */
   repository?: string;
 
   /** The branch to start from; the repository's current branch by default. */
   base?: string;
+
+  /** Optional execution mandate (`workspace-write` by default, or `readonly-inspect` / `readonly-compute`). */
+  mandate?: TaskMandate;
+
+  /** Optional named project from Settings; brings its repositories by default. */
+  project?: string;
+
+  /** Optional explicit repository list for a multi-repository task. */
+  repositories?: TaskRepositoryChoice[];
 
   /** Optional worker runtime name; uses the default in Settings when omitted. */
   runtime?: string;
@@ -400,6 +448,9 @@ model NewTask {
 
   /** Optional thinking/reasoning level override for this task. */
   thinking?: string;
+
+  /** Optional uploaded attachment ids (at most 4) staged into the task workspace. */
+  attachmentIds?: string[];
 }
 
 enum NeedsYouKind {
@@ -2007,6 +2058,10 @@ model TaskInstruction {
   freshSession?: boolean;
   /** Uploaded attachment ids (at most 4) to stage into the task workspace for this follow-up turn. */
   attachmentIds?: string[];
+  /** Optional model override applied from this follow-up turn onward. */
+  `model`?: string;
+  /** Optional thinking/reasoning level override applied from this follow-up turn onward. */
+  thinking?: string;
 }
 
 model TaskPrRequest {

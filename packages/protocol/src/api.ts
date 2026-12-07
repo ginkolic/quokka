@@ -2258,20 +2258,28 @@ export interface components {
             };
             enabled?: boolean;
         };
-        /** @description A task the user starts by hand, until the main assistant starts them. */
+        /** @description A task started directly by the user from Tasks or API. */
         NewTask: {
             title: string;
             goal: string;
-            /** @description A local git repository; when omitted, the task runs in an isolated empty workspace. */
+            /** @description A local git path, registered local alias, or GitHub `owner/name`; omitted runs standalone. */
             repository?: string;
             /** @description The branch to start from; the repository's current branch by default. */
             base?: string;
+            /** @description Optional execution mandate (`workspace-write` by default, or `readonly-inspect` / `readonly-compute`). */
+            mandate?: components["schemas"]["TaskMandate"];
+            /** @description Optional named project from Settings; brings its repositories by default. */
+            project?: string;
+            /** @description Optional explicit repository list for a multi-repository task. */
+            repositories?: components["schemas"]["TaskRepositoryChoice"][];
             /** @description Optional worker runtime name; uses the default in Settings when omitted. */
             runtime?: string;
             /** @description Optional model override for this task. */
             model?: string;
             /** @description Optional thinking/reasoning level override for this task. */
             thinking?: string;
+            /** @description Optional uploaded attachment ids (at most 4) staged into the task workspace. */
+            attachmentIds?: string[];
         };
         /**
          * @description Universal in-task execution router for a data-driven dynamic next action.
@@ -2819,6 +2827,33 @@ export interface components {
             /** @description True when the patch was shortened to fit. */
             truncated?: boolean;
         };
+        /**
+         * @description Ephemeral live streaming update for an active task turn, sent as SSE `event: task.draft` and
+         *     never persisted to the event log. When `?draft=delta` is negotiated, `delta` carries the
+         *     incremental suffix to append to the previous buffer for `(taskId, itemId)`.
+         */
+        TaskDraft: {
+            taskId: string;
+            /**
+             * Format: int32
+             * @description 1-based turn number this streaming item belongs to.
+             */
+            turn: number;
+            /** @description Stable identifier for this streaming segment or running tool step within the turn. */
+            itemId: string;
+            kind: components["schemas"]["TaskDraftKind"];
+            /** @description Full text so far (empty when `delta` is set); cleared when `done` is true. */
+            text: string;
+            /** @description Incremental suffix to append when `?draft=delta` is negotiated. */
+            delta?: string;
+            /** @description True once this streaming item finishes or is replaced by a persisted `TaskStep`. */
+            done?: boolean;
+        };
+        /**
+         * @description Ephemeral streaming content kind for an active task turn (`event: task.draft`).
+         * @enum {string}
+         */
+        TaskDraftKind: "text" | "thought" | "tool_output";
         /** @description One file saved in a task's workspace (especially standalone research/report tasks). */
         TaskFile: {
             path: string;
@@ -2848,6 +2883,10 @@ export interface components {
             freshSession?: boolean;
             /** @description Uploaded attachment ids (at most 4) to stage into the task workspace for this follow-up turn. */
             attachmentIds?: string[];
+            /** @description Optional model override applied from this follow-up turn onward. */
+            model?: string;
+            /** @description Optional thinking/reasoning level override applied from this follow-up turn onward. */
+            thinking?: string;
         };
         /**
          * @description Immutable execution authorization boundary bound to a task at creation time.
@@ -3034,7 +3073,7 @@ export interface components {
         };
         /** @enum {string} */
         TaskStatus: "queued" | "running" | "waiting" | "done" | "failed" | "stopped";
-        /** @description One entry in a task's record: a tool call the worker made, or a message it wrote. */
+        /** @description One entry in a task's chronological record: a tool call, thinking block, narration text, or message. */
         TaskStep: {
             /** Format: int64 */
             id: number;
@@ -3042,10 +3081,12 @@ export interface components {
             /** Format: date-time */
             at: string;
             /** @enum {string} */
-            kind: "tool" | "message";
+            kind: "tool" | "message" | "thought" | "text";
+            /** @description Optional semantic tool category when `kind` is `"tool"`. */
+            category?: components["schemas"]["TaskStepCategory"];
             title: string;
             status: components["schemas"]["TaskStepStatus"];
-            /** @description The command, the change or the text; long output is cut. */
+            /** @description The command, the change or the text; long tool output is cut while prose segments keep full text. */
             detail?: string;
             /**
              * Format: int32
@@ -3055,6 +3096,11 @@ export interface components {
             /** @description True when the step named a path outside the task's workspace, which a runtime's own sandbox may allow without asking. */
             outsideWorkspace?: boolean;
         };
+        /**
+         * @description Semantic category for a worker tool step, enabling low-noise grouping in session timelines.
+         * @enum {string}
+         */
+        TaskStepCategory: "read" | "search" | "edit" | "command" | "web" | "mcp";
         /** @enum {string} */
         TaskStepStatus: "running" | "done" | "failed";
         TaskStepUpdated: {

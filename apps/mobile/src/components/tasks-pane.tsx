@@ -209,6 +209,7 @@ export function TasksPane({ embedded = false }: { embedded?: boolean }) {
   );
 
   const goChat = () => router.push('/chat');
+  const goNewSession = () => router.push('/tasks/new');
   const bg = embedded ? theme.color['surface.grouped'] : theme.color['surface.page'];
   const cardBorderStyle = embedded ? { borderWidth: 0 } : undefined;
 
@@ -238,7 +239,7 @@ export function TasksPane({ embedded = false }: { embedded?: boolean }) {
             </Text>
             <Pressable
               accessibilityRole="button"
-              onPress={goChat}
+              onPress={goNewSession}
               style={[
                 styles.inlineRow,
                 {
@@ -252,7 +253,7 @@ export function TasksPane({ embedded = false }: { embedded?: boolean }) {
               <Text
                 style={[textStyle(theme, 'secondary', 'medium'), { color: theme.color.accent }]}
               >
-                {t('tasks.newTask')}
+                {t('tasks.newSession')}
               </Text>
             </Pressable>
           </View>
@@ -295,7 +296,10 @@ export function TasksPane({ embedded = false }: { embedded?: boolean }) {
               >
                 {t('tasks.emptyBody')}
               </Text>
-              <Button variant="primary" onPress={goChat}>
+              <Button variant="primary" onPress={goNewSession}>
+                {t('tasks.newSession')}
+              </Button>
+              <Button variant="ghost" onPress={goChat}>
                 {t('tasks.emptyAction')}
               </Button>
             </EmptyState>
@@ -312,6 +316,33 @@ export function TasksPane({ embedded = false }: { embedded?: boolean }) {
                   onChange={setFilter}
                 />
                 <View style={styles.flex1} />
+                {embedded && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('tasks.newSession')}
+                    onPress={goNewSession}
+                    style={[
+                      styles.inlineRow,
+                      {
+                        minHeight: theme.size.touch,
+                        paddingHorizontal: theme.space['3'],
+                        borderRadius: theme.radius.full,
+                        gap: theme.space['1'],
+                        backgroundColor: theme.color.accent,
+                      },
+                    ]}
+                  >
+                    <Plus size={14} weight="bold" color={theme.color['accent.on']} />
+                    <Text
+                      style={[
+                        textStyle(theme, 'caption', 'semibold'),
+                        { color: theme.color['accent.on'] },
+                      ]}
+                    >
+                      {t('tasks.newSession')}
+                    </Text>
+                  </Pressable>
+                )}
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t('tasks.p4.searchToggle')}

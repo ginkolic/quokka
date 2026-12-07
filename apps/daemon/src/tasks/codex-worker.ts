@@ -12,6 +12,7 @@ import { join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type {
   ApprovalReasonCode,
+  TaskStepCategory,
   WorkerApprovalModeChoice,
   WorkerModelCatalog,
   WorkerModelChoice,
@@ -644,7 +645,7 @@ function stepFromItem(
   item: Record<string, unknown>,
   workspace: string,
   status: 'running' | 'done' | 'failed',
-): { id: string; title: string; detail?: string } | undefined {
+): { id: string; title: string; category?: TaskStepCategory; detail?: string } | undefined {
   const id = asString(item['id']);
   const type = asString(item['type']);
   if (!id || !type) return undefined;
@@ -660,7 +661,7 @@ function stepFromItem(
       : command
         ? cut(command, STEP_DETAIL_MAX)
         : undefined;
-    return { id, title, ...(detail ? { detail } : {}) };
+    return { id, title, category: 'command', ...(detail ? { detail } : {}) };
   }
   if (type === 'fileChange') {
     const changes = Array.isArray(item['changes'])
@@ -674,7 +675,7 @@ function stepFromItem(
       : t('worker.step.editBare');
     const detail =
       changes.length > 0 ? cut(changes.map((c) => c.path).join('\n'), STEP_DETAIL_MAX) : undefined;
-    return { id, title, ...(detail ? { detail } : {}) };
+    return { id, title, category: 'edit', ...(detail ? { detail } : {}) };
   }
   if (type === 'mcpToolCall') {
     const server = asString(item['server']) ?? '';
@@ -686,14 +687,14 @@ function stepFromItem(
       status === 'failed' && asString(errObj?.message)
         ? cut(asString(errObj?.message)!, STEP_DETAIL_MAX)
         : undefined;
-    return { id, title, ...(detail ? { detail } : {}) };
+    return { id, title, category: 'mcp', ...(detail ? { detail } : {}) };
   }
   if (type === 'webSearch') {
     const query = asString(item['query']) ?? '';
     const title = query
       ? t('worker.step.search', { title: shortLine(query) })
       : t('worker.step.searchBare');
-    return { id, title };
+    return { id, title, category: 'web' };
   }
   if (type === 'imageView') {
     const path = asString(item['path']) ?? '';
@@ -701,7 +702,7 @@ function stepFromItem(
     const title = shown
       ? t('worker.step.read', { title: shortLine(shown) })
       : t('worker.step.readBare');
-    return { id, title };
+    return { id, title, category: 'read' };
   }
   return undefined;
 }
@@ -763,6 +764,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
   let activeTurnId: string | undefined;
   let lastAgentText = '';
   const messageBuffers = new Map<string, string>();
+  const thoughtBuffers = new Map<string, string>();
   const itemsById = new Map<string, Record<string, unknown>>();
   const pendingAudit = new Map<string, Allowed>();
   const askedItemIds = new Set<string>();
@@ -1024,6 +1026,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
           turn.step({
             id: step.id,
             kind: 'tool',
+            ...(step.category ? { category: step.category } : {}),
             title: step.title,
             status: 'running',
             ...(step.detail ? { detail: step.detail } : {}),
@@ -1038,6 +1041,25 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
           const next = (messageBuffers.get(itemId) ?? '') + delta;
           messageBuffers.set(itemId, next);
           lastAgentText = next.trim();
+          turn.onDelta?.({ itemId, kind: 'text', delta });
+        }
+        return;
+      }
+      if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') {
+        const itemId = asString(params['itemId']) ?? 'reasoning';
+        const delta = typeof params['delta'] === 'string' ? params['delta'] : '';
+        if (delta) {
+          const next = (thoughtBuffers.get(itemId) ?? '') + delta;
+          thoughtBuffers.set(itemId, next);
+          turn.onDelta?.({ itemId, kind: 'thought', delta });
+        }
+        return;
+      }
+      if (method === 'item/commandExecution/outputDelta') {
+        const itemId = asString(params['itemId']);
+        const delta = typeof params['delta'] === 'string' ? params['delta'] : '';
+        if (itemId && delta) {
+          turn.onDelta?.({ itemId, kind: 'tool_output', delta });
         }
         return;
       }
@@ -1047,8 +1069,49 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
         const id = asString(item['id']);
         const type = asString(item['type']);
         if (type === 'agentMessage') {
-          const text = asString(item['text']);
-          if (text) lastAgentText = text.trim();
+          const itemId = id ?? 'default';
+          const text = (asString(item['text']) ?? messageBuffers.get(itemId) ?? '').trim();
+          messageBuffers.delete(itemId);
+          if (text) {
+            lastAgentText = text;
+            turn.step({
+              id: itemId,
+              kind: 'text',
+              title: '',
+              status: 'done',
+              detail: text,
+            });
+          }
+          return;
+        }
+        if (type === 'reasoning') {
+          const itemId = id ?? 'reasoning';
+          const summaryArr = Array.isArray(item['summary']) ? item['summary'] : [];
+          const summaryText = summaryArr
+            .map((part) =>
+              typeof part === 'string'
+                ? part
+                : (asString((part as Record<string, unknown>)?.['text']) ?? ''),
+            )
+            .filter(Boolean)
+            .join('\n')
+            .trim();
+          const thoughtText = (
+            summaryText ||
+            asString(item['text']) ||
+            thoughtBuffers.get(itemId) ||
+            ''
+          ).trim();
+          thoughtBuffers.delete(itemId);
+          if (thoughtText) {
+            turn.step({
+              id: itemId,
+              kind: 'thought',
+              title: t('task.session.thoughtTitle'),
+              status: 'done',
+              detail: thoughtText,
+            });
+          }
           return;
         }
         const rawStatus = asString(item['status']) ?? '';
@@ -1063,6 +1126,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
           turn.step({
             id: step.id,
             kind: 'tool',
+            ...(step.category ? { category: step.category } : {}),
             title: step.title,
             status: failed ? 'failed' : 'done',
             ...(step.detail ? { detail: step.detail } : {}),

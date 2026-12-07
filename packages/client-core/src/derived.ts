@@ -14,12 +14,14 @@ import {
   type RoutineKind,
   type Task,
   type TaskDiff,
+  type TaskDraft,
   type TaskFile,
   type TaskProposal,
   type TaskResearchPlanStep,
   type TaskResearchSource,
   type TaskResultSummary,
   type TaskStep,
+  type TaskStepCategory,
   type TaskTurn,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -125,14 +127,19 @@ export const isGithubRepo = (repository: string | undefined): boolean =>
 export const taskElapsedMs = (task: Task, now: number): number =>
   Math.max(0, now - Date.parse(task.startedAt ?? task.createdAt));
 
-/** A turn's tool steps, without the instruction and reply the turn already shows as messages. */
+/** A turn's tool steps, without prose/thought records or boilerplate instruction/reply rows. */
 export function filterToolSteps(steps: TaskStep[]): TaskStep[] {
   const shown: string[] = [
     t('task.step.instruction'),
     t('task.step.reply'),
     t('task.step.replyBefore'),
   ];
-  return steps.filter((step) => !(step.kind === 'message' && shown.includes(step.title)));
+  return steps.filter(
+    (step) =>
+      step.kind !== 'thought' &&
+      step.kind !== 'text' &&
+      !(step.kind === 'message' && shown.includes(step.title)),
+  );
 }
 
 const WORKSPACE_PATH_PREFIX =
@@ -1298,6 +1305,277 @@ export function taskTurnView(
     activeTurnSteps,
     activeFollowUpInFlight,
     activeStepLabel,
+  };
+}
+
+/** Infer a semantic tool-step category for signal-filtered grouping, falling back for legacy steps. */
+export function inferTaskStepCategory(
+  step: Pick<TaskStep, 'kind' | 'category' | 'title'>,
+): TaskStepCategory | undefined {
+  if (step.kind !== 'tool') return undefined;
+  if (step.category) return step.category;
+  const title = cleanStepTitle(step.title);
+  if (title.startsWith(t('worker.step.read', { title: '' }))) return 'read';
+  if (title.startsWith(t('worker.step.search', { title: '' }))) return 'search';
+  if (title.startsWith(t('worker.step.edit', { title: '' }))) return 'edit';
+  if (title.startsWith(t('worker.step.execute', { title: '' }))) return 'command';
+  if (title.startsWith(t('worker.step.fetch', { title: '' }))) return 'web';
+  const lower = title.toLowerCase();
+  if (lower.startsWith('read ') || lower.startsWith('读取')) return 'read';
+  if (
+    lower.startsWith('search') ||
+    lower.startsWith('grep') ||
+    lower.startsWith('glob') ||
+    lower.startsWith('find') ||
+    lower.startsWith('搜索') ||
+    lower.startsWith('查找')
+  ) {
+    return 'search';
+  }
+  if (
+    lower.startsWith('edit') ||
+    lower.startsWith('write') ||
+    lower.startsWith('patch') ||
+    lower.startsWith('修改') ||
+    lower.startsWith('写入')
+  ) {
+    return 'edit';
+  }
+  if (
+    lower.startsWith('bash') ||
+    lower.startsWith('run') ||
+    lower.startsWith('exec') ||
+    lower.startsWith('运行') ||
+    lower.startsWith('执行')
+  ) {
+    return 'command';
+  }
+  if (
+    lower.startsWith('web') ||
+    lower.startsWith('fetch') ||
+    lower.startsWith('http') ||
+    lower.startsWith('浏览') ||
+    lower.startsWith('抓取')
+  ) {
+    return 'web';
+  }
+  if (lower.startsWith('mcp') || lower.includes('mcp:')) return 'mcp';
+  return undefined;
+}
+
+export type TaskSessionBlock =
+  | { kind: 'thought'; id: string; text: string; streaming?: boolean; stepId?: number }
+  | {
+      kind: 'text';
+      id: string;
+      text: string;
+      streaming?: boolean;
+      stepId?: number;
+      fromReplyFallback?: boolean;
+    }
+  | { kind: 'tool-group'; id: string; steps: TaskStep[]; running: boolean }
+  | {
+      kind: 'tool-step';
+      id: string;
+      step: TaskStep;
+      category: TaskStepCategory | undefined;
+      liveOutput?: string;
+    };
+
+export interface TaskSessionTurn {
+  turn: TaskTurn;
+  isFirst: boolean;
+  isLatest: boolean;
+  isInFlight: boolean;
+  isWaiting: boolean;
+  blocks: TaskSessionBlock[];
+}
+
+export interface TaskSessionStream {
+  turns: TaskSessionTurn[];
+  activeTurnNum: number;
+  hasStreamingDraft: boolean;
+}
+
+function isGroupableExploratoryStep(
+  step: TaskStep,
+  category: TaskStepCategory | undefined,
+  hasLiveOutput: boolean,
+): boolean {
+  if (step.kind !== 'tool') return false;
+  if (step.status === 'failed' || step.outsideWorkspace || hasLiveOutput) return false;
+  return category === 'read' || category === 'search' || category === 'web';
+}
+
+/**
+ * Build the Claude Code / Codex-style interleaved single-session timeline for a task (DESIGN 4):
+ * - Every turn has its user message followed by chronologically interleaved `thought`, `text`,
+ *   grouped exploratory `tool-group` (consecutive read/search/web), and standalone `tool-step`
+ *   (edit/command/mcp/failed/outsideWorkspace) blocks.
+ * - Live `task.draft` items attach to the active turn (and `tool_output` drafts attach to their
+ *   matching running `tool-step`).
+ * - Historical tasks without persisted `kind: 'text'` steps seamlessly fall back to `turn.reply`.
+ */
+export function buildTaskSessionStream(input: {
+  task: Task;
+  turns: readonly TaskTurn[] | undefined;
+  steps: readonly TaskStep[] | undefined;
+  drafts?: Readonly<Record<string, TaskDraft>> | undefined;
+}): TaskSessionStream {
+  const { task, turns, steps, drafts } = input;
+  const view = taskTurnView(task, turns, steps);
+  const shownMessageTitles = new Set([
+    t('task.step.instruction'),
+    t('task.step.reply'),
+    t('task.step.replyBefore'),
+  ]);
+  const firstTurnNum = view.turns[0]?.num ?? 1;
+  const orderedSteps = [...(steps ?? [])]
+    .filter((step) => !(step.kind === 'message' && shownMessageTitles.has(step.title)))
+    .sort((a, b) => a.id - b.id);
+
+  const stepsByTurn = new Map<number, TaskStep[]>();
+  for (const step of orderedSteps) {
+    const bucket = view.isMultiTurn ? (step.turn ?? firstTurnNum) : firstTurnNum;
+    const list = stepsByTurn.get(bucket);
+    if (list) list.push(step);
+    else stepsByTurn.set(bucket, [step]);
+  }
+
+  const activeDraftList =
+    !ended(task) && drafts ? Object.values(drafts).filter((d) => !d.done) : [];
+  const liveToolOutputs = activeDraftList.filter((d) => d.kind === 'tool_output' && d.text);
+
+  let hasStreamingDraft = false;
+
+  const sessionTurns: TaskSessionTurn[] = view.turns.map((turn, idx) => {
+    const isFirst = idx === 0;
+    const isLatest = turn.num === view.activeTurnNum;
+    const isInFlight =
+      isLatest && (task.status === 'queued' || task.status === 'running') && !turn.reply;
+    const isWaiting = isLatest && task.status === 'waiting';
+    const turnSteps = stepsByTurn.get(turn.num) ?? [];
+    const latestToolOutput = isLatest
+      ? liveToolOutputs.findLast((d) => d.turn === turn.num)?.text
+      : undefined;
+    // Attach live command output to the last running command (or running non-exploratory tool) step.
+    let liveOutputTargetId: number | undefined;
+    if (latestToolOutput) {
+      const runningCmd = turnSteps.findLast(
+        (s) =>
+          s.kind === 'tool' && s.status === 'running' && inferTaskStepCategory(s) === 'command',
+      );
+      const runningAny =
+        runningCmd ?? turnSteps.findLast((s) => s.kind === 'tool' && s.status === 'running');
+      liveOutputTargetId = runningAny?.id;
+    }
+
+    const blocks: TaskSessionBlock[] = [];
+    let pendingGroup: TaskStep[] = [];
+    let hasCommittedText = false;
+
+    const flushGroup = () => {
+      if (pendingGroup.length === 0) return;
+      const firstId = pendingGroup[0]!.id;
+      const lastId = pendingGroup.at(-1)!.id;
+      blocks.push({
+        kind: 'tool-group',
+        id: `group-${turn.num}-${firstId}-${lastId}`,
+        steps: pendingGroup,
+        running: pendingGroup.some((s) => s.status === 'running'),
+      });
+      pendingGroup = [];
+    };
+
+    for (const step of turnSteps) {
+      if (step.kind === 'thought') {
+        const text = (step.detail ?? step.title).trim();
+        if (!text) continue;
+        flushGroup();
+        blocks.push({ kind: 'thought', id: `step-${step.id}`, text, stepId: step.id });
+        continue;
+      }
+      if (step.kind === 'text') {
+        const text = (step.detail ?? step.title).trim();
+        if (!text) continue;
+        flushGroup();
+        hasCommittedText = true;
+        blocks.push({ kind: 'text', id: `step-${step.id}`, text, stepId: step.id });
+        continue;
+      }
+      const category = inferTaskStepCategory(step);
+      const liveOutput = step.id === liveOutputTargetId ? latestToolOutput : undefined;
+      if (isGroupableExploratoryStep(step, category, Boolean(liveOutput))) {
+        pendingGroup.push(step);
+      } else {
+        flushGroup();
+        blocks.push({
+          kind: 'tool-step',
+          id: `step-${step.id}`,
+          step,
+          category,
+          ...(liveOutput ? { liveOutput } : {}),
+        });
+      }
+    }
+    flushGroup();
+
+    let hasStreamingText = false;
+    if (isLatest && activeDraftList.length > 0) {
+      for (const draft of activeDraftList) {
+        if (draft.turn !== turn.num) continue;
+        if (draft.kind === 'tool_output') continue;
+        if (!draft.text.trim()) continue;
+        hasStreamingDraft = true;
+        if (draft.kind === 'thought') {
+          blocks.push({
+            kind: 'thought',
+            id: `draft-${draft.itemId}`,
+            text: draft.text,
+            streaming: true,
+          });
+        } else {
+          hasStreamingText = true;
+          blocks.push({
+            kind: 'text',
+            id: `draft-${draft.itemId}`,
+            text: draft.text,
+            streaming: true,
+          });
+        }
+      }
+    }
+
+    const replyText =
+      task.status === 'stopped' && isLatest
+        ? taskResultSummary({
+            status: task.status,
+            ...(turn.reply !== undefined ? { summary: turn.reply } : {}),
+          })
+        : (turn.reply?.trim() ?? '');
+    if (!hasCommittedText && !hasStreamingText && replyText) {
+      blocks.push({
+        kind: 'text',
+        id: `reply-${turn.num}`,
+        text: replyText,
+        fromReplyFallback: true,
+      });
+    }
+
+    return {
+      turn,
+      isFirst,
+      isLatest,
+      isInFlight,
+      isWaiting,
+      blocks,
+    };
+  });
+
+  return {
+    turns: sessionTurns,
+    activeTurnNum: view.activeTurnNum,
+    hasStreamingDraft,
   };
 }
 

@@ -5,14 +5,15 @@
 import { Dialog } from '@base-ui/react/dialog';
 import {
   auditPage,
+  buildTaskSessionStream,
   canAskAssistant,
   cancelQueuedInstruction,
   cleanStepTitle,
   cleanTaskWorkspace,
   clockTime,
   composerPlaceholder,
+  EMPTY_TASK_DRAFTS,
   fetchTaskAutoAllowedCounts,
-  compactStepTitle,
   dayAndTime,
   dayKey,
   defaultDiffPreviewMode,
@@ -33,12 +34,12 @@ import {
   selectTaskPlanWindow,
   selectTaskSourcesWindow,
   selectTaskWatchdogAlert,
-  selectVisibleTaskSteps,
   stopTask,
   taskDiff,
   taskElapsedMs,
   taskFile,
   taskFiles,
+  taskMandateLabel,
   taskOriginMessage,
   taskSteps,
   taskTurns,
@@ -48,6 +49,8 @@ import {
   type NeedsYouState,
   type ParsedDiff,
   type TaskAutoAllowedCounts,
+  type TaskDraftSnapshot,
+  type TaskDraftStore,
 } from '@quokka/client-core';
 import type {
   Approval,
@@ -75,9 +78,19 @@ import {
   LockSimple,
   MagnifyingGlassMinus,
   Paperclip,
+  SidebarSimple,
   X,
 } from '@phosphor-icons/react';
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { ApprovalCard, SettledCard } from '../components/approval-card.tsx';
 import { EmptyState, SignedOut, SkeletonRows } from '../components/parts.tsx';
 import { RichText } from '../components/rich-text.tsx';
@@ -86,13 +99,16 @@ import {
   railHeadingClass,
   TaskFilePreviewDialog,
   TaskInfoSection,
-  TaskInitialGoal,
   TaskRecoveryCard,
-  TaskReplyBlock,
   TaskStickyBar,
   TaskWatchdogBanner,
   WorkspaceFilesCard,
 } from '../components/task-detail-parts.tsx';
+import {
+  TaskCockpitModelPicker,
+  TaskSessionBlockItem,
+  TaskTurnUserBubble,
+} from '../components/task-session-blocks.tsx';
 import {
   ended,
   extractTaskResearchData,
@@ -118,7 +134,6 @@ import {
   useSettle,
   WorkingRing,
   type SettleGuard,
-  OutsideWorkspaceTag,
 } from '../components/ui.tsx';
 import {
   ACCEPTED_CHAT_ATTACHMENTS,
@@ -160,10 +175,18 @@ function formatThinking(level: string): string {
   return key ? t(key) : level;
 }
 
-function formatClock(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+const noopSubscribe = () => () => {};
+
+function useTaskDrafts(taskId: string, store: TaskDraftStore | undefined): TaskDraftSnapshot {
+  const subscribe = useCallback(
+    (listener: () => void) => (store ? store.subscribeTask(taskId, listener) : noopSubscribe()),
+    [store, taskId],
+  );
+  const getSnapshot = useCallback(
+    () => (store ? store.getTaskSnapshot(taskId) : EMPTY_TASK_DRAFTS),
+    [store, taskId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 function formatTaskHeaderTime(
@@ -1125,315 +1148,6 @@ function CardFoldToggle({
   );
 }
 
-/**
- * Compact, foldable step timeline unified across ALL task states (DESIGN 4, 10, 14):
- * - While active (`defaultCollapsed = false`), shows a summary plus at most the latest 3 steps.
- * - Once ended or folded (`defaultCollapsed = true`), collapses behind one calm summary bar with
- *   status icons, timestamps, and expandable per-step detail once opened.
- */
-function ProgressStepsCard({
-  heading,
-  summaryLabel,
-  steps,
-  currentStep,
-  running,
-  defaultCollapsed = false,
-  compact = false,
-  waitingStep,
-  resetKey,
-}: {
-  heading?: string | undefined;
-  summaryLabel?: string | undefined;
-  steps: readonly TaskStep[];
-  currentStep?: string | undefined;
-  running: boolean;
-  defaultCollapsed?: boolean;
-  /** Narrow surface (e.g. 420px embedded side panel): compact deep file paths so filenames stay visible. */
-  compact?: boolean;
-  waitingStep?: { title: string; subtitle: string } | undefined;
-  resetKey?: string | undefined;
-}) {
-  const listId = useId();
-  const [expandedAll, setExpandedAll] = useState(false);
-  const [expanded, setExpanded] = useState<Record<number, boolean>>({});
-  useEffect(() => {
-    setExpanded({});
-    setExpandedAll(false);
-  }, [resetKey]);
-
-  const toolSteps = useMemo(() => filterToolSteps([...steps]), [steps]);
-
-  useEffect(() => {
-    if (defaultCollapsed) setExpandedAll(false);
-  }, [defaultCollapsed]);
-
-  const cleanCurrent = currentStep
-    ? compact
-      ? compactStepTitle(currentStep)
-      : cleanStepTitle(currentStep)
-    : undefined;
-  const view = useMemo(
-    () =>
-      selectVisibleTaskSteps({
-        toolSteps,
-        currentStep,
-        running,
-        defaultCollapsed,
-        expandedAll,
-      }),
-    [toolSteps, currentStep, running, defaultCollapsed, expandedAll],
-  );
-
-  if (view.totalCount === 0 && !waitingStep) return null;
-
-  const showList =
-    view.visibleSteps.length > 0 || view.showSyntheticCurrent || Boolean(waitingStep);
-  const summaryText =
-    summaryLabel ??
-    (view.totalCount > 0 ? t('task.p4.stepsExecuted', { count: view.totalCount }) : undefined);
-  const toggleLabel = defaultCollapsed
-    ? t(expandedAll ? 'task.p4.stepsHideProcess' : 'task.p4.stepsShowProcess')
-    : t(expandedAll ? 'task.p4.stepsCollapse' : 'task.p4.stepsExpandAll', {
-        count: view.totalCount,
-      });
-
-  return (
-    <section
-      aria-label={heading ?? summaryText ?? t('task.p4.progressTitle')}
-      data-steps-collapsed={defaultCollapsed && !expandedAll ? 'true' : undefined}
-      className="flex min-w-0 flex-col gap-2"
-    >
-      {heading && (
-        <h2 className="px-1 text-secondary font-medium text-text-muted tablet:px-0">{heading}</h2>
-      )}
-      <div className="rounded-card bg-surface-card p-4 tablet:border tablet:border-line tablet:px-5">
-        {summaryText && (
-          <div
-            className={
-              'flex min-h-11 flex-wrap items-center justify-between gap-2 ' +
-              (showList ? 'mb-3 border-b border-line pb-2' : '')
-            }
-          >
-            {defaultCollapsed && view.canToggle ? (
-              <button
-                type="button"
-                aria-expanded={expandedAll}
-                aria-controls={listId}
-                onClick={() => setExpandedAll((v) => !v)}
-                className="-mx-2 flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 rounded-row px-2 text-left transition-colors hover:bg-surface-sunken"
-              >
-                <span className="min-w-0 truncate text-secondary font-medium text-text-primary tabular-nums">
-                  {summaryText}
-                </span>
-                <span className="inline-flex shrink-0 items-center gap-1.5 text-secondary text-text-secondary">
-                  <span>{toggleLabel}</span>
-                  <CaretDown
-                    aria-hidden
-                    size={16}
-                    className={
-                      'shrink-0 text-text-muted transition-transform motion-reduce:transition-none ' +
-                      (expandedAll ? 'rotate-180' : '')
-                    }
-                  />
-                </span>
-              </button>
-            ) : (
-              <>
-                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-secondary">
-                  <span className="font-medium text-text-secondary tabular-nums">
-                    {summaryText}
-                  </span>
-                  {view.hiddenCount > 0 && (
-                    <span className="text-caption text-text-muted tabular-nums">
-                      · {t('task.p4.stepsHiddenHint', { count: view.hiddenCount })}
-                    </span>
-                  )}
-                </div>
-                {view.canToggle && (
-                  <button
-                    type="button"
-                    aria-expanded={expandedAll}
-                    aria-controls={listId}
-                    onClick={() => setExpandedAll((v) => !v)}
-                    className="-mr-2 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-row px-2 text-secondary text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-                  >
-                    <span>{toggleLabel}</span>
-                    <CaretDown
-                      aria-hidden
-                      size={16}
-                      className={
-                        'shrink-0 text-text-muted transition-transform motion-reduce:transition-none ' +
-                        (expandedAll ? 'rotate-180' : '')
-                      }
-                    />
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-        )}
-        {showList && (
-          <ol id={listId} className="flex flex-col gap-1">
-            {view.visibleSteps.map((step) => {
-              const fullTitle = cleanStepTitle(step.title);
-              const title = compact ? compactStepTitle(step.title) : fullTitle;
-              const isOpen = expanded[step.id] ?? false;
-              const failed = step.status === 'failed';
-              const clock = formatClock(step.at);
-              const icon =
-                step.status === 'done' ? (
-                  <Check aria-hidden size={16} className="text-status-done" />
-                ) : failed ? (
-                  <X aria-hidden size={16} className="text-status-failed" />
-                ) : (
-                  <span
-                    aria-hidden
-                    className="qk-working-ring size-3 rounded-full border-2 border-accent"
-                  />
-                );
-
-              return (
-                <li key={step.id} className="flex min-w-0 flex-col">
-                  {step.detail && !failed ? (
-                    <>
-                      <button
-                        type="button"
-                        aria-expanded={isOpen}
-                        onClick={() => setExpanded((prev) => ({ ...prev, [step.id]: !isOpen }))}
-                        className="-mx-2 flex min-h-11 w-[calc(100%+16px)] cursor-pointer items-center gap-3 rounded-row px-2 text-left text-body text-text-primary transition-colors hover:bg-surface-sunken"
-                      >
-                        <span className="flex size-5 shrink-0 items-center justify-center">
-                          {icon}
-                        </span>
-                        <span
-                          className={
-                            'min-w-0 flex-1 [overflow-wrap:anywhere] ' +
-                            (isOpen ? '' : 'line-clamp-2')
-                          }
-                          title={fullTitle}
-                        >
-                          {title}
-                        </span>
-                        {step.outsideWorkspace && <OutsideWorkspaceTag />}
-                        {clock && (
-                          <time
-                            dateTime={step.at}
-                            className="shrink-0 text-caption text-text-muted tabular-nums"
-                          >
-                            {clock}
-                          </time>
-                        )}
-                        <CaretDown
-                          aria-hidden
-                          size={16}
-                          className={
-                            'shrink-0 text-text-muted transition-transform motion-reduce:transition-none ' +
-                            (isOpen ? 'rotate-180' : '')
-                          }
-                        />
-                      </button>
-                      {isOpen && (
-                        <p
-                          tabIndex={0}
-                          className="mt-1 ml-8 max-h-60 overflow-auto rounded-mark bg-surface-sunken p-2 font-mono text-secondary whitespace-pre-wrap [overflow-wrap:anywhere] text-text-secondary"
-                        >
-                          {step.detail}
-                        </p>
-                      )}
-                    </>
-                  ) : (
-                    <div className="flex min-h-9 items-start gap-3 py-1.5">
-                      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center">
-                        {icon}
-                      </span>
-                      <div className="flex min-w-0 flex-1 flex-col">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span
-                            className="min-w-0 flex-1 line-clamp-2 text-body [overflow-wrap:anywhere] text-text-primary"
-                            title={fullTitle}
-                          >
-                            {title}
-                          </span>
-                          {step.outsideWorkspace && <OutsideWorkspaceTag />}
-                          {clock && (
-                            <time
-                              dateTime={step.at}
-                              className="shrink-0 text-caption text-text-muted tabular-nums"
-                            >
-                              {clock}
-                            </time>
-                          )}
-                        </div>
-                        {failed && step.detail && (
-                          <div className="mt-1 flex min-w-0 flex-col items-start gap-1">
-                            <p
-                              tabIndex={0}
-                              className={
-                                'w-full min-w-0 font-mono text-secondary whitespace-pre-wrap [overflow-wrap:anywhere] text-status-failed ' +
-                                (isOpen ? '' : 'max-h-48 overflow-auto')
-                              }
-                            >
-                              {step.detail}
-                            </p>
-                            {(step.detail.length > 240 || step.detail.split('\n').length > 6) && (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                aria-expanded={isOpen}
-                                onClick={() =>
-                                  setExpanded((prev) => ({ ...prev, [step.id]: !isOpen }))
-                                }
-                                className="-ml-3 px-3"
-                              >
-                                {t(isOpen ? 'common.showLess' : 'common.showMore')}
-                              </Button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-            {view.showSyntheticCurrent && cleanCurrent && (
-              <li className="flex items-start gap-3">
-                <span className="flex h-6 w-5 shrink-0 items-center justify-center">
-                  <span
-                    aria-hidden
-                    className="qk-working-ring size-3 rounded-full border-2 border-accent"
-                  />
-                </span>
-                <span
-                  className="min-w-0 flex-1 line-clamp-2 text-body [overflow-wrap:anywhere] text-text-primary"
-                  title={cleanCurrent}
-                >
-                  {cleanCurrent}
-                </span>
-              </li>
-            )}
-            {waitingStep && (
-              <li className="flex items-start gap-3">
-                <span className="flex h-6 w-5 shrink-0 items-center justify-center">
-                  <span aria-hidden className="size-2 rounded-full bg-status-needs-you" />
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="break-words text-body text-text-primary">
-                    {waitingStep.title}
-                  </span>
-                  <span className="text-secondary text-status-needs-you">
-                    {waitingStep.subtitle}
-                  </span>
-                </span>
-              </li>
-            )}
-          </ol>
-        )}
-      </div>
-    </section>
-  );
-}
-
 /** Structured research plan progress (TaskResearch / PhoneTaskResearch boards, #111). */
 function ResearchPlanCard({
   heading,
@@ -1805,6 +1519,8 @@ function TaskComposer({
   onSent?: (sent: { text: string; startedTurn: boolean }) => void;
 }) {
   const [text, setText] = useState('');
+  const [nextModel, setNextModel] = useState<string | undefined>();
+  const [nextThinking, setNextThinking] = useState<string | undefined>();
   const [items, setItems] = useState<PendingTaskAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [previewSrc, setPreviewSrc] = useState<string | undefined>();
@@ -1816,6 +1532,10 @@ function TaskComposer({
   const keyCounter = useRef(0);
   const itemsRef = useRef<PendingTaskAttachment[]>(items);
   itemsRef.current = items;
+  useEffect(() => {
+    setNextModel(undefined);
+    setNextThinking(undefined);
+  }, [task.id, task.runtime]);
   const { panelFocusToken } = useShell();
   useEffect(() => {
     if (embedded && panelFocusToken && panelFocusToken > 0) {
@@ -1938,6 +1658,8 @@ function TaskComposer({
     const result = await instructTask(task.id, value || undefined, {
       mode,
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+      ...(nextModel !== undefined ? { model: nextModel } : {}),
+      ...(nextThinking !== undefined ? { thinking: nextThinking } : {}),
     });
     setSending(false);
     if (result.ok) {
@@ -2145,6 +1867,24 @@ function TaskComposer({
             {sending ? <WorkingRing size="sm" tone="accent" /> : <ArrowUp aria-hidden size={20} />}
           </button>
         </div>
+        {!isPhone && !embedded && (
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 px-1 pt-1.5">
+            <TaskCockpitModelPicker
+              task={task}
+              selectedModel={nextModel}
+              selectedThinking={nextThinking}
+              disabled={sending || offline}
+              onChange={(next) => {
+                setNextModel(next.model);
+                setNextThinking(next.thinking);
+              }}
+            />
+            <span className="inline-flex items-center gap-1 pr-2 text-caption text-text-muted">
+              <LockSimple aria-hidden size={12} className="shrink-0" />
+              <span>{taskMandateLabel(task)}</span>
+            </span>
+          </div>
+        )}
       </form>
       <ImagePreviewDialog
         src={previewSrc}
@@ -2212,6 +1952,10 @@ export interface TaskPageProps {
   state: NeedsYouState;
   /** Rendered inside the right detail panel rather than as the main page. */
   embedded?: boolean;
+  /** Rendered inside the desktop Tasks master-detail workbench split (hides redundant Back link). */
+  inSplit?: boolean;
+  /** Optional explicit task draft store override (defaults to ShellContext.taskDraftStore). */
+  taskDraftStore?: TaskDraftStore | undefined;
   /** Explicit origin override (defaults to current route origin). */
   from?: Place | undefined;
   /** Optional test/SSR fixtures so unit tests can inspect every state synchronously. */
@@ -2227,6 +1971,8 @@ export function TaskPage({
   id,
   state,
   embedded = false,
+  inSplit = false,
+  taskDraftStore: taskDraftStoreProp,
   from: fromProp,
   initialSteps,
   initialTurns,
@@ -2234,6 +1980,9 @@ export function TaskPage({
   initialStartupAudit,
   settleNow,
 }: TaskPageProps) {
+  const { taskDraftStore: shellTaskDraftStore } = useShell();
+  const taskDrafts = useTaskDrafts(id, taskDraftStoreProp ?? shellTaskDraftStore);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
   const [browserFrom, setBrowserFrom] = useState<Place | undefined>(() =>
     typeof window !== 'undefined' ? openedFrom() : undefined,
   );
@@ -2244,6 +1993,9 @@ export function TaskPage({
     window.addEventListener('popstate', sync);
     return () => window.removeEventListener('popstate', sync);
   }, [id]);
+
+  const task = state.tasks.find((item) => item.id === id);
+  const hasTask = Boolean(task);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -2260,7 +2012,7 @@ export function TaskPage({
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [id]);
+  }, [id, hasTask]);
 
   // Reveal the compact sticky top bar once the hero header scrolls out of view.
   useEffect(() => {
@@ -2279,12 +2031,11 @@ export function TaskPage({
     );
     io.observe(sentinel);
     return () => io.disconnect();
-  }, [id]);
+  }, [id, hasTask]);
 
   const effectiveRoute = routeOf(`/tasks/${encodeURIComponent(id)}`, fromProp ?? browserFrom);
   const isPhone = useIsPhone();
   const now = useNow(15_000);
-  const task = state.tasks.find((item) => item.id === id);
   const [turnsRefreshKey, setTurnsRefreshKey] = useState(0);
   const [optimisticQueued, setOptimisticQueued] = useState<{ id: string; text: string }[]>([]);
   const steps = useSteps(task, state.liveSteps?.[id], initialSteps);
@@ -2367,8 +2118,15 @@ export function TaskPage({
   // Before the early returns below, so every render calls the same hooks.
   const { away: scrollAway, scrollToBottom } = useScrollAway(scrollRef, {
     resetKey: task?.id ?? '',
-    contentKey: `${turns?.length ?? 0}:${steps?.length ?? 0}:${task?.status ?? ''}`,
+    contentKey: `${turns?.length ?? 0}:${steps?.length ?? 0}:${task?.status ?? ''}:${Object.keys(taskDrafts).length}`,
   });
+  const scrollAwayRef = useRef(scrollAway);
+  scrollAwayRef.current = scrollAway;
+  const handleStreamAdvance = useCallback(() => {
+    if (!scrollAwayRef.current && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, []);
 
   if (!embedded && state.connection === 'signedOut') {
     return (
@@ -2405,7 +2163,13 @@ export function TaskPage({
   const effectiveBack = fromProp ?? backLinkTarget(effectiveRoute);
   const hasHistory = Boolean(fromProp ?? effectiveRoute.from);
 
-  const { turnEntries, isMultiTurn, activeStepLabel } = taskTurnView(task, turns, steps);
+  const { activeStepLabel } = taskTurnView(task, turns, steps);
+  const sessionStream = buildTaskSessionStream({
+    task,
+    turns,
+    steps,
+    drafts: taskDrafts,
+  });
   const headerTime = formatTaskHeaderTime(task, steps, now);
   const runtimeLabel = [
     task.runtime,
@@ -2488,8 +2252,7 @@ export function TaskPage({
     researchData?.findings?.length &&
     (task.status === 'running' || task.status === 'queued' || task.status === 'stopped'),
   );
-  const expandInitialGoal =
-    !embedded && !isMultiTurn && (task.status === 'running' || task.status === 'queued');
+  const showRail = !embedded && (!twoCol || inspectorOpen);
 
   return (
     <div
@@ -2507,7 +2270,7 @@ export function TaskPage({
         {headerStuck && (
           <TaskStickyBar
             task={task}
-            embedded={embedded}
+            embedded={embedded || inSplit}
             effectiveBack={effectiveBack}
             hasHistory={hasHistory}
             over={over}
@@ -2529,21 +2292,38 @@ export function TaskPage({
               : 'max-w-[calc(var(--qk-reading-width)+352px)] px-4 pt-3 pb-6 tablet:px-8 tablet:pt-6 tablet:pb-8')
           }
         >
-          <div className="qk-task-layout">
-            {/* LEFT / MAIN READING COLUMN: Header -> Action Zone -> Chronological Turns */}
+          <div className={showRail ? 'qk-task-layout' : 'flex flex-col gap-5'}>
+            {/* LEFT / MAIN READING COLUMN: Header -> Watchdog -> Single-Session Stream -> Bottom Cards */}
             <article className="qk-task-main flex flex-col gap-4 tablet:gap-6">
               {!embedded && state.connection === 'reconnecting' && (
                 <OfflineBanner message={t('tasks.offline')} />
               )}
 
-              {/* 1. Common Header: ‹ origin (or status in embedded panel) on left; Stop on right */}
+              {/* 1. Common Header: ‹ origin (or status in embedded panel) on left; Inspector toggle & Stop on right */}
               <div className="flex flex-col gap-3 tablet:gap-4">
                 <div className="flex flex-wrap items-center gap-2">
-                  {!embedded && effectiveBack && (
+                  {!embedded && !inSplit && effectiveBack && (
                     <BackLink from={effectiveBack} hasHistory={hasHistory} />
                   )}
-                  {embedded && <StatusWord status={task.status} verbose />}
+                  {(embedded || inSplit) && <StatusWord status={task.status} verbose />}
                   <span className="flex-1" />
+                  {!embedded && twoCol && (
+                    <button
+                      type="button"
+                      aria-pressed={inspectorOpen}
+                      aria-label={t('task.session.toggleInspector')}
+                      title={t('task.session.toggleInspector')}
+                      onClick={() => setInspectorOpen((v) => !v)}
+                      className={
+                        'flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-button transition-colors ' +
+                        (inspectorOpen
+                          ? 'bg-surface-sunken text-text-primary'
+                          : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                      }
+                    >
+                      <SidebarSimple aria-hidden size={20} />
+                    </button>
+                  )}
                   {!over &&
                     !isPendingNextTask(task) &&
                     (confirmStop ? (
@@ -2579,16 +2359,16 @@ export function TaskPage({
                 <header className="flex flex-col gap-2">
                   <Heading
                     className={
-                      (embedded ? 'text-title' : 'text-display') +
+                      (embedded || inSplit ? 'text-title' : 'text-display') +
                       ' font-semibold break-words text-text-primary'
                     }
                   >
                     {task.title}
                   </Heading>
 
-                  {/* Primary meta line: status (when not on embedded action bar) · time · workspace/repo */}
+                  {/* Primary meta line: status (when not on top bar) · time · workspace/repo */}
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-secondary text-text-secondary">
-                    {!embedded && (
+                    {!embedded && !inSplit && (
                       <>
                         <StatusWord status={task.status} verbose />
                         <span aria-hidden className="text-text-muted">
@@ -2668,127 +2448,42 @@ export function TaskPage({
                 <div ref={headerSentinelRef} aria-hidden className="h-px w-full" />
               </div>
 
-              {/* 2. Top Action Zone: Watchdog Alert -> Pending Approvals -> Settled -> Failed/Stopped Recovery */}
+              {/* 2. Top Watchdog Alert (stays prominent whenever stalled/looping) */}
               {watchdogAlert && <TaskWatchdogBanner alert={watchdogAlert} />}
 
-              <TaskPendingCards
-                cards={cards}
-                taskTitle={task.title}
-                conversation={state.assistant}
-              />
-
-              <TaskSettledCards state={state} taskId={task.id} />
-
-              <TaskNextCard task={task} offline={offline} settle={actionSettle} />
-
-              <TaskRecoveryCard
-                task={task}
-                hasFileChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
-                toolStepCount={toolSteps.length}
-                failedDetail={failedStep?.detail}
-                otherWorker={otherWorker}
-                showAsk={showAsk}
-                offline={offline}
-                rawLogOpen={rawLogOpen}
-                onToggleRawLog={() => setRawLogOpen((v) => !v)}
-                canCleanWorkspace={canCleanWorkspace}
-                isStandaloneDirty={isStandaloneDirty}
-                confirmClean={confirmClean}
-                cleanError={cleanError}
-                actionBusy={actionBusy}
-                actionSettle={actionSettle}
-                cleanSettle={cleanSettle}
-                onRetry={() =>
-                  void runAction('retry', () =>
-                    instructTask(
-                      task.id,
-                      undefined,
-                      task.sessionResumeFailed ? { freshSession: true } : undefined,
-                    ),
-                  )
-                }
-                onTryOtherWorker={handleTryOtherWorker}
-                onResume={() => void runAction('resume', () => resumeTask(task.id))}
-                onAskClean={() => setConfirmClean(true)}
-                onCancelClean={handleCleanCancel}
-                onConfirmClean={handleCleanConfirm}
-              />
-
-              <Alert message={actionError} />
-
-              {/* 3. Unified Chronological Timeline: Initial Goal -> Turns (Prompt / Reply / Per-Turn Steps) -> Queued */}
-              <TaskInitialGoal
-                task={task}
-                expandedByDefault={expandInitialGoal}
-                resetKey={task.id}
-              />
-
+              {/* 3. Unified Single-Session Chronological Stream (Turn 1 = Turn 2+, interleaved blocks) */}
               <div className="flex min-w-0 flex-col gap-5 tablet:gap-6">
-                {turnEntries.map((entry) => {
-                  const { turn, toolSteps: turnToolSteps, isLatest, isInFlight, isWaiting } = entry;
-                  const isFirstTurn = turn.num === 1;
+                {sessionStream.turns.map((entry) => {
+                  const { turn, isFirst, isLatest, isInFlight, blocks } = entry;
                   const showTurnPlan =
                     isLatest &&
                     Boolean(researchData?.plan && researchData.plan.length > 0) &&
                     (isInFlight || task.status === 'stopped');
-                  const waitingStep =
-                    isWaiting && cards[0]
-                      ? { title: cards[0].what, subtitle: t('task.p4.waitingPushStep') }
-                      : undefined;
-                  const turnStepsCollapsed =
-                    !isInFlight && !(isWaiting && !turn.reply && Boolean(waitingStep));
-                  const turnUsageSuffix =
-                    turn.usage?.reported && turn.usage.total > 0
-                      ? ` · ${t('task.usage.turnTokens', { tokens: formatTokens(turn.usage.total) })}`
-                      : '';
-                  const turnStepsSummary =
-                    (task.status === 'done' || (isWaiting && Boolean(turn.reply)) || !isLatest) &&
-                    turnToolSteps.length > 0
-                      ? `${t('task.turnSteps', { count: turnToolSteps.length })}${turnUsageSuffix}`
-                      : undefined;
-                  const turnStepsHeading = isInFlight
-                    ? t('task.p4.progressTitle')
-                    : isLatest && (task.status === 'failed' || task.status === 'stopped')
-                      ? t('task.p4.progressWhereTitle')
-                      : undefined;
+                  const lastCommittedTextIdx = blocks.findLastIndex(
+                    (b) => b.kind === 'text' && !b.streaming,
+                  );
+                  const hasRunningBlock = blocks.some(
+                    (b) =>
+                      (b.kind === 'thought' && b.streaming) ||
+                      (b.kind === 'text' && b.streaming) ||
+                      (b.kind === 'tool-group' && b.running) ||
+                      (b.kind === 'tool-step' && b.step.status === 'running'),
+                  );
 
                   return (
                     <div
                       key={turn.num}
                       className={
-                        'flex min-w-0 flex-col gap-4 ' +
-                        (!isFirstTurn ? 'border-t border-line pt-5' : '')
+                        'flex min-w-0 flex-col gap-3.5 ' +
+                        (!isFirst ? 'border-t border-line pt-5' : '')
                       }
                     >
-                      {!isFirstTurn &&
-                        (turn.resumed || turn.prompt === t('task.step.resumed') ? (
-                          <div className="flex items-center justify-center gap-2 py-1 text-caption text-text-muted">
-                            <span className="h-px flex-1 bg-line" aria-hidden />
-                            <span>
-                              {t('task.step.resumed')} · {formatClock(turn.at)}
-                              {turn.sessionFresh ? ` · ${t('task.turnSessionFresh')}` : ''}
-                            </span>
-                            <span className="h-px flex-1 bg-line" aria-hidden />
-                          </div>
-                        ) : (
-                          <div className="flex min-w-0 flex-col items-end gap-1">
-                            <span className="text-caption text-text-muted">
-                              {t('task.turnYou')} · {formatClock(turn.at)}
-                              {turn.interruptedPrev ? ` · ${t('task.turnInterrupted')}` : ''}
-                              {turn.sessionFresh ? ` · ${t('task.turnSessionFresh')}` : ''}
-                            </span>
-                            <div className="min-w-0 max-w-[85%] rounded-sheet bg-accent-soft px-4 py-2 text-text-primary">
-                              <CollapsibleText
-                                text={turn.prompt}
-                                maxChars={500}
-                                maxLines={10}
-                                clampClass="line-clamp-10"
-                                textClassName="whitespace-pre-wrap text-text-primary"
-                                buttonClassName="-ml-3 -mb-1 px-3"
-                              />
-                            </div>
-                          </div>
-                        ))}
+                      <TaskTurnUserBubble
+                        task={task}
+                        turn={turn}
+                        isFirst={isFirst}
+                        embedded={embedded}
+                      />
 
                       {turn.stopped && (
                         <p className="text-caption text-text-muted">
@@ -2804,18 +2499,7 @@ export function TaskPage({
                         </p>
                       )}
 
-                      {turn.reply && (
-                        <TaskReplyBlock
-                          label={
-                            isFirstTurn
-                              ? t('task.p4.conclusionTitle', { runtime: task.runtime })
-                              : t('task.p4.turnLabel', { num: turn.num })
-                          }
-                          content={turn.reply}
-                        />
-                      )}
-
-                      {showTurnPlan && researchData?.plan ? (
+                      {showTurnPlan && researchData?.plan && (
                         <ResearchPlanCard
                           heading={
                             isInFlight
@@ -2825,22 +2509,44 @@ export function TaskPage({
                           plan={researchData.plan}
                           resetKey={`${task.id}:${turn.num}`}
                         />
-                      ) : (
-                        (turnToolSteps.length > 0 || isInFlight || Boolean(waitingStep)) && (
-                          <ProgressStepsCard
-                            heading={turnStepsHeading}
-                            summaryLabel={turnStepsSummary}
-                            steps={turnToolSteps}
-                            currentStep={isInFlight ? activeStepLabel : undefined}
-                            running={
-                              isInFlight && (task.status === 'running' || task.status === 'queued')
-                            }
-                            defaultCollapsed={turnStepsCollapsed}
-                            compact={embedded}
-                            waitingStep={!turn.reply ? waitingStep : undefined}
-                            resetKey={`${task.id}:${turn.num}`}
-                          />
-                        )
+                      )}
+
+                      {blocks.map((block, blockIdx) => (
+                        <TaskSessionBlockItem
+                          key={block.id}
+                          block={block}
+                          isTurnConclusion={
+                            block.kind === 'text' &&
+                            !block.streaming &&
+                            blockIdx === lastCommittedTextIdx
+                          }
+                          compact={embedded}
+                          onStreamAdvance={
+                            block.kind === 'text' && block.streaming
+                              ? handleStreamAdvance
+                              : undefined
+                          }
+                        />
+                      ))}
+
+                      {isInFlight && !hasRunningBlock && (
+                        <p
+                          role="status"
+                          className="inline-flex items-center gap-2 py-1 text-secondary text-text-secondary"
+                        >
+                          <WorkingRing size="xs" tone="accent" />
+                          <span className="truncate">
+                            {activeStepLabel
+                              ? cleanStepTitle(activeStepLabel)
+                              : t('task.step.working')}
+                          </span>
+                        </p>
+                      )}
+
+                      {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
+                        <p className="text-caption text-text-muted tabular-nums">
+                          {t('task.usage.turnTokens', { tokens: formatTokens(turn.usage.total) })}
+                        </p>
                       )}
                     </div>
                   );
@@ -2933,68 +2639,118 @@ export function TaskPage({
                   ))}
                 </section>
               )}
-            </article>
 
-            {/* RIGHT / CONTEXT & ARTIFACTS RAIL (sticky on >=920px container; stacks below on narrow) */}
-            <aside
-              aria-label={t('task.p4.contextRailLabel')}
-              data-align={(!embedded && effectiveBack) || !over ? 'title' : undefined}
-              className="qk-task-rail flex flex-col gap-5 tablet:gap-6"
-            >
-              {task.repositories?.length ? (
-                <TaskReposCard task={task} files={parsedDiff?.files ?? []} />
-              ) : null}
+              {/* 4. Bottom-Anchored Action & Closure Zone (directly above composer, DESIGN 4) */}
+              <TaskPendingCards
+                cards={cards}
+                taskTitle={task.title}
+                conversation={state.assistant}
+              />
 
-              {effectiveDiff && parsedDiff && (
-                <DiffView
-                  taskId={task.id}
-                  diff={effectiveDiff}
-                  parsed={parsedDiff}
-                  taskTitle={task.title}
-                  preferModalInRail={twoCol}
-                />
-              )}
+              <TaskSettledCards state={state} taskId={task.id} />
 
-              {files && files.length > 0 && (
-                <WorkspaceFilesCard taskId={task.id} files={files} resetKey={task.id} />
-              )}
+              <TaskNextCard task={task} offline={offline} settle={actionSettle} />
 
-              {researchData && (
-                <ResearchSourcesCard
-                  taskId={task.id}
-                  data={researchData}
-                  canPreviewWorkspace={
-                    task.workspaceState !== 'cleaned' && task.canRunAgain !== false
-                  }
-                  hasRepository={Boolean(task.repository)}
-                  workspaceFiles={files}
-                  collapsedByDefault={
-                    task.status === 'done' || task.status === 'waiting' || task.status === 'failed'
-                  }
-                  resetKey={task.id}
-                />
-              )}
-
-              <TaskInfoSection
+              <TaskRecoveryCard
                 task={task}
-                runtimeLabel={runtimeLabel}
-                over={over}
-                hasChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
-                hasFiles={Boolean(files && files.length > 0)}
-                autoAuditCounts={autoAuditCounts}
-                startupAudit={startupAudit}
+                hasFileChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
+                toolStepCount={toolSteps.length}
+                failedDetail={failedStep?.detail}
+                otherWorker={otherWorker}
+                showAsk={showAsk}
+                offline={offline}
+                rawLogOpen={rawLogOpen}
+                onToggleRawLog={() => setRawLogOpen((v) => !v)}
                 canCleanWorkspace={canCleanWorkspace}
                 isStandaloneDirty={isStandaloneDirty}
                 confirmClean={confirmClean}
                 cleanError={cleanError}
                 actionBusy={actionBusy}
-                offline={offline}
+                actionSettle={actionSettle}
                 cleanSettle={cleanSettle}
+                onRetry={() =>
+                  void runAction('retry', () =>
+                    instructTask(
+                      task.id,
+                      undefined,
+                      task.sessionResumeFailed ? { freshSession: true } : undefined,
+                    ),
+                  )
+                }
+                onTryOtherWorker={handleTryOtherWorker}
+                onResume={() => void runAction('resume', () => resumeTask(task.id))}
                 onAskClean={() => setConfirmClean(true)}
                 onCancelClean={handleCleanCancel}
                 onConfirmClean={handleCleanConfirm}
               />
-            </aside>
+
+              <Alert message={actionError} />
+            </article>
+
+            {/* RIGHT / CONTEXT & ARTIFACTS INSPECTOR (sticky on >=920px container; collapsible) */}
+            {showRail && (
+              <aside
+                aria-label={t('task.p4.contextRailLabel')}
+                data-align={(!embedded && effectiveBack) || !over ? 'title' : undefined}
+                className="qk-task-rail flex flex-col gap-5 tablet:gap-6"
+              >
+                {task.repositories?.length ? (
+                  <TaskReposCard task={task} files={parsedDiff?.files ?? []} />
+                ) : null}
+
+                {effectiveDiff && parsedDiff && (
+                  <DiffView
+                    taskId={task.id}
+                    diff={effectiveDiff}
+                    parsed={parsedDiff}
+                    taskTitle={task.title}
+                    preferModalInRail={twoCol}
+                  />
+                )}
+
+                {files && files.length > 0 && (
+                  <WorkspaceFilesCard taskId={task.id} files={files} resetKey={task.id} />
+                )}
+
+                {researchData && (
+                  <ResearchSourcesCard
+                    taskId={task.id}
+                    data={researchData}
+                    canPreviewWorkspace={
+                      task.workspaceState !== 'cleaned' && task.canRunAgain !== false
+                    }
+                    hasRepository={Boolean(task.repository)}
+                    workspaceFiles={files}
+                    collapsedByDefault={
+                      task.status === 'done' ||
+                      task.status === 'waiting' ||
+                      task.status === 'failed'
+                    }
+                    resetKey={task.id}
+                  />
+                )}
+
+                <TaskInfoSection
+                  task={task}
+                  runtimeLabel={runtimeLabel}
+                  over={over}
+                  hasChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
+                  hasFiles={Boolean(files && files.length > 0)}
+                  autoAuditCounts={autoAuditCounts}
+                  startupAudit={startupAudit}
+                  canCleanWorkspace={canCleanWorkspace}
+                  isStandaloneDirty={isStandaloneDirty}
+                  confirmClean={confirmClean}
+                  cleanError={cleanError}
+                  actionBusy={actionBusy}
+                  offline={offline}
+                  cleanSettle={cleanSettle}
+                  onAskClean={() => setConfirmClean(true)}
+                  onCancelClean={handleCleanCancel}
+                  onConfirmClean={handleCleanConfirm}
+                />
+              </aside>
+            )}
           </div>
         </div>
       </div>
@@ -3016,11 +2772,11 @@ export function TaskPage({
                   : 'mx-auto w-full max-w-[calc(var(--qk-reading-width)+352px)] pr-4 pl-16 tablet:px-8'
               }
             >
-              <div className={embedded ? '' : 'qk-task-layout'}>
+              <div className={showRail ? 'qk-task-layout' : ''}>
                 <div className="qk-task-main flex justify-center">
                   <ScrollToBottomButton visible onClick={scrollToBottom} floating={false} />
                 </div>
-                {!embedded && <div aria-hidden className="qk-task-dock-spacer" />}
+                {showRail && <div aria-hidden className="qk-task-dock-spacer" />}
               </div>
             </div>
           </div>
@@ -3040,7 +2796,7 @@ export function TaskPage({
                 : 'mx-auto w-full max-w-[calc(var(--qk-reading-width)+352px)] pr-4 pl-16 tablet:px-8'
             }
           >
-            <div className={embedded ? '' : 'qk-task-layout'}>
+            <div className={showRail ? 'qk-task-layout' : ''}>
               <div className="qk-task-main">
                 <TaskComposer
                   task={task}
@@ -3078,7 +2834,7 @@ export function TaskPage({
                   }}
                 />
               </div>
-              {!embedded && <div aria-hidden className="qk-task-dock-spacer" />}
+              {showRail && <div aria-hidden className="qk-task-dock-spacer" />}
             </div>
           </div>
         </div>
