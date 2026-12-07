@@ -3,9 +3,7 @@
 // changed only here (DESIGN 2: a setting has one home); `quokka assistant` stays for setting up
 // without a browser. The API key is write-only: the page never sees the kept one.
 import {
-  addLocalMount,
   forgetModel,
-  removeLocalMount,
   startSignIn,
   replySignIn,
   cancelSignIn,
@@ -37,8 +35,6 @@ import type {
   EffectKind,
   Grant,
   GrantMemoryNote,
-  LocalMount,
-  LocalMountMode,
   ModelChoice,
   PluginBinding,
   PluginField,
@@ -66,6 +62,7 @@ import {
   ClockCounterClockwise,
   Desktop,
   Devices,
+  Folders,
   Lock,
   PaintBrush,
   Plug,
@@ -3237,18 +3234,39 @@ function DesktopAppSection() {
 
 const SECTION_META: Record<SettingsSection, { label: () => string; icon: PhosphorIcon }> = {
   assistant: { label: () => t('settings.assistant.title'), icon: Sparkle },
-  memory: { label: () => t('settings.memory.title'), icon: Brain },
   workers: { label: () => t('settings.nav.workers'), icon: TerminalWindow },
+  projects: { label: () => t('settings.nav.projects'), icon: Folders },
   plugins: { label: () => t('settings.plugins.title'), icon: Plug },
   skills: { label: () => t('settings.skills.title'), icon: BookOpenText },
+  memory: { label: () => t('settings.memory.title'), icon: Brain },
   approvals: { label: () => t('settings.nav.approvals'), icon: ShieldCheck },
   audit: { label: () => t('settings.audit.title'), icon: ClockCounterClockwise },
   usage: { label: () => t('settings.usage.title'), icon: ChartBar },
-  appearance: { label: () => t('settings.appearance.title'), icon: PaintBrush },
   devices: { label: () => t('settings.devices.title'), icon: Devices },
+  appearance: { label: () => t('settings.appearance.title'), icon: PaintBrush },
   cleanup: { label: () => t('settings.cleanup.title'), icon: Broom },
   desktop: { label: () => t('desktop.settings.title'), icon: Desktop },
 };
+
+function projectsSummary(settings: Settings): string {
+  const projects = settings.projects ?? [];
+  const inProject = new Set(
+    projects.flatMap((p) => p.repositories.filter((r) => r.source === 'local').map((r) => r.ref)),
+  );
+  const dirs = (settings.mounts ?? []).filter(
+    (m) => m.mode !== 'git-worktree' || !inProject.has(m.alias),
+  ).length;
+  if (projects.length > 0 && dirs > 0) {
+    return t('settings.projects.summaryBoth', { projects: projects.length, dirs });
+  }
+  if (projects.length > 0) {
+    return t('settings.projects.summaryProjects', { projects: projects.length });
+  }
+  if (dirs > 0) {
+    return t('settings.projects.summaryDirs', { dirs });
+  }
+  return t('settings.projects.summaryEmpty');
+}
 
 function visibleSettingsGroups(hasDesktop: boolean) {
   return SETTINGS_GROUPS.map((group) => ({
@@ -3454,19 +3472,20 @@ function PhoneSettingsList({
       readyWorkers.length > 0
         ? t('settings.workers.readySummary', { names: readyWorkers.join('、') })
         : settings?.workers.runtime,
+    projects: settings ? projectsSummary(settings) : undefined,
     plugins: settings
       ? t('settings.plugins.enabledCount', {
           count: settings.plugins.filter((p) => p.on).length,
         })
       : undefined,
     approvals: settings ? t(`settings.mode.${settings.approvals.mode}`) : undefined,
+    devices: settings
+      ? t('settings.devices.summary', { count: settings.devices.devices.length })
+      : undefined,
     appearance: t('settings.appearance.summary', {
       theme: t(`settings.appearance.theme.${appearance.theme}`),
       fontSize: t(`settings.appearance.fontSize.${appearance.fontSize}`),
     }),
-    devices: settings
-      ? t('settings.devices.summary', { count: settings.devices.devices.length })
-      : undefined,
     cleanup: settings
       ? settings.cleanup.workspaceDays
         ? t('settings.cleanup.summaryDays', { days: settings.cleanup.workspaceDays })
@@ -3618,6 +3637,10 @@ export function SettingsPage({
                 workers={settings.workers}
                 sandboxDetail={settings.approvals.fullAccessDetail}
               />
+              <TriageSection triage={settings.triage ?? { enabled: false }} />
+            </Section>
+          ) : effectiveSection === 'projects' ? (
+            <Section id="settings-projects" title={t('settings.nav.projects')}>
               <ProjectsSection projects={settings.projects ?? []} mounts={settings.mounts ?? []} />
               <LocalDirsSection
                 kind="repos"
@@ -3629,7 +3652,6 @@ export function SettingsPage({
                 mounts={settings.mounts ?? []}
                 projects={settings.projects ?? []}
               />
-              <TriageSection triage={settings.triage ?? { enabled: false }} />
             </Section>
           ) : effectiveSection === 'approvals' ? (
             <Section id="settings-approvals" title={t('settings.nav.approvals')}>

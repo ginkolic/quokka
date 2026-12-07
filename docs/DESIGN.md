@@ -33,7 +33,7 @@ The product has five places. Put new things where they belong instead of adding 
 | **Conversation** (对话) | The conversation with the main assistant. Opened from the sidebar it lands at the latest message. |
 | **Tasks** | Every task: a list, and a detail page with live progress, the result and the record. |
 | **Routines** | Scheduled and conditional tasks, reminders, the daily brief. |
-| **Settings** | Four semantic groups across desktop, tablet and phone: assistant & execution (assistant, memory, workers), capabilities & extensions (plugins, skills), safety & record (approvals, audit trail, usage), and devices & preferences (appearance, devices, cleanup; the desktop app adds its own section). |
+| **Settings** | Four semantic groups across desktop, tablet and phone: assistant & tasks (assistant, workers, projects & directories), capabilities & memory (plugins, skills, memory), safety & record (approvals, audit trail, usage), and devices & preferences (devices & connections, appearance, workspace cleanup; the desktop app adds its own section). |
 
 - **No new top-level places.** A new feature goes inside one of the five, in a menu, or in the command palette.
 - **One count only.** Needs you, on Today's entry, may show how many items wait on the person. Nothing else shows a count badge. A status mark on the row it belongs to is fine.

@@ -72,6 +72,10 @@ describe('web routing and redirects', () => {
     assert.deepEqual(routeOf('/tasks/task-42'), { place: 'tasks', taskId: 'task-42' });
     assert.deepEqual(routeOf('/routines'), { place: 'routines' });
     assert.deepEqual(routeOf('/settings'), { place: 'settings', settingsSection: 'assistant' });
+    assert.deepEqual(routeOf('/settings/projects'), {
+      place: 'settings',
+      settingsSection: 'projects',
+    });
     assert.deepEqual(routeOf('/settings/audit'), { place: 'settings', settingsSection: 'audit' });
     assert.equal(placeOf('/unknown-path'), 'today');
     assert.equal(PATHS.today, '/today');

@@ -1,4 +1,4 @@
-// Settings → Workers: projects, local repositories that belong to no project, and folders
+// Settings → Projects: projects, local repositories that belong to no project, and local folders
 // (PRODUCT 3.2). A project is a name for a set of repositories; it lives only here. Remote addresses
 // are never shown: a local repository shows the path the user registered, a GitHub one says GitHub.
 import {

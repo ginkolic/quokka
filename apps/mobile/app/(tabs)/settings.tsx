@@ -1,4 +1,4 @@
-// Settings tab (DESIGN 2, 9, PhoneSettings board): 4 grouped cards for the 10 settings sections
+// Settings tab (DESIGN 2, 9, PhoneSettings board): 4 grouped cards for the settings sections
 // using Phase 0 RowLink + Phosphor icons on surface.grouped, plus mobile OTA updates and re-pairing.
 import { t, type StringKey } from '@quokka/strings';
 import { useRouter } from 'expo-router';
@@ -10,6 +10,7 @@ import {
   ChartBar,
   ClockCounterClockwise,
   Devices,
+  Folders,
   PaintBrush,
   Plug,
   ShieldCheck,
@@ -38,15 +39,16 @@ import { textStyle, useTheme } from '../../src/theme/index.tsx';
 
 type SettingsRoute =
   | '/settings/assistant'
-  | '/settings/memory'
   | '/settings/workers'
+  | '/settings/projects'
   | '/settings/plugins'
   | '/settings/skills'
+  | '/settings/memory'
   | '/settings/approvals'
   | '/settings/audit'
   | '/settings/usage'
-  | '/settings/appearance'
   | '/settings/devices'
+  | '/settings/appearance'
   | '/settings/cleanup';
 
 interface SettingsRowDef {
@@ -103,6 +105,27 @@ export default function SettingsScreen() {
       : t('settings.assistant.notSet')
     : undefined;
 
+  const projectsSubtitle = (() => {
+    if (!settings) return undefined;
+    const projects = settings.projects ?? [];
+    const inProject = new Set(
+      projects.flatMap((p) => p.repositories.filter((r) => r.source === 'local').map((r) => r.ref)),
+    );
+    const dirs = (settings.mounts ?? []).filter(
+      (m) => m.mode !== 'git-worktree' || !inProject.has(m.alias),
+    ).length;
+    if (projects.length > 0 && dirs > 0) {
+      return t('settings.projects.summaryBoth', { projects: projects.length, dirs });
+    }
+    if (projects.length > 0) {
+      return t('settings.projects.summaryProjects', { projects: projects.length });
+    }
+    if (dirs > 0) {
+      return t('settings.projects.summaryDirs', { dirs });
+    }
+    return t('settings.projects.summaryEmpty');
+  })();
+
   const groups: SettingsGroupDef[] = [
     {
       id: 'core',
@@ -115,11 +138,6 @@ export default function SettingsScreen() {
           ...(assistantSubtitle ? { subtitle: assistantSubtitle } : {}),
         },
         {
-          route: '/settings/memory',
-          title: t('settings.memory.title'),
-          icon: Brain,
-        },
-        {
           route: '/settings/workers',
           title: t('settings.workers.title'),
           icon: TerminalWindow,
@@ -128,6 +146,12 @@ export default function SettingsScreen() {
             : settings?.workers.runtime
               ? { subtitle: settings.workers.runtime }
               : {}),
+        },
+        {
+          route: '/settings/projects',
+          title: t('settings.nav.projects'),
+          icon: Folders,
+          ...(projectsSubtitle ? { subtitle: projectsSubtitle } : {}),
         },
       ],
     },
@@ -151,6 +175,11 @@ export default function SettingsScreen() {
           route: '/settings/skills',
           title: t('settings.skills.title'),
           icon: BookOpenText,
+        },
+        {
+          route: '/settings/memory',
+          title: t('settings.memory.title'),
+          icon: Brain,
         },
       ],
     },
@@ -181,15 +210,6 @@ export default function SettingsScreen() {
       labelKey: 'settings.group.system',
       rows: [
         {
-          route: '/settings/appearance',
-          title: t('settings.appearance.title'),
-          icon: PaintBrush,
-          subtitle: t('settings.appearance.summary', {
-            theme: t(`settings.appearance.theme.${appearance.theme}`),
-            fontSize: t(`settings.appearance.fontSize.${appearance.fontSize}`),
-          }),
-        },
-        {
           route: '/settings/devices',
           title: t('settings.devices.title'),
           icon: Devices,
@@ -198,6 +218,15 @@ export default function SettingsScreen() {
                 subtitle: t('settings.devices.summary', { count: settings.devices.devices.length }),
               }
             : {}),
+        },
+        {
+          route: '/settings/appearance',
+          title: t('settings.appearance.title'),
+          icon: PaintBrush,
+          subtitle: t('settings.appearance.summary', {
+            theme: t(`settings.appearance.theme.${appearance.theme}`),
+            fontSize: t(`settings.appearance.fontSize.${appearance.fontSize}`),
+          }),
         },
         {
           route: '/settings/cleanup',

@@ -433,10 +433,10 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.deepEqual(
       SETTINGS_GROUPS.map((g) => [g.id, [...g.sections]]),
       [
-        ['core', ['assistant', 'memory', 'workers']],
-        ['extensions', ['plugins', 'skills']],
+        ['core', ['assistant', 'workers', 'projects']],
+        ['extensions', ['plugins', 'skills', 'memory']],
         ['safety', ['approvals', 'audit', 'usage']],
-        ['system', ['appearance', 'devices', 'cleanup', 'desktop']],
+        ['system', ['devices', 'appearance', 'cleanup', 'desktop']],
       ],
     );
 
@@ -463,11 +463,12 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
       assert.ok(html.includes(`aria-label="${label}"`), `desktop nav should group ${label}`);
       assert.ok(html.includes(`>${label}</h2>`), `phone directory should render group ${label}`);
     }
-    // Unified "审批" title across nav and phone directory (no "审批方式" mismatch in directory).
+    // Unified titles across nav and phone directory.
+    assert.ok(html.includes(`>${t('settings.nav.projects')}</span>`));
     assert.ok(html.includes(`>${t('settings.nav.approvals')}</span>`));
   });
 
-  test('workers add forms stay collapsed at rest and plugins group active vs inactive', () => {
+  test('workers and projects render in separate sections with collapsed add forms, and plugins group active vs inactive', () => {
     const baseSettings: Settings = {
       assistant: {
         providers: ['openrouter'],
@@ -534,14 +535,37 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.ok(workersHtml.includes(t('settings.workers.builtinSection')));
     assert.ok(workersHtml.includes(t('settings.workers.externalSection')));
     assert.ok(workersHtml.includes(t('settings.triage.section')));
+    // Projects, local repositories and folders live in their own Settings -> Projects section now.
+    assert.equal(workersHtml.includes(t('settings.projects.add')), false);
+    assert.equal(workersHtml.includes(t('settings.localRepos.add')), false);
+    assert.equal(workersHtml.includes(t('settings.folders.add')), false);
+
+    const projectsHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'projects',
+        pathname: '/settings/projects',
+        search: '',
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: baseSettings,
+          connection: 'live',
+        },
+      }),
+    );
+    assert.ok(projectsHtml.includes(t('settings.nav.projects')));
     // Projects, local repositories and folders, each with its add button (PRODUCT 3.2).
-    assert.ok(workersHtml.includes(t('settings.projects.add')));
-    assert.ok(workersHtml.includes(t('settings.localRepos.add')));
-    assert.ok(workersHtml.includes(t('settings.folders.add')));
+    assert.ok(projectsHtml.includes(t('settings.projects.add')));
+    assert.ok(projectsHtml.includes(t('settings.localRepos.add')));
+    assert.ok(projectsHtml.includes(t('settings.folders.add')));
     // Add forms are collapsed behind their buttons at rest (DESIGN 1.1).
-    assert.equal(workersHtml.includes(t('settings.mounts.pathPlaceholder')), false);
-    assert.equal(workersHtml.includes(t('settings.localRepos.pathPlaceholder')), false);
-    assert.equal(workersHtml.includes(t('settings.projects.nameLabel')), false);
+    assert.equal(projectsHtml.includes(t('settings.mounts.pathPlaceholder')), false);
+    assert.equal(projectsHtml.includes(t('settings.localRepos.pathPlaceholder')), false);
+    assert.equal(projectsHtml.includes(t('settings.projects.nameLabel')), false);
 
     const pluginsHtml = renderToStaticMarkup(
       createElement(settingsMod.SettingsPage, {

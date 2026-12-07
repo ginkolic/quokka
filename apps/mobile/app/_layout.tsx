@@ -41,16 +41,17 @@ function RootNavigator() {
         <Stack.Screen name="pair" />
         <Stack.Screen name="tasks/[id]" />
         <Stack.Screen name="settings/assistant" />
-        <Stack.Screen name="settings/memory" />
         <Stack.Screen name="settings/workers" />
-        <Stack.Screen name="settings/approvals" />
+        <Stack.Screen name="settings/projects" />
         <Stack.Screen name="settings/plugins" />
         <Stack.Screen name="settings/skills" />
-        <Stack.Screen name="settings/cleanup" />
-        <Stack.Screen name="settings/devices" />
+        <Stack.Screen name="settings/memory" />
+        <Stack.Screen name="settings/approvals" />
         <Stack.Screen name="settings/audit" />
         <Stack.Screen name="settings/usage" />
+        <Stack.Screen name="settings/devices" />
         <Stack.Screen name="settings/appearance" />
+        <Stack.Screen name="settings/cleanup" />
       </Stack>
       {session && (
         <>
