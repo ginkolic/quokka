@@ -1,4 +1,4 @@
-// Settings → Workers → 项目, on the phone (PRODUCT 3.2; DESIGN 2, 4, 7, 10, 12, 13). A project is a
+// Settings → Projects → 项目, on the phone (PRODUCT 3.2; DESIGN 2, 4, 7, 10, 12, 13). A project is a
 // name for a set of repositories, GitHub `owner/name` or local repositories already registered;
 // registering a new local folder needs its path on the computer, so it stays in the card below.
 import type {

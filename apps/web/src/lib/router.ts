@@ -6,15 +6,16 @@ export type Place = 'today' | 'chat' | 'tasks' | 'routines' | 'settings';
 
 export type SettingsSection =
   | 'assistant'
-  | 'memory'
   | 'workers'
+  | 'projects'
   | 'plugins'
   | 'skills'
+  | 'memory'
   | 'approvals'
   | 'audit'
   | 'usage'
-  | 'appearance'
   | 'devices'
+  | 'appearance'
   | 'cleanup'
   | 'desktop';
 
@@ -31,13 +32,17 @@ export interface SettingsGroup {
 }
 
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
-  { id: 'core', labelKey: 'settings.group.core', sections: ['assistant', 'memory', 'workers'] },
-  { id: 'extensions', labelKey: 'settings.group.extensions', sections: ['plugins', 'skills'] },
+  { id: 'core', labelKey: 'settings.group.core', sections: ['assistant', 'workers', 'projects'] },
+  {
+    id: 'extensions',
+    labelKey: 'settings.group.extensions',
+    sections: ['plugins', 'skills', 'memory'],
+  },
   { id: 'safety', labelKey: 'settings.group.safety', sections: ['approvals', 'audit', 'usage'] },
   {
     id: 'system',
     labelKey: 'settings.group.system',
-    sections: ['appearance', 'devices', 'cleanup', 'desktop'],
+    sections: ['devices', 'appearance', 'cleanup', 'desktop'],
   },
 ];
 

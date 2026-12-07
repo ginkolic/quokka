@@ -1,11 +1,5 @@
 // Settings → Workers: choose the default worker runtime and per-runtime model/thinking overrides (PRODUCT 4).
-import type {
-  LocalMount,
-  LocalMountMode,
-  TriageSetup,
-  WorkerChoice,
-  WorkerModelCatalog,
-} from '@quokka/protocol';
+import type { TriageSetup, WorkerChoice, WorkerModelCatalog } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { Stack } from 'expo-router';
 import {
@@ -14,7 +8,6 @@ import {
   Check,
   CircleIcon as Circle,
   Lock,
-  Plus,
   RadioButton,
   Warning,
 } from 'phosphor-react-native';
@@ -37,12 +30,10 @@ import {
   CollapsibleText,
   LiveElapsed,
   OfflineBanner,
-  SegmentedControl,
   SkeletonRows,
   SpinningIcon,
   Switch,
 } from '../../src/components/ui.tsx';
-import { ProjectsCard } from '../../src/components/settings-projects.tsx';
 import { useQuokka } from '../../src/state/quokka.tsx';
 import { monoStyle, textStyle, useTheme } from '../../src/theme/index.tsx';
 
@@ -573,333 +564,6 @@ function WorkerConfigSheet({
         )}
       </ScrollView>
     </BottomSheet>
-  );
-}
-
-const MOUNT_MODE_KEYS: Record<
-  LocalMountMode,
-  'mounts.mode.readOnly' | 'mounts.mode.readWrite' | 'mounts.mode.gitWorktree'
-> = {
-  'read-only': 'mounts.mode.readOnly',
-  'read-write': 'mounts.mode.readWrite',
-  'git-worktree': 'mounts.mode.gitWorktree',
-};
-
-function LocalMountsCard({ mounts }: { mounts: LocalMount[] }) {
-  const theme = useTheme();
-  const { client } = useQuokka();
-  const [formOpen, setFormOpen] = useState(false);
-  const [alias, setAlias] = useState('');
-  const [mountPath, setMountPath] = useState('');
-  const [mode, setMode] = useState<LocalMountMode>('read-only');
-  const [saving, setSaving] = useState(false);
-  const [removing, setRemoving] = useState<string | undefined>();
-  const [error, setError] = useState<string | undefined>();
-
-  const modeOptions = useMemo(
-    () =>
-      (['read-only', 'read-write', 'git-worktree'] as const).map((value) => ({
-        value,
-        label: t(MOUNT_MODE_KEYS[value]),
-      })),
-    [],
-  );
-
-  const closeForm = () => {
-    setFormOpen(false);
-    setAlias('');
-    setMountPath('');
-    setMode('read-only');
-    setError(undefined);
-  };
-
-  const onAdd = async () => {
-    if (!client || saving || !alias.trim() || !mountPath.trim()) return;
-    setSaving(true);
-    setError(undefined);
-    const res = await client.addLocalMount({
-      alias: alias.trim(),
-      path: mountPath.trim(),
-      mode,
-    });
-    setSaving(false);
-    if (res.ok) {
-      closeForm();
-    } else {
-      setError(res.status === 0 ? t('needsYou.actOffline') : (res.message ?? t('settings.failed')));
-    }
-  };
-
-  return (
-    <View style={{ gap: theme.space['2'] }}>
-      <View style={{ gap: theme.space['1'], paddingHorizontal: theme.space['1'] }}>
-        <Text
-          accessibilityRole="header"
-          style={[
-            textStyle(theme, 'secondary', 'semibold'),
-            { color: theme.color['text.secondary'] },
-          ]}
-        >
-          {t('settings.mounts.title')}
-        </Text>
-        <Text
-          style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
-        >
-          {t('settings.mounts.subtitle')}
-        </Text>
-      </View>
-      <Card style={styles.borderlessCard}>
-        {mounts.length === 0 ? (
-          <View style={{ paddingHorizontal: theme.space['4'], paddingVertical: theme.space['3'] }}>
-            <Text
-              style={[
-                textStyle(theme, 'secondary', 'regular'),
-                { color: theme.color['text.secondary'] },
-              ]}
-            >
-              {t('settings.mounts.empty')}
-            </Text>
-          </View>
-        ) : (
-          mounts.map((mount, idx) => {
-            const isRemoving = removing === mount.alias;
-            return (
-              <View
-                key={mount.alias}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'flex-start',
-                  justifyContent: 'space-between',
-                  gap: theme.space['3'],
-                  paddingHorizontal: theme.space['4'],
-                  paddingVertical: theme.space['3'],
-                  borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
-                  borderTopColor: theme.color.line,
-                }}
-              >
-                <View style={[styles.flex1, { gap: theme.space['1'] }]}>
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      flexWrap: 'wrap',
-                      alignItems: 'center',
-                      gap: theme.space['2'],
-                    }}
-                  >
-                    <Text
-                      style={[monoStyle(theme, 'body'), { color: theme.color['text.primary'] }]}
-                    >
-                      {mount.alias}
-                    </Text>
-                    <View
-                      style={{
-                        backgroundColor: theme.color['surface.sunken'],
-                        borderRadius: theme.radius.mark,
-                        paddingHorizontal: theme.space['2'],
-                        paddingVertical: theme.space['1'],
-                      }}
-                    >
-                      <Text
-                        style={[
-                          textStyle(theme, 'caption', 'regular'),
-                          { color: theme.color['text.secondary'] },
-                        ]}
-                      >
-                        {t(MOUNT_MODE_KEYS[mount.mode])}
-                      </Text>
-                    </View>
-                    {!mount.available && (
-                      <View
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: theme.space['1'],
-                        }}
-                      >
-                        <Warning size={16} color={theme.color['status.needsYou']} />
-                        <Text
-                          style={[
-                            textStyle(theme, 'caption', 'regular'),
-                            { color: theme.color['status.needsYou'] },
-                          ]}
-                        >
-                          {t('settings.mounts.missing')}
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-                  <Text
-                    numberOfLines={2}
-                    ellipsizeMode="middle"
-                    style={[monoStyle(theme, 'caption'), { color: theme.color['text.muted'] }]}
-                  >
-                    {mount.path}
-                  </Text>
-                </View>
-                <Button
-                  variant="ghost"
-                  disabled={!client || isRemoving || saving}
-                  onPress={() => {
-                    if (!client || isRemoving) return;
-                    setRemoving(mount.alias);
-                    setError(undefined);
-                    void client.removeLocalMount(mount.alias).then((res) => {
-                      setRemoving(undefined);
-                      if (!res.ok) {
-                        setError(
-                          res.status === 0
-                            ? t('needsYou.actOffline')
-                            : (res.message ?? t('settings.failed')),
-                        );
-                      }
-                    });
-                  }}
-                >
-                  {t('settings.mounts.remove')}
-                </Button>
-              </View>
-            );
-          })
-        )}
-
-        {formOpen && (
-          <View
-            style={{
-              padding: theme.space['4'],
-              gap: theme.space['3'],
-              borderTopWidth: StyleSheet.hairlineWidth,
-              borderTopColor: theme.color.line,
-            }}
-          >
-            <View style={{ gap: theme.space['1'] }}>
-              <Text
-                style={[
-                  textStyle(theme, 'secondary', 'medium'),
-                  { color: theme.color['text.secondary'] },
-                ]}
-              >
-                {t('settings.mounts.aliasLabel')}
-              </Text>
-              <TextInput
-                value={alias}
-                onChangeText={setAlias}
-                editable={!saving}
-                placeholder={t('settings.mounts.aliasPlaceholder')}
-                placeholderTextColor={theme.color['text.muted']}
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={[
-                  monoStyle(theme, 'body'),
-                  {
-                    minHeight: 44,
-                    borderRadius: theme.radius.button,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: theme.color.line,
-                    backgroundColor: theme.color['surface.sunken'],
-                    color: theme.color['text.primary'],
-                    paddingHorizontal: theme.space['3'],
-                    paddingVertical: theme.space['2'],
-                  },
-                ]}
-              />
-            </View>
-
-            <View style={{ gap: theme.space['1'] }}>
-              <Text
-                style={[
-                  textStyle(theme, 'secondary', 'medium'),
-                  { color: theme.color['text.secondary'] },
-                ]}
-              >
-                {t('settings.mounts.pathLabel')}
-              </Text>
-              <TextInput
-                value={mountPath}
-                onChangeText={setMountPath}
-                editable={!saving}
-                placeholder={t('settings.mounts.pathPlaceholder')}
-                placeholderTextColor={theme.color['text.muted']}
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={[
-                  monoStyle(theme, 'body'),
-                  {
-                    minHeight: 44,
-                    borderRadius: theme.radius.button,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: theme.color.line,
-                    backgroundColor: theme.color['surface.sunken'],
-                    color: theme.color['text.primary'],
-                    paddingHorizontal: theme.space['3'],
-                    paddingVertical: theme.space['2'],
-                  },
-                ]}
-              />
-            </View>
-
-            <View style={{ gap: theme.space['1'] }}>
-              <Text
-                style={[
-                  textStyle(theme, 'secondary', 'medium'),
-                  { color: theme.color['text.secondary'] },
-                ]}
-              >
-                {t('settings.mounts.modeLabel')}
-              </Text>
-              <SegmentedControl
-                surface="page"
-                options={modeOptions}
-                value={mode}
-                disabled={saving}
-                accessibilityLabel={t('settings.mounts.modeLabel')}
-                onChange={(next) => setMode(next)}
-              />
-            </View>
-
-            <Alert message={error} />
-
-            <View style={{ flexDirection: 'row', gap: theme.space['2'] }}>
-              <Button
-                variant="primary"
-                disabled={!client || saving || !alias.trim() || !mountPath.trim()}
-                onPress={() => void onAdd()}
-              >
-                {t('settings.mounts.add')}
-              </Button>
-              <Button variant="ghost" disabled={saving} onPress={closeForm}>
-                {t('common.cancel')}
-              </Button>
-            </View>
-          </View>
-        )}
-      </Card>
-      {!formOpen && (
-        <>
-          <Alert message={error} />
-          <View style={{ alignSelf: 'flex-start' }}>
-            <Button
-              variant="secondary"
-              onPress={() => {
-                setError(undefined);
-                setFormOpen(true);
-              }}
-            >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['2'] }}>
-                <Plus size={16} color={theme.color['text.primary']} />
-                <Text
-                  style={[
-                    textStyle(theme, 'secondary', 'medium'),
-                    { color: theme.color['text.primary'] },
-                  ]}
-                >
-                  {t('settings.mounts.add')}
-                </Text>
-              </View>
-            </Button>
-          </View>
-        </>
-      )}
-    </View>
   );
 }
 
@@ -1546,11 +1210,6 @@ export default function WorkersSettingsScreen() {
                 </Text>
               </View>
             </View>
-            <ProjectsCard
-              projects={state.settings?.projects ?? []}
-              mounts={state.settings?.mounts ?? []}
-            />
-            <LocalMountsCard mounts={state.settings?.mounts ?? []} />
             <TriageCard triage={state.settings?.triage ?? { enabled: false }} />
           </>
         )}
