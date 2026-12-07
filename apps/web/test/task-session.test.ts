@@ -163,8 +163,15 @@ describe('Single-session task UI', () => {
     );
 
     // Streamdown's animated streaming plugin may split characters across <span> nodes once loaded,
-    // so check visible text order against stripped markup.
-    const visible = html.replace(/<[^>]+>/g, '');
+    // so check visible text order against text outside markup tags.
+    let visible = '';
+    let inTag = false;
+    for (let i = 0; i < html.length; i++) {
+      const ch = html[i]!;
+      if (ch === '<') inTag = true;
+      else if (ch === '>') inTag = false;
+      else if (!inTag) visible += ch;
+    }
     const goalIdx = visible.indexOf(task.goal);
     const thoughtIdx = visible.indexOf(t('task.session.thoughtTitle'));
     const textIdx = visible.indexOf('我先查看相关文件并验证测试。');

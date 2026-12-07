@@ -120,10 +120,12 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Build and test desktop
+      - name: Build desktop bundle
         if: matrix.shard == '1/2'
-        run: pnpm --filter @quokka/desktop build && pnpm --filter @quokka/desktop test
-        shell: bash
+        run: pnpm --filter @quokka/desktop build
+      - name: Test desktop
+        if: matrix.shard == '1/2'
+        run: pnpm --filter @quokka/desktop test
       - name: Test daemon (shard ${{ matrix.shard }})
         working-directory: apps/daemon
         run: node --test --test-timeout=120000 --test-shard=${{ matrix.shard }} "test/**/*.test.ts"
