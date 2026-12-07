@@ -116,8 +116,27 @@ export interface WebChatScrollController {
     metrics: WebScrollMetrics,
     kind: 'message' | 'streaming' | 'queued',
   ): WebScrollDecision;
+  /** Record an intermediate damped programmatic scroll position so onScroll won't misread it as upward user scroll. */
+  onSmoothScrollStep(nextTop: number, targetTop: number): void;
   onViewportResize(metrics: WebScrollMetrics): WebScrollDecision;
   onJumpToBottom(metrics: WebScrollMetrics): WebScrollDecision;
+}
+
+/**
+ * Compute one frame-rate-independent damped scroll step toward `targetTop`.
+ * Settles within ~4-6 frames at 60Hz while snapping cleanly once within 1.2px.
+ */
+export function computeSmoothScrollStep(
+  currentTop: number,
+  targetTop: number,
+  dtMs = 16.67,
+): number {
+  const diff = targetTop - currentTop;
+  if (diff <= 1.2) return targetTop;
+  const clampedDt = Math.min(50, Math.max(4, dtMs));
+  const alpha = 1 - Math.exp(-clampedDt / 48);
+  const step = Math.max(1.2, diff * alpha);
+  return Math.min(targetTop, currentTop + step);
 }
 
 /**
@@ -240,6 +259,12 @@ export function createWebChatScrollController(options?: {
         };
       }
       return pinDecision(metrics, false);
+    },
+
+    onSmoothScrollStep(nextTop, targetTop) {
+      if (!pinnedToBottom) return;
+      programmaticTarget = targetTop;
+      lastScrollTop = Math.max(0, nextTop);
     },
 
     onViewportResize(metrics) {

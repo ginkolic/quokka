@@ -33,6 +33,7 @@ import {
 import type {
   Approval,
   ChatAbout,
+  ChatActivity,
   ChatAttachment,
   ChatMessage,
   Routine,
@@ -100,7 +101,8 @@ import {
 } from '../lib/images.ts';
 import { extractH2Titles } from '../lib/markdown-ast.ts';
 import { collectOrphanProposals, filterVisibleProposals } from '../lib/task-handoff.ts';
-import { useNow, useQuokka, useSettledCards } from '../state/quokka.tsx';
+import { useMobileSmoothStream } from '../lib/use-smooth-stream.ts';
+import { useAssistantDraft, useNow, useQuokka, useSettledCards } from '../state/quokka.tsx';
 import { markMobileChatSeen } from '../state/since-left-seen.ts';
 import { monoStyle, textStyle, useTheme } from '../theme/index.tsx';
 import { ApprovalCard } from './approval-card.tsx';
@@ -129,7 +131,6 @@ import {
   ScrollToBottomButton,
   SkeletonRows,
   shouldAnimateScroll,
-  StreamingCaret,
   WorkingRing,
   StatusMark,
   useKeyboardVisible,
@@ -179,6 +180,66 @@ interface PassagePick {
 
 const EMPTY_TASKS: Task[] = [];
 const EMPTY_PROPOSALS: readonly TaskProposal[] = [];
+
+/**
+ * Isolated live streaming reply on mobile: subscribes directly to the DraftStore and smooths text
+ * at ~30fps so token bursts never re-render historical rows, Today, or navigation chrome.
+ */
+const MobileLiveReply = memo(function MobileLiveReply({
+  livePrefixActivity,
+  replyStartedAt,
+  replying,
+  offline,
+  visibleLiveTaskIds,
+  tasks,
+  tasksById,
+  now,
+}: {
+  livePrefixActivity: readonly ChatActivity[];
+  replyStartedAt: number | undefined;
+  replying: boolean;
+  offline: boolean;
+  visibleLiveTaskIds: string[];
+  tasks: Task[];
+  tasksById: ReadonlyMap<string, Task>;
+  now: number;
+}) {
+  const theme = useTheme();
+  const liveDraft = useAssistantDraft();
+  const rawLiveActivities = useMemo(
+    () => [...livePrefixActivity, ...(liveDraft.activity ?? [])],
+    [livePrefixActivity, liveDraft.activity],
+  );
+  const livePhase = useMemo(() => resolveLiveReplyPhase(rawLiveActivities), [rawLiveActivities]);
+  const smoothDraft = useMobileSmoothStream(liveDraft.text, replying && !offline);
+
+  return (
+    <View style={{ gap: theme.space['4'] }}>
+      {Boolean(smoothDraft) ? (
+        <View style={{ gap: theme.space['2'] }}>
+          <Markdown reading streaming showCaret={!offline && !livePhase.hasRunningTool}>
+            {smoothDraft}
+          </Markdown>
+          {!offline && livePhase.hasRunningTool && (
+            <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
+          )}
+        </View>
+      ) : (
+        !offline && <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
+      )}
+      {offline && Boolean(liveDraft.text) && (
+        <Text
+          style={[textStyle(theme, 'secondary', 'regular'), { color: theme.color['text.muted'] }]}
+        >
+          {t('chat.live.offlineCut')}
+        </Text>
+      )}
+      {visibleLiveTaskIds.length > 0 && (
+        <TaskLinks ids={visibleLiveTaskIds} tasks={tasks} tasksById={tasksById} now={now} />
+      )}
+    </View>
+  );
+});
 
 /** Build lightweight outline entries on mount without lexing Markdown or computing day labels. */
 function buildMobileOutlineBase(
@@ -1303,7 +1364,8 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
   const settle = useSettle();
   const isFocused = useIsFocused();
   const prevFocusedRef = useRef(isFocused);
-  const { client, session, state, prefill, consumeAssistantPrefill, reconnect } = useQuokka();
+  const { client, session, state, draftStore, prefill, consumeAssistantPrefill, reconnect } =
+    useQuokka();
   const { assistant: conversation, connection } = state;
   const offline = connection === 'reconnecting';
   const latestReplyMs = useMemo(
@@ -1572,10 +1634,12 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
         ? materializeMobileOutline(
             outlineBaseGroups,
             now,
-            conversation?.replying ? conversation.draft : undefined,
+            conversation?.replying
+              ? draftStore.getSnapshot().text || conversation.draft
+              : undefined,
           )
         : [],
-    [outlineOpen, outlineBaseGroups, now, conversation?.replying, conversation?.draft],
+    [outlineOpen, outlineBaseGroups, now, conversation?.replying, conversation?.draft, draftStore],
   );
 
   const loadOlder = useCallback(() => {
@@ -1986,12 +2050,6 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
     }
     replyStartedPrevRef.current = isReplying;
   }, [isReplying]);
-
-  const rawLiveActivities = useMemo(
-    () => [...grouped.livePrefixActivity, ...(conversation?.draftActivity ?? [])],
-    [grouped.livePrefixActivity, conversation?.draftActivity],
-  );
-  const livePhase = useMemo(() => resolveLiveReplyPhase(rawLiveActivities), [rawLiveActivities]);
 
   const updateScrollTracking = useCallback(
     (y: number, viewportHeight: number, contentHeight?: number) => {
@@ -2605,41 +2663,16 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
 
           {/* Live streaming draft (Stop sits above the composer, never here or on Send). */}
           {conversation.replying && (
-            <View style={{ gap: theme.space['4'] }}>
-              {Boolean(conversation.draft) ? (
-                <View style={{ gap: theme.space['2'] }}>
-                  <Markdown reading streaming>
-                    {conversation.draft}
-                  </Markdown>
-                  {!offline &&
-                    (livePhase.hasRunningTool ? (
-                      <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
-                    ) : (
-                      <StreamingCaret />
-                    ))}
-                </View>
-              ) : (
-                !offline && <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
-              )}
-              {offline && Boolean(conversation.draft) && (
-                <Text
-                  style={[
-                    textStyle(theme, 'secondary', 'regular'),
-                    { color: theme.color['text.muted'] },
-                  ]}
-                >
-                  {t('chat.live.offlineCut')}
-                </Text>
-              )}
-              {visibleLiveTaskIds.length > 0 && (
-                <TaskLinks
-                  ids={visibleLiveTaskIds}
-                  tasks={state.tasks}
-                  tasksById={tasksById}
-                  now={now}
-                />
-              )}
-            </View>
+            <MobileLiveReply
+              livePrefixActivity={grouped.livePrefixActivity}
+              replyStartedAt={replyStartedAt}
+              replying={conversation.replying}
+              offline={offline}
+              visibleLiveTaskIds={visibleLiveTaskIds}
+              tasks={state.tasks}
+              tasksById={tasksById}
+              now={now}
+            />
           )}
 
           {orphanProposals.length > 0 && (

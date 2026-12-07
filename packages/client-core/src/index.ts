@@ -1,7 +1,10 @@
 export {
   applyApproval,
+  applyDraftUpdate,
   applySettled,
   applyChat,
+  createDraftStore,
+  EMPTY_DRAFT,
   dedupeMessages,
   applyRoutine,
   applyEvent,
@@ -98,6 +101,8 @@ export {
   type DecideResult,
   type Connection,
   type ConversationState,
+  type DraftSnapshot,
+  type DraftStore,
   type EventSourceLike,
   type NeedsYouState,
   type QuokkaClient,
@@ -285,4 +290,13 @@ export {
   type RepoChanges,
 } from './repo-edits.ts';
 export { SETTLE_MS, createSettleGuard, type SettleGuard, type SettleOptions } from './settle.ts';
+export {
+  createSmoothStreamState,
+  hasPendingSmoothText,
+  snapStreamBoundary,
+  stepSmoothStream,
+  syncSmoothStreamTarget,
+  type SmoothStreamOptions,
+  type SmoothStreamState,
+} from './smooth-stream.ts';
 export * from './task-handoff.ts';

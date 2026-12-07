@@ -2,8 +2,12 @@
 // prefill state (PRODUCT 6, DESIGN 3, 4, 15).
 import {
   answered,
+  createDraftStore,
   createQuokkaClient,
+  EMPTY_DRAFT,
   type Connection,
+  type DraftSnapshot,
+  type DraftStore,
   type NeedsYouState,
   type QuokkaClient,
   type WatcherHandle,
@@ -17,6 +21,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { AppState } from 'react-native';
@@ -55,6 +60,7 @@ interface QuokkaContextValue {
   signedOutReason: boolean;
   client: QuokkaClient | undefined;
   state: NeedsYouState;
+  draftStore: DraftStore;
   showOfflineBanner: boolean;
   reconnect: () => void;
   setSession: (next: MobileSession) => Promise<void>;
@@ -75,6 +81,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
   const [initialSnapshot, setInitialSnapshot] = useState<Partial<NeedsYouState> | undefined>();
   const [signedOutReason, setSignedOutReason] = useState(false);
   const [state, setState] = useState<NeedsYouState>(EMPTY_STATE);
+  const [draftStore] = useState(createDraftStore);
   const [showOfflineBanner, setShowOfflineBanner] = useState(false);
   const [prefill, setPrefill] = useState<AssistantPrefill | undefined>();
   const [updateStatus, setUpdateStatus] = useState<
@@ -107,18 +114,22 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
     [session],
   );
 
-  const signOut = useCallback(async (fromRevoke = false) => {
-    clearTimeout(saveTimerRef.current);
-    watcherRef.current?.stop();
-    watcherRef.current = undefined;
-    configureUpdates(undefined);
-    await Promise.all([clearSession(), clearSnapshot()]);
-    setSessionState(undefined);
-    setInitialSnapshot(undefined);
-    setState(EMPTY_STATE);
-    setUpdateStatus('idle');
-    setSignedOutReason(fromRevoke);
-  }, []);
+  const signOut = useCallback(
+    async (fromRevoke = false) => {
+      clearTimeout(saveTimerRef.current);
+      watcherRef.current?.stop();
+      watcherRef.current = undefined;
+      configureUpdates(undefined);
+      await Promise.all([clearSession(), clearSnapshot()]);
+      setSessionState(undefined);
+      setInitialSnapshot(undefined);
+      draftStore.reset();
+      setState(EMPTY_STATE);
+      setUpdateStatus('idle');
+      setSignedOutReason(fromRevoke);
+    },
+    [draftStore],
+  );
 
   const checkForUpdate = useCallback(async (): Promise<UpdateCheckStatus> => {
     setUpdateStatus('checking');
@@ -157,6 +168,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!client) {
       connectionRef.current = EMPTY_STATE.connection;
+      draftStore.reset();
       setState(EMPTY_STATE);
       setShowOfflineBanner(false);
       return;
@@ -166,6 +178,9 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
     const handle = client.createWatcher({
       ...(initialSnapshot ? { initialState: initialSnapshot } : {}),
       EventSource: MobileEventSource,
+      draftDelta: true,
+      separateDraft: true,
+      onDraftChange: (draft) => draftStore.set(draft),
       onChange: (next) => {
         connectionRef.current = next.connection;
         bannerGate.update(next.connection, foregroundRef.current);
@@ -206,7 +221,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       handle.stop();
       if (watcherRef.current === handle) watcherRef.current = undefined;
     };
-  }, [client, initialSnapshot, signOut]);
+  }, [client, draftStore, initialSnapshot, signOut]);
 
   const reconnect = useCallback(() => {
     watcherRef.current?.reconnect();
@@ -239,6 +254,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       signedOutReason,
       client,
       state,
+      draftStore,
       showOfflineBanner,
       reconnect,
       setSession,
@@ -256,6 +272,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       signedOutReason,
       client,
       state,
+      draftStore,
       showOfflineBanner,
       reconnect,
       setSession,
@@ -276,6 +293,32 @@ export function useQuokka(): QuokkaContextValue {
   const ctx = useContext(QuokkaContext);
   if (!ctx) throw new Error('useQuokka must be used inside QuokkaProvider');
   return ctx;
+}
+
+const NOOP_DRAFT_SUB = () => () => {};
+const GET_EMPTY_MOBILE_DRAFT = (): DraftSnapshot => EMPTY_DRAFT;
+
+/** Subscribe to high-frequency live streaming drafts without re-rendering the rest of the app. */
+export function useAssistantDraft(): DraftSnapshot {
+  const ctx = useContext(QuokkaContext);
+  const store = ctx?.draftStore;
+  const snapshot = useSyncExternalStore(
+    store ? store.subscribe : NOOP_DRAFT_SUB,
+    store ? store.getSnapshot : GET_EMPTY_MOBILE_DRAFT,
+    GET_EMPTY_MOBILE_DRAFT,
+  );
+  if (snapshot.text || snapshot.status || snapshot.activity?.length) return snapshot;
+  const fallback = ctx?.state.assistant;
+  if (!fallback || (!fallback.draft && !fallback.draftStatus && !fallback.draftActivity?.length)) {
+    return EMPTY_DRAFT;
+  }
+  return {
+    text: fallback.draft,
+    ...(fallback.draftStatus ? { status: fallback.draftStatus } : {}),
+    ...(fallback.draftActivity && fallback.draftActivity.length > 0
+      ? { activity: fallback.draftActivity }
+      : {}),
+  };
 }
 
 /** Whether OfflineBanner should show after the foreground quiet-resume grace window. */

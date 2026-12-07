@@ -74,6 +74,54 @@
   animation: qk-caret-pulse 1.1s ease-in-out infinite;
 }
 
+/* Streamdown soft token fade-in (DESIGN 11): pure opacity, <= 150ms, Quiet Ink finish. */
+@keyframes sd-fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+[data-sd-animate] {
+  animation: var(--sd-animation, sd-fadeIn) var(--sd-duration, 150ms) var(--sd-easing, ease-out)
+    var(--sd-delay, 0ms) both;
+}
+
+@keyframes sd-markerIn {
+  from {
+    color: transparent;
+  }
+}
+
+[data-sd-animate-marker]::marker {
+  animation: sd-markerIn var(--sd-marker-duration, 150ms) var(--sd-marker-easing, ease-out)
+    var(--sd-marker-delay, 0ms) both;
+}
+
+/* Inline streaming caret attached to the trailing text block (DESIGN 4, 11). */
+.qk-stream-caret > p:last-child:not([data-sd-caret-hidden])::after,
+.qk-stream-caret > :is(h1, h2, h3, h4):last-child:not([data-sd-caret-hidden])::after,
+.qk-stream-caret > blockquote:last-child:not([data-sd-caret-hidden]) > p:last-child::after,
+.qk-stream-caret
+  > :is(ul, ol):last-child:not([data-sd-caret-hidden])
+  li:last-child:not(:has(> p)):not(:has(> ul, > ol))::after,
+.qk-stream-caret
+  > :is(ul, ol):last-child:not([data-sd-caret-hidden])
+  li:last-child:not(:has(> ul, > ol))
+  > p:last-child::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-inline-start: 2px;
+  vertical-align: -0.15em;
+  border-radius: var(--qk-radius-full);
+  background: var(--qk-color-accent);
+  animation: qk-caret-pulse 1.1s ease-in-out infinite;
+}
+
 @keyframes qk-skeleton-breath {
   0%,
   100% {
@@ -559,6 +607,18 @@
   }
   .qk-working-ring-slow,
   .qk-caret-pulse,
+  [data-sd-animate],
+  [data-sd-animate-marker]::marker,
+  .qk-stream-caret > p:last-child:not([data-sd-caret-hidden])::after,
+  .qk-stream-caret > :is(h1, h2, h3, h4):last-child:not([data-sd-caret-hidden])::after,
+  .qk-stream-caret > blockquote:last-child:not([data-sd-caret-hidden]) > p:last-child::after,
+  .qk-stream-caret
+    > :is(ul, ol):last-child:not([data-sd-caret-hidden])
+    li:last-child:not(:has(> p)):not(:has(> ul, > ol))::after,
+  .qk-stream-caret
+    > :is(ul, ol):last-child:not([data-sd-caret-hidden])
+    li:last-child:not(:has(> ul, > ol))
+    > p:last-child::after,
   .qk-skeleton-breath,
   .qk-indeterminate-bar,
   .qk-breath-label,

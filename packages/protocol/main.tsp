@@ -813,9 +813,14 @@ model NewChatMessage {
 /**
  * The reply so far, while it streams. Sent on the event stream as an `event: draft` message with
  * no `id`: drafts are not kept, and a client that reconnects gets the finished message instead.
+ * When the stream is opened with `?draft=delta`, incremental text extensions carry `delta` with an
+ * empty `text` and clients append `delta` to their current draft buffer; snapshots and clears omit
+ * `delta` and replace the buffer with `text`.
  */
 model ChatDraft {
   text: string;
+  /** Incremental suffix to append to the previous draft text when `?draft=delta` is negotiated. */
+  delta?: string;
   /** Quiet status while thinking or running a tool before text arrives. */
   status?: string;
   /** Tool calls started or finished in the current streaming turn. */

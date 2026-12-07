@@ -15,6 +15,15 @@ import {
   type TextStyle,
 } from 'react-native';
 import { ScrollView } from 'react-native-gesture-handler';
+import Animated, {
+  cancelAnimation,
+  Easing,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
 import { copyToClipboard } from '../lib/clipboard.ts';
 import {
   computeOrderedMarkerWidth,
@@ -34,6 +43,7 @@ import {
   useTheme,
   type MobileTheme,
 } from '../theme/index.tsx';
+import { StreamingCaret, usePrefersReducedMotion } from './ui.tsx';
 
 const CODE_FOLD_LINES = 12;
 
@@ -579,6 +589,59 @@ function MarkdownList({
   );
 }
 
+/** Subtle UI-thread opacity fade-in for newly mounted streaming blocks (DESIGN 11). */
+function StreamingBlockFade({ animate, children }: { animate: boolean; children: ReactNode }) {
+  const reducedMotion = usePrefersReducedMotion();
+  const shouldFade = animate && !reducedMotion;
+  const opacity = useSharedValue(shouldFade ? 0 : 1);
+
+  useEffect(() => {
+    if (!shouldFade) {
+      opacity.value = 1;
+      return;
+    }
+    opacity.value = withTiming(1, {
+      duration: 140,
+      easing: Easing.out(Easing.cubic),
+    });
+  }, [shouldFade, opacity]);
+
+  const animStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  if (!shouldFade) return <>{children}</>;
+  return <Animated.View style={animStyle}>{children}</Animated.View>;
+}
+
+/** Inline pulsing streaming caret rendered inside the trailing Text block (DESIGN 4, 11). */
+function InlineStreamingCaret({ color }: { color: string }) {
+  const reducedMotion = usePrefersReducedMotion();
+  const opacity = useSharedValue(1);
+
+  useEffect(() => {
+    if (reducedMotion) {
+      cancelAnimation(opacity);
+      opacity.value = 1;
+      return;
+    }
+    opacity.value = 1;
+    opacity.value = withRepeat(
+      withSequence(
+        withTiming(0.25, { duration: 550, easing: Easing.inOut(Easing.ease) }),
+        withTiming(1, { duration: 550, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      false,
+    );
+    return () => cancelAnimation(opacity);
+  }, [reducedMotion, opacity]);
+
+  const animStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
+  return (
+    <Animated.Text style={[{ color }, animStyle]} accessibilityElementsHidden>
+      {' \u258F'}
+    </Animated.Text>
+  );
+}
+
 const MarkdownBlock = memo(
   function MarkdownBlock({
     token,
@@ -587,6 +650,7 @@ const MarkdownBlock = memo(
     compact = false,
     surface = 'default',
     streaming,
+    showInlineCaret = false,
     isFirst,
     hasNext,
     tone = 'primary',
@@ -598,6 +662,7 @@ const MarkdownBlock = memo(
     compact?: boolean;
     surface?: 'default' | 'sunken';
     streaming: boolean;
+    showInlineCaret?: boolean;
     isFirst: boolean;
     hasNext: boolean;
     tone?: 'primary' | 'secondary';
@@ -620,6 +685,7 @@ const MarkdownBlock = memo(
             style={[readingProseStyle(theme, reading, 'regular', compact), { color: textColor }]}
           >
             {renderInline(p.tokens, theme, 'p', surface)}
+            {showInlineCaret ? <InlineStreamingCaret color={theme.color.accent} /> : null}
           </Text>
         );
       }
@@ -656,6 +722,7 @@ const MarkdownBlock = memo(
             ]}
           >
             {renderInline(h.tokens, theme, 'h', surface)}
+            {showInlineCaret ? <InlineStreamingCaret color={theme.color.accent} /> : null}
           </Text>
         );
       }
@@ -742,6 +809,7 @@ const MarkdownBlock = memo(
     prev.compact === next.compact &&
     prev.surface === next.surface &&
     prev.streaming === next.streaming &&
+    prev.showInlineCaret === next.showInlineCaret &&
     prev.onLongPressBlock === next.onLongPressBlock &&
     isSameMarkdownBlockRender(
       {
@@ -766,6 +834,7 @@ const MarkdownBlock = memo(
 export function Markdown({
   children,
   streaming = false,
+  showCaret = false,
   reading = false,
   compact = false,
   surface = 'default',
@@ -773,6 +842,8 @@ export function Markdown({
 }: {
   children: string;
   streaming?: boolean;
+  /** Render the pulsing streaming caret inline at the end of the active text block. */
+  showCaret?: boolean;
   /** Conversation reading mode: 17px / 1.75 prose, 20px section headings, quiet blocks. */
   reading?: boolean;
   /** Secondary-size prose for compact disclosures (expanded goal / handoff card). */
@@ -787,6 +858,9 @@ export function Markdown({
     () => lexMarkdown(children).filter((tok) => tok.type !== 'space' && tok.type !== 'html'),
     [children],
   );
+  const lastBlock = blocks.at(-1);
+  const lastSupportsInlineCaret =
+    lastBlock !== undefined && (lastBlock.type === 'paragraph' || lastBlock.type === 'heading');
   return (
     <View
       style={{
@@ -795,20 +869,26 @@ export function Markdown({
         gap: compact ? theme.space['2'] : reading ? theme.space['4'] : theme.space['3'],
       }}
     >
-      {blocks.map((token, idx) => (
-        <MarkdownBlock
-          key={`${idx}-${token.type}`}
-          token={token}
-          theme={theme}
-          reading={reading}
-          compact={compact}
-          surface={surface}
-          streaming={streaming}
-          isFirst={idx === 0}
-          hasNext={idx < blocks.length - 1}
-          {...(onLongPressBlock ? { onLongPressBlock } : {})}
-        />
-      ))}
+      {blocks.map((token, idx) => {
+        const isLast = idx === blocks.length - 1;
+        return (
+          <StreamingBlockFade key={`${idx}-${token.type}`} animate={streaming}>
+            <MarkdownBlock
+              token={token}
+              theme={theme}
+              reading={reading}
+              compact={compact}
+              surface={surface}
+              streaming={streaming}
+              showInlineCaret={streaming && showCaret && isLast && lastSupportsInlineCaret}
+              isFirst={idx === 0}
+              hasNext={!isLast}
+              {...(onLongPressBlock ? { onLongPressBlock } : {})}
+            />
+          </StreamingBlockFade>
+        );
+      })}
+      {streaming && showCaret && !lastSupportsInlineCaret && <StreamingCaret />}
     </View>
   );
 }

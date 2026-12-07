@@ -27,6 +27,7 @@ const LazyMarkdown = lazy(loadMarkdown);
 export const RichText = memo(function RichText({
   children,
   streaming = false,
+  showCaret = false,
   reading = false,
   nested = false,
   compact = false,
@@ -39,6 +40,7 @@ export const RichText = memo(function RichText({
     return (
       <Markdown
         streaming={streaming}
+        showCaret={showCaret}
         reading={reading}
         nested={nested}
         compact={compact}
@@ -65,6 +67,7 @@ export const RichText = memo(function RichText({
     >
       <LazyMarkdown
         streaming={streaming}
+        showCaret={showCaret}
         reading={reading}
         nested={nested}
         compact={compact}
