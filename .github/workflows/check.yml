@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Daily full cross-platform regression sweep (including full macOS suite).
+    - cron: '0 3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -11,25 +14,140 @@ permissions:
 
 concurrency:
   group: check-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
-  check:
-    name: Check (${{ matrix.name }})
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      windows: ${{ steps.filter.outputs.windows }}
+      macos: ${{ steps.filter.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+      - name: Classify changed files
+        id: filter
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! FILES=$(git diff --name-only HEAD^1 HEAD 2>/dev/null) || [ -z "$FILES" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Changed files:"
+          echo "$FILES"
+
+          CODE=false
+          WINDOWS=false
+          MACOS=false
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              docs/*|README.md|README.zh-CN.md|AGENTS.md|CONTRIBUTING.md|CODE_OF_CONDUCT.md|SECURITY.md|LICENSE) ;;
+              *) CODE=true ;;
+            esac
+            case "$f" in
+              apps/daemon/*|apps/desktop/*|packages/*|plugins/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.node-version|tsconfig.base.json|.github/workflows/check.yml)
+                WINDOWS=true ;;
+            esac
+            case "$f" in
+              apps/daemon/src/sandbox/*|apps/daemon/src/platform/*|apps/daemon/src/cli.ts|apps/daemon/test/sandbox*|apps/daemon/test/cli.test.ts|apps/daemon/test/state-lock.test.ts|apps/daemon/test/secrets.test.ts|apps/daemon/test/backup.test.ts|apps/daemon/test/restore.test.ts|apps/daemon/test/outside-workspace.test.ts|apps/desktop/*|package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.node-version|.github/workflows/check.yml)
+                MACOS=true ;;
+            esac
+          done <<< "$FILES"
+
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "windows=$WINDOWS" >> "$GITHUB_OUTPUT"
+          echo "macos=$MACOS" >> "$GITHUB_OUTPUT"
+
+  static:
+    name: Format, Typecheck & Build
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm format:check
+      - if: needs.changes.outputs.code == 'true'
+        run: pnpm typecheck
+      - if: needs.changes.outputs.code == 'true'
+        run: pnpm build
+
+  test-linux:
+    name: Test (linux)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      # Build desktop daemon bundle so @quokka/desktop bundle tests execute instead of skipping.
+      - run: pnpm --filter @quokka/desktop build
+      - run: pnpm test
+
+  test-windows:
+    name: Test (windows ${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # GitHub-hosted Ubuntu does not install bubblewrap because its nested userns/seccomp
-          # restrictions block bwrap startup; the real POSIX sandbox acceptance test runs on
-          # macOS (sandbox-exec), while Linux runs all unit, policy, and missing-dependency tests.
-          - name: linux
-            runs-on: ubuntu-latest
-          - name: windows
-            runs-on: windows-latest
-          - name: macos
-            runs-on: macos-latest
-    runs-on: ${{ matrix.runs-on }}
+        shard: ['1/2', '2/2']
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build desktop bundle
+        if: matrix.shard == '1/2'
+        run: pnpm --filter @quokka/desktop build
+      - name: Test desktop
+        if: matrix.shard == '1/2'
+        run: pnpm --filter @quokka/desktop test
+      - name: Test daemon (shard ${{ matrix.shard }})
+        working-directory: apps/daemon
+        run: node --test --test-timeout=120000 --test-shard=${{ matrix.shard }} "test/**/*.test.ts"
+
+  test-macos:
+    # GitHub-hosted Ubuntu does not install bubblewrap because its nested userns/seccomp
+    # restrictions block bwrap startup; the real POSIX sandbox acceptance test runs on
+    # macOS (sandbox-exec). PRs run the platform/sandbox suite when sandbox/platform/desktop
+    # files change; pushes to main and nightly runs execute the full daemon + desktop suite.
+    name: Test (macos)
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -39,7 +157,13 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - name: Sandbox tools (macOS)
-        if: runner.os == 'macOS'
         run: command -v rg || brew install ripgrep
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm check
+      - name: Build and test desktop
+        run: pnpm --filter @quokka/desktop build && pnpm --filter @quokka/desktop test
+      - name: Test daemon (platform & sandbox suite on PR)
+        if: github.event_name == 'pull_request'
+        run: pnpm --filter @quokka/daemon test:platform
+      - name: Test daemon (full suite on main / nightly / manual)
+        if: github.event_name != 'pull_request'
+        run: pnpm --filter @quokka/daemon test

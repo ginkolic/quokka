@@ -4,13 +4,13 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, describe, test } from 'node:test';
+import { before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { AuditEntry, EffectKind, Settings } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import {
   createSettleGuard,
   handleSegmentedKeyDown,
@@ -169,25 +169,14 @@ describe('settings control rules (DESIGN 10)', () => {
 });
 
 describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () => {
-  let server: ViteDevServer | undefined;
   let ui: UiModule;
   let settingsMod: SettingsModule;
   let auditMod: AuditModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    ui = (await server.ssrLoadModule('/src/components/ui.tsx')) as UiModule;
-    settingsMod = (await server.ssrLoadModule('/src/pages/settings.tsx')) as SettingsModule;
-    auditMod = (await server.ssrLoadModule('/src/pages/settings-audit.tsx')) as AuditModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    ui = await loadWebModule<UiModule>('/src/components/ui.tsx');
+    settingsMod = await loadWebModule<SettingsModule>('/src/pages/settings.tsx');
+    auditMod = await loadWebModule<AuditModule>('/src/pages/settings-audit.tsx');
   });
 
   test('Switch and SegmentedControl render accessible ARIA attributes', () => {

@@ -90,10 +90,15 @@ function start(name, cwd, argv, env, ready) {
       fail(new Error(`${name} exited (${code}) before it was ready:\n${log}`)),
     );
   });
-  const timeout = wait(90000).then(() => {
-    throw new Error(`${name} was not ready after 90s:\n${log}`);
+  let timer;
+  const timeout = new Promise((_, fail) => {
+    timer = setTimeout(() => {
+      fail(new Error(`${name} was not ready after 90s:\n${log}`));
+    }, 90000);
+    timer.unref();
   });
-  return { child, ready: Promise.race([matched, timeout]) };
+  const readyPromise = Promise.race([matched, timeout]).finally(() => clearTimeout(timer));
+  return { child, ready: readyPromise };
 }
 
 function stop(child) {
@@ -116,7 +121,33 @@ const STILL_CSS = `*, *::before, *::after {
   caret-color: transparent !important;
 }`;
 
-/** Compare two PNGs (base64) on a canvas in the page; returns the ratio and a diff image. */
+const WAIT_SETTLED_JS = `
+  const style = document.createElement('style');
+  style.textContent = ${JSON.stringify(STILL_CSS)};
+  document.head.append(style);
+  await document.fonts.ready;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  await sleep(150);
+  const deadline = performance.now() + 1350;
+  let prevHtml = '';
+  let stable = 0;
+  while (performance.now() < deadline) {
+    const html = document.body ? document.body.innerHTML : '';
+    const hasContent = html.length > 0 && !document.body.innerText.includes('连接中');
+    if (hasContent && html === prevHtml) {
+      stable++;
+      if (stable >= 2) break;
+    } else {
+      stable = 0;
+      prevHtml = html;
+    }
+    await sleep(120);
+  }
+  await document.fonts.ready;
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+`;
+
+/** Compare two PNGs (base64) on a canvas in the page; returns the ratio and (only on failure) a diff image. */
 async function diffImages(page, expected, actual) {
   return page.run(`
     const load = async (b64) => {
@@ -137,14 +168,21 @@ async function diffImages(page, expected, actual) {
       return ctx.getImageData(0, 0, w, h).data;
     };
     const pa = pixels(a), pb = pixels(b);
-    const out = new OffscreenCanvas(w, h);
-    const octx = out.getContext('2d');
-    const diff = octx.createImageData(w, h);
     let changed = 0;
     for (let i = 0; i < pa.length; i += 4) {
       const d = Math.max(Math.abs(pa[i] - pb[i]), Math.abs(pa[i + 1] - pb[i + 1]), Math.abs(pa[i + 2] - pb[i + 2]));
+      if (d > ${CHANNEL_TOLERANCE}) changed++;
+    }
+    const ratio = changed / (w * h);
+    if (ratio <= ${MAX_DIFF_RATIO}) {
+      return { ratio, changed };
+    }
+    const out = new OffscreenCanvas(w, h);
+    const octx = out.getContext('2d');
+    const diff = octx.createImageData(w, h);
+    for (let i = 0; i < pa.length; i += 4) {
+      const d = Math.max(Math.abs(pa[i] - pb[i]), Math.abs(pa[i + 1] - pb[i + 1]), Math.abs(pa[i + 2] - pb[i + 2]));
       if (d > ${CHANNEL_TOLERANCE}) {
-        changed++;
         diff.data.set([230, 30, 30, 255], i);
       } else {
         const g = 255 - (255 - (pa[i] + pa[i + 1] + pa[i + 2]) / 3) * 0.25;
@@ -156,7 +194,7 @@ async function diffImages(page, expected, actual) {
     const bytes = new Uint8Array(await blob.arrayBuffer());
     let bin = '';
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return { ratio: changed / (w * h), changed, diff: btoa(bin) };
+    return { ratio, changed, diff: btoa(bin) };
   `);
 }
 
@@ -181,8 +219,9 @@ async function main() {
     process.exit(130);
   });
 
-  let page;
+  const pages = [];
   try {
+    // Boot daemon, Vite dev server, and one headless browser per viewport size concurrently.
     const daemon = start(
       'preview daemon',
       repoRoot,
@@ -201,7 +240,6 @@ async function main() {
       /Sign-in URL: (\S+)/,
     );
     children.push(daemon.child);
-    const signIn = new URL((await daemon.ready)[1]);
 
     const vite = start(
       'vite',
@@ -218,84 +256,95 @@ async function main() {
       /ready in/i,
     );
     children.push(vite.child);
-    await vite.ready;
+
+    const [daemonMatch, , ...launchedPages] = await Promise.all([
+      daemon.ready,
+      vite.ready,
+      ...SIZES.map(() => launch()),
+    ]);
+    pages.push(...launchedPages);
+    const signIn = new URL(daemonMatch[1]);
     const base = `http://127.0.0.1:${webPort}`;
 
-    page = await launch();
-    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: FREEZE_CLOCK });
-    await page.send('Emulation.setTimezoneOverride', { timezoneId: TIME_ZONE });
-    await page.send('Emulation.setLocaleOverride', { locale: 'zh-CN' });
-    await page.send('Emulation.setDeviceMetricsOverride', {
-      width: 1280,
-      height: 900,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await page.navigate(base + signIn.pathname + signIn.search);
-    await wait(1500);
+    // Configure and sign in every browser page in parallel.
+    await Promise.all(
+      SIZES.map(async (size, index) => {
+        const page = pages[index];
+        await page.send('Page.addScriptToEvaluateOnNewDocument', { source: FREEZE_CLOCK });
+        await page.send('Emulation.setTimezoneOverride', { timezoneId: TIME_ZONE });
+        await page.send('Emulation.setLocaleOverride', { locale: 'zh-CN' });
+        await page.send('Emulation.setDeviceMetricsOverride', {
+          width: size.width,
+          height: size.height,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await page.navigate(base + signIn.pathname + signIn.search);
+        await page.run(WAIT_SETTLED_JS);
+      }),
+    );
+
+    // Resolve dynamic screen paths once instead of per viewport/theme.
+    const resolvedScreens = [];
+    for (const screen of SCREENS) {
+      const path = screen.path.startsWith('/') ? screen.path : await pages[0].run(screen.path);
+      resolvedScreens.push({ id: screen.id, path });
+    }
 
     const failures = [];
     let written = 0;
-    for (const screen of SCREENS) {
-      for (const size of SIZES) {
-        for (const theme of THEMES) {
-          const name = `${screen.id}-${size.id}-${theme}`;
-          await page.send('Emulation.setDeviceMetricsOverride', {
-            width: size.width,
-            height: size.height,
-            deviceScaleFactor: 1,
-            mobile: false,
-          });
-          await page.send('Emulation.setEmulatedMedia', {
-            features: [
-              { name: 'prefers-color-scheme', value: theme },
-              { name: 'prefers-reduced-motion', value: 'reduce' },
-            ],
-          });
-          const path = screen.path.startsWith('/') ? screen.path : await page.run(screen.path);
-          await page.navigate(base + path);
-          await page.run(`
-            const style = document.createElement('style');
-            style.textContent = ${JSON.stringify(STILL_CSS)};
-            document.head.append(style);
-            await document.fonts.ready;
-          `);
-          await wait(1500);
-          const actual = await page.screenshot();
-          writeFileSync(join(outDir, 'actual', `${name}.png`), Buffer.from(actual, 'base64'));
-          written++;
 
-          const baselineFile = join(baselineDir, `${name}.png`);
-          if (update) {
-            writeFileSync(baselineFile, Buffer.from(actual, 'base64'));
-            continue;
-          }
-          if (!compare) continue;
-          if (!existsSync(baselineFile)) {
-            failures.push(`${name}: no baseline`);
-            continue;
-          }
-          const expected = readFileSync(baselineFile).toString('base64');
-          const result = await diffImages(page, expected, actual);
-          if (result.ratio > MAX_DIFF_RATIO) {
-            if (result.diff) {
-              writeFileSync(
-                join(outDir, 'diff', `${name}.png`),
-                Buffer.from(result.diff, 'base64'),
+    await Promise.all(
+      SIZES.map(async (size, index) => {
+        const page = pages[index];
+        for (const screen of resolvedScreens) {
+          for (const theme of THEMES) {
+            const name = `${screen.id}-${size.id}-${theme}`;
+            await page.send('Emulation.setEmulatedMedia', {
+              features: [
+                { name: 'prefers-color-scheme', value: theme },
+                { name: 'prefers-reduced-motion', value: 'reduce' },
+              ],
+            });
+            await page.navigate(base + screen.path);
+            await page.run(WAIT_SETTLED_JS);
+            const actual = await page.screenshot();
+            writeFileSync(join(outDir, 'actual', `${name}.png`), Buffer.from(actual, 'base64'));
+            written++;
+
+            const baselineFile = join(baselineDir, `${name}.png`);
+            if (update) {
+              writeFileSync(baselineFile, Buffer.from(actual, 'base64'));
+              continue;
+            }
+            if (!compare) continue;
+            if (!existsSync(baselineFile)) {
+              failures.push(`${name}: no baseline`);
+              continue;
+            }
+            const expected = readFileSync(baselineFile).toString('base64');
+            const result = await diffImages(page, expected, actual);
+            if (result.ratio > MAX_DIFF_RATIO) {
+              if (result.diff) {
+                writeFileSync(
+                  join(outDir, 'diff', `${name}.png`),
+                  Buffer.from(result.diff, 'base64'),
+                );
+              }
+              failures.push(
+                result.size
+                  ? `${name}: size ${result.size[0]}x${result.size[1]} → ${result.size[2]}x${result.size[3]}`
+                  : `${name}: ${(result.ratio * 100).toFixed(2)}% of pixels differ (${result.changed})`,
               );
             }
-            failures.push(
-              result.size
-                ? `${name}: size ${result.size[0]}x${result.size[1]} → ${result.size[2]}x${result.size[3]}`
-                : `${name}: ${(result.ratio * 100).toFixed(2)}% of pixels differ (${result.changed})`,
-            );
           }
         }
-      }
-    }
+      }),
+    );
 
-    if (page.errors.length > 0) {
-      console.log(`Page errors:\n  ${[...new Set(page.errors)].join('\n  ')}`);
+    const allErrors = pages.flatMap((p) => p.errors);
+    if (allErrors.length > 0) {
+      console.log(`Page errors:\n  ${[...new Set(allErrors)].join('\n  ')}`);
     }
     if (update) {
       console.log(`Wrote ${written} baselines to ${baselineDir}`);
@@ -320,7 +369,7 @@ async function main() {
       console.log(`All ${written} screens match the baselines.`);
     }
   } finally {
-    if (page) await page.close();
+    await Promise.all(pages.map((p) => p.close()));
     cleanup();
     await wait(500);
     rmSync(state, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

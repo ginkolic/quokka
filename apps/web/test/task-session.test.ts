@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import { createTaskDraftStore, type NeedsYouState } from '@quokka/client-core';
 import type { Approval, Task, TaskStep, TaskTurn } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import { routeOf } from '../src/lib/router.ts';
-
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 
 type TaskModule = typeof import('../src/pages/task.tsx');
 type TasksModule = typeof import('../src/pages/tasks.tsx');
@@ -58,23 +55,12 @@ function makeState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
 }
 
 describe('Single-session task UI', () => {
-  let vite: ViteDevServer;
   let taskMod: TaskModule;
   let tasksMod: TasksModule;
 
   before(async () => {
-    vite = await createServer({
-      root: webRoot,
-      logLevel: 'silent',
-      server: { middlewareMode: true, hmr: false },
-      appType: 'custom',
-    });
-    taskMod = (await vite.ssrLoadModule('/src/pages/task.tsx')) as TaskModule;
-    tasksMod = (await vite.ssrLoadModule('/src/pages/tasks.tsx')) as TasksModule;
-  });
-
-  after(async () => {
-    await vite?.close();
+    taskMod = await loadWebModule<TaskModule>('/src/pages/task.tsx');
+    tasksMod = await loadWebModule<TasksModule>('/src/pages/tasks.tsx');
   });
 
   test('router resolves /tasks/:id cleanly without a separate new-session route', () => {
@@ -176,21 +162,31 @@ describe('Single-session task UI', () => {
       }),
     );
 
-    const goalIdx = html.indexOf(task.goal);
-    const thoughtIdx = html.indexOf(t('task.session.thoughtTitle'));
-    const textIdx = html.indexOf('我先查看相关文件并验证测试。');
-    const toolGroupIdx = html.indexOf(
+    // Streamdown's animated streaming plugin may split characters across <span> nodes once loaded,
+    // so check visible text order against text outside markup tags.
+    let visible = '';
+    let inTag = false;
+    for (let i = 0; i < html.length; i++) {
+      const ch = html[i]!;
+      if (ch === '<') inTag = true;
+      else if (ch === '>') inTag = false;
+      else if (!inTag) visible += ch;
+    }
+    const goalIdx = visible.indexOf(task.goal);
+    const thoughtIdx = visible.indexOf(t('task.session.thoughtTitle'));
+    const textIdx = visible.indexOf('我先查看相关文件并验证测试。');
+    const toolGroupIdx = visible.indexOf(
       t('task.session.toolGroupDone', { count: 3, latest: '修改 · src/a.ts' }),
     );
-    const draftIdx = html.indexOf('修改已完成，准备推送前请你确认。');
-    const approvalIdx = html.indexOf('推送分支 fix/session 到远端');
+    const draftIdx = visible.indexOf('修改已完成，准备推送前请你确认。');
+    const approvalIdx = visible.indexOf('推送分支 fix/session 到远端');
 
-    assert.ok(goalIdx > 0, 'Turn 1 user prompt renders');
+    assert.ok(goalIdx >= 0, 'Turn 1 user prompt renders');
     assert.ok(thoughtIdx > goalIdx, 'thought renders after Turn 1 user bubble');
     assert.ok(textIdx > thoughtIdx, 'interleaved text renders after thought');
     assert.ok(toolGroupIdx > textIdx, 'all consecutive tool steps collapse into one quiet row');
     assert.ok(
-      !html.includes('搜索 · handleStream'),
+      !visible.includes('搜索 · handleStream'),
       'intermediate steps stay collapsed by default',
     );
     assert.ok(draftIdx > toolGroupIdx, 'live task.draft renders at tail of turn');

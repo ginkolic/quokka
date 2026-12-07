@@ -1,19 +1,16 @@
 // Tests for Phase 2 Today page, ApprovalCard, NeedsYouRow, all Today states, settle guard
 // double-click protection, and badge exclusivity (Today redesign §4.4, §5.1–5.3, §8).
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import type { NeedsYouState } from '@quokka/client-core';
 import type { Approval, NeedsYouItem, Routine, Settings, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import { routeOf, type Place } from '../src/lib/router.ts';
 import { navBadgeCount } from '../src/lib/shell-nav.ts';
 import { createSettleGuard, SETTLE_MS } from '../src/lib/ui-primitives.ts';
-
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 
 type TodayModule = typeof import('../src/pages/today.tsx');
 type ApprovalModule = typeof import('../src/components/approval-card.tsx');
@@ -313,27 +310,14 @@ function makeSeededState(overrides: Partial<NeedsYouState> = {}): NeedsYouState 
 }
 
 describe('Phase 2 Today page, states, settle guard, and badge rules', () => {
-  let server: ViteDevServer | undefined;
   let todayMod: TodayModule;
   let approvalMod: ApprovalModule;
   let appMod: AppModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    todayMod = (await server.ssrLoadModule('/src/pages/today.tsx')) as TodayModule;
-    approvalMod = (await server.ssrLoadModule(
-      '/src/components/approval-card.tsx',
-    )) as ApprovalModule;
-    appMod = (await server.ssrLoadModule('/src/app.tsx')) as AppModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    todayMod = await loadWebModule<TodayModule>('/src/pages/today.tsx');
+    approvalMod = await loadWebModule<ApprovalModule>('/src/components/approval-card.tsx');
+    appMod = await loadWebModule<AppModule>('/src/app.tsx');
   });
 
   test('parsePreviewGitStat extracts command, totals, and proportional file diff bars', () => {

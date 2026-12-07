@@ -50,7 +50,10 @@ test('bundled daemon loads dynamic provider models and accepts chat messages', a
 
   try {
     let healthy = false;
-    for (let i = 0; i < 60; i++) {
+    // Cold Windows CI runners can take >10s to scan and boot a freshly bundled daemon.mjs;
+    // polling exits immediately once /api/health responds.
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline) {
       if (child.exitCode !== null) break;
       try {
         const res = await fetch(`${baseUrl}/api/health`);

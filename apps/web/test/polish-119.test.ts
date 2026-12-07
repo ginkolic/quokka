@@ -5,14 +5,14 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, describe, test } from 'node:test';
+import { before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { NeedsYouState } from '@quokka/client-core';
 import type { Routine } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import {
   formatPoliteAnnouncement,
   nextNeedsYouAnnouncement,
@@ -45,23 +45,12 @@ function makeState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
 }
 
 describe('Issue #119 polish regressions', () => {
-  let server: ViteDevServer | undefined;
   let markdownMod: MarkdownModule;
   let reportMod: ReportModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    markdownMod = (await server.ssrLoadModule('/src/components/markdown.tsx')) as MarkdownModule;
-    reportMod = (await server.ssrLoadModule('/src/pages/report.tsx')) as ReportModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    markdownMod = await loadWebModule<MarkdownModule>('/src/components/markdown.tsx');
+    reportMod = await loadWebModule<ReportModule>('/src/pages/report.tsx');
   });
 
   test('1. Markdown tables in report and chat render inside an overflow-x-auto + min-w-0 container and shell prevents page horizontal overflow', () => {

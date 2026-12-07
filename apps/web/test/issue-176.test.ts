@@ -6,8 +6,7 @@
 // 3. Structured "今天的结果" cards (one-sentence conclusion, outputs, PR link, status & duration,
 //    graceful degradation without empty shells or truncated body prose for legacy tasks).
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import {
   buildTaskCardSummary,
   classifyTaskFilePreview,
@@ -18,7 +17,7 @@ import type { ChatMessage, Task, TaskFile } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import {
   computeStableRenderStart,
   createWebChatScrollController,
@@ -29,7 +28,6 @@ import {
 
 process.env.TZ = 'Asia/Shanghai';
 
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 const FIXED_NOW = Date.parse('2026-12-04T15:30:00+08:00');
 
 type ChatModule = typeof import('../src/pages/chat.tsx');
@@ -265,27 +263,16 @@ test('Issue 2 & 3 (client-core): classifyTaskFilePreview and buildTaskCardSummar
 });
 
 describe('Issue #176 rendered web UI verification', () => {
-  let server: ViteDevServer | undefined;
   let chatMod: ChatModule;
   let todayMod: TodayModule;
   let detailPartsMod: TaskDetailPartsModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    chatMod = (await server.ssrLoadModule('/src/pages/chat.tsx')) as ChatModule;
-    todayMod = (await server.ssrLoadModule('/src/pages/today.tsx')) as TodayModule;
-    detailPartsMod = (await server.ssrLoadModule(
+    chatMod = await loadWebModule<ChatModule>('/src/pages/chat.tsx');
+    todayMod = await loadWebModule<TodayModule>('/src/pages/today.tsx');
+    detailPartsMod = await loadWebModule<TaskDetailPartsModule>(
       '/src/components/task-detail-parts.tsx',
-    )) as TaskDetailPartsModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    );
   });
 
   test('Issue 1: non-empty conversation aligns messages to viewport bottom without minHeight spacer hacks', () => {

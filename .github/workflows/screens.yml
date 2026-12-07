@@ -10,14 +10,20 @@ on:
     branches: [main]
     paths:
       - 'apps/web/**'
-      - 'packages/**'
+      - 'packages/client-core/**'
+      - 'packages/protocol/**'
+      - 'packages/strings/**'
+      - 'packages/tokens/**'
       - '.github/workflows/screens.yml'
       - 'package.json'
       - 'pnpm-lock.yaml'
   pull_request:
     paths:
       - 'apps/web/**'
-      - 'packages/**'
+      - 'packages/client-core/**'
+      - 'packages/protocol/**'
+      - 'packages/strings/**'
+      - 'packages/tokens/**'
       - '.github/workflows/screens.yml'
       - 'package.json'
       - 'pnpm-lock.yaml'

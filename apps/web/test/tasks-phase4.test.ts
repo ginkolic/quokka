@@ -2,17 +2,14 @@
 // (all 6 states, Stop-left-of-Ask-Assistant header, origin BackLink, in-place Ask Assistant,
 // #108/#111 feature gating), and 500ms settle-guard double-click safety on Stop and Delete.
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import type { NeedsYouState } from '@quokka/client-core';
 import type { Task, TaskDiff, TaskProposal, TaskStep } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
+import { loadWebModule } from './ssr-loader.ts';
 import { createSettleGuard, SETTLE_MS } from '../src/lib/ui-primitives.ts';
-
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
 
 type TasksModule = typeof import('../src/pages/tasks.tsx');
 type TaskModule = typeof import('../src/pages/task.tsx');
@@ -70,7 +67,6 @@ function makeState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
 }
 
 describe('Phase 4: Tasks list and Task detail', () => {
-  let server: ViteDevServer | undefined;
   let tasksMod: TasksModule;
   let taskMod: TaskModule;
   let partsMod: TaskPartsModule;
@@ -78,25 +74,13 @@ describe('Phase 4: Tasks list and Task detail', () => {
   let handoffMod: HandoffModule;
 
   before(async () => {
-    server = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true, hmr: false, watch: null },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    tasksMod = (await server.ssrLoadModule('/src/pages/tasks.tsx')) as TasksModule;
-    taskMod = (await server.ssrLoadModule('/src/pages/task.tsx')) as TaskModule;
-    partsMod = (await server.ssrLoadModule('/src/components/task-parts.tsx')) as TaskPartsModule;
-    detailPartsMod = (await server.ssrLoadModule(
+    tasksMod = await loadWebModule<TasksModule>('/src/pages/tasks.tsx');
+    taskMod = await loadWebModule<TaskModule>('/src/pages/task.tsx');
+    partsMod = await loadWebModule<TaskPartsModule>('/src/components/task-parts.tsx');
+    detailPartsMod = await loadWebModule<DetailPartsModule>(
       '/src/components/task-detail-parts.tsx',
-    )) as DetailPartsModule;
-    handoffMod = (await server.ssrLoadModule(
-      '/src/components/task-handoff-card.tsx',
-    )) as HandoffModule;
-  });
-
-  after(async () => {
-    await server?.close();
+    );
+    handoffMod = await loadWebModule<HandoffModule>('/src/components/task-handoff-card.tsx');
   });
 
   test('TasksPage renders title, worker subtitle, SegmentedControl, active/ended sections, and bottom composer', () => {

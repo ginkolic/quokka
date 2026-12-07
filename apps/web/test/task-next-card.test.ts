@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { before, describe, test } from 'node:test';
 import type { NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createServer, type ViteDevServer } from 'vite';
-
-const webRoot = fileURLToPath(new URL('..', import.meta.url));
+import { loadWebModule } from './ssr-loader.ts';
 
 type TaskNextCardModule = typeof import('../src/components/task-next-card.tsx');
 type NeedsYouRowModule = typeof import('../src/components/needs-you-row.tsx');
@@ -57,29 +54,16 @@ function makePendingTask(overrides: Partial<Task> = {}): Task {
 }
 
 describe('TaskNextCard, NeedsYouRow review, and TaskResultCard pending-next', () => {
-  let vite: ViteDevServer;
   let nextCardMod: TaskNextCardModule;
   let rowMod: NeedsYouRowModule;
   let resultCardMod: TaskResultCardModule;
 
   before(async () => {
-    vite = await createServer({
-      root: webRoot,
-      server: { middlewareMode: true },
-      appType: 'custom',
-      logLevel: 'silent',
-    });
-    nextCardMod = (await vite.ssrLoadModule(
-      '/src/components/task-next-card.tsx',
-    )) as TaskNextCardModule;
-    rowMod = (await vite.ssrLoadModule('/src/components/needs-you-row.tsx')) as NeedsYouRowModule;
-    resultCardMod = (await vite.ssrLoadModule(
+    nextCardMod = await loadWebModule<TaskNextCardModule>('/src/components/task-next-card.tsx');
+    rowMod = await loadWebModule<NeedsYouRowModule>('/src/components/needs-you-row.tsx');
+    resultCardMod = await loadWebModule<TaskResultCardModule>(
       '/src/components/task-result-card.tsx',
-    )) as TaskResultCardModule;
-  });
-
-  after(async () => {
-    await vite.close();
+    );
   });
 
   test('renders dynamic next actions, pendingChecks, and universal settle/discard buttons', () => {
