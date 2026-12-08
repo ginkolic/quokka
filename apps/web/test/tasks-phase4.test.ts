@@ -1348,4 +1348,91 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.equal(dirtyHtml.includes(`>${t('task.p4.workspaceCleanShort')}<`), false);
     assert.equal(dirtyHtml.includes(t('task.p4.deletePartial')), false);
   });
+
+  test('TaskPage omits workspace files module and auto-allowed count, and labels startup audit as 审批方式 without 自动开始', () => {
+    const task: Task = {
+      id: 'task-info-clean',
+      title: '整理架构文档',
+      goal: '梳理模块边界并输出结论',
+      status: 'done',
+      runtime: 'codex',
+      mandate: 'workspace-write',
+      createdAt: '2026-12-04T10:00:00+08:00',
+      updatedAt: '2026-12-04T10:04:00+08:00',
+      summary: '已整理完成。',
+      resultSummary: {
+        conclusion: '已整理完成。',
+        outputFilesCount: 2,
+      },
+    };
+    const html = renderToStaticMarkup(
+      createElement(taskMod.TaskPage, {
+        id: task.id,
+        state: makeState({ tasks: [task] }),
+        initialSteps: [],
+        initialTurns: [
+          {
+            num: 1,
+            at: task.createdAt,
+            prompt: task.goal,
+            reply: '已整理完成。',
+          },
+        ],
+        initialStartupAudit: {
+          id: 42,
+          at: task.createdAt,
+          actor: 'assistant',
+          tool: 'assistant.start_task',
+          effect: 'local-write',
+          what: '开始任务',
+          target: task.title,
+          decision: 'allowed',
+          decidedBy: 'approval-model',
+          outcome: 'done',
+          taskId: task.id,
+          approvalMode: 'auto',
+          proposalOutcome: 'auto_started',
+          reasonCode: 'auto_allowed_judge',
+        },
+      }),
+    );
+
+    assert.equal(html.includes(t('task.filesTitle')), false);
+    assert.equal(html.includes('工作区文件'), false);
+    assert.equal(html.includes('放行了'), false);
+    assert.equal(html.includes('发起确认'), false);
+    assert.equal(html.includes(t('settings.audit.outcome.autoStarted')), false);
+    assert.ok(html.includes(`>${t('task.p4.proposalAuditLabel')}<`));
+    assert.equal(t('task.p4.proposalAuditLabel'), '审批方式');
+    assert.ok(html.includes(`>${t('approval.mode.auto')}<`));
+
+    // Also verify user-approved Ask-mode startup shows only the approval mode under 审批方式.
+    const askHtml = renderToStaticMarkup(
+      createElement(detailPartsMod.TaskInfoSection, {
+        task,
+        runtimeLabel: 'codex',
+        over: true,
+        startupAudit: {
+          id: 43,
+          at: task.createdAt,
+          actor: 'assistant',
+          tool: 'assistant.start_task',
+          effect: 'local-write',
+          what: '开始任务',
+          target: task.title,
+          decision: 'approved',
+          decidedBy: 'user',
+          outcome: 'done',
+          taskId: task.id,
+          approvalMode: 'ask',
+          proposalOutcome: 'approved',
+          reasonCode: 'ask_mode',
+        },
+      }),
+    );
+    assert.ok(askHtml.includes(`>${t('task.p4.proposalAuditLabel')}<`));
+    assert.ok(askHtml.includes(`>${t('approval.mode.ask')}<`));
+    assert.equal(askHtml.includes(t('settings.audit.outcome.approved')), false);
+    assert.equal(askHtml.includes('发起确认'), false);
+  });
 });

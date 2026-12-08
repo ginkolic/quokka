@@ -1,6 +1,6 @@
 // Modular subcomponents for TaskPage (DESIGN 2, 4, 8, 12, 14): watchdog alert banner, unified
-// initial goal disclosure, bubble-free worker reply block with copy action, workspace files with
-// default folding, delivery/recovery cards, compact sticky top bar, and context rail metadata.
+// initial goal disclosure, bubble-free worker reply block with copy action, workspace file preview
+// dialog, delivery/recovery cards, compact sticky top bar, and context rail metadata.
 import { Dialog } from '@base-ui/react/dialog';
 import {
   approvalModeText,
@@ -11,22 +11,15 @@ import {
   isPendingNextTask,
   isWatchingTask,
   plainGoalPreview,
-  proposalOutcomeText,
   runtimeLimitNote,
-  selectWorkspaceFilesWindow,
   shouldShowWorkspaceRow,
-  taskAutoAllowedText,
   taskBoundaryMessage,
-  taskFile,
   taskFileDownloadUrl,
-  type TaskAutoAllowedCounts,
-  type TaskFilePreviewKind,
 } from '@quokka/client-core';
 import type {
   AuditEntry,
   NeedsYouItem,
   Task,
-  TaskFile,
   TaskFileContent,
   TaskUsageSummary,
 } from '@quokka/protocol';
@@ -37,8 +30,6 @@ import {
   Check,
   Copy,
   DownloadSimple,
-  FileText,
-  ImageSquare,
   Info,
   LockSimple,
   Trash,
@@ -46,7 +37,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { onLinkClick, settingsPath, type Place } from '../lib/router.ts';
+import { type Place } from '../lib/router.ts';
 import { splitReport } from '../lib/task-report.ts';
 import { RichText } from './rich-text.tsx';
 import { StatusMark } from './task-parts.tsx';
@@ -58,8 +49,6 @@ import {
   cardClass,
   CollapsibleText,
   dialogPopupMotionClass,
-  RowLink,
-  WorkingRing,
   type SettleGuard,
 } from './ui.tsx';
 
@@ -554,187 +543,6 @@ type ActiveFilePreview =
   | { kind: 'markdown' | 'text'; file: TaskFileContent }
   | { kind: 'image'; path: string; size: number; src: string };
 
-function triggerFileDownload(url: string, filename?: string): void {
-  if (typeof document === 'undefined') return;
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename ?? '';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
-
-/** Standalone workspace output files list with folding (>5 files), in-app text/markdown/image preview, and binary download. */
-export function WorkspaceFilesCard({
-  taskId,
-  files,
-  resetKey,
-}: {
-  taskId: string;
-  files: TaskFile[];
-  resetKey?: string | undefined;
-}) {
-  const [preview, setPreview] = useState<ActiveFilePreview | undefined>();
-  const [error, setError] = useState<string | undefined>();
-  const [loadingPath, setLoadingPath] = useState<string | undefined>();
-  const [expandedAll, setExpandedAll] = useState(false);
-
-  useEffect(() => {
-    setExpandedAll(false);
-    setPreview(undefined);
-    setError(undefined);
-  }, [resetKey]);
-
-  if (files.length === 0) return null;
-
-  const filesWindow = selectWorkspaceFilesWindow(files.length);
-  const visibleFiles =
-    filesWindow.foldable && !expandedAll ? files.slice(0, filesWindow.visibleCount) : files;
-
-  const openFile = async (file: TaskFile) => {
-    const kind: TaskFilePreviewKind = classifyTaskFilePreview(file.path);
-    const downloadUrl = taskFileDownloadUrl(taskId, file.path);
-    if (kind === 'binary') {
-      triggerFileDownload(downloadUrl, file.path.split('/').pop());
-      return;
-    }
-    if (kind === 'image') {
-      setError(undefined);
-      setPreview({ kind: 'image', path: file.path, size: file.size, src: downloadUrl });
-      return;
-    }
-    setLoadingPath(file.path);
-    setError(undefined);
-    const res = await taskFile(taskId, file.path);
-    setLoadingPath(undefined);
-    if (res.ok) {
-      setPreview({ kind, file: res.value });
-      return;
-    }
-    // If an extensionless or unrecognized file turns out to be binary, fall back cleanly to download.
-    if (res.message === t('task.filesBinary')) {
-      triggerFileDownload(downloadUrl, file.path.split('/').pop());
-      return;
-    }
-    setError(res.message ?? t('task.filesNotFound'));
-  };
-
-  return (
-    <>
-      <section aria-label={t('task.filesTitle')} className="flex min-w-0 flex-col gap-2">
-        <h2 className={railHeadingClass}>{t('task.p4.filesCount', { count: files.length })}</h2>
-        <Alert message={error} />
-        <div className="overflow-hidden rounded-card bg-surface-card tablet:border tablet:border-line">
-          <ul className="divide-y divide-line">
-            {visibleFiles.map((file) => {
-              const kind = classifyTaskFilePreview(file.path);
-              const isBinary = kind === 'binary';
-              const isImage = kind === 'image';
-              return (
-                <li key={file.path} className="flex items-center">
-                  {isBinary ? (
-                    <a
-                      href={taskFileDownloadUrl(taskId, file.path)}
-                      download
-                      data-file-action="download"
-                      className="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-surface-sunken"
-                    >
-                      <FileText aria-hidden size={16} className="shrink-0 text-text-secondary" />
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <span
-                          className="truncate font-mono text-secondary font-medium text-text-primary"
-                          title={file.path}
-                        >
-                          {file.path}
-                        </span>
-                        <span className="text-caption text-text-muted">
-                          {formatBytes(file.size)}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-caption font-medium text-text-secondary">
-                        {t('task.downloadFile')}
-                      </span>
-                    </a>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        data-file-action={`preview-${kind}`}
-                        disabled={loadingPath === file.path}
-                        aria-busy={loadingPath === file.path || undefined}
-                        onClick={() => void openFile(file)}
-                        className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-surface-sunken disabled:opacity-60"
-                      >
-                        {loadingPath === file.path ? (
-                          <WorkingRing size="sm" tone="accent" />
-                        ) : isImage ? (
-                          <ImageSquare aria-hidden size={16} className="shrink-0 text-accent" />
-                        ) : (
-                          <FileText aria-hidden size={16} className="shrink-0 text-accent" />
-                        )}
-                        <span className="flex min-w-0 flex-1 flex-col">
-                          <span
-                            className="truncate font-mono text-secondary font-medium text-text-primary"
-                            title={file.path}
-                          >
-                            {file.path}
-                          </span>
-                          <span className="text-caption text-text-muted">
-                            {loadingPath === file.path
-                              ? t('common.loading')
-                              : formatBytes(file.size)}
-                          </span>
-                        </span>
-                      </button>
-                      <a
-                        href={taskFileDownloadUrl(taskId, file.path)}
-                        download
-                        aria-label={`${t('task.downloadFile')} ${file.path}`}
-                        title={t('task.downloadFile')}
-                        className="mr-1.5 flex size-11 shrink-0 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-                      >
-                        <DownloadSimple aria-hidden size={20} />
-                      </a>
-                    </>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-          {filesWindow.foldable && (
-            <button
-              type="button"
-              aria-expanded={expandedAll}
-              onClick={() => setExpandedAll((v) => !v)}
-              className="flex min-h-11 w-full cursor-pointer items-center gap-2 border-t border-line px-4 text-left text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-            >
-              <CaretDown
-                aria-hidden
-                size={16}
-                className={
-                  'shrink-0 text-text-muted transition-transform motion-reduce:transition-none ' +
-                  (expandedAll ? 'rotate-180' : '')
-                }
-              />
-              <span>
-                {expandedAll
-                  ? t('task.p4.sectionCollapse')
-                  : t('task.p4.filesExpandMore', { count: filesWindow.hiddenCount })}
-              </span>
-            </button>
-          )}
-        </div>
-      </section>
-
-      <TaskFilePreviewDialog
-        taskId={taskId}
-        preview={preview}
-        onClose={() => setPreview(undefined)}
-      />
-    </>
-  );
-}
-
 export type TaskFilePreviewTarget = ActiveFilePreview | TaskFileContent;
 
 /** Shared modal dialog for previewing a text, markdown, or image file inside a task workspace. */
@@ -1075,11 +883,7 @@ function TaskStartupAuditRow({ entry }: { entry: AuditEntry }) {
   const detailId = useId();
   const reason = approvalReasonText(entry.reasonCode);
   const mode = approvalModeText(entry.approvalMode);
-  const outcome = proposalOutcomeText(entry.proposalOutcome);
-  const summary =
-    outcome && mode
-      ? t('task.p4.proposalAuditSummary', { outcome, mode })
-      : (outcome ?? reason?.short ?? mode);
+  const summary = mode ?? reason?.short;
   if (!summary) return null;
 
   return (
@@ -1087,31 +891,36 @@ function TaskStartupAuditRow({ entry }: { entry: AuditEntry }) {
       <div className="flex items-center justify-between gap-3">
         <dt className="shrink-0 text-text-muted">{t('task.p4.proposalAuditLabel')}</dt>
         <dd className="min-w-0 text-right">
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-controls={detailId}
-            aria-label={t('task.p4.proposalAuditToggleAria')}
-            onClick={() => setOpen((prev) => !prev)}
-            className="inline-flex min-h-11 items-center gap-1 rounded-mark font-medium text-text-primary transition-colors hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          >
-            <span className="min-w-0 truncate">{summary}</span>
-            {open ? (
-              <CaretDown aria-hidden size={14} className="shrink-0 text-text-muted" />
-            ) : (
-              <CaretRight aria-hidden size={14} className="shrink-0 text-text-muted" />
-            )}
-          </button>
+          {reason ? (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={detailId}
+              aria-label={t('task.p4.proposalAuditToggleAria')}
+              onClick={() => setOpen((prev) => !prev)}
+              className="inline-flex min-h-11 items-center gap-1 rounded-mark font-medium text-text-primary transition-colors hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              <span className="min-w-0 truncate">{summary}</span>
+              {open ? (
+                <CaretDown aria-hidden size={14} className="shrink-0 text-text-muted" />
+              ) : (
+                <CaretRight aria-hidden size={14} className="shrink-0 text-text-muted" />
+              )}
+            </button>
+          ) : (
+            <span className="inline-flex min-h-11 items-center font-medium text-text-primary">
+              {summary}
+            </span>
+          )}
         </dd>
       </div>
-      {open && (
+      {open && reason && (
         <div
           id={detailId}
           className="flex flex-col gap-1 rounded-row bg-surface-sunken px-3 py-2 text-caption text-text-secondary"
         >
-          {reason && <p className="font-medium text-text-primary">{reason.short}</p>}
-          {reason && <p className="[overflow-wrap:anywhere]">{reason.detail}</p>}
-          {mode && <p className="text-text-muted">{t('settings.audit.modeTag', { mode })}</p>}
+          {mode && <p className="font-medium text-text-primary">{reason.short}</p>}
+          <p className="[overflow-wrap:anywhere]">{reason.detail}</p>
         </div>
       )}
     </div>
@@ -1126,7 +935,6 @@ export function TaskInfoSection({
   over,
   hasChanges = false,
   hasFiles = false,
-  autoAuditCounts,
   startupAudit,
   stepsRow,
 }: {
@@ -1135,7 +943,6 @@ export function TaskInfoSection({
   over: boolean;
   hasChanges?: boolean;
   hasFiles?: boolean;
-  autoAuditCounts?: TaskAutoAllowedCounts | undefined;
   startupAudit?: AuditEntry | undefined;
   stepsRow?: ReactNode | undefined;
 }) {
@@ -1161,10 +968,6 @@ export function TaskInfoSection({
           ? t('task.workspaceKeptDirty')
           : undefined;
 
-  // Outside steps are the ones worth checking, so the link opens on them when there are any.
-  const auditHref = `${settingsPath('audit')}?filter=${
-    autoAuditCounts && autoAuditCounts.outside > 0 ? 'outside' : 'auto'
-  }`;
   return (
     <section aria-label={t('task.p4.infoTitle')} className="flex min-w-0 flex-col gap-3">
       <h2 className={railHeadingClass}>{t('task.p4.infoTitle')}</h2>
@@ -1253,15 +1056,6 @@ export function TaskInfoSection({
           </div>
         )}
       </dl>
-
-      {autoAuditCounts && autoAuditCounts.count > 0 && (
-        <RowLink
-          title={taskAutoAllowedText(autoAuditCounts)}
-          href={auditHref}
-          onClick={onLinkClick(auditHref, 'tasks')}
-          className="rounded-card px-4 text-secondary font-regular text-text-secondary tablet:px-0 tablet:hover:bg-transparent tablet:hover:text-text-primary"
-        />
-      )}
     </section>
   );
 }

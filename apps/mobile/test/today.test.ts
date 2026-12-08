@@ -329,9 +329,12 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
 
     const taskDetailSrc = read('app/tasks/[id].tsx');
     assert.match(taskDetailSrc, /classifyTaskFilePreview/);
-    assert.match(taskDetailSrc, /ImagePreviewModal/);
     assert.match(taskDetailSrc, /FullscreenModal/);
     assert.match(taskDetailSrc, /Linking\.openURL/);
+    assert.doesNotMatch(taskDetailSrc, /\bWorkspaceFilesCard\b/);
+    assert.doesNotMatch(taskDetailSrc, /\btaskAutoAllowedText\b/);
+    assert.doesNotMatch(taskDetailSrc, /\bfetchTaskAutoAllowedCounts\b/);
+    assert.doesNotMatch(taskDetailSrc, /\bproposalOutcomeText\b/);
 
     const todaySrc = read('src/components/today-pane.tsx');
     assert.match(todaySrc, /buildTaskCardSummary/);
