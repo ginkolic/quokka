@@ -10,6 +10,7 @@ import {
   filterToolSteps,
   inferTaskStepCategory,
   instructTask,
+  resolveTaskLivePhase,
   type EventSourceLike,
   type WatchOptions,
 } from '../src/index.ts';
@@ -222,6 +223,78 @@ test('buildTaskSessionStream falls back to turn.reply for legacy tasks without t
     ['tool-group', 'text'],
   );
   assert.equal(blocks[1]!.kind === 'text' && blocks[1]!.fromReplyFallback, true);
+});
+
+test('resolveTaskLivePhase derives calm conversation-aligned phases from active task steps and drafts', () => {
+  const baseTask = makeTask('t-phase', {
+    status: 'running',
+    currentStep: '正在读 sqlite-vec 的文档',
+  });
+
+  // Running read/search/web tool -> searching (查资料中).
+  const reading = resolveTaskLivePhase({
+    task: baseTask,
+    steps: [
+      {
+        id: 1,
+        taskId: baseTask.id,
+        at: '2026-12-07T08:00:10.000Z',
+        kind: 'tool',
+        category: 'read',
+        title: '读取 · src/app.ts',
+        status: 'running',
+        turn: 1,
+      },
+    ],
+    turn: 1,
+  });
+  assert.equal(reading.kind, 'searching');
+  assert.equal(reading.hasRunningTool, true);
+
+  // Running edit/command/mcp tool -> working (处理中).
+  const runningCmd = resolveTaskLivePhase({
+    task: baseTask,
+    steps: [
+      {
+        id: 2,
+        taskId: baseTask.id,
+        at: '2026-12-07T08:00:20.000Z',
+        kind: 'tool',
+        category: 'command',
+        title: '运行 · pnpm test',
+        status: 'running',
+        turn: 1,
+      },
+    ],
+    turn: 1,
+  });
+  assert.equal(runningCmd.kind, 'working');
+  assert.equal(runningCmd.hasRunningTool, true);
+
+  // Active thought draft with no running tool -> thinking (思考中).
+  const thinking = resolveTaskLivePhase({
+    task: baseTask,
+    steps: [],
+    drafts: {
+      'th-1': { taskId: baseTask.id, turn: 1, itemId: 'th-1', kind: 'thought', text: '分析中' },
+    },
+    turn: 1,
+  });
+  assert.equal(thinking.kind, 'thinking');
+  assert.equal(thinking.hasRunningTool, false);
+
+  // Seeded/unloaded steps with reading currentStep -> searching.
+  const seeded = resolveTaskLivePhase({ task: baseTask, steps: [], turn: 1 });
+  assert.equal(seeded.kind, 'searching');
+  assert.equal(seeded.hasRunningTool, false);
+
+  // Queued task -> thinking.
+  const queued = resolveTaskLivePhase({
+    task: makeTask('t-q', { status: 'queued' }),
+    steps: [],
+    turn: 1,
+  });
+  assert.equal(queued.kind, 'thinking');
 });
 
 test('createTask and instructTask send direct launcher and per-turn model/thinking payloads', async () => {

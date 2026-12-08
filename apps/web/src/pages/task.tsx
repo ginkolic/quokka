@@ -8,7 +8,6 @@ import {
   buildTaskSessionStream,
   canAskAssistant,
   cancelQueuedInstruction,
-  cleanStepTitle,
   cleanTaskWorkspace,
   clockTime,
   composerPlaceholder,
@@ -29,9 +28,9 @@ import {
   parseDiffLines,
   previewableSourceFilePath,
   promoteQueuedInstruction,
+  resolveTaskLivePhase,
   resumeTask,
   safeSourceExternalUrl,
-  selectTaskPlanWindow,
   selectTaskSourcesWindow,
   selectTaskWatchdogAlert,
   stopTask,
@@ -42,7 +41,6 @@ import {
   taskOriginMessage,
   taskSteps,
   taskTurns,
-  taskTurnView,
   uploadAttachment,
   type DiffFile,
   type NeedsYouState,
@@ -60,7 +58,6 @@ import type {
   TaskFile,
   TaskFileContent,
   TaskResearch,
-  TaskResearchPlanStep,
   TaskStep,
   TaskTurn,
 } from '@quokka/protocol';
@@ -71,7 +68,6 @@ import {
   ArrowUUpLeft,
   CaretDown,
   CaretRight,
-  Check,
   FileText,
   GitDiff,
   LockSimple,
@@ -88,9 +84,9 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode,
 } from 'react';
 import { ApprovalCard, SettledCard } from '../components/approval-card.tsx';
+import { ConversationLiveIndicator } from '../components/chat-activity.tsx';
 import { EmptyState, SignedOut, SkeletonRows } from '../components/parts.tsx';
 import { RichText } from '../components/rich-text.tsx';
 import {
@@ -103,7 +99,11 @@ import {
   TaskWatchdogBanner,
   WorkspaceFilesCard,
 } from '../components/task-detail-parts.tsx';
-import { TaskSessionBlockItem, TaskTurnUserBubble } from '../components/task-session-blocks.tsx';
+import {
+  TaskSessionBlockItem,
+  TaskStepsInfoRow,
+  TaskTurnUserBubble,
+} from '../components/task-session-blocks.tsx';
 import {
   ended,
   extractTaskResearchData,
@@ -1143,121 +1143,7 @@ function CardFoldToggle({
   );
 }
 
-/** Structured research plan progress (TaskResearch / PhoneTaskResearch boards, #111). */
-function ResearchPlanCard({
-  heading,
-  plan,
-  resetKey,
-}: {
-  heading: string;
-  plan: readonly TaskResearchPlanStep[];
-  resetKey?: string | undefined;
-}) {
-  const [showAll, setShowAll] = useState(false);
-  useEffect(() => {
-    setShowAll(false);
-  }, [resetKey]);
-
-  const planWindow = useMemo(() => selectTaskPlanWindow(plan), [plan]);
-
-  if (plan.length === 0) return null;
-
-  const renderPlanStep = (step: TaskResearchPlanStep, idx: number) => (
-    <li key={idx} className="flex items-start gap-3">
-      <span className="flex h-6 w-5 shrink-0 items-center justify-center">
-        {step.status === 'done' ? (
-          <Check aria-hidden size={16} className="text-status-done" />
-        ) : step.status === 'current' ? (
-          <span
-            aria-hidden
-            className="qk-working-ring size-3 rounded-full border-2 border-accent"
-          />
-        ) : (
-          <span aria-hidden className="size-2 rounded-full bg-line" />
-        )}
-      </span>
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span
-          className={
-            'break-words text-body ' +
-            (step.status === 'planned' ? 'text-text-muted' : 'text-text-primary')
-          }
-        >
-          {step.text}
-        </span>
-        {step.detail && (
-          <span
-            className={
-              'break-words text-secondary ' +
-              (step.status === 'planned' ? 'text-text-muted' : 'text-text-secondary')
-            }
-          >
-            {step.detail}
-          </span>
-        )}
-      </span>
-    </li>
-  );
-
-  const before = planWindow.foldable ? plan.slice(0, planWindow.start) : [];
-  const focused = planWindow.foldable ? plan.slice(planWindow.start, planWindow.end) : plan;
-  const after = planWindow.foldable ? plan.slice(planWindow.end) : [];
-
-  return (
-    <section aria-label={heading} className="flex min-w-0 flex-col gap-2">
-      <h2 className="px-1 text-secondary font-medium text-text-muted tablet:px-0">{heading}</h2>
-      {planWindow.foldable ? (
-        <div className="overflow-hidden rounded-card bg-surface-card tablet:border tablet:border-line">
-          {showAll && (
-            <CardFoldToggle
-              edge="top"
-              expanded
-              label={t('task.p4.sectionCollapse')}
-              onToggle={() => setShowAll(false)}
-            />
-          )}
-          <div className="p-4 tablet:px-5">
-            {before.length > 0 && (
-              <FoldableRegion hidden={!showAll} onReveal={() => setShowAll(true)}>
-                <ol className="flex flex-col gap-2 pb-2">
-                  {before.map((step, i) => renderPlanStep(step, i))}
-                </ol>
-              </FoldableRegion>
-            )}
-            <ol className="flex flex-col gap-2">
-              {focused.map((step, i) => renderPlanStep(step, planWindow.start + i))}
-            </ol>
-            {after.length > 0 && (
-              <FoldableRegion hidden={!showAll} onReveal={() => setShowAll(true)}>
-                <ol className="flex flex-col gap-2 pt-2">
-                  {after.map((step, i) => renderPlanStep(step, planWindow.end + i))}
-                </ol>
-              </FoldableRegion>
-            )}
-          </div>
-          <CardFoldToggle
-            edge="bottom"
-            expanded={showAll}
-            label={
-              showAll
-                ? t('task.p4.sectionCollapse')
-                : t('task.p4.progressExpandAll', { count: plan.length })
-            }
-            onToggle={() => setShowAll((v) => !v)}
-          />
-        </div>
-      ) : (
-        <div className="rounded-card bg-surface-card p-4 tablet:border tablet:border-line tablet:px-5">
-          <ol className="flex flex-col gap-2">
-            {plan.map((step, idx) => renderPlanStep(step, idx))}
-          </ol>
-        </div>
-      )}
-    </section>
-  );
-}
-
-/** Interim structured research findings shown in the main column while researching/stopped. */
+/** Fallback interim findings shown only when a research task was stopped before any prose reply. */
 function ResearchFindingsCard({ data }: { data: TaskResearch }) {
   const findings = data.findings ?? [];
   if (findings.length === 0) return null;
@@ -2132,13 +2018,20 @@ export function TaskPage({
   const effectiveBack = fromProp ?? backLinkTarget(effectiveRoute);
   const hasHistory = Boolean(fromProp ?? effectiveRoute.from);
 
-  const { activeStepLabel } = taskTurnView(task, turns, steps);
   const sessionStream = buildTaskSessionStream({
     task,
     turns,
     steps,
     drafts: taskDrafts,
   });
+  const liveStepOutputs: Record<number, string> = {};
+  for (const entry of sessionStream.turns) {
+    for (const block of entry.blocks) {
+      if (block.kind === 'tool-group' && block.liveOutputs) {
+        Object.assign(liveStepOutputs, block.liveOutputs);
+      }
+    }
+  }
   const headerTime = formatTaskHeaderTime(task, steps, now);
   const runtimeLabel = [
     task.runtime,
@@ -2217,9 +2110,11 @@ export function TaskPage({
     navigateTo(PATHS.chat, 'tasks');
   };
 
-  const showLiveResearchFindings = Boolean(
-    researchData?.findings?.length &&
-    (task.status === 'running' || task.status === 'queued' || task.status === 'stopped'),
+  const hasStreamProse = sessionStream.turns.some((entry) =>
+    entry.blocks.some((block) => block.kind === 'text'),
+  );
+  const showStoppedResearchFindings = Boolean(
+    researchData?.findings?.length && task.status === 'stopped' && !hasStreamProse,
   );
   const showRail = !embedded && (!twoCol || inspectorOpen);
 
@@ -2420,23 +2315,30 @@ export function TaskPage({
               {/* 2. Top Watchdog Alert (stays prominent whenever stalled/looping) */}
               {watchdogAlert && <TaskWatchdogBanner alert={watchdogAlert} />}
 
-              {/* 3. Unified Single-Session Chronological Stream (Turn 1 = Turn 2+, interleaved blocks) */}
+              {/* 3. Unified Single-Session Chronological Stream (Turn 1 = Turn 2+, Conversation-aligned) */}
               <div className="flex min-w-0 flex-col gap-5 tablet:gap-6">
                 {sessionStream.turns.map((entry) => {
-                  const { turn, isFirst, isLatest, isInFlight, blocks } = entry;
-                  const showTurnPlan =
-                    isLatest &&
-                    Boolean(researchData?.plan && researchData.plan.length > 0) &&
-                    (isInFlight || task.status === 'stopped');
+                  const { turn, isFirst, isInFlight, blocks } = entry;
                   const lastCommittedTextIdx = blocks.findLastIndex(
                     (b) => b.kind === 'text' && !b.streaming,
                   );
-                  const hasRunningBlock = blocks.some(
-                    (b) =>
-                      (b.kind === 'thought' && b.streaming) ||
-                      (b.kind === 'text' && b.streaming) ||
-                      (b.kind === 'tool-group' && b.running),
+                  const hasStreamingText = blocks.some((b) => b.kind === 'text' && b.streaming);
+                  const livePhase = isInFlight
+                    ? resolveTaskLivePhase({
+                        task,
+                        steps,
+                        drafts: taskDrafts,
+                        turn: turn.num,
+                      })
+                    : undefined;
+                  const showLiveIndicator = Boolean(
+                    isInFlight && livePhase && (!hasStreamingText || livePhase.hasRunningTool),
                   );
+                  const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
+                  const startedMs = Date.parse(turnStartedAt);
+                  const liveDelayMs = Number.isFinite(startedMs)
+                    ? Math.max(0, 2500 - Math.max(0, now - startedMs))
+                    : 2500;
 
                   return (
                     <div
@@ -2467,18 +2369,6 @@ export function TaskPage({
                         </p>
                       )}
 
-                      {showTurnPlan && researchData?.plan && (
-                        <ResearchPlanCard
-                          heading={
-                            isInFlight
-                              ? t('task.p4.progressTitle')
-                              : t('task.p4.progressWhereTitle')
-                          }
-                          plan={researchData.plan}
-                          resetKey={`${task.id}:${turn.num}`}
-                        />
-                      )}
-
                       {blocks.map((block, blockIdx) => (
                         <TaskSessionBlockItem
                           key={block.id}
@@ -2497,18 +2387,12 @@ export function TaskPage({
                         />
                       ))}
 
-                      {isInFlight && !hasRunningBlock && (
-                        <p
-                          role="status"
-                          className="inline-flex items-center gap-2 py-1 text-secondary text-text-secondary"
-                        >
-                          <WorkingRing size="xs" tone="accent" />
-                          <span className="truncate">
-                            {activeStepLabel
-                              ? cleanStepTitle(activeStepLabel)
-                              : t('task.step.working')}
-                          </span>
-                        </p>
+                      {showLiveIndicator && livePhase && (
+                        <ConversationLiveIndicator
+                          phase={livePhase}
+                          since={turnStartedAt}
+                          delayMs={liveDelayMs}
+                        />
                       )}
 
                       {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
@@ -2531,7 +2415,7 @@ export function TaskPage({
                 </p>
               )}
 
-              {showLiveResearchFindings && researchData && (
+              {showStoppedResearchFindings && researchData && (
                 <ResearchFindingsCard data={researchData} />
               )}
 
@@ -2706,6 +2590,11 @@ export function TaskPage({
                   hasFiles={Boolean(files && files.length > 0)}
                   autoAuditCounts={autoAuditCounts}
                   startupAudit={startupAudit}
+                  stepsRow={
+                    toolSteps.length > 0 ? (
+                      <TaskStepsInfoRow steps={toolSteps} liveOutputs={liveStepOutputs} />
+                    ) : undefined
+                  }
                 />
               </aside>
             )}

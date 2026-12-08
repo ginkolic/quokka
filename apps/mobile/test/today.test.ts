@@ -367,9 +367,13 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     assert.match(stateSrc, /\buseTaskDrafts\b/);
 
     assert.match(taskSrc, /\bbuildTaskSessionStream\b/);
+    assert.match(taskSrc, /\bresolveTaskLivePhase\b/);
+    assert.match(taskSrc, /\bConversationLiveIndicator\b/);
     assert.match(taskSrc, /\buseTaskDrafts\b/);
     assert.match(taskSrc, /\bMobileTaskTurnUserBubble\b/);
     assert.match(taskSrc, /\bMobileTaskSessionBlockItem\b/);
+    assert.match(taskSrc, /\bMobileTaskStepsInfoRow\b/);
+    assert.doesNotMatch(taskSrc, /\bResearchPlanCard\b/);
     assert.doesNotMatch(taskSrc, /\bMobileTaskCockpitPicker\b/);
     assert.match(taskSrc, /\bPaperPlaneTilt\b/);
     const streamIdx = taskSrc.indexOf('MobileTaskSessionBlockItem');
@@ -382,6 +386,7 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     assert.match(blocksSrc, /\bcompactStepTitle\b/);
     assert.match(blocksSrc, /\buseMobileSmoothStream\b/);
     assert.match(blocksSrc, /\bMobileTaskToolGroupBlock\b/);
+    assert.match(blocksSrc, /\bMobileTaskStepsInfoRow\b/);
     assert.doesNotMatch(blocksSrc, /\bMobileTaskCockpitPicker\b/);
     assert.doesNotMatch(tasksPaneSrc, /\/tasks\/new/);
   });

@@ -1073,6 +1073,87 @@ export function resolveLiveReplyPhase(
   };
 }
 
+function classifyTaskPhaseText(text: string): LiveReplyPhaseKind {
+  if (
+    /读|查|搜|浏览|抓取|检索|文档|\bread\b|\bsearch\b|\bgrep\b|\bglob\b|\bfind\b|\bfetch\b|\bweb\b/i.test(
+      text,
+    )
+  ) {
+    return 'searching';
+  }
+  if (/计算|统计|分析数据|\bcompute\b|\bcalc\b/i.test(text)) {
+    return 'computing';
+  }
+  if (/思考|准备|排队|\bthink\b|\bqueue\b|\bprepar/i.test(text)) {
+    return 'thinking';
+  }
+  return 'working';
+}
+
+/**
+ * Derive a calm, tool-agnostic live phase for an active task turn, mirroring Conversation's
+ * `resolveLiveReplyPhase` (DESIGN 1.1, 4, 11, 15). Avoids rapid step-title churn while signaling
+ * the active phase (`思考中` / `查资料中` / `计算中` / `处理中`).
+ */
+export function resolveTaskLivePhase(input: {
+  task: Pick<Task, 'status' | 'currentStep' | 'startedAt' | 'createdAt'>;
+  steps?: readonly TaskStep[] | undefined;
+  drafts?: Readonly<Record<string, TaskDraft>> | undefined;
+  turn?: number | undefined;
+}): LiveReplyPhase {
+  const { task, steps, drafts, turn } = input;
+  const toolSteps = filterToolSteps([...(steps ?? [])]);
+  const scopedSteps =
+    turn !== undefined && toolSteps.some((s) => s.turn !== undefined)
+      ? toolSteps.filter((s) => s.turn === turn)
+      : toolSteps;
+
+  const runningTool = [...scopedSteps].reverse().find((s) => s.status === 'running');
+  if (runningTool) {
+    const category = inferTaskStepCategory(runningTool);
+    const kind: LiveReplyPhaseKind =
+      category === 'read' || category === 'search' || category === 'web'
+        ? 'searching'
+        : category === 'edit' || category === 'command' || category === 'mcp'
+          ? 'working'
+          : classifyTaskPhaseText(cleanStepTitle(runningTool.title));
+    return {
+      kind,
+      label: t(`assistant.livePhase.${kind}`),
+      hasRunningTool: true,
+      startedAt: runningTool.at,
+    };
+  }
+
+  const hasActiveThought = Object.values(drafts ?? {}).some(
+    (d) => !d.done && d.kind === 'thought' && (turn === undefined || d.turn === turn),
+  );
+  if (hasActiveThought || task.status === 'queued') {
+    return {
+      kind: 'thinking',
+      label: t('assistant.livePhase.thinking'),
+      hasRunningTool: false,
+    };
+  }
+
+  const currentClean = task.currentStep ? cleanStepTitle(task.currentStep) : '';
+  const lastStepClean = scopedSteps.length > 0 ? cleanStepTitle(scopedSteps.at(-1)!.title) : '';
+  if (currentClean && currentClean !== lastStepClean) {
+    const kind = classifyTaskPhaseText(currentClean);
+    return {
+      kind,
+      label: t(`assistant.livePhase.${kind}`),
+      hasRunningTool: false,
+    };
+  }
+
+  return {
+    kind: 'thinking',
+    label: t('assistant.livePhase.thinking'),
+    hasRunningTool: false,
+  };
+}
+
 /**
  * Resolve tool-activity rows shown on a settled assistant conversation entry (DESIGN 1.1, 4, 17.4):
  * - Settled conversation replies never show routine tool-call trees (internal lookups, reads, task

@@ -1128,6 +1128,7 @@ export function TaskInfoSection({
   hasFiles = false,
   autoAuditCounts,
   startupAudit,
+  stepsRow,
 }: {
   task: Task;
   runtimeLabel: string;
@@ -1136,6 +1137,7 @@ export function TaskInfoSection({
   hasFiles?: boolean;
   autoAuditCounts?: TaskAutoAllowedCounts | undefined;
   startupAudit?: AuditEntry | undefined;
+  stepsRow?: ReactNode | undefined;
 }) {
   const limitNote = runtimeLimitNote(task);
   const turnCount = task.turnCount ?? 1;
@@ -1239,6 +1241,8 @@ export function TaskInfoSection({
         )}
 
         {task.usage && <TaskUsageInfoRow usage={task.usage} />}
+
+        {stepsRow}
 
         {startupAudit && <TaskStartupAuditRow entry={startupAudit} />}
 

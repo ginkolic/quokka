@@ -145,7 +145,7 @@ export function IndeterminateProgressBar({
 
 /** Delays showing a busy indicator so fast local/LAN calls never flicker (DESIGN 4, 11). */
 export function useDelayedBusy(busy: boolean, delayMs = 250): boolean {
-  const [shown, setShown] = useState(false);
+  const [shown, setShown] = useState(() => busy && delayMs <= 0);
   useEffect(() => {
     if (!busy) {
       setShown(false);
