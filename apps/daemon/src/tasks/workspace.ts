@@ -75,34 +75,55 @@ export interface Workspace {
 export interface WorkspaceRepo {
   /** Folder name under the task's folder. */
   dir: string;
-  /** `owner/name` or a local repository's alias. */
+  /** `owner/name` or a local folder/repository's alias. */
   name: string;
   access: 'write' | 'readonly';
-  /** The branch it works on (writable repositories). */
+  /** The branch it works on (writable git repositories). */
   branch?: string;
+  /** True when backed by a non-Git local folder linked directly into the task folder. */
+  localFolder?: boolean;
   baseCommit: string;
 }
 
 /** The file in a task's folder that tells the worker how the folder is laid out. */
 export const REPOS_AGENTS_FILE = 'AGENTS.md';
 
-/** What the worker reads first in a task's folder: which folder is which repository, and the rules. */
+/** What the worker reads first in a task's folder: which folder is which project member, and the rules. */
 export function reposAgentsText(repos: readonly Omit<WorkspaceRepo, 'baseCommit'>[]): string {
+  const hasGit = repos.some((r) => !r.localFolder);
+  const hasPlain = repos.some((r) => r.localFolder);
+  const intro =
+    hasGit && hasPlain
+      ? 'This folder groups multiple project folders (isolated git worktrees and linked local folders).'
+      : hasPlain
+        ? 'This folder groups multiple linked local project folders.'
+        : 'This folder is not a repository. Each folder below is a git worktree of one repository.';
   return [
-    '# This task works on several repositories',
+    '# This task works on several project folders',
     '',
-    'This folder is not a repository. Each folder below is a git worktree of one repository.',
-    "Read each repository's own AGENTS.md (or similar) before you change it.",
+    intro,
+    "Read each folder's own AGENTS.md (or similar) before you change it.",
     '',
-    ...repos.map((r) =>
-      r.access === 'write'
+    ...repos.map((r) => {
+      if (r.localFolder) {
+        return r.access === 'write'
+          ? `- \`${r.dir}/\`: ${r.name}, local folder (in-place writable; not a git repository). You may change files directly.`
+          : `- \`${r.dir}/\`: ${r.name}, local folder (read-only reference). Do not edit or create files in it.`;
+      }
+      return r.access === 'write'
         ? `- \`${r.dir}/\`: ${r.name}, on the branch \`${r.branch}\`. You may change it.`
-        : `- \`${r.dir}/\`: ${r.name}, read-only copy. Do not edit it and do not commit in it.`,
-    ),
+        : `- \`${r.dir}/\`: ${r.name}, read-only copy. Do not edit it and do not commit in it.`;
+    }),
     '',
-    '- Commit in each repository you change, on its branch, with a clear message.',
+    ...(hasGit
+      ? ['- Commit in each git repository you change, on its branch, with a clear message.']
+      : []),
     '- Do not create files in this folder itself, except under `.quokka/`.',
-    '- Do not push and do not open pull requests: the user reviews the commits and approves the push.',
+    ...(hasGit
+      ? [
+          '- Do not push and do not open pull requests: the user reviews the commits and approves the push.',
+        ]
+      : []),
     '',
   ].join('\n');
 }

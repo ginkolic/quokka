@@ -1,13 +1,23 @@
-// Settings → Local directories (PRODUCT 3.2; DESIGN 1.1, 1.5, 1.6, 2, 5, 6, 7, 9, 10, 12, 13, 14):
-// One flat list of authorized local folders and Git repositories. Pressing Add directory opens the
-// native OS folder picker (local desktop) or host directory browser dialog (web / remote) and
-// registers the chosen folder in one step with automatic Git detection and a unique alias.
-// Per-row Edit lets the user rename an alias or switch an ordinary folder between read-write and
-// read-only without any upfront form or multi-repository group configuration.
-import { addLocalMount, removeLocalMount, updateLocalMount } from '@quokka/client-core';
-import type { DirectoryBrowseResult, LocalMount, LocalMountMode } from '@quokka/protocol';
+// Settings → Projects (PRODUCT 3.2; DESIGN 1.1, 1.5, 1.6, 2, 5, 6, 7, 9, 10, 12, 13, 14):
+// One flat list of authorized projects, each holding one or more local folders (Git repositories
+// and/or ordinary folders). Pressing New project opens the native OS folder picker (local desktop)
+// or host directory browser dialog (web / remote) and creates a single-folder project in one step.
+// Per-project inline Edit lets the user rename the project, toggle each folder between writable and
+// read-only, add more local folders, or remove folders.
+import {
+  addProject,
+  removeProject,
+  setProject,
+  suggestProjectNameFromPath,
+} from '@quokka/client-core';
+import type {
+  DirectoryBrowseResult,
+  Project,
+  ProjectRepository,
+  ProjectRepositoryChange,
+} from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { Plus, Warning } from '@phosphor-icons/react';
+import { Folder, Plus, Warning } from '@phosphor-icons/react';
 import { useId, useState } from 'react';
 import { DirectoryPickerDialog } from '../components/directory-picker-dialog.tsx';
 import { Alert, Button, cardClass, fieldClass, SegmentedControl } from '../components/ui.tsx';
@@ -23,9 +33,6 @@ const problem = (result: Result) =>
 
 const tagClass = 'rounded-mark bg-surface-sunken px-2 py-1 text-caption text-text-secondary';
 const labelClass = 'text-secondary font-medium text-text-secondary';
-const rowClass = 'flex flex-wrap items-start justify-between gap-3 px-4 py-4 tablet:flex-nowrap';
-
-const isLocalRepo = (m: LocalMount) => m.mode === 'git-worktree';
 
 /** Derive a clean default alias client-side from a directory path. */
 export function suggestAliasFromPath(rawPath: string): string {
@@ -43,7 +50,7 @@ export function suggestAliasFromPath(rawPath: string): string {
     .slice(0, 40);
 }
 
-/** Pick a unique mount alias (appending -2, -3, ... when already taken) for one-step adding. */
+/** Pick a unique alias (appending -2, -3, ... when already taken). */
 export function suggestUniqueAlias(
   rawPath: string,
   existingAliases: Iterable<string>,
@@ -61,32 +68,103 @@ export function suggestUniqueAlias(
   return base;
 }
 
-/** Inline editor for one registered local directory: rename alias, and for ordinary folders toggle read-only. */
-function DirectoryEditRow({ mount, onDone }: { mount: LocalMount; onDone: () => void }) {
-  const isGit = isLocalRepo(mount);
-  const [alias, setAlias] = useState(mount.alias);
-  const [mode, setMode] = useState<'read-write' | 'read-only'>(
-    mount.mode === 'read-only' ? 'read-only' : 'read-write',
-  );
+function folderTagLabel(repo: ProjectRepository): string {
+  const isGit = repo.source === 'provider' || repo.mode === 'git-worktree';
+  if (isGit) {
+    return repo.readonly
+      ? t('settings.projects.typeGitReadOnlyTag')
+      : t('settings.projects.typeGitWriteTag');
+  }
+  return repo.readonly
+    ? t('settings.projects.typeFolderReadOnlyTag')
+    : t('settings.projects.typeFolderWriteTag');
+}
+
+interface DraftFolder {
+  key: string;
+  source: 'provider' | 'local';
+  ref?: string;
+  path?: string;
+  isGit: boolean;
+  readonly: boolean;
+}
+
+function toDraftFolders(project: Project): DraftFolder[] {
+  return project.repositories.map((r, idx) => ({
+    key: `${r.source}:${r.ref}:${idx}`,
+    source: r.source,
+    ref: r.ref,
+    ...(r.path ? { path: r.path } : {}),
+    isGit: r.source === 'provider' || r.mode === 'git-worktree',
+    readonly: r.readonly,
+  }));
+}
+
+/** Inline editor for one project: rename, toggle per-folder read-only, add or remove folders. */
+function ProjectEditRow({
+  project,
+  canUseNative,
+  onPickFolder,
+  onDone,
+}: {
+  project: Project;
+  canUseNative: boolean;
+  onPickFolder: (
+    onPicked: (picked: { path: string; isGit: boolean; suggestedAlias?: string }) => void,
+    forceDialog?: boolean,
+  ) => void;
+  onDone: () => void;
+}) {
+  const [name, setName] = useState(project.name);
+  const [folders, setFolders] = useState<DraftFolder[]>(() => toDraftFolders(project));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | undefined>();
-  const aliasId = useId();
+  const nameId = useId();
 
-  const trimmedAlias = alias.trim();
-  const nextMode: LocalMountMode = isGit ? 'git-worktree' : mode;
-  const unchanged = trimmedAlias === mount.alias && nextMode === mount.mode;
+  const trimmedName = name.trim();
+
+  const handleAddFolder = (forceDialog = false) => {
+    setError(undefined);
+    onPickFolder((picked) => {
+      const normalized = picked.path.trim().toLowerCase();
+      setFolders((prev) => {
+        if (prev.some((f) => f.path && f.path.trim().toLowerCase() === normalized)) return prev;
+        const label =
+          picked.suggestedAlias ||
+          picked.path
+            .replace(/[\\/]+$/, '')
+            .split(/[\\/]/)
+            .pop() ||
+          'folder';
+        return [
+          ...prev,
+          {
+            key: `new:${picked.path}:${Date.now()}`,
+            source: 'local',
+            ref: label,
+            path: picked.path,
+            isGit: picked.isGit,
+            readonly: false,
+          },
+        ];
+      });
+    }, forceDialog);
+  };
 
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        if (saving || !trimmedAlias || unchanged) return;
+        if (saving || !trimmedName || folders.length === 0) return;
         setSaving(true);
         setError(undefined);
-        void updateLocalMount(mount.alias, {
-          alias: trimmedAlias,
-          ...(isGit ? {} : { mode }),
-        }).then((result) => {
+        const repositories: ProjectRepositoryChange[] = folders.map((f) => ({
+          source: f.source,
+          ...(f.path ? { path: f.path } : {}),
+          ...(f.ref && !f.key.startsWith('new:') ? { ref: f.ref } : {}),
+          readonly: f.readonly,
+        }));
+        void setProject(project.id, { name: trimmedName, repositories }).then((result) => {
           setSaving(false);
           setError(problem(result));
           if (result.ok) onDone();
@@ -94,49 +172,105 @@ function DirectoryEditRow({ mount, onDone }: { mount: LocalMount; onDone: () => 
       }}
       className="flex flex-col gap-4 bg-surface-sunken/40 px-4 py-4"
     >
-      <span className="font-mono text-caption break-all text-text-muted">{mount.path}</span>
-
       <div className="flex flex-col gap-1">
-        <label htmlFor={aliasId} className={labelClass}>
-          {t('settings.mounts.aliasLabel')}
+        <label htmlFor={nameId} className={labelClass}>
+          {t('settings.projects.nameLabel')}
         </label>
         <input
-          id={aliasId}
+          id={nameId}
           type="text"
           required
-          value={alias}
+          maxLength={40}
+          value={name}
           disabled={saving}
-          placeholder={t('settings.mounts.aliasPlaceholder')}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoComplete="off"
-          onChange={(event) => setAlias(event.target.value)}
-          className={`${fieldClass} font-mono`}
+          placeholder={t('settings.projects.namePlaceholder')}
+          onChange={(event) => setName(event.target.value)}
+          className={fieldClass}
         />
-        <span className="text-caption text-text-muted">{t('settings.dirs.aliasEditHint')}</span>
       </div>
 
-      {!isGit && (
+      <div className="flex flex-col gap-2">
+        <span className={labelClass}>
+          {t('settings.projects.foldersLabel', { count: folders.length })}
+        </span>
         <div className="flex flex-col gap-2">
-          <span className={labelClass}>{t('settings.mounts.modeLabel')}</span>
-          <SegmentedControl
-            surface="page"
-            value={mode}
-            disabled={saving}
-            aria-label={t('settings.mounts.modeLabel')}
-            options={[
-              { value: 'read-write', label: t('mounts.mode.readWrite') },
-              { value: 'read-only', label: t('mounts.mode.readOnly') },
-            ]}
-            onChange={setMode}
-          />
-          <span className="text-caption text-text-muted">
-            {mode === 'read-only'
-              ? t('settings.dirs.readOnlyHint')
-              : t('settings.dirs.readWriteHint')}
-          </span>
+          {folders.map((folder, idx) => (
+            <div
+              key={folder.key}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-row border border-line bg-surface-card px-3 py-2"
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono text-body font-medium [overflow-wrap:anywhere] text-text-primary">
+                    {folder.ref || folder.path}
+                  </span>
+                  <span className={tagClass}>
+                    {folder.isGit
+                      ? t('settings.projects.typeGitWriteTag')
+                      : t('settings.projects.typeFolderWriteTag')}
+                  </span>
+                </div>
+                {folder.path && (
+                  <span className="font-mono text-caption break-all text-text-muted">
+                    {folder.path}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <SegmentedControl
+                  surface="page"
+                  value={folder.readonly ? 'readonly' : 'writable'}
+                  disabled={saving}
+                  aria-label={t('settings.projects.accessLabel')}
+                  options={[
+                    { value: 'writable', label: t('settings.projects.writable') },
+                    { value: 'readonly', label: t('settings.projects.readonly') },
+                  ]}
+                  onChange={(value) => {
+                    setFolders((prev) =>
+                      prev.map((item, i) =>
+                        i === idx ? { ...item, readonly: value === 'readonly' } : item,
+                      ),
+                    );
+                  }}
+                />
+                {folders.length > 1 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={saving}
+                    onClick={() => setFolders((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    {t('settings.projects.removeFolder')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
-      )}
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={saving}
+            onClick={() => handleAddFolder(false)}
+          >
+            <Plus aria-hidden size={16} />
+            <span>{t('settings.projects.addFolder')}</span>
+          </Button>
+          {canUseNative && (
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={saving}
+              onClick={() => handleAddFolder(true)}
+            >
+              {t('settings.dirs.browseFolder')}
+            </Button>
+          )}
+        </div>
+      </div>
 
       <Alert message={error} />
 
@@ -145,7 +279,7 @@ function DirectoryEditRow({ mount, onDone }: { mount: LocalMount; onDone: () => 
           type="submit"
           variant="primary"
           loading={saving}
-          disabled={saving || !trimmedAlias || unchanged}
+          disabled={saving || !trimmedName || folders.length === 0}
         >
           {t('settings.dirs.save')}
         </Button>
@@ -158,31 +292,59 @@ function DirectoryEditRow({ mount, onDone }: { mount: LocalMount; onDone: () => 
 }
 
 /**
- * Single flat local directories list: one-step folder picking with automatic Git detection and
- * unique alias generation, plus quiet per-row inline editing.
+ * Projects settings section: each project holds one or more local folders (Git repos or ordinary
+ * folders) with automatic Git detection, one-step project creation, and quiet inline editing.
  */
-export function LocalDirectoriesSection({ mounts }: { mounts: LocalMount[] }) {
+export function ProjectsSection({ projects }: { projects: Project[] }) {
   const desktop = desktopBridge();
   const desktopInfo = useDesktopInfo();
   const canUseNative = Boolean(desktop?.pickDirectory && isLocalDesktopDaemon(desktopInfo));
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [pendingPickerCb, setPendingPickerCb] = useState<
+    ((picked: { path: string; isGit: boolean; suggestedAlias?: string }) => void) | undefined
+  >();
   const [adding, setAdding] = useState(false);
-  const [editingAlias, setEditingAlias] = useState<string | undefined>();
-  const [removing, setRemoving] = useState<string | undefined>();
+  const [editingId, setEditingId] = useState<string | undefined>();
+  const [removingId, setRemovingId] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
 
-  const registerPath = (targetPath: string, preferredAlias?: string) => {
-    const trimmed = targetPath.trim();
+  const openFolderPicker = (
+    onPicked: (picked: { path: string; isGit: boolean; suggestedAlias?: string }) => void,
+    forceDialog = false,
+  ) => {
+    setError(undefined);
+    if (!forceDialog && canUseNative && desktop?.pickDirectory) {
+      void desktop
+        .pickDirectory({ title: t('settings.dirPicker.title') })
+        .then((res) => {
+          if (res.canceled || !res.path) return;
+          onPicked({ path: res.path, isGit: false });
+        })
+        .catch(() => {
+          setPendingPickerCb(() => onPicked);
+          setDialogOpen(true);
+        });
+      return;
+    }
+    setPendingPickerCb(() => onPicked);
+    setDialogOpen(true);
+  };
+
+  const createProjectFromPath = (picked: { path: string; suggestedAlias?: string }) => {
+    const trimmed = picked.path.trim();
     if (!trimmed || adding) return;
-    const alias = suggestUniqueAlias(
+    const name = suggestProjectNameFromPath(
       trimmed,
-      mounts.map((m) => m.alias),
-      preferredAlias,
+      projects.map((p) => p.name),
+      picked.suggestedAlias,
     );
     setAdding(true);
     setError(undefined);
-    void addLocalMount({ alias, path: trimmed }).then((result) => {
+    void addProject({
+      name,
+      repositories: [{ source: 'local', path: trimmed, readonly: false }],
+    }).then((result) => {
       setAdding(false);
       setError(problem(result));
     });
@@ -190,37 +352,15 @@ export function LocalDirectoriesSection({ mounts }: { mounts: LocalMount[] }) {
 
   const onPickedDialog = (res: DirectoryBrowseResult) => {
     const effectivePath = res.isGitRepo && res.gitRoot ? res.gitRoot : res.path;
-    registerPath(effectivePath, res.suggestedAlias);
-  };
-
-  const onAddPress = () => {
-    if (adding) return;
-    setError(undefined);
-    if (!canUseNative || !desktop?.pickDirectory) {
-      setDialogOpen(true);
-      return;
-    }
-    setAdding(true);
-    void desktop
-      .pickDirectory({ title: t('settings.dirPicker.title') })
-      .then((res) => {
-        if (res.canceled || !res.path) {
-          setAdding(false);
-          return;
-        }
-        const alias = suggestUniqueAlias(
-          res.path,
-          mounts.map((m) => m.alias),
-        );
-        return addLocalMount({ alias, path: res.path }).then((result) => {
-          setAdding(false);
-          setError(problem(result));
-        });
-      })
-      .catch(() => {
-        setAdding(false);
-        setDialogOpen(true);
+    const cb = pendingPickerCb;
+    setPendingPickerCb(undefined);
+    if (cb) {
+      cb({
+        path: effectivePath,
+        isGit: res.isGitRepo,
+        ...(res.suggestedAlias ? { suggestedAlias: res.suggestedAlias } : {}),
       });
+    }
   };
 
   const addActions = (
@@ -231,20 +371,17 @@ export function LocalDirectoriesSection({ mounts }: { mounts: LocalMount[] }) {
         loading={adding}
         loadingLabel={t('common.adding')}
         disabled={adding}
-        onClick={onAddPress}
+        onClick={() => openFolderPicker(createProjectFromPath, false)}
       >
         <Plus aria-hidden size={16} />
-        <span>{t('settings.dirs.add')}</span>
+        <span>{t('settings.projects.add')}</span>
       </Button>
       {canUseNative && (
         <Button
           type="button"
           variant="ghost"
           disabled={adding}
-          onClick={() => {
-            setError(undefined);
-            setDialogOpen(true);
-          }}
+          onClick={() => openFolderPicker(createProjectFromPath, true)}
         >
           {t('settings.dirs.browseFolder')}
         </Button>
@@ -254,77 +391,94 @@ export function LocalDirectoriesSection({ mounts }: { mounts: LocalMount[] }) {
 
   return (
     <div className="flex flex-col gap-3">
-      {mounts.length === 0 ? (
+      {projects.length === 0 ? (
         <div className={`${cardClass} flex flex-col gap-4 px-4 py-4`}>
-          <p className="text-secondary text-text-secondary">{t('settings.dirs.empty')}</p>
+          <p className="text-secondary text-text-secondary">{t('settings.projects.empty')}</p>
           {addActions}
         </div>
       ) : (
         <>
           <div className={`${cardClass} flex flex-col divide-y divide-line overflow-hidden`}>
-            {mounts.map((mount) => {
-              if (editingAlias === mount.alias) {
+            {projects.map((project) => {
+              if (editingId === project.id) {
                 return (
-                  <DirectoryEditRow
-                    key={mount.alias}
-                    mount={mount}
-                    onDone={() => setEditingAlias(undefined)}
+                  <ProjectEditRow
+                    key={project.id}
+                    project={project}
+                    canUseNative={canUseNative}
+                    onPickFolder={openFolderPicker}
+                    onDone={() => setEditingId(undefined)}
                   />
                 );
               }
-              const isGit = isLocalRepo(mount);
               return (
-                <div key={mount.alias} className={rowClass}>
-                  <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono font-medium [overflow-wrap:anywhere] text-text-primary">
-                        {mount.alias}
+                <div key={project.id} className="flex flex-col gap-3 px-4 py-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                      <Folder aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                      <span className="text-heading font-semibold [overflow-wrap:anywhere] text-text-primary">
+                        {project.name}
                       </span>
                       <span className={tagClass}>
-                        {isGit
-                          ? t('settings.dirs.typeGitTag')
-                          : mount.mode === 'read-only'
-                            ? t('settings.dirs.typeFolderReadOnlyTag')
-                            : t('settings.dirs.typeFolderTag')}
+                        {t('settings.projects.folderCount', {
+                          count: project.repositories.length,
+                        })}
                       </span>
-                      {!mount.available && (
-                        <span className="inline-flex items-center gap-1 text-caption text-status-needs-you">
-                          <Warning aria-hidden size={16} className="shrink-0" />
-                          {t('settings.mounts.missing')}
-                        </span>
-                      )}
                     </div>
-                    <span className="font-mono text-caption break-all text-text-muted">
-                      {mount.path}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={removingId === project.id || adding}
+                        onClick={() => {
+                          setError(undefined);
+                          setEditingId(project.id);
+                        }}
+                      >
+                        {t('settings.dirs.edit')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={removingId === project.id || adding}
+                        onClick={() => {
+                          setRemovingId(project.id);
+                          setError(undefined);
+                          void removeProject(project.id).then((result) => {
+                            setRemovingId(undefined);
+                            setError(problem(result));
+                          });
+                        }}
+                      >
+                        {t('settings.projects.deleteShort')}
+                      </Button>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      disabled={removing === mount.alias || adding}
-                      onClick={() => {
-                        setError(undefined);
-                        setEditingAlias(mount.alias);
-                      }}
-                    >
-                      {t('settings.dirs.edit')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      disabled={removing === mount.alias || adding}
-                      onClick={() => {
-                        setRemoving(mount.alias);
-                        setError(undefined);
-                        void removeLocalMount(mount.alias).then((result) => {
-                          setRemoving(undefined);
-                          setError(problem(result));
-                        });
-                      }}
-                    >
-                      {t('settings.mounts.remove')}
-                    </Button>
+                  <div className="flex flex-col gap-2 border-l-2 border-line pl-3">
+                    {project.repositories.map((repo) => (
+                      <div
+                        key={`${repo.source}:${repo.ref}`}
+                        className="flex min-w-0 flex-col gap-0.5"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-body font-medium [overflow-wrap:anywhere] text-text-primary">
+                            {repo.ref}
+                          </span>
+                          <span className={tagClass}>{folderTagLabel(repo)}</span>
+                          {repo.source === 'local' && repo.available === false && (
+                            <span className="inline-flex items-center gap-1 text-caption text-status-needs-you">
+                              <Warning aria-hidden size={16} className="shrink-0" />
+                              {t('settings.mounts.missing')}
+                            </span>
+                          )}
+                        </div>
+                        {repo.path && (
+                          <span className="font-mono text-caption break-all text-text-muted">
+                            {repo.path}
+                          </span>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 </div>
               );
@@ -338,9 +492,15 @@ export function LocalDirectoriesSection({ mounts }: { mounts: LocalMount[] }) {
 
       <DirectoryPickerDialog
         open={dialogOpen}
-        onOpenChange={setDialogOpen}
+        onOpenChange={(open) => {
+          setDialogOpen(open);
+          if (!open) setPendingPickerCb(undefined);
+        }}
         onSelect={onPickedDialog}
       />
     </div>
   );
 }
+
+/** Backward-compatible alias while callers migrate to `ProjectsSection`. */
+export const LocalDirectoriesSection = ProjectsSection;

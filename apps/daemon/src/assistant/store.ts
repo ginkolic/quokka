@@ -6,6 +6,7 @@ import type {
   ChatActivity,
   ChatAttachment,
   ChatMessage,
+  ChatRefs,
   ChatRole,
   RoutineKind,
   TaskProposal,
@@ -49,6 +50,7 @@ interface Row {
   about_kind: ChatAbout['kind'] | null;
   about_id: string | null;
   about_title: string | null;
+  refs: string | null;
   context_scope: ChatContextScope;
 }
 
@@ -79,6 +81,8 @@ export interface NewChatRow {
   routineKind?: RoutineKind;
   /** For a user message: the card or Needs you item it asks about. */
   about?: ChatAbout;
+  /** For a user message: explicit project/repository and/or skill references picked in the composer. */
+  refs?: ChatRefs;
   /** Approval ids of task proposals raised during this turn, bound to this message atomically. */
   proposalIds?: string[];
   /** Whether this row belongs to the main conversation context or an isolated routine run. */
@@ -101,6 +105,7 @@ export interface StoredMessage {
   taskIds?: string[];
   routineId?: string;
   routineTitle?: string;
+  refs?: ChatRefs;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -132,6 +137,7 @@ function toMessage(
 ): ChatMessage {
   const activity = row.activity ? (JSON.parse(row.activity) as ChatActivity[]) : [];
   const taskIds = row.task_ids ? (JSON.parse(row.task_ids) as string[]) : [];
+  const refs = row.refs ? (JSON.parse(row.refs) as ChatRefs) : undefined;
   return {
     id: row.id,
     at: iso(row.at),
@@ -147,6 +153,7 @@ function toMessage(
     ...(row.about_kind === null
       ? {}
       : { about: { kind: row.about_kind, id: row.about_id ?? '', title: row.about_title ?? '' } }),
+    ...(refs ? { refs } : {}),
     ...(proposals.length > 0 ? { proposals } : {}),
   };
 }
@@ -223,12 +230,13 @@ export class ChatStore {
   append(row: NewChatRow, now = Date.now()): ChatMessage {
     const scope: ChatContextScope = row.contextScope ?? 'main';
     return this.ledger.atomic(() => {
+      const refsJson = row.refs ? JSON.stringify(row.refs) : null;
       const result = this.ledger.db
         .prepare(
           `INSERT INTO chat_message
              (at, role, body, text, activity, error, task_ids, routine_id, routine_title,
-              routine_kind, about_kind, about_id, about_title, context_scope, internal)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              routine_kind, about_kind, about_id, about_title, refs, context_scope, internal)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           now,
@@ -244,6 +252,7 @@ export class ChatStore {
           row.about?.kind ?? null,
           row.about?.id ?? null,
           row.about?.title ?? null,
+          refsJson,
           scope,
           row.internal ? 1 : 0,
         );
@@ -291,6 +300,7 @@ export class ChatStore {
           about_kind: row.about?.kind ?? null,
           about_id: row.about?.id ?? null,
           about_title: row.about?.title ?? null,
+          refs: refsJson,
           context_scope: scope,
         },
         attachments,
@@ -352,7 +362,7 @@ export class ChatStore {
   recent(limit = 200): ChatMessage[] {
     const rows = this.ledger
       .stmt(
-        `SELECT * FROM (SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, context_scope FROM chat_message WHERE role != 'toolResult' AND internal = 0
+        `SELECT * FROM (SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, refs, context_scope FROM chat_message WHERE role != 'toolResult' AND internal = 0
            ORDER BY id DESC LIMIT ?) ORDER BY id`,
       )
       .all(limit) as unknown as Row[];
@@ -394,7 +404,7 @@ export class ChatStore {
   get(id: number): ChatMessage | undefined {
     const row = this.ledger
       .stmt(
-        `SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, context_scope
+        `SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, refs, context_scope
          FROM chat_message WHERE id = ? AND role != 'toolResult' AND internal = 0`,
       )
       .get(id) as unknown as Row | undefined;
@@ -458,9 +468,11 @@ export class ChatStore {
       | 'context_scope'
       | 'routine_id'
       | 'routine_title'
+      | 'refs'
     >,
   ): StoredMessage {
     const taskIds = row.task_ids ? (JSON.parse(row.task_ids) as string[]) : [];
+    const refs = row.refs ? (JSON.parse(row.refs) as ChatRefs) : undefined;
     return {
       id: row.id,
       at: row.at,
@@ -471,6 +483,7 @@ export class ChatStore {
       ...(taskIds.length > 0 ? { taskIds } : {}),
       ...(row.routine_id === null ? {} : { routineId: row.routine_id }),
       ...(row.routine_title === null ? {} : { routineTitle: row.routine_title }),
+      ...(refs ? { refs } : {}),
     };
   }
 
@@ -479,7 +492,7 @@ export class ChatStore {
     const rows = this.ledger.db
       .prepare(
         `SELECT * FROM (
-           SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title
+           SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs
            FROM chat_message ORDER BY id DESC LIMIT ?
          ) ORDER BY id`,
       )
@@ -494,6 +507,7 @@ export class ChatStore {
       | 'context_scope'
       | 'routine_id'
       | 'routine_title'
+      | 'refs'
     >[];
     return rows.map((row) => this.toStored(row));
   }
@@ -506,7 +520,7 @@ export class ChatStore {
         ? (this.ledger.db
             .prepare(
               `SELECT * FROM (
-                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title
+                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs
                  FROM chat_message
                  WHERE context_scope = 'main' AND id > ?
                  ORDER BY id DESC LIMIT ?
@@ -523,11 +537,12 @@ export class ChatStore {
             | 'context_scope'
             | 'routine_id'
             | 'routine_title'
+            | 'refs'
           >[])
         : (this.ledger.db
             .prepare(
               `SELECT * FROM (
-                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title
+                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs
                  FROM chat_message
                  WHERE context_scope = 'main'
                  ORDER BY id DESC LIMIT ?
@@ -544,6 +559,7 @@ export class ChatStore {
             | 'context_scope'
             | 'routine_id'
             | 'routine_title'
+            | 'refs'
           >[]);
     return rows.map((row) => this.toStored(row));
   }
@@ -552,7 +568,7 @@ export class ChatStore {
   getStored(id: number): StoredMessage | undefined {
     const row = this.ledger.db
       .prepare(
-        `SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title
+        `SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs
          FROM chat_message WHERE id = ?`,
       )
       .get(id) as
@@ -567,6 +583,7 @@ export class ChatStore {
           | 'context_scope'
           | 'routine_id'
           | 'routine_title'
+          | 'refs'
         >
       | undefined;
     return row ? this.toStored(row) : undefined;
@@ -579,7 +596,7 @@ export class ChatStore {
     const prev = this.ledger.db
       .prepare(
         `SELECT * FROM (
-           SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title
+           SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs
            FROM chat_message
            WHERE role != 'toolResult' AND context_scope = ? AND id < ?
            ORDER BY id DESC LIMIT ?
@@ -596,10 +613,11 @@ export class ChatStore {
       | 'context_scope'
       | 'routine_id'
       | 'routine_title'
+      | 'refs'
     >[];
     const next = this.ledger.db
       .prepare(
-        `SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title
+        `SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs
          FROM chat_message
          WHERE role != 'toolResult' AND context_scope = ? AND id > ?
          ORDER BY id ASC LIMIT ?`,
@@ -615,6 +633,7 @@ export class ChatStore {
       | 'context_scope'
       | 'routine_id'
       | 'routine_title'
+      | 'refs'
     >[];
     return [
       ...prev.map((row) => this.toStored(row)),

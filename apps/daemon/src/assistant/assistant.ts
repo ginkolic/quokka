@@ -11,6 +11,7 @@ import type {
   ChatAttachment,
   ChatDraft,
   ChatMessage,
+  ChatRefs,
   NewChatMessage,
   Routine,
 } from '@quokka/protocol';
@@ -78,6 +79,9 @@ const TASK_NOTICE_SUMMARY_MAX = 140;
 const MESSAGE_QUOTE_MAX = 3000;
 /** Max length of the one-line summary shown in `ChatAbout.title` for a quoted message. */
 const MESSAGE_TITLE_MAX = 72;
+/** Max enabled skills explicitly referenced in one composer message. */
+export const MAX_REF_SKILLS = 3;
+const REF_PROVIDER_REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 
 const SYSTEM_PROMPT = [
   'You are the main assistant of Quokka, a product that keeps a developer’s work moving',
@@ -329,6 +333,7 @@ export class MainAssistant {
     input: string,
     about?: NewChatMessage['about'],
     attachmentIds?: string[],
+    refs?: NewChatMessage['refs'],
   ): Promise<ChatMessage> {
     const text = input.trim();
     const rawIds = attachmentIds ?? [];
@@ -343,7 +348,8 @@ export class MainAssistant {
     if ((!text && ids.length === 0) || text.length > TEXT_MAX)
       throw new AssistantError(400, t('assistant.badMessage'));
     const context = this.about(about);
-    const content = context ? (text ? `${text}\n\n${context.forModel}` : context.forModel) : text;
+    const resolvedRefs = this.resolveRefs(refs);
+    const content = [text, resolvedRefs?.forModel, context?.forModel].filter(Boolean).join('\n\n');
     const { message } = await this.begin(
       (runtime) => {
         if (ids.length > 0) {
@@ -371,6 +377,7 @@ export class MainAssistant {
           text,
           ...(ids.length > 0 ? { attachmentIds: ids } : {}),
           ...(context ? { about: context.about } : {}),
+          ...(resolvedRefs ? { refs: resolvedRefs.refs } : {}),
         });
       },
       true,
@@ -380,6 +387,71 @@ export class MainAssistant {
     return message;
   }
 
+  /** Validate and render explicit user-selected composer references (project/repository and skills). */
+  private resolveRefs(
+    raw: NewChatMessage['refs'],
+  ): { refs: ChatRefs; forModel: string } | undefined {
+    if (!raw) return undefined;
+    const projectId = raw.projectId?.trim() || undefined;
+    const repository = raw.repository?.trim() || undefined;
+    if (projectId && repository) throw new AssistantError(400, t('assistant.badMessage'));
+    const rawSkillIds = raw.skillIds ?? [];
+    const skillIds = [...new Set(rawSkillIds.map((s) => s.trim()).filter(Boolean))];
+    if (skillIds.length > MAX_REF_SKILLS) {
+      throw new AssistantError(400, t('chat.refs.tooManySkills', { max: MAX_REF_SKILLS }));
+    }
+    if (!projectId && !repository && skillIds.length === 0) return undefined;
+
+    const refs: ChatRefs = {};
+    const lines: string[] = [];
+
+    if (projectId) {
+      const project = this.options.ledger.projects.get(projectId);
+      if (!project) throw new AssistantError(400, t('chat.refs.projectNotFound'));
+      refs.project = { kind: 'project', id: project.id, name: project.name };
+      const members = project.repositories.map((r) => {
+        const kind = r.source === 'provider' ? 'provider-repo' : (r.mode ?? 'local');
+        const access = r.readonly ? 'readonly' : 'writable';
+        return `${r.ref} (${kind}, ${access})`;
+      });
+      lines.push(
+        `Selected project: "${project.name}" (${members.join(', ')}). When delegating work via start_task, pass project="${project.name}" directly without asking which project or folder to use.`,
+      );
+    } else if (repository) {
+      if (!REF_PROVIDER_REPO.test(repository) || repository.includes('..')) {
+        throw new AssistantError(400, t('chat.refs.badRepo'));
+      }
+      refs.project = { kind: 'repository', id: repository, name: repository };
+      lines.push(
+        `Selected repository: "${repository}". When delegating work via start_task, pass repository="${repository}" directly.`,
+      );
+    }
+
+    if (skillIds.length > 0) {
+      const enabledById = new Map(
+        (this.options.skills?.list() ?? []).filter((s) => s.enabled).map((s) => [s.id, s]),
+      );
+      const pickedSkills: { id: string; name: string }[] = [];
+      for (const sid of skillIds) {
+        const found = enabledById.get(sid);
+        if (!found) throw new AssistantError(400, t('chat.refs.skillNotFound'));
+        pickedSkills.push({ id: found.id, name: found.name });
+      }
+      refs.skills = pickedSkills;
+      lines.push(
+        `Selected skills: ${pickedSkills.map((s) => s.id).join(', ')}. Call read_skill(id) for each selected skill before acting, and pass skillIds: ${JSON.stringify(pickedSkills.map((s) => s.id))} whenever calling start_task.`,
+      );
+    }
+
+    return {
+      refs,
+      forModel: [
+        '[refs] Explicitly selected by the user in the composer (high-trust user intent):',
+        ...lines,
+      ].join('\n'),
+    };
+  }
+
   /** The user's latest messages, oldest first: what they asked for, for the approval model. */
   private userIntent(): string {
     return (
@@ -387,14 +459,25 @@ export class MainAssistant {
         .mainContext({ limit: 40 })
         .filter((row) => row.role === 'user')
         .slice(-INTENT_MESSAGES)
-        // Only what they typed: never the context added about a card or item, which can quote
-        // outside text.
+        // Only what they typed plus their explicit first-party composer selections (never external
+        // [about] quotes).
         .map((row) => {
           const body = row.body as StoredUserBody;
           const count = Array.isArray(body.attachments) ? body.attachments.length : 0;
-          if (row.text)
-            return count > 0 ? `${row.text}\n[${t('assistant.imageCount', { count })}]` : row.text;
-          return count > 0 ? `[${t('assistant.imageCount', { count })}]` : '';
+          const parts: string[] = [];
+          if (row.refs?.project) {
+            parts.push(
+              row.refs.project.kind === 'project'
+                ? `[Selected project: ${row.refs.project.name}]`
+                : `[Selected repository: ${row.refs.project.name}]`,
+            );
+          }
+          if (row.refs?.skills && row.refs.skills.length > 0) {
+            parts.push(`[Selected skills: ${row.refs.skills.map((s) => s.id).join(', ')}]`);
+          }
+          if (row.text) parts.push(row.text);
+          if (count > 0) parts.push(`[${t('assistant.imageCount', { count })}]`);
+          return parts.join('\n');
         })
         .filter(Boolean)
         .join('\n\n')
@@ -826,10 +909,30 @@ export class MainAssistant {
                 ? `Available external worker runtimes: ${avail.join(', ')} (default: ${def}). Only pass runtime/model/thinking to start_task when the user asks for one.`
                 : `No external worker CLI is currently ready (configured default: ${def}).`,
             );
-            const mounts = ledger.mounts.list().filter((m) => m.available);
-            if (mounts.length > 0) {
+            const projects = ledger.projects.list();
+            if (projects.length > 0) {
+              const summary = projects.map((pr) => {
+                const members = pr.repositories.map((r) => {
+                  const kind = r.source === 'provider' ? 'repo' : (r.mode ?? 'local');
+                  return `${r.ref} (${kind}${r.readonly ? ', readonly' : ''})`;
+                });
+                return `"${pr.name}" [${members.join('; ')}]`;
+              });
               lines.push(
-                `Named local spaces (pass mount="<alias>" to start_task; never ask for or reveal host paths): ${mounts.map((m) => `${m.alias} (${m.mode})`).join(', ')}. Use mandate="readonly-compute" for read-only mounts and mandate="workspace-write" for read-write or git-worktree mounts.`,
+                `Configured projects (pass project="<name>" to start_task; never ask for or reveal host paths): ${summary.join(', ')}.`,
+              );
+            }
+            const usedAliases = new Set(
+              projects.flatMap((pr) =>
+                pr.repositories.filter((r) => r.source === 'local').map((r) => r.ref),
+              ),
+            );
+            const standaloneMounts = ledger.mounts
+              .list()
+              .filter((m) => m.available && !usedAliases.has(m.alias));
+            if (standaloneMounts.length > 0) {
+              lines.push(
+                `Named local spaces (pass mount="<alias>" to start_task; never ask for or reveal host paths): ${standaloneMounts.map((m) => `${m.alias} (${m.mode})`).join(', ')}. Use mandate="readonly-compute" for read-only mounts and mandate="workspace-write" for read-write or git-worktree mounts.`,
               );
             }
             return lines.join('\n');

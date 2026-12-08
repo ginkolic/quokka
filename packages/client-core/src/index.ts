@@ -323,3 +323,16 @@ export {
   type ResolveMarkdownImageOptions,
   type ResolvedMarkdownImage,
 } from './markdown-images.ts';
+export {
+  MAX_COMPOSER_SKILLS,
+  detectComposerTrigger,
+  filterProjectCandidates,
+  filterSkillCandidates,
+  formatProjectFolderSummary,
+  hasChatRefs,
+  stripComposerTrigger,
+  suggestProjectNameFromPath,
+  toNewChatMessageRefs,
+  type ComposerTriggerMatch,
+  type ProjectRefCandidate,
+} from './composer-refs.ts';

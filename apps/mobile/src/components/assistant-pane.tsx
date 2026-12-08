@@ -10,14 +10,19 @@ import {
   clockTime,
   dayHeading,
   dayKey,
+  detectComposerTrigger,
   duration,
   ended,
   entryAt,
   extractMarkdownImageTargets,
+  filterProjectCandidates,
+  filterSkillCandidates,
   formatTaskStartedAt,
   groupConversation,
+  hasChatRefs,
   isPendingNextTask,
   latestCompletedAssistantReplyMs,
+  MAX_COMPOSER_SKILLS,
   messageQuoteTitle,
   requestStopReply,
   resolveComposerAction,
@@ -26,9 +31,13 @@ import {
   resolveLiveReplyPhase,
   routineMessageKind,
   routinePreview,
+  stripComposerTrigger,
   taskElapsedMs,
   taskLineSaysStatus,
+  toNewChatMessageRefs,
+  type ComposerTriggerMatch,
   type ConversationEntry,
+  type ProjectRefCandidate,
   type ResolvedTaskResult,
 } from '@quokka/client-core';
 import type {
@@ -37,7 +46,9 @@ import type {
   ChatActivity,
   ChatAttachment,
   ChatMessage,
+  ChatRefs,
   Routine,
+  SkillSummary,
   Task,
   TaskProposal,
 } from '@quokka/protocol';
@@ -47,17 +58,21 @@ import { useIsFocused, useRouter } from 'expo-router';
 import {
   ArrowBendUpLeft,
   ArrowBendUpRight,
+  BookOpenText,
   CalendarDots,
   CaretDown,
   CaretRight,
   ChatCircle,
   Check,
   Copy,
+  Folder,
+  GitBranch,
   ImageSquare,
   Info,
   LinkSimple,
   ListBullets,
   PaperPlaneTilt,
+  Plus,
   Stop,
   X,
   XCircle,
@@ -149,6 +164,7 @@ interface Outgoing {
   text: string;
   at: string;
   about?: ChatAbout;
+  refs?: ChatRefs;
   previews?: MobileImageSource[];
 }
 
@@ -158,6 +174,7 @@ interface QueuedMessage {
   id: number;
   text: string;
   about?: ChatAbout;
+  refs?: ChatRefs;
   attachments?: { id: string; uri: string }[];
   state: QueuedState;
 }
@@ -513,6 +530,52 @@ function ConversationSettledRow({ approval }: { approval: Approval }) {
           {approval.preview}
         </Text>
       )}
+    </View>
+  );
+}
+
+function RefsLine({ refs }: { refs: ChatRefs }) {
+  const theme = useTheme();
+  const skills = refs.skills ?? [];
+  if (!refs.project && skills.length === 0) return null;
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        justifyContent: 'flex-end',
+        gap: theme.space['2'],
+        maxWidth: '85%',
+      }}
+    >
+      {refs.project && (
+        <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
+          {refs.project.kind === 'project' ? (
+            <Folder size={14} color={theme.color['text.muted']} />
+          ) : (
+            <GitBranch size={14} color={theme.color['text.muted']} />
+          )}
+          <Text
+            numberOfLines={1}
+            style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
+          >
+            {refs.project.kind === 'project'
+              ? t('chat.refs.projectLine', { name: refs.project.name })
+              : t('chat.refs.repoLine', { name: refs.project.name })}
+          </Text>
+        </View>
+      )}
+      {skills.map((skill) => (
+        <View key={skill.id} style={[styles.inlineRow, { gap: theme.space['1'] }]}>
+          <BookOpenText size={14} color={theme.color['text.muted']} />
+          <Text
+            numberOfLines={1}
+            style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
+          >
+            {t('chat.refs.skillLine', { name: skill.name })}
+          </Text>
+        </View>
+      ))}
     </View>
   );
 }
@@ -950,6 +1013,7 @@ const MessageRow = memo(function MessageRow({
             {...(onJumpToMessage ? { onJumpToMessage } : {})}
           />
         )}
+        {message.refs && hasChatRefs(message.refs) && <RefsLine refs={message.refs} />}
         {imageSources.length > 0 && (
           <MobileAttachmentGallery sources={imageSources} onPreview={onPreview} align="end" />
         )}
@@ -1337,7 +1401,97 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
 
   const [text, setText] = useState('');
   const [about, setAbout] = useState<ChatAbout | undefined>();
+  const [refs, setRefs] = useState<ChatRefs>({});
+  const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const [refSheetMode, setRefSheetMode] = useState<'menu' | 'project' | 'skill' | null>(null);
+  const [refSheetQuery, setRefSheetQuery] = useState('');
+  const [typingTrigger, setTypingTrigger] = useState<ComposerTriggerMatch | undefined>();
   const [instructTarget, setInstructTarget] = useState<Task | undefined>();
+
+  const ensureSkills = useCallback(() => {
+    if (!client || offline) return;
+    void client.skillsList().then((res) => {
+      if (res.ok) setSkills(res.value);
+    });
+  }, [client, offline]);
+
+  useEffect(() => {
+    if (!isFocused || !client || offline) return;
+    ensureSkills();
+  }, [isFocused, client, offline, ensureSkills]);
+
+  const projects = state.settings?.projects ?? [];
+  const cachedRepos = state.settings?.cachedRepos ?? [];
+
+  const triggerProjects = useMemo(
+    () =>
+      typingTrigger?.kind === 'project'
+        ? filterProjectCandidates(projects, cachedRepos, typingTrigger.query)
+        : { projects: [] as ProjectRefCandidate[], repositories: [] as ProjectRefCandidate[] },
+    [typingTrigger, projects, cachedRepos],
+  );
+  const triggerSkills = useMemo(
+    () =>
+      typingTrigger?.kind === 'skill' ? filterSkillCandidates(skills, typingTrigger.query) : [],
+    [typingTrigger, skills],
+  );
+  const sheetProjects = useMemo(
+    () =>
+      refSheetMode === 'project'
+        ? filterProjectCandidates(projects, cachedRepos, refSheetQuery)
+        : { projects: [] as ProjectRefCandidate[], repositories: [] as ProjectRefCandidate[] },
+    [refSheetMode, projects, cachedRepos, refSheetQuery],
+  );
+  const sheetSkills = useMemo(
+    () => (refSheetMode === 'skill' ? filterSkillCandidates(skills, refSheetQuery) : []),
+    [refSheetMode, skills, refSheetQuery],
+  );
+
+  const pickProjectRef = useCallback(
+    (candidate: ProjectRefCandidate, fromTrigger?: ComposerTriggerMatch) => {
+      setRefs((prev) => ({
+        ...prev,
+        project: { kind: candidate.kind, id: candidate.id, name: candidate.name },
+      }));
+      if (fromTrigger) {
+        const stripped = stripComposerTrigger(text, fromTrigger);
+        setText(stripped.text);
+        setTypingTrigger(undefined);
+      }
+      setRefSheetMode(null);
+      setRefSheetQuery('');
+      void Haptics.selectionAsync().catch(() => {});
+    },
+    [text],
+  );
+
+  const pickSkillRef = useCallback(
+    (skill: SkillSummary, fromTrigger?: ComposerTriggerMatch) => {
+      setRefs((prev) => {
+        const current = prev.skills ?? [];
+        if (current.some((s) => s.id === skill.id)) {
+          const next = current.filter((s) => s.id !== skill.id);
+          return next.length > 0
+            ? { ...prev, skills: next }
+            : { ...(prev.project ? { project: prev.project } : {}) };
+        }
+        if (current.length >= MAX_COMPOSER_SKILLS) {
+          setError(t('chat.refs.tooManySkills', { max: MAX_COMPOSER_SKILLS }));
+          return prev;
+        }
+        return { ...prev, skills: [...current, { id: skill.id, name: skill.name }] };
+      });
+      if (fromTrigger) {
+        const stripped = stripComposerTrigger(text, fromTrigger);
+        setText(stripped.text);
+        setTypingTrigger(undefined);
+      }
+      setRefSheetMode(null);
+      setRefSheetQuery('');
+      void Haptics.selectionAsync().catch(() => {});
+    },
+    [text],
+  );
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [windowSize, setWindowSize] = useState(INITIAL_VISIBLE_ENTRIES);
   const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
@@ -1644,6 +1798,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
       sentAbout: ChatAbout | undefined,
       sentImages: { id: string; uri: string }[],
       byPerson: boolean,
+      sentRefs?: ChatRefs | undefined,
     ): Promise<boolean> => {
       if (!client) return false;
       const key = ++counterRef.current;
@@ -1658,6 +1813,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
           text: value,
           at: nowIso,
           ...(sentAbout ? { about: sentAbout } : {}),
+          ...(sentRefs && hasChatRefs(sentRefs) ? { refs: sentRefs } : {}),
           ...(sentImages.length > 0
             ? { previews: sentImages.map((img) => ({ uri: img.uri })) }
             : {}),
@@ -1668,9 +1824,11 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
       }
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
+      const reqRefs = toNewChatMessageRefs(sentRefs);
       const result = await client.sendMessage(value, {
         ...(sentAbout ? { about: chatAboutRef(sentAbout) } : {}),
         ...(sentImages.length > 0 ? { attachmentIds: sentImages.map((img) => img.id) } : {}),
+        ...(reqRefs ? { refs: reqRefs } : {}),
       });
       if (!result.ok) {
         setOutgoing((list) => list.filter((o) => o.key !== key));
@@ -1706,7 +1864,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
         const next = pendingImmediateRef.current;
         pendingImmediateRef.current = null;
         userStoppedRef.current = false;
-        void dispatchMessage(next.text, next.about, next.attachments ?? [], true);
+        void dispatchMessage(next.text, next.about, next.attachments ?? [], true, next.refs);
         return;
       }
       if (userStoppedRef.current) {
@@ -1737,7 +1895,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
       const next = queue.find((item) => item.state === 'queued');
       if (next) {
         setQueue((prev) => prev.filter((item) => item.id !== next.id));
-        void dispatchMessage(next.text, next.about, next.attachments ?? [], false);
+        void dispatchMessage(next.text, next.about, next.attachments ?? [], false, next.refs);
       }
     }
   }, [conversation?.replying, offline, queue, grouped.entries, dispatchMessage, settle]);
@@ -1824,6 +1982,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
       }
 
       const sentAbout = about;
+      const sentRefs = hasChatRefs(refs) ? refs : undefined;
       const sentImages = readyDrafts
         .filter(
           (img): img is DraftImageAttachment & { attachment: ChatAttachment } =>
@@ -1834,6 +1993,8 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
       settle.moved();
       setText('');
       setAbout(undefined);
+      setRefs({});
+      setTypingTrigger(undefined);
       imageDraft.clearImages();
 
       if (offline || conversation?.replying) {
@@ -1843,6 +2004,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
             id: ++queueIdRef.current,
             text: value,
             ...(sentAbout ? { about: sentAbout } : {}),
+            ...(sentRefs ? { refs: sentRefs } : {}),
             ...(sentImages.length > 0 ? { attachments: sentImages } : {}),
             state: offline ? 'offline' : 'queued',
           },
@@ -1851,10 +2013,11 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
         return;
       }
 
-      const ok = await dispatchMessage(value, sentAbout, sentImages, true);
+      const ok = await dispatchMessage(value, sentAbout, sentImages, true, sentRefs);
       if (!ok) {
         setText(value);
         setAbout(sentAbout);
+        if (sentRefs) setRefs(sentRefs);
         if (readyDrafts.length > 0) imageDraft.replaceImages(readyDrafts);
       }
     } finally {
@@ -1897,7 +2060,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
       });
       return;
     }
-    void dispatchMessage(item.text, item.about, item.attachments ?? [], true);
+    void dispatchMessage(item.text, item.about, item.attachments ?? [], true, item.refs);
   };
 
   const handleWithdrawQueued = (id: number) => {
@@ -2565,6 +2728,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                         onJumpToMessage={jumpToMessage}
                       />
                     )}
+                    {o.refs && hasChatRefs(o.refs) && <RefsLine refs={o.refs} />}
                     {o.previews && o.previews.length > 0 && (
                       <MobileAttachmentGallery
                         sources={o.previews}
@@ -2905,6 +3069,137 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                 );
               })()}
 
+            {!instructTarget && typingTrigger && (
+              <View
+                style={[
+                  theme.overlayShadow,
+                  {
+                    backgroundColor: theme.color['surface.card'],
+                    borderRadius: theme.radius.card,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.color.line,
+                    maxHeight: 200,
+                    overflow: 'hidden',
+                  },
+                ]}
+              >
+                <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+                  {typingTrigger.kind === 'project' ? (
+                    triggerProjects.projects.length === 0 &&
+                    triggerProjects.repositories.length === 0 ? (
+                      <Text
+                        style={[
+                          textStyle(theme, 'secondary', 'regular'),
+                          { color: theme.color['text.muted'], padding: theme.space['3'] },
+                        ]}
+                      >
+                        {typingTrigger.query.trim()
+                          ? t('chat.refs.noMatch')
+                          : t('chat.refs.emptyProjects')}
+                      </Text>
+                    ) : (
+                      [...triggerProjects.projects, ...triggerProjects.repositories].map(
+                        (item, idx) => (
+                          <Pressable
+                            key={`${item.kind}:${item.id}`}
+                            accessibilityRole="button"
+                            onPress={() => pickProjectRef(item, typingTrigger)}
+                            style={{
+                              minHeight: theme.size.touch,
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: theme.space['2'],
+                              paddingHorizontal: theme.space['3'],
+                              paddingVertical: theme.space['2'],
+                              borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
+                              borderTopColor: theme.color.line,
+                            }}
+                          >
+                            {item.kind === 'project' ? (
+                              <Folder size={16} color={theme.color['text.secondary']} />
+                            ) : (
+                              <GitBranch size={16} color={theme.color['text.secondary']} />
+                            )}
+                            <View style={styles.flex1}>
+                              <Text
+                                numberOfLines={1}
+                                style={[
+                                  textStyle(theme, 'body', 'medium'),
+                                  { color: theme.color['text.primary'] },
+                                ]}
+                              >
+                                {item.name}
+                              </Text>
+                              <Text
+                                numberOfLines={1}
+                                style={[
+                                  textStyle(theme, 'caption', 'regular'),
+                                  { color: theme.color['text.muted'] },
+                                ]}
+                              >
+                                {item.description}
+                              </Text>
+                            </View>
+                          </Pressable>
+                        ),
+                      )
+                    )
+                  ) : triggerSkills.length === 0 ? (
+                    <Text
+                      style={[
+                        textStyle(theme, 'secondary', 'regular'),
+                        { color: theme.color['text.muted'], padding: theme.space['3'] },
+                      ]}
+                    >
+                      {typingTrigger.query.trim()
+                        ? t('chat.refs.noMatch')
+                        : t('chat.refs.emptySkills')}
+                    </Text>
+                  ) : (
+                    triggerSkills.map((skill, idx) => (
+                      <Pressable
+                        key={skill.id}
+                        accessibilityRole="button"
+                        onPress={() => pickSkillRef(skill, typingTrigger)}
+                        style={{
+                          minHeight: theme.size.touch,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: theme.space['2'],
+                          paddingHorizontal: theme.space['3'],
+                          paddingVertical: theme.space['2'],
+                          borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
+                          borderTopColor: theme.color.line,
+                        }}
+                      >
+                        <BookOpenText size={16} color={theme.color['text.secondary']} />
+                        <View style={styles.flex1}>
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              monoStyle(theme, 'body'),
+                              { color: theme.color['text.primary'] },
+                            ]}
+                          >
+                            {skill.name}
+                          </Text>
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              textStyle(theme, 'caption', 'regular'),
+                              { color: theme.color['text.muted'] },
+                            ]}
+                          >
+                            {skill.description}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    ))
+                  )}
+                </ScrollView>
+              </View>
+            )}
+
             <View style={[styles.thumbRow, { gap: theme.space['2'] }]}>
               {!keyboardVisible && <NavOrb />}
               <View
@@ -3004,6 +3299,129 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                     </Pressable>
                   </View>
                 )}
+                {!instructTarget && hasChatRefs(refs) && (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    keyboardShouldPersistTaps="handled"
+                    contentContainerStyle={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: theme.space['2'],
+                      paddingHorizontal: theme.space['2'],
+                      paddingTop: theme.space['1'],
+                    }}
+                  >
+                    {refs.project && (
+                      <View
+                        style={[
+                          styles.inlineRow,
+                          {
+                            minHeight: 32,
+                            backgroundColor: theme.color['surface.card'],
+                            borderRadius: theme.radius.full,
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: theme.color.line,
+                            paddingLeft: theme.space['3'],
+                            paddingRight: theme.space['1'],
+                            gap: theme.space['1'],
+                          },
+                        ]}
+                      >
+                        {refs.project.kind === 'project' ? (
+                          <Folder size={14} color={theme.color['text.secondary']} />
+                        ) : (
+                          <GitBranch size={14} color={theme.color['text.secondary']} />
+                        )}
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            textStyle(theme, 'caption', 'regular'),
+                            { color: theme.color['text.muted'] },
+                          ]}
+                        >
+                          {refs.project.kind === 'project'
+                            ? t('chat.refs.projectKind')
+                            : t('chat.refs.repoKind')}
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            textStyle(theme, 'secondary', 'regular'),
+                            { color: theme.color['text.primary'], maxWidth: 160 },
+                          ]}
+                        >
+                          {refs.project.name}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('chat.refs.removeProject')}
+                          hitSlop={6}
+                          onPress={() =>
+                            setRefs((prev) => (prev.skills?.length ? { skills: prev.skills } : {}))
+                          }
+                          style={[styles.sendBtn, { width: 28, height: 28 }]}
+                        >
+                          <X size={14} color={theme.color['text.muted']} />
+                        </Pressable>
+                      </View>
+                    )}
+                    {(refs.skills ?? []).map((skill) => (
+                      <View
+                        key={skill.id}
+                        style={[
+                          styles.inlineRow,
+                          {
+                            minHeight: 32,
+                            backgroundColor: theme.color['surface.card'],
+                            borderRadius: theme.radius.full,
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: theme.color.line,
+                            paddingLeft: theme.space['3'],
+                            paddingRight: theme.space['1'],
+                            gap: theme.space['1'],
+                          },
+                        ]}
+                      >
+                        <BookOpenText size={14} color={theme.color['text.secondary']} />
+                        <Text
+                          style={[
+                            textStyle(theme, 'caption', 'regular'),
+                            { color: theme.color['text.muted'] },
+                          ]}
+                        >
+                          {t('chat.refs.skillKind')}
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            monoStyle(theme, 'caption'),
+                            { color: theme.color['text.primary'], maxWidth: 140 },
+                          ]}
+                        >
+                          {skill.name}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t('chat.refs.removeSkill', { name: skill.name })}
+                          hitSlop={6}
+                          onPress={() =>
+                            setRefs((prev) => {
+                              const next = (prev.skills ?? []).filter((s) => s.id !== skill.id);
+                              return {
+                                ...(prev.project ? { project: prev.project } : {}),
+                                ...(next.length > 0 ? { skills: next } : {}),
+                              };
+                            })
+                          }
+                          style={[styles.sendBtn, { width: 28, height: 28 }]}
+                        >
+                          <X size={14} color={theme.color['text.muted']} />
+                        </Pressable>
+                      </View>
+                    ))}
+                  </ScrollView>
+                )}
                 <ComposerAttachmentStrip
                   images={imageDraft.images}
                   disabled={sending || imageDraft.uploading}
@@ -3012,29 +3430,62 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                   onRetry={(key) => void imageDraft.retryImage(key)}
                 />
                 <View style={[styles.composerRow, { gap: theme.space['1'] }]}>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      visionBlocked ? t('assistant.visionHint') : t('assistant.addImage')
-                    }
-                    disabled={!canAddMore}
-                    onPress={imageDraft.openPicker}
-                    style={[
-                      styles.sendBtn,
-                      {
-                        width: theme.size.touch,
-                        height: theme.size.touch,
-                        borderRadius: theme.radius.full,
-                        opacity: canAddMore ? 1 : 0.4,
-                      },
-                    ]}
-                  >
-                    <ImageSquare size={20} color={theme.color['text.secondary']} />
-                  </Pressable>
+                  {instructTarget ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        visionBlocked ? t('assistant.visionHint') : t('assistant.addImage')
+                      }
+                      disabled={!canAddMore}
+                      onPress={imageDraft.openPicker}
+                      style={[
+                        styles.sendBtn,
+                        {
+                          width: theme.size.touch,
+                          height: theme.size.touch,
+                          borderRadius: theme.radius.full,
+                          opacity: canAddMore ? 1 : 0.4,
+                        },
+                      ]}
+                    >
+                      <ImageSquare size={20} color={theme.color['text.secondary']} />
+                    </Pressable>
+                  ) : (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t('chat.composer.plusAria')}
+                      disabled={sending}
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        setRefSheetQuery('');
+                        setRefSheetMode('menu');
+                      }}
+                      style={[
+                        styles.sendBtn,
+                        {
+                          width: theme.size.touch,
+                          height: theme.size.touch,
+                          borderRadius: theme.radius.full,
+                          opacity: sending ? 0.4 : 1,
+                        },
+                      ]}
+                    >
+                      <Plus size={20} color={theme.color['text.secondary']} />
+                    </Pressable>
+                  )}
                   <TextInput
                     ref={inputRef}
                     value={text}
-                    onChangeText={setText}
+                    onChangeText={(nextVal) => {
+                      setText(nextVal);
+                      if (!instructTarget) {
+                        const match = detectComposerTrigger(nextVal, nextVal.length);
+                        if (match?.kind === 'skill') ensureSkills();
+                        setTypingTrigger(match);
+                      } else if (typingTrigger) {
+                        setTypingTrigger(undefined);
+                      }
+                    }}
                     editable={!sending}
                     multiline
                     blurOnSubmit={false}
@@ -3188,6 +3639,296 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
               );
             })}
           </ScrollView>
+        </BottomSheet>
+
+        <BottomSheet
+          open={refSheetMode !== null}
+          onClose={() => {
+            setRefSheetMode(null);
+            setRefSheetQuery('');
+          }}
+          title={
+            refSheetMode === 'project'
+              ? t('chat.refs.pickProjectTitle')
+              : refSheetMode === 'skill'
+                ? t('chat.refs.pickSkillTitle')
+                : t('chat.composer.plusMenuLabel')
+          }
+          scrollable
+        >
+          {refSheetMode === 'menu' ? (
+            <View style={{ gap: theme.space['2'] }}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={!canAddMore}
+                onPress={() => {
+                  setRefSheetMode(null);
+                  imageDraft.openPicker();
+                }}
+                style={{
+                  minHeight: 52,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: theme.space['3'],
+                  paddingHorizontal: theme.space['3'],
+                  borderRadius: theme.radius.row,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.color.line,
+                  opacity: canAddMore ? 1 : 0.45,
+                }}
+              >
+                <View style={[styles.inlineRow, styles.flex1, { gap: theme.space['3'] }]}>
+                  <ImageSquare size={18} color={theme.color['text.secondary']} />
+                  <Text
+                    style={[
+                      textStyle(theme, 'body', 'medium'),
+                      { color: theme.color['text.primary'] },
+                    ]}
+                  >
+                    {t('chat.composer.menuAttachPhoto')}
+                  </Text>
+                </View>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setRefSheetQuery('');
+                  setRefSheetMode('project');
+                }}
+                style={{
+                  minHeight: 52,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: theme.space['3'],
+                  paddingHorizontal: theme.space['3'],
+                  borderRadius: theme.radius.row,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.color.line,
+                }}
+              >
+                <View style={[styles.inlineRow, styles.flex1, { gap: theme.space['3'] }]}>
+                  <Folder size={18} color={theme.color['text.secondary']} />
+                  <Text
+                    style={[
+                      textStyle(theme, 'body', 'medium'),
+                      { color: theme.color['text.primary'] },
+                    ]}
+                  >
+                    {t('chat.composer.menuProject')}
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    textStyle(theme, 'caption', 'regular'),
+                    {
+                      color: theme.color['text.secondary'],
+                      backgroundColor: theme.color['surface.sunken'],
+                      borderRadius: theme.radius.mark,
+                      paddingHorizontal: theme.space['2'],
+                      paddingVertical: theme.space['1'],
+                    },
+                  ]}
+                >
+                  {t('chat.refs.projectCountTag', { count: projects.length })}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  ensureSkills();
+                  setRefSheetQuery('');
+                  setRefSheetMode('skill');
+                }}
+                style={{
+                  minHeight: 52,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: theme.space['3'],
+                  paddingHorizontal: theme.space['3'],
+                  borderRadius: theme.radius.row,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.color.line,
+                }}
+              >
+                <View style={[styles.inlineRow, styles.flex1, { gap: theme.space['3'] }]}>
+                  <BookOpenText size={18} color={theme.color['text.secondary']} />
+                  <Text
+                    style={[
+                      textStyle(theme, 'body', 'medium'),
+                      { color: theme.color['text.primary'] },
+                    ]}
+                  >
+                    {t('chat.composer.menuSkill')}
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    textStyle(theme, 'caption', 'regular'),
+                    {
+                      color: theme.color['text.secondary'],
+                      backgroundColor: theme.color['surface.sunken'],
+                      borderRadius: theme.radius.mark,
+                      paddingHorizontal: theme.space['2'],
+                      paddingVertical: theme.space['1'],
+                    },
+                  ]}
+                >
+                  {t('chat.refs.skillCountTag', {
+                    count: skills.filter((s) => s.enabled).length,
+                  })}
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={{ gap: theme.space['3'] }}>
+              <TextInput
+                value={refSheetQuery}
+                onChangeText={setRefSheetQuery}
+                placeholder={
+                  refSheetMode === 'project'
+                    ? t('chat.refs.searchProject')
+                    : t('chat.refs.searchSkill')
+                }
+                placeholderTextColor={theme.color['text.muted']}
+                style={[
+                  textStyle(theme, 'body', 'regular'),
+                  {
+                    minHeight: theme.size.touch,
+                    borderRadius: theme.radius.button,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.color.line,
+                    backgroundColor: theme.color['surface.sunken'],
+                    color: theme.color['text.primary'],
+                    paddingHorizontal: theme.space['3'],
+                    paddingVertical: theme.space['2'],
+                  },
+                ]}
+              />
+              {refSheetMode === 'project' ? (
+                sheetProjects.projects.length === 0 && sheetProjects.repositories.length === 0 ? (
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'regular'),
+                      { color: theme.color['text.muted'] },
+                    ]}
+                  >
+                    {refSheetQuery.trim() ? t('chat.refs.noMatch') : t('chat.refs.emptyProjects')}
+                  </Text>
+                ) : (
+                  <View style={{ gap: theme.space['2'] }}>
+                    {[...sheetProjects.projects, ...sheetProjects.repositories].map((item) => {
+                      const selected =
+                        refs.project?.kind === item.kind && refs.project.id === item.id;
+                      return (
+                        <Pressable
+                          key={`${item.kind}:${item.id}`}
+                          accessibilityRole="button"
+                          onPress={() => pickProjectRef(item)}
+                          style={{
+                            minHeight: 52,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: theme.space['3'],
+                            paddingHorizontal: theme.space['3'],
+                            paddingVertical: theme.space['2'],
+                            borderRadius: theme.radius.row,
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: theme.color.line,
+                          }}
+                        >
+                          {item.kind === 'project' ? (
+                            <Folder size={18} color={theme.color['text.secondary']} />
+                          ) : (
+                            <GitBranch size={18} color={theme.color['text.secondary']} />
+                          )}
+                          <View style={styles.flex1}>
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                textStyle(theme, 'body', 'medium'),
+                                { color: theme.color['text.primary'] },
+                              ]}
+                            >
+                              {item.name}
+                            </Text>
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                textStyle(theme, 'caption', 'regular'),
+                                { color: theme.color['text.muted'] },
+                              ]}
+                            >
+                              {item.description}
+                            </Text>
+                          </View>
+                          {selected && <Check size={16} color={theme.color.accent} />}
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )
+              ) : sheetSkills.length === 0 ? (
+                <Text
+                  style={[
+                    textStyle(theme, 'secondary', 'regular'),
+                    { color: theme.color['text.muted'] },
+                  ]}
+                >
+                  {refSheetQuery.trim() ? t('chat.refs.noMatch') : t('chat.refs.emptySkills')}
+                </Text>
+              ) : (
+                <View style={{ gap: theme.space['2'] }}>
+                  {sheetSkills.map((skill) => {
+                    const selected = Boolean(refs.skills?.some((s) => s.id === skill.id));
+                    return (
+                      <Pressable
+                        key={skill.id}
+                        accessibilityRole="button"
+                        onPress={() => pickSkillRef(skill)}
+                        style={{
+                          minHeight: 52,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: theme.space['3'],
+                          paddingHorizontal: theme.space['3'],
+                          paddingVertical: theme.space['2'],
+                          borderRadius: theme.radius.row,
+                          borderWidth: StyleSheet.hairlineWidth,
+                          borderColor: theme.color.line,
+                        }}
+                      >
+                        <BookOpenText size={18} color={theme.color['text.secondary']} />
+                        <View style={styles.flex1}>
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              monoStyle(theme, 'body'),
+                              { color: theme.color['text.primary'] },
+                            ]}
+                          >
+                            {skill.name}
+                          </Text>
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              textStyle(theme, 'caption', 'regular'),
+                              { color: theme.color['text.muted'] },
+                            ]}
+                          >
+                            {skill.description}
+                          </Text>
+                        </View>
+                        {selected && <Check size={16} color={theme.color.accent} />}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              )}
+            </View>
+          )}
         </BottomSheet>
 
         <ComposerAttachmentModals

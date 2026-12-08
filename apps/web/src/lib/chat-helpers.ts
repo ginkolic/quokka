@@ -9,7 +9,7 @@ import {
   type ConversationEntry,
   type ResolvedTaskResult,
 } from '@quokka/client-core';
-import type { ChatAbout, ChatMessage, Task } from '@quokka/protocol';
+import type { ChatAbout, ChatMessage, ChatRefs, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 
 export const CODE_FOLD_LINES = 12;
@@ -324,6 +324,7 @@ export interface QueuedMessage {
   id: number;
   text: string;
   about?: ChatAbout;
+  refs?: ChatRefs;
   attachments?: {
     id: string;
     kind: 'image' | 'file';

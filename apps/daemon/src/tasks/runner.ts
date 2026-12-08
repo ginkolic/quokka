@@ -1,7 +1,14 @@
 // Runs tasks: a workspace, multi-turn worker sessions with context continuity, queued/interrupt
 // follow-ups, and guarded git push / pull request delivery. The worker asks the gate before every
 // action that leaves its workspace; the daemon owns the workspace, turns, queue, push and PR flow.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import type { RepoProvider, TaskReferenceInput } from '@quokka/plugin-sdk';
 import {
@@ -2313,6 +2320,26 @@ export class TaskRunner {
         const path = join(folder, repo.dir);
         const named = { dir: repo.dir, name: repo.name, access: repo.access };
         if (!repo.repositoryPath) throw new UserError(t('task.repos.unknown', { repo: repo.name }));
+        // Non-Git local folder in a multi-folder project: link directly into the task folder
+        // without creating a git worktree; cleanup unlinks the symlink/junction without touching
+        // user-owned files.
+        if (repo.source === 'local' && !existsSync(join(repo.repositoryPath, '.git'))) {
+          let linked = false;
+          try {
+            lstatSync(path);
+            linked = true;
+          } catch {
+            linked = false;
+          }
+          if (!linked) {
+            symlinkSync(
+              repo.repositoryPath,
+              path,
+              process.platform === 'win32' ? 'junction' : 'dir',
+            );
+          }
+          return { ...named, localFolder: true, baseCommit: '' };
+        }
         if (repo.access === 'readonly') {
           if (again && repo.baseCommit && existsSync(path))
             return { ...named, baseCommit: repo.baseCommit };

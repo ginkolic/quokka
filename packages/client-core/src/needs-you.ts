@@ -984,7 +984,11 @@ export const attachmentUrl = (id: string, base = '/api'): string =>
 /** `about`: the card or Needs you item the message asks about. */
 export const sendMessage = (
   text: string,
-  options: CallOptions & { about?: NewChatMessage['about']; attachmentIds?: string[] } = {},
+  options: CallOptions & {
+    about?: NewChatMessage['about'];
+    attachmentIds?: string[];
+    refs?: NewChatMessage['refs'];
+  } = {},
 ) => {
   const body: NewChatMessage = {
     text,
@@ -992,6 +996,7 @@ export const sendMessage = (
     ...(options.attachmentIds && options.attachmentIds.length > 0
       ? { attachmentIds: options.attachmentIds }
       : {}),
+    ...(options.refs ? { refs: options.refs } : {}),
   };
   return call<ChatMessage>('/assistant/messages', { method: 'POST', body }, options);
 };
@@ -1542,7 +1547,11 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
     taskImageUrl: (id: string, path: string) => taskImageUrl(id, path, defaults.base),
     sendMessage: (
       text: string,
-      o?: CallOptions & { about?: NewChatMessage['about']; attachmentIds?: string[] },
+      o?: CallOptions & {
+        about?: NewChatMessage['about'];
+        attachmentIds?: string[];
+        refs?: NewChatMessage['refs'];
+      },
     ) => sendMessage(text, opts(o)),
     stopReply: (o?: CallOptions) => stopReply(opts(o)),
     updateRoutine: (id: string, change: RoutineChange, o?: CallOptions) =>

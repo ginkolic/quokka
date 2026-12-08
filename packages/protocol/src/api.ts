@@ -1909,6 +1909,8 @@ export interface components {
             routineKind?: components["schemas"]["RoutineKind"];
             /** @description For a user message: the card or Needs you item it asks about. */
             about?: components["schemas"]["ChatAbout"];
+            /** @description For a user message: explicit project/repository and/or skill references picked in the composer. */
+            refs?: components["schemas"]["ChatRefs"];
             /** @description Task proposals raised by this assistant turn, kept with live state for inline result lines. */
             proposals?: components["schemas"]["TaskProposal"][];
         };
@@ -1919,6 +1921,25 @@ export interface components {
              */
             type: "assistant.message";
             message: components["schemas"]["ChatMessage"];
+        };
+        /** @description A project or cached provider repository explicitly referenced from the composer. */
+        ChatRefProject: {
+            /** @enum {string} */
+            kind: "project" | "repository";
+            /** @description Project id (when `kind` is `"project"`) or `owner/name` (when `kind` is `"repository"`). */
+            id: string;
+            /** @description Display snapshot kept on the message so history stays readable after renames or removals. */
+            name: string;
+        };
+        /** @description An enabled skill explicitly referenced from the composer. */
+        ChatRefSkill: {
+            id: string;
+            name: string;
+        };
+        /** @description Explicit structured references attached by the user from the composer. */
+        ChatRefs: {
+            project?: components["schemas"]["ChatRefProject"];
+            skills?: components["schemas"]["ChatRefSkill"][];
         };
         /** @enum {string} */
         ChatRole: "user" | "assistant" | "notice";
@@ -2291,6 +2312,12 @@ export interface components {
                 /** Format: int64 */
                 messageId?: number;
             };
+            /** @description Explicit structured references picked in the composer (at most 1 project/repository and 3 enabled skills). */
+            refs?: {
+                projectId?: string;
+                repository?: string;
+                skillIds?: string[];
+            };
         };
         /** @description A user-added remote MCP server (non-official: every tool starts at external-write). */
         NewCustomMcpPlugin: {
@@ -2490,7 +2517,7 @@ export interface components {
             /** @description For the user, from the string catalog. */
             message: string;
         };
-        /** @description A named set of repositories configured in Settings; tasks can start on all of them at once. */
+        /** @description A named project configured in Settings containing one or more local folders (or repositories). */
         Project: {
             id: string;
             name: string;
@@ -2505,19 +2532,26 @@ export interface components {
             name: string;
             repositories: components["schemas"]["ProjectRepositoryChange"][];
         };
-        /** @description One repository of a project. */
+        /** @description One folder or repository belonging to a project. */
         ProjectRepository: {
             source: components["schemas"]["RepositorySource"];
-            /** @description `owner/name` for a repository from a plugin, or the alias of a local repository. */
+            /** @description `owner/name` for a repository from a plugin, or the alias of a local folder/repository. */
             ref: string;
-            /** @description Tasks from the project only read this repository unless the task card changes it. */
+            /** @description Tasks from the project only read this entry unless the task card changes it. */
             readonly: boolean;
-            /** @description False when a local repository's alias no longer exists or its folder is missing. */
+            /** @description False when a local entry's alias no longer exists or its folder is missing. */
             available?: boolean;
+            /** @description Host filesystem path for a local folder (shown in Settings only; never exposed to the assistant). */
+            path?: string;
+            /** @description Isolation/access mode of a local folder (`git-worktree`, `read-write`, or `read-only`). */
+            mode?: components["schemas"]["LocalMountMode"];
         };
         ProjectRepositoryChange: {
             source: components["schemas"]["RepositorySource"];
-            ref: string;
+            /** @description Alias or `owner/name`; optional when `source` is `"local"` and `path` is supplied for auto-registration. */
+            ref?: string;
+            /** @description Host path to register or reuse automatically when `source` is `"local"`. */
+            path?: string;
             readonly?: boolean;
         };
         /** @description A follow-up instruction waiting to run once the task's current turn finishes. */
@@ -2683,8 +2717,10 @@ export interface components {
             cleanup: components["schemas"]["CleanupSetup"];
             /** @description Named local spaces explicitly mounted by the user. */
             mounts?: components["schemas"]["LocalMount"][];
-            /** @description Projects: named sets of repositories, configured only here. */
+            /** @description Projects: named sets of local folders (or repositories), configured only here. */
             projects?: components["schemas"]["Project"][];
+            /** @description Cached provider repositories (`owner/name`) cloned on disk, surfaced in the composer `@` picker. */
+            cachedRepos?: string[];
             /** @description Optional silent read-only triage for incoming event-source items. */
             triage?: components["schemas"]["TriageSetup"];
             /** @description Newest first. */
