@@ -18,6 +18,8 @@ export interface RepoChoice {
 export interface RepoSet {
   project?: string;
   repos: NonNullable<TaskInput['repos']>;
+  /** True when at least one writable local member is an in-place folder without git-worktree isolation. */
+  hasInPlaceWrite?: boolean;
 }
 
 /** The repositories for `project` and/or `repositories`; undefined when neither was given. */
@@ -68,24 +70,35 @@ export function resolveRepoSet(
     }));
   }
 
+  let hasInPlaceWrite = false;
   const repos = picked.map((r): NonNullable<TaskInput['repos']>[number] => {
-    const access = r.readonly ? 'readonly' : 'write';
+    let access: 'write' | 'readonly' = r.readonly ? 'readonly' : 'write';
     if (r.source === 'provider') {
       if (!REPOSITORY.test(r.ref) || r.ref.includes('..'))
         throw new UserError(t('task.repos.unknown', { repo: r.ref }));
       return { name: r.ref, source: 'provider', access };
     }
     const mount = ledger.mounts.get(r.ref);
-    if (!mount || mount.mode !== 'git-worktree')
-      throw new UserError(t('task.repos.unknown', { repo: r.ref }));
+    if (!mount) throw new UserError(t('task.repos.unknown', { repo: r.ref }));
     if (!mount.available)
       throw new UserError(
         name
           ? t('task.repos.unavailable', { project: name, repo: r.ref })
           : t('mounts.unavailable', { alias: r.ref }),
       );
+    if (mount.mode === 'read-only' && !r.readonly && !projectName) {
+      access = 'readonly';
+    }
+    if (access === 'write' && mount.mode !== 'git-worktree') {
+      hasInPlaceWrite = true;
+    }
     return { name: mount.alias, source: 'local', access, repository: mount.path };
   });
-  if (!repos.some((r) => r.access === 'write')) throw new UserError(t('task.repos.noWritable'));
-  return { ...(name ? { project: name } : {}), repos };
+  if (!projectName && !repos.some((r) => r.access === 'write'))
+    throw new UserError(t('task.repos.noWritable'));
+  return {
+    ...(name ? { project: name } : {}),
+    repos,
+    ...(hasInPlaceWrite ? { hasInPlaceWrite: true } : {}),
+  };
 }

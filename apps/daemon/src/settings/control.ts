@@ -55,9 +55,10 @@ import {
   MOUNT_MODES,
   validateNewMount,
 } from '../platform/mounts.ts';
-import { validateProject } from '../platform/projects.ts';
+import { prepareProjectChange } from '../platform/projects.ts';
 import { getCachedSandboxToolchain } from '../sandbox/toolchain.ts';
 import { BUILTIN_RUNTIME_NAME } from '../tasks/builtin-worker.ts';
+import { listCachedRepos } from '../tasks/repos.ts';
 import type { TaskRunner } from '../tasks/runner.ts';
 import { readWorkerConfig, writeWorkerConfig } from '../tasks/worker.ts';
 import type { DevicesControl } from '../devices/control.ts';
@@ -142,6 +143,7 @@ export class SettingsControl {
   private readonly mcpOptions: McpPluginOptions | undefined;
   private readonly detectedAgents: (() => DetectedAgent[]) | undefined;
   private readonly onTriageEnabled: (() => void) | undefined;
+  private readonly reposDir: string | undefined;
   private readonly signIn: SubscriptionSignIn;
   private readonly workerModelCache = new Map<
     string,
@@ -172,6 +174,8 @@ export class SettingsControl {
     detectedAgents?: () => DetectedAgent[];
     /** Called when the user turns on automatic read-only event triage. */
     onTriageEnabled?: () => void;
+    /** Cached provider repositories directory (`<stateDir>/repos`) for composer suggestions. */
+    reposDir?: string;
   }) {
     this.ledger = options.ledger;
     this.gate = options.gate;
@@ -184,6 +188,7 @@ export class SettingsControl {
     this.mcpOptions = options.mcpOptions;
     this.detectedAgents = options.detectedAgents;
     this.onTriageEnabled = options.onTriageEnabled;
+    this.reposDir = options.reposDir;
     this.signIn = new SubscriptionSignIn({
       ledger: this.ledger,
       secrets: this.secrets,
@@ -311,6 +316,10 @@ export class SettingsControl {
       })(),
       mounts: this.ledger.mounts.list(),
       projects: this.ledger.projects.list(),
+      ...(() => {
+        const cached = this.reposDir ? listCachedRepos(this.reposDir) : [];
+        return cached.length > 0 ? { cachedRepos: cached } : {};
+      })(),
       triage: { enabled: this.ledger.setting(TRIAGE_ENABLED_KEY) === 'on' },
       grants: withMemoryNotes(this.ledger, this.gate.grants()),
       askRules: this.gate.askRules(),
@@ -639,9 +648,38 @@ export class SettingsControl {
     return this.view();
   }
 
-  /** Add a project: a named set of repositories (user-only in Settings, recorded in audit trail). */
+  private pruneOrphanMounts(candidateAliases: Iterable<string>): void {
+    const used = new Set(
+      this.ledger.projects
+        .list()
+        .flatMap((p) => p.repositories.filter((r) => r.source === 'local').map((r) => r.ref)),
+    );
+    for (const alias of candidateAliases) {
+      if (!used.has(alias)) this.ledger.mounts.remove(alias);
+    }
+  }
+
+  private syncLocalFolderModes(
+    repos: readonly { source: string; ref: string; readonly: boolean }[],
+  ): void {
+    const allProjects = this.ledger.projects.list();
+    for (const r of repos) {
+      if (r.source !== 'local') continue;
+      const mount = this.ledger.mounts.get(r.ref);
+      if (!mount || mount.mode === 'git-worktree') continue;
+      const anyWritable = allProjects.some((p) =>
+        p.repositories.some((pr) => pr.source === 'local' && pr.ref === r.ref && !pr.readonly),
+      );
+      const desired: LocalMountMode = anyWritable ? 'read-write' : 'read-only';
+      if (mount.mode !== desired) {
+        this.ledger.mounts.update(mount.alias, { alias: mount.alias, mode: desired });
+      }
+    }
+  }
+
+  /** Add a project: a named set of local folders (or repositories), recorded in audit trail. */
   async addProject(body: unknown): Promise<Settings> {
-    const project = validateProject(body, this.ledger);
+    const project = await prepareProjectChange(body, this.ledger, dirname(this.secrets));
     if (this.ledger.projects.byName(project.name))
       throw new SettingsError(409, t('projects.duplicateName', { name: project.name }));
     await this.record(
@@ -653,21 +691,28 @@ export class SettingsControl {
       },
       () =>
         this.ledger.atomic(() => {
+          for (const m of project.newMounts) {
+            this.ledger.mounts.add(m.alias, m.path, m.mode);
+          }
           this.ledger.projects.save(project);
+          this.syncLocalFolderModes(project.repositories);
           this.ledger.events.append({ type: 'settings.changed' });
         }),
     );
     return this.view();
   }
 
-  /** Replace a project's name and repositories. Tasks already started keep theirs. */
+  /** Replace a project's name and folders/repositories. Tasks already started keep theirs. */
   async setProject(id: string, body: unknown): Promise<Settings> {
     const found = this.ledger.projects.get(id);
     if (!found) throw new SettingsError(404, t('projects.notFound'));
-    const project = validateProject(body, this.ledger);
+    const project = await prepareProjectChange(body, this.ledger, dirname(this.secrets));
     const other = this.ledger.projects.byName(project.name);
     if (other && other.id !== id)
       throw new SettingsError(409, t('projects.duplicateName', { name: project.name }));
+    const oldLocalAliases = found.repositories
+      .filter((r) => r.source === 'local')
+      .map((r) => r.ref);
     await this.record(
       {
         tool: 'settings.project-change',
@@ -677,7 +722,12 @@ export class SettingsControl {
       },
       () =>
         this.ledger.atomic(() => {
+          for (const m of project.newMounts) {
+            this.ledger.mounts.add(m.alias, m.path, m.mode);
+          }
           this.ledger.projects.save(project, id);
+          this.syncLocalFolderModes(project.repositories);
+          this.pruneOrphanMounts(oldLocalAliases);
           this.ledger.events.append({ type: 'settings.changed' });
         }),
     );
@@ -688,6 +738,9 @@ export class SettingsControl {
   async removeProject(id: string): Promise<Settings> {
     const found = this.ledger.projects.get(id);
     if (!found) throw new SettingsError(404, t('projects.notFound'));
+    const oldLocalAliases = found.repositories
+      .filter((r) => r.source === 'local')
+      .map((r) => r.ref);
     await this.record(
       {
         tool: 'settings.project-remove',
@@ -698,6 +751,7 @@ export class SettingsControl {
       () =>
         this.ledger.atomic(() => {
           this.ledger.projects.remove(id);
+          this.pruneOrphanMounts(oldLocalAliases);
           this.ledger.events.append({ type: 'settings.changed' });
         }),
     );

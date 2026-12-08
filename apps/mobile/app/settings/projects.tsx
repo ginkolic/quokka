@@ -1,9 +1,15 @@
-// Settings → Local directories on phone (PRODUCT 3.2; DESIGN 1.1, 1.5, 2, 7, 10, 12, 13, 15):
-// One flat list of authorized local folders and Git repositories. Pressing Add directory opens the
-// host directory browser sheet and registers the chosen folder in one step with automatic Git
-// detection and a unique alias. Tapping Edit opens a sheet to rename the alias, toggle read-only
-// on ordinary folders, or remove the directory.
-import type { DirectoryBrowseResult, LocalMount, LocalMountMode } from '@quokka/protocol';
+// Settings → Projects on phone (PRODUCT 3.2; DESIGN 1.1, 1.5, 2, 7, 10, 12, 13, 15):
+// Flat list of authorized projects, each holding one or more local folders (Git repositories or
+// ordinary folders). Pressing New project opens the host directory browser sheet and creates a
+// single-folder project in one step. Tapping Edit opens a sheet to rename the project, toggle
+// read-only per folder, add or remove folders, or delete the project.
+import { suggestProjectNameFromPath } from '@quokka/client-core';
+import type {
+  DirectoryBrowseResult,
+  Project,
+  ProjectRepository,
+  ProjectRepositoryChange,
+} from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { Stack } from 'expo-router';
 import {
@@ -39,38 +45,36 @@ const problem = (res: Result) =>
       ? t('needsYou.actOffline')
       : (res.message ?? t('settings.failed'));
 
-const isLocalRepo = (m: LocalMount) => m.mode === 'git-worktree';
-
-function suggestAlias(rawPath: string): string {
-  const base = rawPath
-    .trim()
-    .replace(/[\\/]+$/, '')
-    .split(/[\\/]/)
-    .pop();
-  if (!base) return '';
-  return base
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^[^a-z0-9]+/, '')
-    .replace(/-+$/, '')
-    .slice(0, 40);
+function folderTagLabel(repo: ProjectRepository): string {
+  const isGit = repo.source === 'provider' || repo.mode === 'git-worktree';
+  if (isGit) {
+    return repo.readonly
+      ? t('settings.projects.typeGitReadOnlyTag')
+      : t('settings.projects.typeGitWriteTag');
+  }
+  return repo.readonly
+    ? t('settings.projects.typeFolderReadOnlyTag')
+    : t('settings.projects.typeFolderWriteTag');
 }
 
-function suggestUniqueAlias(
-  rawPath: string,
-  existingAliases: Iterable<string>,
-  preferred?: string,
-): string {
-  const base = (preferred?.trim() || suggestAlias(rawPath) || 'folder').slice(0, 40);
-  const taken = new Set<string>();
-  for (const a of existingAliases) taken.add(a.toLowerCase());
-  if (!taken.has(base.toLowerCase())) return base;
-  for (let n = 2; n < 100; n++) {
-    const suffix = `-${n}`;
-    const candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
-    if (!taken.has(candidate.toLowerCase())) return candidate;
-  }
-  return base;
+interface DraftFolder {
+  key: string;
+  source: 'provider' | 'local';
+  ref?: string;
+  path?: string;
+  isGit: boolean;
+  readonly: boolean;
+}
+
+function toDraftFolders(project: Project): DraftFolder[] {
+  return project.repositories.map((r, idx) => ({
+    key: `${r.source}:${r.ref}:${idx}`,
+    source: r.source,
+    ref: r.ref,
+    ...(r.path ? { path: r.path } : {}),
+    isGit: r.source === 'provider' || r.mode === 'git-worktree',
+    readonly: r.readonly,
+  }));
 }
 
 function DirectoryPickerSheet({
@@ -290,53 +294,88 @@ function DirectoryPickerSheet({
   );
 }
 
-function DirectoryEditSheet({
-  mount,
+function ProjectEditSheet({
+  project,
   onClose,
+  onPickFolder,
+  appendedFolder,
+  onConsumeAppended,
 }: {
-  mount: LocalMount | undefined;
+  project: Project | undefined;
   onClose: () => void;
+  onPickFolder: () => void;
+  appendedFolder: DirectoryBrowseResult | undefined;
+  onConsumeAppended: () => void;
 }) {
   const theme = useTheme();
   const { client } = useQuokka();
-  const [alias, setAlias] = useState(mount?.alias ?? '');
-  const [mode, setMode] = useState<'read-write' | 'read-only'>(
-    mount?.mode === 'read-only' ? 'read-only' : 'read-write',
-  );
+  const [name, setName] = useState(project?.name ?? '');
+  const [folders, setFolders] = useState<DraftFolder[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
 
   useEffect(() => {
-    if (!mount) return;
-    setAlias(mount.alias);
-    setMode(mount.mode === 'read-only' ? 'read-only' : 'read-write');
+    if (!project) return;
+    setName(project.name);
+    setFolders(toDraftFolders(project));
     setError(undefined);
     setBusy(false);
-  }, [mount]);
+  }, [project]);
 
-  const isGit = mount ? isLocalRepo(mount) : false;
-  const trimmedAlias = alias.trim();
-  const nextMode: LocalMountMode = isGit ? 'git-worktree' : mode;
-  const unchanged = Boolean(mount && trimmedAlias === mount.alias && nextMode === mount.mode);
+  useEffect(() => {
+    if (!project || !appendedFolder) return;
+    const effectivePath =
+      appendedFolder.isGitRepo && appendedFolder.gitRoot
+        ? appendedFolder.gitRoot
+        : appendedFolder.path;
+    const normalized = effectivePath.trim().toLowerCase();
+    setFolders((prev) => {
+      if (prev.some((f) => f.path && f.path.trim().toLowerCase() === normalized)) return prev;
+      const label =
+        appendedFolder.suggestedAlias ||
+        effectivePath
+          .replace(/[\\/]+$/, '')
+          .split(/[\\/]/)
+          .pop() ||
+        'folder';
+      return [
+        ...prev,
+        {
+          key: `new:${effectivePath}:${Date.now()}`,
+          source: 'local',
+          ref: label,
+          path: effectivePath,
+          isGit: appendedFolder.isGitRepo,
+          readonly: false,
+        },
+      ];
+    });
+    onConsumeAppended();
+  }, [project, appendedFolder, onConsumeAppended]);
+
+  const trimmedName = name.trim();
 
   const onSave = async () => {
-    if (!client || !mount || busy || !trimmedAlias || unchanged) return;
+    if (!client || !project || busy || !trimmedName || folders.length === 0) return;
     setBusy(true);
     setError(undefined);
-    const res = await client.updateLocalMount(mount.alias, {
-      alias: trimmedAlias,
-      ...(isGit ? {} : { mode }),
-    });
+    const repositories: ProjectRepositoryChange[] = folders.map((f) => ({
+      source: f.source,
+      ...(f.path ? { path: f.path } : {}),
+      ...(f.ref && !f.key.startsWith('new:') ? { ref: f.ref } : {}),
+      readonly: f.readonly,
+    }));
+    const res = await client.setProject(project.id, { name: trimmedName, repositories });
     setBusy(false);
     setError(problem(res));
     if (res.ok) onClose();
   };
 
   const onRemove = async () => {
-    if (!client || !mount || busy) return;
+    if (!client || !project || busy) return;
     setBusy(true);
     setError(undefined);
-    const res = await client.removeLocalMount(mount.alias);
+    const res = await client.removeProject(project.id);
     setBusy(false);
     setError(problem(res));
     if (res.ok) onClose();
@@ -344,34 +383,27 @@ function DirectoryEditSheet({
 
   return (
     <BottomSheet
-      open={Boolean(mount)}
+      open={Boolean(project)}
       onClose={onClose}
-      title={mount?.alias ?? ''}
+      title={project?.name ?? ''}
+      scrollable
       footer={
         <View style={{ gap: theme.space['2'] }}>
           <Button
             variant="primary"
-            disabled={!client || busy || !trimmedAlias || unchanged}
+            disabled={!client || busy || !trimmedName || folders.length === 0}
             onPress={() => void onSave()}
           >
             {t('settings.dirs.save')}
           </Button>
           <Button variant="danger" disabled={!client || busy} onPress={() => void onRemove()}>
-            {t('settings.mounts.remove')}
+            {t('settings.projects.delete')}
           </Button>
         </View>
       }
     >
-      {mount ? (
+      {project ? (
         <View style={{ gap: theme.space['4'] }}>
-          <Text
-            numberOfLines={3}
-            ellipsizeMode="middle"
-            style={[monoStyle(theme, 'caption'), { color: theme.color['text.muted'] }]}
-          >
-            {mount.path}
-          </Text>
-
           <View style={{ gap: theme.space['1'] }}>
             <Text
               style={[
@@ -379,18 +411,17 @@ function DirectoryEditSheet({
                 { color: theme.color['text.secondary'] },
               ]}
             >
-              {t('settings.mounts.aliasLabel')}
+              {t('settings.projects.nameLabel')}
             </Text>
             <TextInput
-              value={alias}
-              onChangeText={setAlias}
+              value={name}
+              onChangeText={setName}
               editable={!busy}
-              placeholder={t('settings.mounts.aliasPlaceholder')}
+              maxLength={40}
+              placeholder={t('settings.projects.namePlaceholder')}
               placeholderTextColor={theme.color['text.muted']}
-              autoCapitalize="none"
-              autoCorrect={false}
               style={[
-                monoStyle(theme, 'body'),
+                textStyle(theme, 'body', 'regular'),
                 {
                   minHeight: theme.size.touch,
                   borderRadius: theme.radius.button,
@@ -403,46 +434,97 @@ function DirectoryEditSheet({
                 },
               ]}
             />
-            <Text
-              style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
-            >
-              {t('settings.dirs.aliasEditHint')}
-            </Text>
           </View>
 
-          {!isGit && (
-            <View style={{ gap: theme.space['2'] }}>
-              <Text
-                style={[
-                  textStyle(theme, 'secondary', 'medium'),
-                  { color: theme.color['text.secondary'] },
-                ]}
+          <View style={{ gap: theme.space['2'] }}>
+            <Text
+              style={[
+                textStyle(theme, 'secondary', 'medium'),
+                { color: theme.color['text.secondary'] },
+              ]}
+            >
+              {t('settings.projects.foldersLabel', { count: folders.length })}
+            </Text>
+            {folders.map((folder, idx) => (
+              <View
+                key={folder.key}
+                style={{
+                  borderRadius: theme.radius.row,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.color.line,
+                  backgroundColor: theme.color['surface.sunken'],
+                  padding: theme.space['3'],
+                  gap: theme.space['2'],
+                }}
               >
-                {t('settings.mounts.modeLabel')}
-              </Text>
-              <SegmentedControl
-                surface="page"
-                value={mode}
-                disabled={busy}
-                accessibilityLabel={t('settings.mounts.modeLabel')}
-                options={[
-                  { value: 'read-write', label: t('mounts.mode.readWrite') },
-                  { value: 'read-only', label: t('mounts.mode.readOnly') },
-                ]}
-                onChange={setMode}
-              />
-              <Text
-                style={[
-                  textStyle(theme, 'caption', 'regular'),
-                  { color: theme.color['text.muted'] },
-                ]}
-              >
-                {mode === 'read-only'
-                  ? t('settings.dirs.readOnlyHint')
-                  : t('settings.dirs.readWriteHint')}
-              </Text>
+                <View style={{ gap: theme.space['1'] }}>
+                  <Text style={[monoStyle(theme, 'body'), { color: theme.color['text.primary'] }]}>
+                    {folder.ref || folder.path}
+                  </Text>
+                  {Boolean(folder.path) && (
+                    <Text
+                      numberOfLines={2}
+                      ellipsizeMode="middle"
+                      style={[monoStyle(theme, 'caption'), { color: theme.color['text.muted'] }]}
+                    >
+                      {folder.path}
+                    </Text>
+                  )}
+                </View>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: theme.space['2'],
+                  }}
+                >
+                  <SegmentedControl
+                    surface="page"
+                    value={folder.readonly ? 'readonly' : 'writable'}
+                    disabled={busy}
+                    accessibilityLabel={t('settings.projects.accessLabel')}
+                    options={[
+                      { value: 'writable', label: t('settings.projects.writable') },
+                      { value: 'readonly', label: t('settings.projects.readonly') },
+                    ]}
+                    onChange={(value) => {
+                      setFolders((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, readonly: value === 'readonly' } : item,
+                        ),
+                      );
+                    }}
+                  />
+                  {folders.length > 1 && (
+                    <Button
+                      variant="ghost"
+                      disabled={busy}
+                      onPress={() => setFolders((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      {t('settings.projects.removeFolder')}
+                    </Button>
+                  )}
+                </View>
+              </View>
+            ))}
+
+            <View style={{ alignSelf: 'flex-start' }}>
+              <Button variant="secondary" disabled={busy} onPress={onPickFolder}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['2'] }}>
+                  <Plus size={16} color={theme.color['text.primary']} />
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'medium'),
+                      { color: theme.color['text.primary'] },
+                    ]}
+                  >
+                    {t('settings.projects.addFolder')}
+                  </Text>
+                </View>
+              </Button>
             </View>
-          )}
+          </View>
 
           <Alert message={error} />
         </View>
@@ -451,25 +533,33 @@ function DirectoryEditSheet({
   );
 }
 
-function LocalDirectoriesCard({ mounts }: { mounts: LocalMount[] }) {
+function ProjectsCard({ projects }: { projects: Project[] }) {
   const theme = useTheme();
   const { client } = useQuokka();
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [editing, setEditing] = useState<LocalMount | undefined>();
+  const [pickerPurpose, setPickerPurpose] = useState<'new' | 'append' | null>(null);
+  const [editing, setEditing] = useState<Project | undefined>();
+  const [appendedFolder, setAppendedFolder] = useState<DirectoryBrowseResult | undefined>();
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | undefined>();
 
   const onPicked = async (res: DirectoryBrowseResult) => {
+    if (pickerPurpose === 'append') {
+      setAppendedFolder(res);
+      return;
+    }
     if (!client || adding) return;
     const effectivePath = res.isGitRepo && res.gitRoot ? res.gitRoot : res.path;
-    const alias = suggestUniqueAlias(
+    const name = suggestProjectNameFromPath(
       effectivePath,
-      mounts.map((m) => m.alias),
+      projects.map((p) => p.name),
       res.suggestedAlias,
     );
     setAdding(true);
     setError(undefined);
-    const added = await client.addLocalMount({ alias, path: effectivePath });
+    const added = await client.addProject({
+      name,
+      repositories: [{ source: 'local', path: effectivePath, readonly: false }],
+    });
     setAdding(false);
     setError(problem(added));
   };
@@ -481,7 +571,7 @@ function LocalDirectoriesCard({ mounts }: { mounts: LocalMount[] }) {
         disabled={!client || adding}
         onPress={() => {
           setError(undefined);
-          setPickerOpen(true);
+          setPickerPurpose('new');
         }}
       >
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['2'] }}>
@@ -492,7 +582,7 @@ function LocalDirectoriesCard({ mounts }: { mounts: LocalMount[] }) {
               { color: theme.color['text.primary'] },
             ]}
           >
-            {t('settings.dirs.add')}
+            {t('settings.projects.add')}
           </Text>
         </View>
       </Button>
@@ -504,10 +594,10 @@ function LocalDirectoriesCard({ mounts }: { mounts: LocalMount[] }) {
       <Text
         style={[textStyle(theme, 'secondary', 'regular'), { color: theme.color['text.secondary'] }]}
       >
-        {t('settings.dirs.subtitle')}
+        {t('settings.projects.subtitle')}
       </Text>
 
-      {mounts.length === 0 ? (
+      {projects.length === 0 ? (
         <Card style={[styles.borderlessCard, { padding: theme.space['4'], gap: theme.space['4'] }]}>
           <Text
             style={[
@@ -515,86 +605,67 @@ function LocalDirectoriesCard({ mounts }: { mounts: LocalMount[] }) {
               { color: theme.color['text.secondary'] },
             ]}
           >
-            {t('settings.dirs.empty')}
+            {t('settings.projects.empty')}
           </Text>
           {addButton}
         </Card>
       ) : (
         <>
           <Card style={styles.borderlessCard}>
-            {mounts.map((mount, index) => {
-              const isGit = isLocalRepo(mount);
-              return (
+            {projects.map((project, index) => (
+              <View
+                key={project.id}
+                style={{
+                  paddingHorizontal: theme.space['4'],
+                  paddingVertical: theme.space['3'],
+                  borderTopWidth: index > 0 ? StyleSheet.hairlineWidth : 0,
+                  borderTopColor: theme.color.line,
+                  gap: theme.space['2'],
+                }}
+              >
                 <View
-                  key={mount.alias}
                   style={{
-                    paddingHorizontal: theme.space['4'],
-                    paddingVertical: theme.space['3'],
-                    borderTopWidth: index > 0 ? StyleSheet.hairlineWidth : 0,
-                    borderTopColor: theme.color.line,
                     flexDirection: 'row',
                     alignItems: 'center',
-                    gap: theme.space['3'],
+                    justifyContent: 'space-between',
+                    gap: theme.space['2'],
                   }}
                 >
-                  <View style={[styles.flex1, { gap: theme.space['1'] }]}>
-                    <View
-                      style={{
+                  <View
+                    style={[
+                      styles.flex1,
+                      {
                         flexDirection: 'row',
                         flexWrap: 'wrap',
                         alignItems: 'center',
                         gap: theme.space['2'],
-                      }}
-                    >
-                      <Text
-                        style={[monoStyle(theme, 'body'), { color: theme.color['text.primary'] }]}
-                      >
-                        {mount.alias}
-                      </Text>
-                      <Text
-                        style={[
-                          textStyle(theme, 'caption', 'regular'),
-                          {
-                            color: theme.color['text.secondary'],
-                            backgroundColor: theme.color['surface.sunken'],
-                            borderRadius: theme.radius.mark,
-                            paddingHorizontal: theme.space['2'],
-                            paddingVertical: theme.space['1'],
-                          },
-                        ]}
-                      >
-                        {isGit
-                          ? t('settings.dirs.typeGitTag')
-                          : mount.mode === 'read-only'
-                            ? t('settings.dirs.typeFolderReadOnlyTag')
-                            : t('settings.dirs.typeFolderTag')}
-                      </Text>
-                      {!mount.available && (
-                        <View
-                          style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: theme.space['1'],
-                          }}
-                        >
-                          <Warning size={16} color={theme.color['status.needsYou']} />
-                          <Text
-                            style={[
-                              textStyle(theme, 'caption', 'regular'),
-                              { color: theme.color['status.needsYou'] },
-                            ]}
-                          >
-                            {t('settings.mounts.missing')}
-                          </Text>
-                        </View>
-                      )}
-                    </View>
+                      },
+                    ]}
+                  >
+                    <Folder size={16} color={theme.color['text.secondary']} />
                     <Text
-                      numberOfLines={2}
-                      ellipsizeMode="middle"
-                      style={[monoStyle(theme, 'caption'), { color: theme.color['text.muted'] }]}
+                      style={[
+                        textStyle(theme, 'heading', 'semibold'),
+                        { color: theme.color['text.primary'] },
+                      ]}
                     >
-                      {mount.path}
+                      {project.name}
+                    </Text>
+                    <Text
+                      style={[
+                        textStyle(theme, 'caption', 'regular'),
+                        {
+                          color: theme.color['text.secondary'],
+                          backgroundColor: theme.color['surface.sunken'],
+                          borderRadius: theme.radius.mark,
+                          paddingHorizontal: theme.space['2'],
+                          paddingVertical: theme.space['1'],
+                        },
+                      ]}
+                    >
+                      {t('settings.projects.folderCount', {
+                        count: project.repositories.length,
+                      })}
                     </Text>
                   </View>
                   <Button
@@ -602,14 +673,87 @@ function LocalDirectoriesCard({ mounts }: { mounts: LocalMount[] }) {
                     disabled={adding}
                     onPress={() => {
                       setError(undefined);
-                      setEditing(mount);
+                      setEditing(project);
                     }}
                   >
                     {t('settings.dirs.edit')}
                   </Button>
                 </View>
-              );
-            })}
+
+                <View
+                  style={{
+                    borderLeftWidth: 2,
+                    borderLeftColor: theme.color.line,
+                    paddingLeft: theme.space['3'],
+                    gap: theme.space['2'],
+                  }}
+                >
+                  {project.repositories.map((repo) => (
+                    <View key={`${repo.source}:${repo.ref}`} style={{ gap: theme.space['1'] }}>
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          flexWrap: 'wrap',
+                          alignItems: 'center',
+                          gap: theme.space['2'],
+                        }}
+                      >
+                        <Text
+                          style={[monoStyle(theme, 'body'), { color: theme.color['text.primary'] }]}
+                        >
+                          {repo.ref}
+                        </Text>
+                        <Text
+                          style={[
+                            textStyle(theme, 'caption', 'regular'),
+                            {
+                              color: theme.color['text.secondary'],
+                              backgroundColor: theme.color['surface.sunken'],
+                              borderRadius: theme.radius.mark,
+                              paddingHorizontal: theme.space['2'],
+                              paddingVertical: theme.space['1'],
+                            },
+                          ]}
+                        >
+                          {folderTagLabel(repo)}
+                        </Text>
+                        {repo.source === 'local' && repo.available === false && (
+                          <View
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: theme.space['1'],
+                            }}
+                          >
+                            <Warning size={16} color={theme.color['status.needsYou']} />
+                            <Text
+                              style={[
+                                textStyle(theme, 'caption', 'regular'),
+                                { color: theme.color['status.needsYou'] },
+                              ]}
+                            >
+                              {t('settings.mounts.missing')}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                      {Boolean(repo.path) && (
+                        <Text
+                          numberOfLines={2}
+                          ellipsizeMode="middle"
+                          style={[
+                            monoStyle(theme, 'caption'),
+                            { color: theme.color['text.muted'] },
+                          ]}
+                        >
+                          {repo.path}
+                        </Text>
+                      )}
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ))}
           </Card>
           {addButton}
         </>
@@ -618,12 +762,18 @@ function LocalDirectoriesCard({ mounts }: { mounts: LocalMount[] }) {
       <Alert message={error} />
 
       <DirectoryPickerSheet
-        open={pickerOpen}
-        onClose={() => setPickerOpen(false)}
+        open={pickerPurpose !== null}
+        onClose={() => setPickerPurpose(null)}
         onSelect={(res) => void onPicked(res)}
       />
 
-      <DirectoryEditSheet mount={editing} onClose={() => setEditing(undefined)} />
+      <ProjectEditSheet
+        project={editing}
+        onClose={() => setEditing(undefined)}
+        onPickFolder={() => setPickerPurpose('append')}
+        appendedFolder={appendedFolder}
+        onConsumeAppended={() => setAppendedFolder(undefined)}
+      />
     </View>
   );
 }
@@ -633,7 +783,7 @@ export default function ProjectsSettingsScreen() {
   const insets = useSafeAreaInsets();
   const { state } = useQuokka();
   const settings = state.settings;
-  const mounts = settings?.mounts ?? [];
+  const projects = settings?.projects ?? [];
 
   return (
     <>
@@ -665,7 +815,7 @@ export default function ProjectsSettingsScreen() {
 
         {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
 
-        {!settings ? <SkeletonRows count={3} /> : <LocalDirectoriesCard mounts={mounts} />}
+        {!settings ? <SkeletonRows count={3} /> : <ProjectsCard projects={projects} />}
       </ScrollView>
     </>
   );

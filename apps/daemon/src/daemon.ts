@@ -494,6 +494,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       mcpOptions,
       detectedAgents: () => detectExternalAgents(),
       onTriageEnabled: () => triageRef?.check(),
+      reposDir: paths.repos,
     });
     const dreamer = new Dreamer({
       ledger,

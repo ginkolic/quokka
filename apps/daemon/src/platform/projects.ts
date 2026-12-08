@@ -1,9 +1,10 @@
-// Projects (PRODUCT 3.2): a named set of repositories the user configures in Settings, so a task
-// can start on all of them at once. A project mixes repositories from the plugin that provides
-// repositories (`owner/name`) and local repositories (the alias of a `git-worktree` mount). It is
-// not a place in the app: no chat, no screen, no task filter. Only the user changes projects.
+// Projects (PRODUCT 3.2): a named project configured in Settings containing one or more local
+// folders (Git repositories or ordinary folders, and backward-compatible with provider repos).
+// Only the user changes projects.
 import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import type {
+  LocalMountMode,
   Project,
   ProjectRepository,
   ProjectRepositoryChange,
@@ -12,11 +13,34 @@ import type {
 import { t } from '@quokka/strings';
 import { UserError } from '../shared/errors.ts';
 import type { Ledger } from './ledger.ts';
-import { MOUNT_ALIAS_RE } from './mounts.ts';
+import { MAX_MOUNTS, MOUNT_ALIAS_RE, suggestMountAlias, validateNewMount } from './mounts.ts';
 
 export const PROJECT_NAME_MAX = 40;
 const PROVIDER_REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 const SOURCES: readonly RepositorySource[] = ['provider', 'local'];
+const FOLD_CASE = process.platform === 'win32' || process.platform === 'darwin';
+
+function normPath(p: string): string {
+  const r = resolve(p);
+  return FOLD_CASE ? r.toLowerCase() : r;
+}
+
+function uniqueAlias(baseRaw: string, taken: Set<string>): string {
+  const base = (MOUNT_ALIAS_RE.test(baseRaw) ? baseRaw : suggestMountAlias(baseRaw)).slice(0, 40);
+  if (!taken.has(base.toLowerCase())) {
+    taken.add(base.toLowerCase());
+    return base;
+  }
+  for (let n = 2; n < 200; n++) {
+    const suffix = `-${n}`;
+    const candidate = `${base.slice(0, 40 - suffix.length)}${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) {
+      taken.add(candidate.toLowerCase());
+      return candidate;
+    }
+  }
+  throw new UserError(t('mounts.duplicateAlias', { alias: base }));
+}
 
 interface ProjectRow {
   id: string;
@@ -33,7 +57,7 @@ interface ProjectRepoRow {
   readonly: number;
 }
 
-/** A project's name and repositories as the user gave them, checked; throws a UserError. */
+/** A project's name and folders/repositories as the user gave them, checked; throws a UserError. */
 export function validateProject(
   body: unknown,
   ledger: Ledger,
@@ -57,8 +81,7 @@ export function validateProject(
       throw new UserError(t('repo.badName', { repo: ref }));
     if (source === 'local') {
       const mount = MOUNT_ALIAS_RE.test(ref) ? ledger.mounts.get(ref) : undefined;
-      if (!mount || mount.mode !== 'git-worktree')
-        throw new UserError(t('projects.notLocalRepo', { alias: ref }));
+      if (!mount) throw new UserError(t('projects.notLocalRepo', { alias: ref }));
     }
     const key = `${source}:${ref.toLowerCase()}`;
     if (seen.has(key)) throw new UserError(t('projects.duplicateRepo', { repo: ref }));
@@ -66,6 +89,88 @@ export function validateProject(
     return { source, ref, readonly: r.readonly === true };
   });
   return { name, repositories };
+}
+
+export interface PreparedProjectChange {
+  name: string;
+  repositories: { source: RepositorySource; ref: string; readonly: boolean }[];
+  /** Newly validated local mounts to register atomically alongside the project. */
+  newMounts: { alias: string; path: string; mode: LocalMountMode }[];
+}
+
+/**
+ * Validate a project creation/update payload, auto-registering any local folder supplied by host
+ * `path` (reusing an existing mount when the canonical path is already registered).
+ */
+export async function prepareProjectChange(
+  body: unknown,
+  ledger: Ledger,
+  stateRoot?: string,
+): Promise<PreparedProjectChange> {
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    throw new UserError(t('api.badBody'));
+  const rec = body as Record<string, unknown>;
+  const name = typeof rec['name'] === 'string' ? rec['name'].trim() : '';
+  if (!name || name.length > PROJECT_NAME_MAX || /[\r\n\t]/.test(name))
+    throw new UserError(t('projects.badName', { max: PROJECT_NAME_MAX }));
+  const raw = rec['repositories'];
+  if (!Array.isArray(raw) || raw.length === 0) throw new UserError(t('projects.noRepos'));
+
+  const existingMounts = ledger.mounts.list();
+  const byPath = new Map<string, string>();
+  const takenAliases = new Set<string>();
+  for (const m of existingMounts) {
+    byPath.set(normPath(m.path), m.alias);
+    takenAliases.add(m.alias.toLowerCase());
+  }
+
+  const newMounts: { alias: string; path: string; mode: LocalMountMode }[] = [];
+  const seen = new Set<string>();
+  const repositories: { source: RepositorySource; ref: string; readonly: boolean }[] = [];
+
+  for (const item of raw) {
+    const r = (item ?? {}) as Partial<ProjectRepositoryChange>;
+    if (!SOURCES.includes(r.source as RepositorySource)) throw new UserError(t('api.badBody'));
+    const source = r.source as RepositorySource;
+    let ref = typeof r.ref === 'string' ? r.ref.trim() : '';
+
+    if (source === 'provider') {
+      if (!ref || !PROVIDER_REPO.test(ref) || ref.includes('..'))
+        throw new UserError(t('repo.badName', { repo: ref }));
+    } else if (typeof r.path === 'string' && r.path.trim().length > 0) {
+      const preferred = ref && MOUNT_ALIAS_RE.test(ref) ? ref : suggestMountAlias(r.path);
+      const validated = await validateNewMount({ alias: preferred, path: r.path }, stateRoot);
+      const canon = normPath(validated.path);
+      const reused = byPath.get(canon);
+      if (reused) {
+        ref = reused;
+      } else {
+        if (existingMounts.length + newMounts.length >= MAX_MOUNTS) {
+          throw new UserError(t('assistant.tooMany', { max: MAX_MOUNTS }));
+        }
+        const alias = uniqueAlias(validated.alias, takenAliases);
+        const mode: LocalMountMode =
+          validated.mode === 'git-worktree'
+            ? 'git-worktree'
+            : r.readonly === true
+              ? 'read-only'
+              : 'read-write';
+        newMounts.push({ alias, path: validated.path, mode });
+        byPath.set(canon, alias);
+        ref = alias;
+      }
+    } else {
+      const mount = MOUNT_ALIAS_RE.test(ref) ? ledger.mounts.get(ref) : undefined;
+      if (!mount) throw new UserError(t('projects.notLocalRepo', { alias: ref }));
+    }
+
+    const key = `${source}:${ref.toLowerCase()}`;
+    if (seen.has(key)) throw new UserError(t('projects.duplicateRepo', { repo: ref }));
+    seen.add(key);
+    repositories.push({ source, ref, readonly: r.readonly === true });
+  }
+
+  return { name, repositories, newMounts };
 }
 
 export class ProjectStore {
@@ -145,7 +250,11 @@ export class ProjectStore {
         };
         if (r.source === 'local') {
           const mount = this.ledger.mounts.get(r.ref);
-          repo.available = Boolean(mount?.available && mount.mode === 'git-worktree');
+          repo.available = Boolean(mount?.available);
+          if (mount) {
+            repo.path = mount.path;
+            repo.mode = mount.mode;
+          }
         }
         return repo;
       }),

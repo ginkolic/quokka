@@ -11,15 +11,20 @@ import {
   clockTime,
   dayHeading,
   dayKey,
+  detectComposerTrigger,
   EMPTY_DRAFT,
   ended,
   entryAt,
   extractMarkdownImageTargets,
+  filterProjectCandidates,
+  filterSkillCandidates,
   formatTaskStartedAt,
   groupConversation,
+  hasChatRefs,
   instructTask,
   isPendingNextTask,
   latestCompletedAssistantReplyMs,
+  MAX_COMPOSER_SKILLS,
   messageQuoteTitle,
   requestStopReply,
   resolveComposerAction,
@@ -28,15 +33,20 @@ import {
   resolveLiveReplyPhase,
   routineMessageKind,
   sendMessage,
+  skillsList,
   stopReply,
+  stripComposerTrigger,
   taskLineSaysStatus,
   taskResultKey,
+  toNewChatMessageRefs,
   uploadAttachment,
+  type ComposerTriggerMatch,
   type ConversationEntry,
   type ConversationState,
   type DraftSnapshot,
   type DraftStore,
   type NeedsYouState,
+  type ProjectRefCandidate,
   type ResolvedTaskResult,
 } from '@quokka/client-core';
 import type {
@@ -45,7 +55,10 @@ import type {
   ChatActivity,
   ChatAttachment,
   ChatMessage,
+  ChatRefs,
+  Project,
   Routine,
+  SkillSummary,
   Task,
   TaskProposal,
 } from '@quokka/protocol';
@@ -53,17 +66,22 @@ import { t } from '@quokka/strings';
 import {
   ArrowBendUpLeft,
   ArrowBendUpRight,
+  BookOpenText,
   CalendarDots,
   CaretDown,
   CaretRight,
   ChatCircle,
   Check,
   FileText,
+  Folder,
+  GitBranch,
   Info,
   LinkSimple,
   ListBullets,
+  MagnifyingGlass,
   ArrowUp,
   Paperclip,
+  Plus,
   Stop,
   X,
   XCircle,
@@ -195,6 +213,7 @@ interface Outgoing {
   text: string;
   at: string;
   about?: ChatAbout;
+  refs?: ChatRefs;
   attachments?: OutgoingAttachment[];
 }
 
@@ -226,6 +245,9 @@ const LONG_PRESS_MS = 450;
 const LONG_PRESS_MOVE_PX = 10;
 const EMPTY_TASKS: Task[] = [];
 const EMPTY_PROPOSALS: readonly TaskProposal[] = [];
+const EMPTY_PROJECTS: readonly Project[] = [];
+const EMPTY_CACHED_REPOS: readonly string[] = [];
+const EMPTY_SKILLS: readonly SkillSummary[] = [];
 
 /** Binary search the last element whose top (relative to scroller content) is <= cutoff. */
 function findLastSectionAtOrBefore(
@@ -294,6 +316,37 @@ function blockPlainText(el: HTMLElement): string {
   const copy = el.cloneNode(true) as HTMLElement;
   for (const list of copy.querySelectorAll('ul, ol')) list.remove();
   return (copy.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** Explicit project/repository and skill references attached to a sent user message. */
+function RefsLine({ refs }: { refs: ChatRefs }) {
+  const hasProject = Boolean(refs.project);
+  const skills = refs.skills ?? [];
+  if (!hasProject && skills.length === 0) return null;
+  return (
+    <div className="flex max-w-full flex-wrap items-center justify-end gap-x-3 gap-y-1 px-1 text-caption text-text-muted">
+      {refs.project && (
+        <span className="inline-flex max-w-full items-center gap-1">
+          {refs.project.kind === 'project' ? (
+            <Folder aria-hidden size={14} className="shrink-0" />
+          ) : (
+            <GitBranch aria-hidden size={14} className="shrink-0" />
+          )}
+          <span className="truncate">
+            {refs.project.kind === 'project'
+              ? t('chat.refs.projectLine', { name: refs.project.name })
+              : t('chat.refs.repoLine', { name: refs.project.name })}
+          </span>
+        </span>
+      )}
+      {skills.map((skill) => (
+        <span key={skill.id} className="inline-flex max-w-full items-center gap-1">
+          <BookOpenText aria-hidden size={14} className="shrink-0" />
+          <span className="truncate">{t('chat.refs.skillLine', { name: skill.name })}</span>
+        </span>
+      ))}
+    </div>
+  );
 }
 
 /** The card, item, task, or quoted passage a user message refers to, clickable in context. */
@@ -823,6 +876,7 @@ const Message = memo(function Message({
             {...(onJumpToMessage ? { onJumpToMessage } : {})}
           />
         )}
+        {message.refs && hasChatRefs(message.refs) && <RefsLine refs={message.refs} />}
         <div className="relative flex min-w-0 max-w-full flex-col items-end gap-1">
           <time
             dateTime={message.at}
@@ -1372,6 +1426,10 @@ export function Composer({
   instructTarget,
   focusSignal,
   fill,
+  projects = EMPTY_PROJECTS,
+  cachedRepos = EMPTY_CACHED_REPOS,
+  skills = EMPTY_SKILLS,
+  onEnsureSkills,
   onAboutChange,
   onClearInstruct,
   onSend,
@@ -1392,12 +1450,17 @@ export function Composer({
   focusSignal: number;
   /** An example to put in an empty field each time `focusSignal` changes; never sent by itself. */
   fill: string | undefined;
+  projects?: readonly Project[];
+  cachedRepos?: readonly string[];
+  skills?: readonly SkillSummary[];
+  onEnsureSkills?: () => void;
   onAboutChange: (about: ChatAbout | undefined) => void;
   onClearInstruct: () => void;
   onSend: (
     text: string,
     about: ChatAbout | undefined,
     attachments: { id: string; kind: 'image' | 'file'; previewUrl?: string; filename?: string }[],
+    refs?: ChatRefs | undefined,
   ) => Promise<boolean>;
   onStop: () => void;
   onInstruct: (task: Task, text: string, attachmentIds?: string[]) => Promise<boolean>;
@@ -1407,17 +1470,135 @@ export function Composer({
 }) {
   const inputId = useId();
   const [text, setText] = useState(initialText ?? '');
+  const [refs, setRefs] = useState<ChatRefs>({});
+  const [popoverMode, setPopoverMode] = useState<'menu' | 'project' | 'skill' | null>(null);
+  const [popoverQuery, setPopoverQuery] = useState('');
+  const [popoverActive, setPopoverActive] = useState(0);
+  const [typingTrigger, setTypingTrigger] = useState<ComposerTriggerMatch | undefined>();
   const [items, setItems] = useState<PendingAttachment[]>([]);
   const [instructing, setInstructing] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [fieldHeight, setFieldHeight] = useState(COMPOSER_MIN_HEIGHT);
   const [fieldOverflow, setFieldOverflow] = useState<'hidden' | 'auto'>('hidden');
+  const formRef = useRef<HTMLFormElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const popoverSearchRef = useRef<HTMLInputElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const keyCounter = useRef(0);
   const lastCompositionEndRef = useRef<number | null>(null);
   const itemsRef = useRef<PendingAttachment[]>(items);
   itemsRef.current = items;
+
+  const closePopover = useCallback(() => {
+    setPopoverMode(null);
+    setTypingTrigger(undefined);
+    setPopoverQuery('');
+    setPopoverActive(0);
+  }, []);
+
+  useEffect(() => {
+    if (!popoverMode) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (formRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      closePopover();
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [popoverMode, closePopover]);
+
+  useEffect(() => {
+    if (instructTarget) closePopover();
+  }, [instructTarget, closePopover]);
+
+  const projectGroups = useMemo(
+    () =>
+      popoverMode === 'project'
+        ? filterProjectCandidates(projects, cachedRepos, popoverQuery)
+        : { projects: [] as ProjectRefCandidate[], repositories: [] as ProjectRefCandidate[] },
+    [popoverMode, projects, cachedRepos, popoverQuery],
+  );
+  const flatProjectItems = useMemo(
+    () => [...projectGroups.projects, ...projectGroups.repositories],
+    [projectGroups],
+  );
+  const skillItems = useMemo(
+    () => (popoverMode === 'skill' ? filterSkillCandidates(skills, popoverQuery) : []),
+    [popoverMode, skills, popoverQuery],
+  );
+
+  const openPicker = useCallback(
+    (mode: 'menu' | 'project' | 'skill', trigger?: ComposerTriggerMatch) => {
+      if (mode === 'skill') onEnsureSkills?.();
+      setPopoverMode(mode);
+      setPopoverActive(0);
+      if (trigger) {
+        setTypingTrigger(trigger);
+        setPopoverQuery(trigger.query);
+      } else {
+        setTypingTrigger(undefined);
+        setPopoverQuery('');
+        if (mode !== 'menu') {
+          requestAnimationFrame(() => popoverSearchRef.current?.focus());
+        }
+      }
+    },
+    [onEnsureSkills],
+  );
+
+  const applyTriggerStrip = useCallback(
+    (trigger: ComposerTriggerMatch | undefined) => {
+      if (!trigger) return;
+      const stripped = stripComposerTrigger(text, trigger);
+      setText(stripped.text);
+      requestAnimationFrame(() => {
+        const el = field.current;
+        if (el) {
+          el.focus({ preventScroll: true });
+          el.setSelectionRange(stripped.caret, stripped.caret);
+        }
+      });
+    },
+    [text],
+  );
+
+  const pickProjectCandidate = useCallback(
+    (candidate: ProjectRefCandidate) => {
+      setRefs((prev) => ({
+        ...prev,
+        project: { kind: candidate.kind, id: candidate.id, name: candidate.name },
+      }));
+      applyTriggerStrip(typingTrigger);
+      closePopover();
+      field.current?.focus({ preventScroll: true });
+    },
+    [applyTriggerStrip, typingTrigger, closePopover],
+  );
+
+  const pickSkillCandidate = useCallback(
+    (skill: SkillSummary) => {
+      setRefs((prev) => {
+        const current = prev.skills ?? [];
+        if (current.some((s) => s.id === skill.id)) {
+          const next = current.filter((s) => s.id !== skill.id);
+          return next.length > 0
+            ? { ...prev, skills: next }
+            : { ...(prev.project ? { project: prev.project } : {}) };
+        }
+        if (current.length >= MAX_COMPOSER_SKILLS) {
+          onError(t('chat.refs.tooManySkills', { max: MAX_COMPOSER_SKILLS }));
+          return prev;
+        }
+        return { ...prev, skills: [...current, { id: skill.id, name: skill.name }] };
+      });
+      applyTriggerStrip(typingTrigger);
+      closePopover();
+      field.current?.focus({ preventScroll: true });
+    },
+    [applyTriggerStrip, typingTrigger, closePopover, onError],
+  );
 
   const fitTextarea = useCallback((el: HTMLTextAreaElement | null) => {
     if (!el) return;
@@ -1602,10 +1783,13 @@ export function Composer({
     }
     if (uploading || (!value && readyItems.length === 0)) return;
     const sentAbout = about;
+    const sentRefs = hasChatRefs(refs) ? refs : undefined;
     const sentItems = readyItems;
     const keptErrorItems = items.filter((item) => item.status === 'error');
     settle.moved();
     setText('');
+    setRefs({});
+    closePopover();
     setFieldHeight(COMPOSER_MIN_HEIGHT);
     setFieldOverflow('hidden');
     onAboutChange(undefined);
@@ -1619,6 +1803,7 @@ export function Composer({
         ...(item.previewUrl ? { previewUrl: item.previewUrl } : {}),
         filename: item.filename,
       })),
+      sentRefs,
     );
     if (ok) {
       if (!replying && !offline) {
@@ -1627,8 +1812,9 @@ export function Composer({
         }
       }
     } else {
-      // On failure the text and attachments come back, so nothing prepared is lost.
+      // On failure the text, refs and attachments come back, so nothing prepared is lost.
       setText(value);
+      if (sentRefs) setRefs(sentRefs);
       onAboutChange(sentAbout);
       setItems((prev) => [...sentItems, ...prev]);
     }
@@ -1647,6 +1833,7 @@ export function Composer({
 
   return (
     <form
+      ref={formRef}
       onSubmit={(event) => {
         event.preventDefault();
         if (action.mode === 'stop') return;
@@ -1666,10 +1853,255 @@ export function Composer({
         if (event.dataTransfer.files.length > 0) addFiles(event.dataTransfer.files);
       }}
       className={
-        'flex min-w-0 flex-1 flex-col rounded-sheet border bg-surface-card p-1 transition-colors focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent ' +
+        'relative flex min-w-0 flex-1 flex-col rounded-sheet border bg-surface-card p-1 transition-colors focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent ' +
         (dragging ? 'border-accent' : 'border-line')
       }
     >
+      {popoverMode && !instructTarget && (
+        <div
+          ref={popoverRef}
+          role="dialog"
+          aria-label={t('chat.composer.plusMenuLabel')}
+          className="qk-enter absolute bottom-[calc(100%+8px)] left-0 z-30 flex max-h-80 w-[min(380px,100%)] flex-col overflow-hidden rounded-card border border-line bg-surface-card shadow-overlay"
+        >
+          {popoverMode !== 'menu' && !typingTrigger && (
+            <div className="flex items-center gap-2 border-b border-line px-3 py-2">
+              <MagnifyingGlass aria-hidden size={16} className="shrink-0 text-text-muted" />
+              <input
+                ref={popoverSearchRef}
+                type="text"
+                value={popoverQuery}
+                placeholder={
+                  popoverMode === 'project'
+                    ? t('chat.refs.searchProject')
+                    : t('chat.refs.searchSkill')
+                }
+                aria-label={
+                  popoverMode === 'project'
+                    ? t('chat.refs.searchProject')
+                    : t('chat.refs.searchSkill')
+                }
+                onChange={(event) => {
+                  setPopoverQuery(event.target.value);
+                  setPopoverActive(0);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    closePopover();
+                    field.current?.focus({ preventScroll: true });
+                    return;
+                  }
+                  const len =
+                    popoverMode === 'project' ? flatProjectItems.length : skillItems.length;
+                  if (event.key === 'ArrowDown' && len > 0) {
+                    event.preventDefault();
+                    setPopoverActive((i) => (i + 1) % len);
+                  } else if (event.key === 'ArrowUp' && len > 0) {
+                    event.preventDefault();
+                    setPopoverActive((i) => (i - 1 + len) % len);
+                  } else if (event.key === 'Enter' && len > 0) {
+                    event.preventDefault();
+                    const idx = Math.min(popoverActive, len - 1);
+                    if (popoverMode === 'project') pickProjectCandidate(flatProjectItems[idx]!);
+                    else pickSkillCandidate(skillItems[idx]!);
+                  }
+                }}
+                className="min-w-0 flex-1 bg-transparent text-secondary text-text-primary placeholder:text-text-muted focus:outline-none"
+              />
+            </div>
+          )}
+
+          <div className="flex flex-col gap-0.5 overflow-y-auto p-1.5">
+            {popoverMode === 'menu' ? (
+              <>
+                <button
+                  type="button"
+                  disabled={!canAddMore}
+                  onClick={() => {
+                    closePopover();
+                    fileInput.current?.click();
+                  }}
+                  className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Paperclip aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-body font-medium text-text-primary">
+                      {t('chat.composer.menuAttach')}
+                    </span>
+                    <span className="truncate text-caption text-text-muted">
+                      {visionBlocked
+                        ? t('chat.composer.menuAttachFileOnlyDesc')
+                        : t('chat.composer.menuAttachDesc')}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPicker('project')}
+                  className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken"
+                >
+                  <Folder aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-body font-medium text-text-primary">
+                      {t('chat.composer.menuProject')}
+                    </span>
+                    <span className="truncate text-caption text-text-muted">
+                      {t('chat.composer.menuProjectDesc')}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-mono text-caption text-text-muted">@</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openPicker('skill')}
+                  className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken"
+                >
+                  <BookOpenText aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-body font-medium text-text-primary">
+                      {t('chat.composer.menuSkill')}
+                    </span>
+                    <span className="truncate text-caption text-text-muted">
+                      {t('chat.composer.menuSkillDesc')}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-mono text-caption text-text-muted">/</span>
+                </button>
+              </>
+            ) : popoverMode === 'project' ? (
+              flatProjectItems.length === 0 ? (
+                <p className="px-3 py-3 text-secondary text-text-muted">
+                  {popoverQuery.trim() ? t('chat.refs.noMatch') : t('chat.refs.emptyProjects')}
+                </p>
+              ) : (
+                <>
+                  {projectGroups.projects.length > 0 && (
+                    <span className="px-2.5 pt-1.5 pb-0.5 text-caption font-medium text-text-muted">
+                      {t('chat.refs.groupProjects')}
+                    </span>
+                  )}
+                  {projectGroups.projects.map((item, idx) => {
+                    const selected =
+                      refs.project?.kind === item.kind && refs.project.id === item.id;
+                    const active = idx === Math.min(popoverActive, flatProjectItems.length - 1);
+                    return (
+                      <button
+                        key={`${item.kind}:${item.id}`}
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseEnter={() => setPopoverActive(idx)}
+                        onClick={() => pickProjectCandidate(item)}
+                        className={
+                          'flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors ' +
+                          (active ? 'bg-surface-sunken' : 'hover:bg-surface-sunken')
+                        }
+                      >
+                        <Folder aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-body font-medium text-text-primary">
+                            {item.name}
+                          </span>
+                          <span className="truncate text-caption text-text-muted">
+                            {item.description}
+                          </span>
+                        </span>
+                        {selected && (
+                          <Check aria-hidden size={16} className="shrink-0 text-accent" />
+                        )}
+                      </button>
+                    );
+                  })}
+                  {projectGroups.repositories.length > 0 && (
+                    <span className="px-2.5 pt-2 pb-0.5 text-caption font-medium text-text-muted">
+                      {t('chat.refs.groupCachedRepos')}
+                    </span>
+                  )}
+                  {projectGroups.repositories.map((item, rIdx) => {
+                    const idx = projectGroups.projects.length + rIdx;
+                    const selected =
+                      refs.project?.kind === item.kind && refs.project.id === item.id;
+                    const active = idx === Math.min(popoverActive, flatProjectItems.length - 1);
+                    return (
+                      <button
+                        key={`${item.kind}:${item.id}`}
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseEnter={() => setPopoverActive(idx)}
+                        onClick={() => pickProjectCandidate(item)}
+                        className={
+                          'flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors ' +
+                          (active ? 'bg-surface-sunken' : 'hover:bg-surface-sunken')
+                        }
+                      >
+                        <GitBranch aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate font-mono text-body font-medium text-text-primary">
+                            {item.name}
+                          </span>
+                          <span className="truncate text-caption text-text-muted">
+                            {item.description}
+                          </span>
+                        </span>
+                        {selected && (
+                          <Check aria-hidden size={16} className="shrink-0 text-accent" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </>
+              )
+            ) : skillItems.length === 0 ? (
+              <p className="px-3 py-3 text-secondary text-text-muted">
+                {popoverQuery.trim() ? t('chat.refs.noMatch') : t('chat.refs.emptySkills')}
+              </p>
+            ) : (
+              <>
+                <span className="px-2.5 pt-1.5 pb-0.5 text-caption font-medium text-text-muted">
+                  {t('chat.refs.groupSkills')}
+                </span>
+                {skillItems.map((skill, idx) => {
+                  const selected = Boolean(refs.skills?.some((s) => s.id === skill.id));
+                  const active = idx === Math.min(popoverActive, skillItems.length - 1);
+                  return (
+                    <button
+                      key={skill.id}
+                      type="button"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onMouseEnter={() => setPopoverActive(idx)}
+                      onClick={() => pickSkillCandidate(skill)}
+                      className={
+                        'flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors ' +
+                        (active ? 'bg-surface-sunken' : 'hover:bg-surface-sunken')
+                      }
+                    >
+                      <BookOpenText
+                        aria-hidden
+                        size={16}
+                        className="shrink-0 text-text-secondary"
+                      />
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate font-mono text-body font-medium text-text-primary">
+                          {skill.name}
+                        </span>
+                        <span className="truncate text-caption text-text-muted">
+                          {skill.description}
+                        </span>
+                      </span>
+                      {skill.hasScripts && (
+                        <span className="shrink-0 rounded-mark bg-surface-sunken px-1.5 py-0.5 text-caption text-text-secondary">
+                          {t('chat.refs.skillScriptTag')}
+                        </span>
+                      )}
+                      {selected && <Check aria-hidden size={16} className="shrink-0 text-accent" />}
+                    </button>
+                  );
+                })}
+              </>
+            )}
+          </div>
+        </div>
+      )}
       {dragging && (
         <p className="px-3 pt-1 text-caption text-accent">{t('assistant.dropImages')}</p>
       )}
@@ -1719,6 +2151,68 @@ export function Composer({
           >
             <X aria-hidden size={16} />
           </button>
+        </div>
+      )}
+      {!instructTarget && hasChatRefs(refs) && (
+        <div
+          aria-label={t('chat.refs.label')}
+          className="flex flex-wrap items-center gap-1.5 px-2 pt-1.5 pb-1"
+        >
+          {refs.project && (
+            <span className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-line bg-surface-sunken pr-1 pl-2.5 text-secondary text-text-primary">
+              {refs.project.kind === 'project' ? (
+                <Folder aria-hidden size={14} className="shrink-0 text-text-secondary" />
+              ) : (
+                <GitBranch aria-hidden size={14} className="shrink-0 text-text-secondary" />
+              )}
+              <span className="shrink-0 text-caption text-text-muted">
+                {refs.project.kind === 'project'
+                  ? t('chat.refs.projectKind')
+                  : t('chat.refs.repoKind')}
+              </span>
+              <span className="min-w-0 truncate">{refs.project.name}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setRefs((prev) => (prev.skills?.length ? { skills: prev.skills } : {}))
+                }
+                aria-label={t('chat.refs.removeProject')}
+                title={t('chat.refs.removeProject')}
+                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-text-muted transition-colors hover:bg-line hover:text-text-primary"
+              >
+                <X aria-hidden size={14} />
+              </button>
+            </span>
+          )}
+          {(refs.skills ?? []).map((skill) => (
+            <span
+              key={skill.id}
+              className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-line bg-surface-sunken pr-1 pl-2.5 text-secondary text-text-primary"
+            >
+              <BookOpenText aria-hidden size={14} className="shrink-0 text-text-secondary" />
+              <span className="shrink-0 text-caption text-text-muted">
+                {t('chat.refs.skillKind')}
+              </span>
+              <span className="min-w-0 truncate font-mono text-caption">{skill.name}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setRefs((prev) => {
+                    const next = (prev.skills ?? []).filter((s) => s.id !== skill.id);
+                    return {
+                      ...(prev.project ? { project: prev.project } : {}),
+                      ...(next.length > 0 ? { skills: next } : {}),
+                    };
+                  })
+                }
+                aria-label={t('chat.refs.removeSkill', { name: skill.name })}
+                title={t('chat.refs.removeSkill', { name: skill.name })}
+                className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-text-muted transition-colors hover:bg-line hover:text-text-primary"
+              >
+                <X aria-hidden size={14} />
+              </button>
+            </span>
+          ))}
         </div>
       )}
       {items.length > 0 && (
@@ -1796,16 +2290,39 @@ export function Composer({
             event.target.value = '';
           }}
         />
-        <button
-          type="button"
-          disabled={!canAddMore}
-          onClick={() => fileInput.current?.click()}
-          aria-label={visionBlocked ? t('assistant.attachFileOnly') : t('assistant.attachFile')}
-          title={visionBlocked ? t('assistant.attachFileOnlyHint') : t('assistant.attachFileHint')}
-          className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <Paperclip aria-hidden size={20} />
-        </button>
+        {instructTarget ? (
+          <button
+            type="button"
+            disabled={!canAddMore}
+            onClick={() => fileInput.current?.click()}
+            aria-label={visionBlocked ? t('assistant.attachFileOnly') : t('assistant.attachFile')}
+            title={
+              visionBlocked ? t('assistant.attachFileOnlyHint') : t('assistant.attachFileHint')
+            }
+            className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Paperclip aria-hidden size={20} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-expanded={popoverMode !== null}
+            aria-label={t('chat.composer.plusAria')}
+            title={t('chat.composer.plusAria')}
+            onClick={() => {
+              if (popoverMode) closePopover();
+              else openPicker('menu');
+            }}
+            className={
+              'flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors ' +
+              (popoverMode
+                ? 'bg-surface-sunken text-text-primary'
+                : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+            }
+          >
+            <Plus aria-hidden size={20} />
+          </button>
+        )}
         <label htmlFor={inputId} className="sr-only">
           {placeholder}
         </label>
@@ -1819,8 +2336,18 @@ export function Composer({
           placeholder={placeholder}
           style={{ height: `${fieldHeight}px`, overflowY: fieldOverflow }}
           onChange={(event) => {
-            setText(event.target.value);
+            const nextVal = event.target.value;
+            setText(nextVal);
             fitTextarea(event.target);
+            if (!instructTarget) {
+              const pos = event.target.selectionStart ?? nextVal.length;
+              const trigger = detectComposerTrigger(nextVal, pos);
+              if (trigger) {
+                openPicker(trigger.kind, trigger);
+              } else if (typingTrigger) {
+                closePopover();
+              }
+            }
           }}
           onCompositionEnd={(event) => {
             lastCompositionEndRef.current = event.timeStamp;
@@ -1836,7 +2363,37 @@ export function Composer({
             }
           }}
           onKeyDown={(event) => {
+            if (popoverMode && popoverMode !== 'menu' && !event.nativeEvent.isComposing) {
+              const len = popoverMode === 'project' ? flatProjectItems.length : skillItems.length;
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                closePopover();
+                return;
+              }
+              if (event.key === 'ArrowDown' && len > 0) {
+                event.preventDefault();
+                setPopoverActive((i) => (i + 1) % len);
+                return;
+              }
+              if (event.key === 'ArrowUp' && len > 0) {
+                event.preventDefault();
+                setPopoverActive((i) => (i - 1 + len) % len);
+                return;
+              }
+              if ((event.key === 'Enter' || event.key === 'Tab') && len > 0) {
+                event.preventDefault();
+                const idx = Math.min(popoverActive, len - 1);
+                if (popoverMode === 'project') pickProjectCandidate(flatProjectItems[idx]!);
+                else pickSkillCandidate(skillItems[idx]!);
+                return;
+              }
+            }
             if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+              if (popoverMode) {
+                event.preventDefault();
+                closePopover();
+                return;
+              }
               if (instructTarget) {
                 event.preventDefault();
                 onClearInstruct();
@@ -2123,6 +2680,8 @@ const Conversation = memo(
     );
     const [spoken, setSpokenState] = useState('');
     const [windowFloor, setWindowFloor] = useState<number | null>(null);
+    const [skills, setSkills] = useState<SkillSummary[]>([]);
+    const skillsLoadedRef = useRef(false);
     const spokenSeqRef = useRef(0);
     const setSpoken = useCallback((message: string) => {
       spokenSeqRef.current += 1;
@@ -2181,6 +2740,19 @@ const Conversation = memo(
     const readingBookmarkRef = useRef<{ el: HTMLElement; offset: number } | null>(null);
 
     const offline = state.connection === 'reconnecting';
+    const ensureSkills = useCallback(() => {
+      if (offline) return;
+      void skillsList().then((res) => {
+        if (res.ok) {
+          skillsLoadedRef.current = true;
+          setSkills(res.value);
+        }
+      });
+    }, [offline]);
+    useEffect(() => {
+      if (!active || offline || skillsLoadedRef.current) return;
+      ensureSkills();
+    }, [active, offline, ensureSkills]);
     const { messages, draft, draftActivity, replying, vision } = conversation;
     const grouped = useMemo(() => groupConversation(messages, replying), [messages, replying]);
     const taskCards = useMemo(
@@ -3039,6 +3611,7 @@ const Conversation = memo(
           filename?: string;
         }[],
         byPerson: boolean,
+        sentRefs?: ChatRefs | undefined,
       ): Promise<boolean> => {
         const key = ++counter.current;
         const nowIso = new Date().toISOString();
@@ -3066,6 +3639,7 @@ const Conversation = memo(
             text,
             at: nowIso,
             ...(sentAbout ? { about: sentAbout } : {}),
+            ...(sentRefs && hasChatRefs(sentRefs) ? { refs: sentRefs } : {}),
             ...(outgoingAtts.length > 0 ? { attachments: outgoingAtts } : {}),
           },
         ]);
@@ -3074,9 +3648,11 @@ const Conversation = memo(
           setSendScrollSeq((seq) => seq + 1);
         }
 
+        const reqRefs = toNewChatMessageRefs(sentRefs);
         const result = await sendMessage(text, {
           ...(sentAbout ? { about: chatAboutRef(sentAbout) } : {}),
           ...(attachments.length > 0 ? { attachmentIds: attachments.map((a) => a.id) } : {}),
+          ...(reqRefs ? { refs: reqRefs } : {}),
         });
         if (result.ok) {
           setOutgoing((list) =>
@@ -3119,7 +3695,7 @@ const Conversation = memo(
           pendingImmediateRef.current = null;
           setPendingImmediate(null);
           userStoppedRef.current = false;
-          void dispatchMessage(next.text, next.about, next.attachments ?? [], true);
+          void dispatchMessage(next.text, next.about, next.attachments ?? [], true, next.refs);
           return;
         }
         if (userStoppedRef.current) {
@@ -3148,7 +3724,7 @@ const Conversation = memo(
         const next = queue.find((item) => item.state === 'queued');
         if (next) {
           setQueue((prev) => prev.filter((item) => item.id !== next.id));
-          void dispatchMessage(next.text, next.about, next.attachments ?? [], false);
+          void dispatchMessage(next.text, next.about, next.attachments ?? [], false, next.refs);
         }
       }
     }, [replying, offline, queue, visibleEntries, dispatchMessage, settle]);
@@ -3157,12 +3733,14 @@ const Conversation = memo(
       text: string,
       sentAbout: ChatAbout | undefined,
       attachments: { id: string; kind: 'image' | 'file'; previewUrl?: string; filename?: string }[],
+      sentRefs?: ChatRefs | undefined,
     ): Promise<boolean> => {
       if (offline || replying) {
         const nextItem: QueuedMessage = {
           id: ++queueIdRef.current,
           text,
           ...(sentAbout ? { about: sentAbout } : {}),
+          ...(sentRefs && hasChatRefs(sentRefs) ? { refs: sentRefs } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
           state: offline ? 'offline' : 'queued',
         };
@@ -3170,7 +3748,7 @@ const Conversation = memo(
         setSpoken(offline ? t('chat.queue.announcedOffline') : t('chat.queue.announced'));
         return true;
       }
-      return dispatchMessage(text, sentAbout, attachments, true);
+      return dispatchMessage(text, sentAbout, attachments, true, sentRefs);
     };
 
     const handleContinueTask = useCallback((target: Task) => {
@@ -3239,7 +3817,7 @@ const Conversation = memo(
         });
         return;
       }
-      void dispatchMessage(item.text, item.about, item.attachments ?? [], true);
+      void dispatchMessage(item.text, item.about, item.attachments ?? [], true, item.refs);
     };
 
     const handleWithdrawQueued = (id: number) => {
@@ -3258,7 +3836,7 @@ const Conversation = memo(
             const text = candidate.message.text.trim();
             if (!text) return;
             settle.moved();
-            void dispatchMessage(text, candidate.message.about, [], true);
+            void dispatchMessage(text, candidate.message.about, [], true, candidate.message.refs);
             return;
           }
         }
@@ -3701,6 +4279,7 @@ const Conversation = memo(
                               onJumpToMessage={jumpToMessage}
                             />
                           )}
+                          {o.refs && hasChatRefs(o.refs) && <RefsLine refs={o.refs} />}
                           <div className="relative flex min-w-0 max-w-full flex-col items-end gap-1">
                             <time
                               dateTime={o.at}
@@ -4041,6 +4620,10 @@ const Conversation = memo(
                       instructTarget={instructTarget}
                       focusSignal={focusSignal}
                       fill={fill}
+                      projects={state.settings?.projects ?? EMPTY_PROJECTS}
+                      cachedRepos={state.settings?.cachedRepos ?? EMPTY_CACHED_REPOS}
+                      skills={skills}
+                      onEnsureSkills={ensureSkills}
                       onAboutChange={setAbout}
                       onClearInstruct={() => setInstructTarget(undefined)}
                       onSend={handleComposerSend}

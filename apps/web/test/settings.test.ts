@@ -547,8 +547,8 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.ok(workersHtml.includes(t('settings.workers.advancedTitle')));
     assert.ok(workersHtml.includes(t('settings.workers.builtinSection')));
     assert.ok(workersHtml.includes(t('settings.triage.section')));
-    // Local directories live in their own Settings -> Local directories section now.
-    assert.equal(workersHtml.includes(t('settings.dirs.add')), false);
+    // Projects live in their own Settings -> Projects section now.
+    assert.equal(workersHtml.includes(t('settings.projects.add')), false);
 
     const projectsHtml = renderToStaticMarkup(
       createElement(settingsMod.SettingsPage, {
@@ -569,18 +569,16 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     );
     assert.ok(projectsHtml.includes(t('settings.nav.projects')));
     assert.ok(
-      projectsHtml.includes(t('settings.dirs.add')),
-      'expected one-step add-directory button',
+      projectsHtml.includes(t('settings.projects.add')),
+      'expected one-step new-project button',
     );
-    assert.ok(projectsHtml.includes(t('settings.dirs.empty')), 'expected empty state copy');
-    // No separate multi-repo group UI, no upfront add form or mode picker at rest (DESIGN 1.1, 1.5).
-    assert.equal(projectsHtml.includes(t('settings.projects.title')), false);
-    assert.equal(projectsHtml.includes(t('settings.projects.add')), false);
+    assert.ok(projectsHtml.includes(t('settings.projects.empty')), 'expected empty state copy');
+    // No upfront path form or mode picker at rest (DESIGN 1.1, 1.5).
     assert.equal(projectsHtml.includes(t('settings.mounts.pathPlaceholder')), false);
     assert.equal(projectsHtml.includes(t('settings.mounts.modeLabel')), false);
 
-    // Populated local directories show type tags and quiet Edit / Remove actions.
-    const populatedDirsHtml = renderToStaticMarkup(
+    // Populated projects show multi-folder type tags and quiet Edit / Delete actions.
+    const populatedProjectsHtml = renderToStaticMarkup(
       createElement(settingsMod.SettingsPage, {
         section: 'projects',
         pathname: '/settings/projects',
@@ -594,20 +592,30 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
           routines: undefined,
           settings: {
             ...baseSettings,
-            mounts: [
+            projects: [
               {
-                alias: 'quokka',
-                path: '/home/me/quokka',
-                mode: 'git-worktree',
-                available: true,
+                id: 'p1',
+                name: '电商前后端',
+                repositories: [
+                  {
+                    source: 'local',
+                    ref: 'quokka',
+                    path: '/home/me/quokka',
+                    mode: 'git-worktree',
+                    readonly: false,
+                    available: true,
+                  },
+                  {
+                    source: 'local',
+                    ref: 'notes',
+                    path: '/home/me/notes',
+                    mode: 'read-only',
+                    readonly: true,
+                    available: true,
+                  },
+                ],
                 createdAt: '2026-12-01T00:00:00Z',
-              },
-              {
-                alias: 'notes',
-                path: '/home/me/notes',
-                mode: 'read-only',
-                available: true,
-                createdAt: '2026-12-02T00:00:00Z',
+                updatedAt: '2026-12-01T00:00:00Z',
               },
             ],
           },
@@ -615,10 +623,12 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
         },
       }),
     );
-    assert.ok(populatedDirsHtml.includes(t('settings.dirs.typeGitTag')));
-    assert.ok(populatedDirsHtml.includes(t('settings.dirs.typeFolderReadOnlyTag')));
-    assert.ok(populatedDirsHtml.includes(t('settings.dirs.edit')));
-    assert.ok(populatedDirsHtml.includes(t('settings.mounts.remove')));
+    assert.ok(populatedProjectsHtml.includes('电商前后端'));
+    assert.ok(populatedProjectsHtml.includes(t('settings.projects.folderCount', { count: 2 })));
+    assert.ok(populatedProjectsHtml.includes(t('settings.projects.typeGitWriteTag')));
+    assert.ok(populatedProjectsHtml.includes(t('settings.projects.typeFolderReadOnlyTag')));
+    assert.ok(populatedProjectsHtml.includes(t('settings.dirs.edit')));
+    assert.ok(populatedProjectsHtml.includes(t('settings.projects.deleteShort')));
 
     // Unified General section renders Appearance and Workspace Cleanup together.
     const generalHtml = renderToStaticMarkup(

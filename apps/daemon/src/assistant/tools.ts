@@ -1078,9 +1078,13 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         let mountAlias = p.mount?.trim() ?? '';
         const repoSet = resolveRepoSet(ledger, p.project, p.repositories);
         if (repoSet && (repository || mountAlias)) throw new Error(t('task.badInput'));
-        // One repository is a task on one repository, as if it had been named alone.
+        // One folder/repository project runs on that single target while keeping `project` attribution.
+        let singleProjectName: string | undefined;
+        let singleProjectReadOnly = false;
         if (repoSet?.repos.length === 1) {
           const only = repoSet.repos[0]!;
+          singleProjectName = repoSet.project;
+          singleProjectReadOnly = only.access === 'readonly';
           if (only.source === 'provider') repository = only.name;
           else mountAlias = only.name;
         }
@@ -1091,7 +1095,13 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           throw new Error(t('task.contextTooLong', { max: CONTEXT_MAX }));
         }
         if (repository && mountAlias) throw new Error(t('task.badInput'));
-        const resolvedMount = mountAlias ? ledger.mounts.resolveForWorker(mountAlias) : undefined;
+        const rawResolvedMount = mountAlias
+          ? ledger.mounts.resolveForWorker(mountAlias)
+          : undefined;
+        const resolvedMount =
+          rawResolvedMount && singleProjectReadOnly && rawResolvedMount.mode !== 'git-worktree'
+            ? { ...rawResolvedMount, mode: 'read-only' as const }
+            : rawResolvedMount;
         const rawIds = [...new Set((p.attachmentIds ?? []).map((id) => id.trim()).filter(Boolean))];
         if (rawIds.length > ATTACHMENTS_PER_MESSAGE)
           throw new Error(t('assistant.tooManyAttachments', { max: ATTACHMENTS_PER_MESSAGE }));
@@ -1180,6 +1190,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                 origin,
                 intent: deps.intent,
                 watched: deps.watched,
+                ...(singleProjectName ? { project: singleProjectName } : {}),
                 ...(resolvedMount ? { mount: resolvedMount } : {}),
                 ...(p.model?.trim() ? { model: p.model.trim() } : {}),
                 ...(p.thinking?.trim() ? { thinking: p.thinking.trim() } : {}),
@@ -1387,7 +1398,9 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           ...(thinking ? { thinking } : {}),
           ...(repository ? { repository } : {}),
           ...(branch ? { branch } : {}),
-          ...(multi?.project ? { project: multi.project } : {}),
+          ...(multi?.project || singleProjectName
+            ? { project: multi?.project ?? singleProjectName! }
+            : {}),
           ...(multi
             ? {
                 repositories: multi.repos.map((r) => ({
@@ -1412,10 +1425,9 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             what: t('assistant.op.startTask', { title }),
             where,
             preview: formatProposalPreview(proposal, imageNote),
-            // In-place read-write host mounts have no git branch isolation, so edits are not
-            // automatically reversible; isolated repo branches, git-worktree mounts, and standalone
-            // workspaces are reversible.
-            reversible: resolvedMount?.mode !== 'read-write',
+            // In-place read-write host mounts (standalone or inside a multi-folder project) have no
+            // git branch isolation, so edits are not automatically reversible.
+            reversible: resolvedMount?.mode !== 'read-write' && !multi?.hasInPlaceWrite,
             why: t('assistant.why.startTask'),
             scope: multi
               ? `assistant.start_task:repos:${multi.repos
@@ -1523,6 +1535,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                         goal: finalGoal,
                         repository: resolvedMount.realPath,
                         repoName: `mount:${resolvedMount.alias}`,
+                        ...(singleProjectName ? { project: singleProjectName } : {}),
                         ...(branch ? { branch } : {}),
                         runtime,
                         mandate: 'workspace-write',
@@ -1534,6 +1547,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                         goal: finalGoal,
                         runtime,
                         mandate: effectiveMandate,
+                        ...(singleProjectName ? { project: singleProjectName } : {}),
                         ...(resolvedMount ? { mount: resolvedMount } : {}),
                         origin,
                         ...extra,

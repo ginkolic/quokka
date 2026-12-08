@@ -3,7 +3,7 @@
 // fill up with old worktrees. Nothing that
 // could be lost is removed: a workspace whose commits are not on the remote stays, and its task's
 // record says so once.
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
@@ -140,7 +140,19 @@ async function removeReposFolder(
   const folder = task.workspace!;
   for (const repo of task.repos) {
     if (!repo.repositoryPath) continue;
-    await removeWorktree(repo.repositoryPath, join(folder, repo.dir), managed);
+    const entryPath = join(folder, repo.dir);
+    let isLink = false;
+    try {
+      isLink = lstatSync(entryPath).isSymbolicLink();
+    } catch {
+      isLink = false;
+    }
+    if (isLink) {
+      // Never delete files inside a user-owned linked ordinary folder: only unlink the junction/symlink.
+      unlinkSync(entryPath);
+      continue;
+    }
+    await removeWorktree(repo.repositoryPath, entryPath, managed);
     if (repo.access === 'write' && repo.branch)
       await git(repo.repositoryPath, ['branch', '-D', repo.branch]).catch(() => undefined);
   }

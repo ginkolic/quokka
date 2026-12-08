@@ -99,10 +99,23 @@ test('a project brings all its repositories; a task can leave some out but not a
     ledger,
   );
   ledger.projects.save(project);
+  const plainProject = validateProject(
+    { name: 'notes-proj', repositories: [{ source: 'local', ref: 'notes', readonly: true }] },
+    ledger,
+  );
+  assert.equal(
+    plainProject.repositories[0]!.ref,
+    'notes',
+    'plain local folders are valid project members',
+  );
   assert.throws(
-    () => validateProject({ name: 'x', repositories: [{ source: 'local', ref: 'notes' }] }, ledger),
-    /本地仓库/,
-    'a plain folder is not a local repository',
+    () =>
+      validateProject(
+        { name: 'x', repositories: [{ source: 'local', ref: 'missing-dir' }] },
+        ledger,
+      ),
+    /本地目录/,
+    'an unknown local alias is still rejected',
   );
 
   const whole = resolveRepoSet(ledger, '支付', undefined)!;

@@ -833,8 +833,31 @@ model ChatMessage {
   routineKind?: RoutineKind;
   /** For a user message: the card or Needs you item it asks about. */
   about?: ChatAbout;
+  /** For a user message: explicit project/repository and/or skill references picked in the composer. */
+  refs?: ChatRefs;
   /** Task proposals raised by this assistant turn, kept with live state for inline result lines. */
   proposals?: TaskProposal[];
+}
+
+/** A project or cached provider repository explicitly referenced from the composer. */
+model ChatRefProject {
+  kind: "project" | "repository";
+  /** Project id (when `kind` is `"project"`) or `owner/name` (when `kind` is `"repository"`). */
+  id: string;
+  /** Display snapshot kept on the message so history stays readable after renames or removals. */
+  name: string;
+}
+
+/** An enabled skill explicitly referenced from the composer. */
+model ChatRefSkill {
+  id: string;
+  name: string;
+}
+
+/** Explicit structured references attached by the user from the composer. */
+model ChatRefs {
+  project?: ChatRefProject;
+  skills?: ChatRefSkill[];
 }
 
 /** What a user message is about, shown with it. */
@@ -871,6 +894,12 @@ model NewChatMessage {
     itemId?: string;
     taskId?: string;
     messageId?: int64;
+  };
+  /** Explicit structured references picked in the composer (at most 1 project/repository and 3 enabled skills). */
+  refs?: {
+    projectId?: string;
+    repository?: string;
+    skillIds?: string[];
   };
 }
 
@@ -1573,18 +1602,22 @@ model LocalMount {
   createdAt: utcDateTime;
 }
 
-/** One repository of a project. */
+/** One folder or repository belonging to a project. */
 model ProjectRepository {
   source: RepositorySource;
-  /** `owner/name` for a repository from a plugin, or the alias of a local repository. */
+  /** `owner/name` for a repository from a plugin, or the alias of a local folder/repository. */
   ref: string;
-  /** Tasks from the project only read this repository unless the task card changes it. */
+  /** Tasks from the project only read this entry unless the task card changes it. */
   readonly: boolean;
-  /** False when a local repository's alias no longer exists or its folder is missing. */
+  /** False when a local entry's alias no longer exists or its folder is missing. */
   available?: boolean;
+  /** Host filesystem path for a local folder (shown in Settings only; never exposed to the assistant). */
+  path?: string;
+  /** Isolation/access mode of a local folder (`git-worktree`, `read-write`, or `read-only`). */
+  mode?: LocalMountMode;
 }
 
-/** A named set of repositories configured in Settings; tasks can start on all of them at once. */
+/** A named project configured in Settings containing one or more local folders (or repositories). */
 model Project {
   id: string;
   name: string;
@@ -1601,7 +1634,10 @@ model ProjectChange {
 
 model ProjectRepositoryChange {
   source: RepositorySource;
-  ref: string;
+  /** Alias or `owner/name`; optional when `source` is `"local"` and `path` is supplied for auto-registration. */
+  ref?: string;
+  /** Host path to register or reuse automatically when `source` is `"local"`. */
+  path?: string;
   readonly?: boolean;
 }
 
@@ -1661,8 +1697,10 @@ model Settings {
   cleanup: CleanupSetup;
   /** Named local spaces explicitly mounted by the user. */
   mounts?: LocalMount[];
-  /** Projects: named sets of repositories, configured only here. */
+  /** Projects: named sets of local folders (or repositories), configured only here. */
   projects?: Project[];
+  /** Cached provider repositories (`owner/name`) cloned on disk, surfaced in the composer `@` picker. */
+  cachedRepos?: string[];
   /** Optional silent read-only triage for incoming event-source items. */
   triage?: TriageSetup;
   /** Newest first. */

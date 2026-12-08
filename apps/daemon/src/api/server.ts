@@ -905,10 +905,11 @@ function assistantRoutes(
     void readJson(req, MESSAGE_BODY)
       .then(
         async (body) => {
-          const { text, about, attachmentIds } = (body ?? {}) as {
+          const { text, about, attachmentIds, refs } = (body ?? {}) as {
             text?: unknown;
             about?: unknown;
             attachmentIds?: unknown;
+            refs?: unknown;
           };
           if (typeof text !== 'string') return problem(res, 400, t('assistant.badMessage'));
           let ids: string[] | undefined;
@@ -944,6 +945,37 @@ function assistantRoutes(
               !msgId(ref!.messageId))
           )
             return problem(res, 400, t('assistant.badMessage'));
+          const rawRefs = refs as
+            { projectId?: unknown; repository?: unknown; skillIds?: unknown } | undefined;
+          if (
+            refs !== undefined &&
+            (typeof refs !== 'object' ||
+              refs === null ||
+              Array.isArray(refs) ||
+              !id(rawRefs!.projectId) ||
+              !id(rawRefs!.repository) ||
+              (rawRefs!.skillIds !== undefined &&
+                (!Array.isArray(rawRefs!.skillIds) ||
+                  !rawRefs!.skillIds.every((s) => typeof s === 'string' && s.length <= 64))))
+          )
+            return problem(res, 400, t('assistant.badMessage'));
+          const parsedRefs =
+            rawRefs &&
+            (typeof rawRefs.projectId === 'string' ||
+              typeof rawRefs.repository === 'string' ||
+              (Array.isArray(rawRefs.skillIds) && rawRefs.skillIds.length > 0))
+              ? {
+                  ...(typeof rawRefs.projectId === 'string'
+                    ? { projectId: rawRefs.projectId }
+                    : {}),
+                  ...(typeof rawRefs.repository === 'string'
+                    ? { repository: rawRefs.repository }
+                    : {}),
+                  ...(Array.isArray(rawRefs.skillIds)
+                    ? { skillIds: rawRefs.skillIds as string[] }
+                    : {}),
+                }
+              : undefined;
           try {
             json(
               res,
@@ -956,6 +988,7 @@ function assistantRoutes(
                   ...(typeof ref.messageId === 'number' ? { messageId: ref.messageId } : {}),
                 },
                 ids,
+                parsedRefs,
               ),
             );
           } catch (err) {

@@ -14,6 +14,7 @@ import { MemoryStore } from '../memory/store.ts';
 import { UsageStore } from '../usage/store.ts';
 import { MountStore } from './mounts.ts';
 import { ProjectStore } from './projects.ts';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -39,7 +40,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 44;
+export const LEDGER_SCHEMA = 45;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1114,6 +1115,47 @@ const MIGRATIONS: Record<number, MigrationStep> = {
     addColumnIfMissing(db, 'task_turn', 'attachments', 'TEXT');
     addColumnIfMissing(db, 'task_turn', 'output_images', 'TEXT');
     addColumnIfMissing(db, 'task_queue', 'attachments', 'TEXT');
+  },
+  45: (db) => {
+    // Explicit composer references (project/repository and enabled skills) on user chat messages,
+    // and seamless promotion of standalone local directory mounts into single-folder projects.
+    addColumnIfMissing(db, 'chat_message', 'refs', 'TEXT');
+    const standalone = db
+      .prepare(
+        `SELECT m.alias, m.mode, m.created_at
+         FROM local_mount m
+         WHERE NOT EXISTS (
+           SELECT 1 FROM project_repo pr WHERE pr.source = 'local' AND pr.ref = m.alias
+         )
+         ORDER BY m.created_at ASC, m.alias ASC`,
+      )
+      .all() as unknown as { alias: string; mode: string; created_at: number }[];
+    if (standalone.length > 0) {
+      const existingNames = new Set(
+        (db.prepare('SELECT name FROM project').all() as unknown as { name: string }[]).map((r) =>
+          r.name.toLowerCase(),
+        ),
+      );
+      const insertProj = db.prepare(
+        'INSERT INTO project (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)',
+      );
+      const insertRepo = db.prepare(
+        'INSERT INTO project_repo (project_id, idx, source, ref, readonly) VALUES (?, 0, ?, ?, ?)',
+      );
+      for (const m of standalone) {
+        let name = m.alias;
+        let suffix = 2;
+        while (existingNames.has(name.toLowerCase())) {
+          const tag = `-${suffix++}`;
+          name = `${m.alias.slice(0, 40 - tag.length)}${tag}`;
+        }
+        existingNames.add(name.toLowerCase());
+        const id = randomUUID();
+        const at = m.created_at || Date.now();
+        insertProj.run(id, name, at, at);
+        insertRepo.run(id, 'local', m.alias, m.mode === 'read-only' ? 1 : 0);
+      }
+    }
   },
 };
 

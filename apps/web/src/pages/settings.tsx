@@ -121,7 +121,7 @@ import { AppearanceSection } from './settings-appearance.tsx';
 import { AuditTrail } from './settings-audit.tsx';
 import { DevicesSection } from './settings-devices.tsx';
 import { MemorySection } from './settings-memory.tsx';
-import { LocalDirectoriesSection } from './settings-repos.tsx';
+import { ProjectsSection } from './settings-repos.tsx';
 import { SkillsSection } from './settings-skills.tsx';
 import { UsageSection } from './settings-usage.tsx';
 
@@ -3498,9 +3498,9 @@ export function SettingsPage({
             <Section
               id="settings-projects"
               title={t('settings.nav.projects')}
-              subtitle={t('settings.dirs.subtitle')}
+              subtitle={t('settings.projects.subtitle')}
             >
-              <LocalDirectoriesSection mounts={settings.mounts ?? []} />
+              <ProjectsSection projects={settings.projects ?? []} />
             </Section>
           ) : effectiveSection === 'approvals' ? (
             <Section
