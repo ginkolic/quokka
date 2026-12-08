@@ -2427,7 +2427,7 @@ export function TaskPage({
                 {((task.queued && task.queued.length > 0) || optimisticQueued.length > 0) && (
                   <section aria-label={t('task.queuedLabel')} className="flex flex-col gap-3">
                     {(task.queued ?? []).map((item) => (
-                      <div key={item.id} className="flex min-w-0 flex-col items-end gap-1.5">
+                      <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
                         {item.attachments && item.attachments.length > 0 && (
                           <AttachmentGallery
                             align="end"
@@ -2496,7 +2496,7 @@ export function TaskPage({
                       </div>
                     ))}
                     {optimisticQueued.map((item) => (
-                      <div key={item.id} className="flex min-w-0 flex-col items-end gap-1.5">
+                      <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
                         {item.attachments && item.attachments.length > 0 && (
                           <AttachmentGallery
                             align="end"

@@ -104,7 +104,7 @@ export function TaskTurnUserBubble({
   const attachments = turn.attachments ?? [];
 
   return (
-    <div className="flex min-w-0 flex-col items-end gap-1.5">
+    <div className="flex min-w-0 flex-col items-end gap-1">
       <span className="inline-flex flex-wrap items-center justify-end gap-1.5 text-caption text-text-muted">
         <span>{captionParts.join(' · ')}</span>
       </span>
