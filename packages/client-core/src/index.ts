@@ -167,6 +167,7 @@ export {
   resolveConversationActivities,
   resolveConversationTaskCards,
   resolveLiveReplyPhase,
+  resolveTaskLivePhase,
   resolveTaskResultCards,
   routineMessageKind,
   routinePreview,

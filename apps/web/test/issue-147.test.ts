@@ -1027,8 +1027,8 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     assert.equal(foldedEnded.visibleSteps.length, 0);
     assert.equal(foldedEnded.canToggle, true);
 
-    // 1. Running TaskPage: consecutive exploratory read steps group into one collapsed strip,
-    //    while high-signal edit/command steps remain individually scannable (DESIGN 4).
+    // 1. Running TaskPage: hides routine read steps from the stream, shows QuokkaEatingMark + calm phase,
+    //    and exposes the full step count in the inspector's Task Info row (DESIGN 4, 11).
     const runningTask = makeTask('t-run', {
       status: 'running',
       currentStep: '读取 · src/file-8.ts',
@@ -1050,22 +1050,13 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
         initialSteps: exploratorySteps,
       }),
     );
-    assert.ok(
-      runningHtml.includes(
-        t('task.session.toolGroupCurrent', { current: '读取 · src/file-8.ts', count: 8 }),
-      ),
-    );
-    assert.ok(runningHtml.includes('aria-expanded="false"'));
-    assert.ok(
-      !runningHtml.includes('src/file-1.ts'),
-      'earlier read steps stay folded inside group',
-    );
-    assert.ok(
-      !runningHtml.includes('src/file-5.ts'),
-      'earlier read steps stay folded inside group',
-    );
+    assert.ok(runningHtml.includes('qk-eating-head'));
+    assert.ok(runningHtml.includes(t('assistant.livePhase.searching')));
+    assert.ok(runningHtml.includes(t('task.session.stepsCount', { count: 8 })));
+    assert.ok(!runningHtml.includes('src/file-1.ts'), 'routine steps stay out of main stream');
+    assert.ok(!runningHtml.includes('src/file-8.ts'), 'routine steps stay out of main stream');
 
-    // 2. Done TaskPage: conclusion shown prominently; exploratory read steps collapsed into one row.
+    // 2. Done TaskPage: conclusion shown prominently; routine steps stay out of stream and move to Task Info.
     const doneTask = makeTask('t-done', {
       status: 'done',
       summary: '已完成全部修复并通过验证。',
@@ -1084,14 +1075,10 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
       }),
     );
     assert.ok(doneHtml.includes('已完成全部修复并通过验证。'));
-    assert.ok(
-      doneHtml.includes(
-        t('task.session.toolGroupDone', { count: 8, latest: '读取 · src/file-8.ts' }),
-      ),
-    );
-    assert.ok(!doneHtml.includes('src/file-1.ts'), 'done steps default collapsed');
+    assert.ok(doneHtml.includes(t('task.session.stepsCount', { count: 8 })));
+    assert.ok(!doneHtml.includes('src/file-1.ts'), 'routine steps omitted from done stream');
 
-    // 3. Failed TaskPage: error summary shown prominently; exploratory reads collapsed, failed step visible.
+    // 3. Failed TaskPage: error summary shown prominently; only the failed step surfaces inline in the stream.
     const failedTask = makeTask('t-fail', {
       status: 'failed',
       error: '测试超时',
@@ -1121,18 +1108,13 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     );
     assert.ok(failedHtml.includes('测试超时'));
     assert.ok(
-      failedHtml.includes(
-        t('assistant.activity.failedSummary', {
-          total: 8,
-          failed: 1,
-          label: '运行 · pnpm test',
-        }),
-      ),
+      failedHtml.includes(t('assistant.activity.failedSingle', { label: '运行 · pnpm test' })),
     );
-    assert.ok(!failedHtml.includes('src/file-1.ts'), 'earlier steps stay collapsed');
+    assert.ok(failedHtml.includes(t('task.session.stepsCountFailed', { count: 8, failed: 1 })));
+    assert.ok(!failedHtml.includes('src/file-1.ts'), 'routine steps stay hidden in stream');
     assert.ok(failedHtml.includes('运行 · pnpm test'), 'failed command step stays visible');
 
-    // 4. Stopped TaskPage: stopped summary shown prominently; exploratory reads collapsed by default.
+    // 4. Stopped TaskPage: stopped summary shown prominently; routine steps stay in Task Info.
     const stoppedTask = makeTask('t-stop', {
       status: 'stopped',
       summary: '已处理一半后手动停止。',
@@ -1150,11 +1132,7 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
       }),
     );
     assert.ok(stoppedHtml.includes('已处理一半后手动停止。'));
-    assert.ok(
-      stoppedHtml.includes(
-        t('task.session.toolGroupDone', { count: 8, latest: '读取 · src/file-8.ts' }),
-      ),
-    );
-    assert.ok(!stoppedHtml.includes('src/file-1.ts'), 'stopped steps stay collapsed');
+    assert.ok(stoppedHtml.includes(t('task.session.stepsCount', { count: 8 })));
+    assert.ok(!stoppedHtml.includes('src/file-1.ts'), 'routine steps omitted from stopped stream');
   });
 });

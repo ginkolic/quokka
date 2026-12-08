@@ -1,6 +1,7 @@
-// Native mobile single-session task timeline blocks (DESIGN 4, 8, 9, 11, 14):
-// Unified Turn 1/Turn 2+ user bubbles, collapsible thoughts, smooth streaming prose, and quiet
-// borderless conversation-style collapsed tool groups (matching mobile ChatActivityGroup).
+// Native mobile single-session task timeline blocks (DESIGN 4, 8, 9, 11, 14, 15):
+// Unified Turn 1/Turn 2+ user bubbles, smooth streaming prose, conversation-aligned failed-only
+// inline tool notices (matching mobile ChatActivityGroup), and a secondary Execution Steps modal
+// row inside Task Info.
 import {
   cleanStepTitle,
   compactStepTitle,
@@ -11,7 +12,6 @@ import type { Task, TaskStep, TaskStepCategory, TaskTurn } from '@quokka/protoco
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import {
-  Brain,
   CaretDown,
   CaretRight,
   CaretUp,
@@ -23,15 +23,16 @@ import {
   PencilSimple,
   Plug,
   Terminal,
+  X,
   XCircle,
 } from 'phosphor-react-native';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { copyToClipboard } from '../lib/clipboard.ts';
 import { useMobileSmoothStream } from '../lib/use-smooth-stream.ts';
 import { monoStyle, textStyle, useTheme } from '../theme/index.tsx';
 import { Markdown } from './markdown.tsx';
-import { Card, CollapsibleText, WorkingRing } from './ui.tsx';
+import { Card, CollapsibleText, FullscreenModal, WorkingRing } from './ui.tsx';
 
 function formatClock(iso: string): string {
   const d = new Date(iso);
@@ -141,75 +142,6 @@ export function MobileTaskTurnUserBubble({
           style={[textStyle(theme, 'body', 'regular'), { color: theme.color['text.primary'] }]}
         />
       </View>
-    </View>
-  );
-}
-
-/** Collapsible reasoning block (DESIGN 4). */
-export function MobileTaskThoughtBlock({
-  text,
-  streaming = false,
-}: {
-  text: string;
-  streaming?: boolean;
-}) {
-  const theme = useTheme();
-  const [open, setOpen] = useState(streaming);
-  useEffect(() => {
-    if (!streaming) setOpen(false);
-  }, [streaming]);
-
-  return (
-    <View style={{ gap: theme.space['1'] }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        onPress={() => setOpen((v) => !v)}
-        style={({ pressed }) => [
-          styles.inlineRow,
-          styles.selfStart,
-          {
-            minHeight: 36,
-            paddingHorizontal: theme.space['2'],
-            borderRadius: theme.radius.button,
-            gap: theme.space['2'],
-            backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
-          },
-        ]}
-      >
-        {streaming ? (
-          <WorkingRing size={12} borderWidth={1.5} color={theme.color['text.muted']} />
-        ) : (
-          <Brain size={14} color={theme.color['text.muted']} />
-        )}
-        <Text style={[textStyle(theme, 'caption', 'medium'), { color: theme.color['text.muted'] }]}>
-          {t(streaming ? 'task.session.thinkingLive' : 'task.session.thoughtTitle')}
-        </Text>
-        <View style={open ? styles.rotated90 : undefined}>
-          <CaretRight size={12} color={theme.color['text.muted']} />
-        </View>
-      </Pressable>
-      {open && (
-        <View
-          style={{
-            marginLeft: theme.space['3'],
-            borderLeftWidth: 2,
-            borderLeftColor: theme.color.line,
-            paddingLeft: theme.space['3'],
-            paddingVertical: theme.space['1'],
-          }}
-        >
-          <Text
-            selectable
-            style={[
-              textStyle(theme, 'secondary', 'regular'),
-              { color: theme.color['text.secondary'] },
-            ]}
-          >
-            {text}
-          </Text>
-        </View>
-      )}
     </View>
   );
 }
@@ -350,37 +282,36 @@ function MobileStepOutputBox({ output, failed }: { output: string; failed: boole
 }
 
 /**
- * Quiet, borderless collapsible disclosure for a contiguous run of tool steps, matching
- * mobile Conversation's ChatActivityGroup visual grammar (DESIGN 1, 4, 8, 15).
+ * Quiet, borderless failure notice for tool steps in the mobile main stream, matching mobile
+ * Conversation's `ChatActivityGroup` (DESIGN 1, 4, 8, 15). Routine running/completed tool steps
+ * stay out of the stream and remain inspectable via the Task Info Execution Steps modal.
  */
 export function MobileTaskToolGroupBlock({
   steps,
-  running,
-  failedCount,
   liveOutputs,
 }: {
   steps: readonly TaskStep[];
-  running: boolean;
-  failedCount: number;
+  running?: boolean;
+  failedCount?: number;
   liveOutputs?: Readonly<Record<number, string>> | undefined;
 }) {
   const theme = useTheme();
-  const isSingle = steps.length === 1;
-  const singleStep = isSingle ? steps[0]! : undefined;
+  const failedSteps = steps.filter((step) => step.status === 'failed');
+  const isSingle = failedSteps.length === 1;
+  const singleStep = isSingle ? failedSteps[0]! : undefined;
   const singleOutput = singleStep ? (liveOutputs?.[singleStep.id] ?? singleStep.detail) : undefined;
-  const singleFailed = Boolean(singleStep && singleStep.status === 'failed');
 
-  const [isOpen, setIsOpen] = useState(() => Boolean(singleFailed && singleOutput?.trim()));
+  const [isOpen, setIsOpen] = useState(() => Boolean(singleStep && singleOutput?.trim()));
   const [openStepIds, setOpenStepIds] = useState<Record<number, boolean>>({});
+
+  if (failedSteps.length === 0) return null;
 
   const labelOf = (step: TaskStep) => compactStepTitle(step.title) || cleanStepTitle(step.title);
 
   if (singleStep) {
     const label = labelOf(singleStep);
     const hasOutput = Boolean(singleOutput?.trim());
-    const category = inferTaskStepCategory(singleStep);
-    const headline = singleFailed ? t('assistant.activity.failedSingle', { label }) : label;
-    const icon = <StepCategoryIcon category={category} status={singleStep.status} />;
+    const headline = t('assistant.activity.failedSingle', { label });
 
     return (
       <View style={{ gap: theme.space['1'] }}>
@@ -388,44 +319,43 @@ export function MobileTaskToolGroupBlock({
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: isOpen }}
+            accessibilityLabel={
+              isOpen ? t('assistant.activity.hideSteps') : t('assistant.activity.showSteps')
+            }
             onPress={() => setIsOpen((v) => !v)}
             style={[styles.inlineRow, { minHeight: theme.size.touch, gap: theme.space['2'] }]}
           >
-            <View style={styles.stepIcon}>{icon}</View>
+            <View style={styles.stepIcon}>
+              <XCircle size={16} color={theme.color['status.failed']} />
+            </View>
             <Text
               numberOfLines={isOpen ? undefined : 1}
               style={[
                 textStyle(theme, 'secondary', 'regular'),
                 styles.flex1,
-                {
-                  color: singleFailed
-                    ? theme.color['status.failed']
-                    : theme.color['text.secondary'],
-                },
+                { color: theme.color['status.failed'] },
               ]}
             >
               {headline}
             </Text>
             {singleStep.outsideWorkspace && <OutsideWorkspacePill />}
             {isOpen ? (
-              <CaretUp size={16} color={theme.color['text.muted']} />
+              <CaretUp size={16} color={theme.color['status.failed']} />
             ) : (
-              <CaretDown size={16} color={theme.color['text.muted']} />
+              <CaretDown size={16} color={theme.color['status.failed']} />
             )}
           </Pressable>
         ) : (
-          <View style={[styles.inlineRow, { minHeight: 36, gap: theme.space['2'] }]}>
-            <View style={styles.stepIcon}>{icon}</View>
+          <View style={[styles.inlineRow, { minHeight: theme.size.touch, gap: theme.space['2'] }]}>
+            <View style={styles.stepIcon}>
+              <XCircle size={16} color={theme.color['status.failed']} />
+            </View>
             <Text
               numberOfLines={1}
               style={[
                 textStyle(theme, 'secondary', 'regular'),
                 styles.flex1,
-                {
-                  color: singleFailed
-                    ? theme.color['status.failed']
-                    : theme.color['text.secondary'],
-                },
+                { color: theme.color['status.failed'] },
               ]}
             >
               {headline}
@@ -433,43 +363,17 @@ export function MobileTaskToolGroupBlock({
             {singleStep.outsideWorkspace && <OutsideWorkspacePill />}
           </View>
         )}
-        {hasOutput && isOpen && (
-          <MobileStepOutputBox output={singleOutput!} failed={singleFailed} />
-        )}
+        {hasOutput && isOpen && <MobileStepOutputBox output={singleOutput!} failed />}
       </View>
     );
   }
 
-  const hasFailed = !running && failedCount > 0;
-  const latestRunning = steps.findLast((s) => s.status === 'running');
-  const latestFailed = steps.findLast((s) => s.status === 'failed');
-  const latestStep = steps.at(-1)!;
-
-  const summaryText = running
-    ? latestRunning
-      ? t('task.session.toolGroupCurrent', {
-          current: labelOf(latestRunning),
-          count: steps.length,
-        })
-      : t('task.session.toolGroupRunning', { count: steps.length })
-    : hasFailed
-      ? t('assistant.activity.failedSummary', {
-          total: steps.length,
-          failed: failedCount,
-          label: labelOf(latestFailed ?? latestStep),
-        })
-      : t('task.session.toolGroupDone', {
-          count: steps.length,
-          latest: labelOf(latestStep),
-        });
-
-  const groupIcon = running ? (
-    <WorkingRing size={13} borderWidth={2} color={theme.color.accent} />
-  ) : hasFailed ? (
-    <XCircle size={16} color={theme.color['status.failed']} />
-  ) : (
-    <Check size={16} color={theme.color['status.done']} />
-  );
+  const latestFailed = failedSteps.at(-1)!;
+  const summaryText = t('assistant.activity.failedSummary', {
+    total: failedSteps.length,
+    failed: failedSteps.length,
+    label: labelOf(latestFailed),
+  });
 
   return (
     <View style={{ gap: theme.space['1'] }}>
@@ -482,21 +386,23 @@ export function MobileTaskToolGroupBlock({
         onPress={() => setIsOpen((v) => !v)}
         style={[styles.inlineRow, { minHeight: theme.size.touch, gap: theme.space['2'] }]}
       >
-        <View style={styles.stepIcon}>{groupIcon}</View>
+        <View style={styles.stepIcon}>
+          <XCircle size={16} color={theme.color['status.failed']} />
+        </View>
         <Text
           numberOfLines={1}
           style={[
             textStyle(theme, 'secondary', 'regular'),
             styles.flex1,
-            { color: hasFailed ? theme.color['status.failed'] : theme.color['text.secondary'] },
+            { color: theme.color['status.failed'] },
           ]}
         >
           {summaryText}
         </Text>
         {isOpen ? (
-          <CaretUp size={16} color={theme.color['text.muted']} />
+          <CaretUp size={16} color={theme.color['status.failed']} />
         ) : (
-          <CaretDown size={16} color={theme.color['text.muted']} />
+          <CaretDown size={16} color={theme.color['status.failed']} />
         )}
       </Pressable>
 
@@ -510,14 +416,11 @@ export function MobileTaskToolGroupBlock({
             gap: theme.space['1'],
           }}
         >
-          {steps.map((step) => {
+          {failedSteps.map((step) => {
             const label = labelOf(step);
             const output = liveOutputs?.[step.id] ?? step.detail;
             const hasOutput = Boolean(output?.trim());
-            const isFailed = step.status === 'failed';
-            const category = inferTaskStepCategory(step);
-            const detailOpen = openStepIds[step.id] ?? (isFailed && hasOutput);
-            const icon = <StepCategoryIcon category={category} status={step.status} />;
+            const detailOpen = openStepIds[step.id] ?? hasOutput;
 
             return (
               <View key={step.id} style={{ gap: theme.space['1'] }}>
@@ -531,17 +434,15 @@ export function MobileTaskToolGroupBlock({
                       { minHeight: theme.size.touch, gap: theme.space['2'] },
                     ]}
                   >
-                    <View style={styles.stepIcon}>{icon}</View>
+                    <View style={styles.stepIcon}>
+                      <XCircle size={16} color={theme.color['status.failed']} />
+                    </View>
                     <Text
                       numberOfLines={detailOpen ? undefined : 2}
                       style={[
                         textStyle(theme, 'secondary', 'regular'),
                         styles.flex1,
-                        {
-                          color: isFailed
-                            ? theme.color['status.failed']
-                            : theme.color['text.secondary'],
-                        },
+                        { color: theme.color['status.failed'] },
                       ]}
                     >
                       {label}
@@ -555,17 +456,15 @@ export function MobileTaskToolGroupBlock({
                   </Pressable>
                 ) : (
                   <View style={[styles.inlineRow, { minHeight: 32, gap: theme.space['2'] }]}>
-                    <View style={styles.stepIcon}>{icon}</View>
+                    <View style={styles.stepIcon}>
+                      <XCircle size={16} color={theme.color['status.failed']} />
+                    </View>
                     <Text
                       numberOfLines={2}
                       style={[
                         textStyle(theme, 'secondary', 'regular'),
                         styles.flex1,
-                        {
-                          color: isFailed
-                            ? theme.color['status.failed']
-                            : theme.color['text.secondary'],
-                        },
+                        { color: theme.color['status.failed'] },
                       ]}
                     >
                       {label}
@@ -573,9 +472,7 @@ export function MobileTaskToolGroupBlock({
                     {step.outsideWorkspace && <OutsideWorkspacePill />}
                   </View>
                 )}
-                {hasOutput && detailOpen && (
-                  <MobileStepOutputBox output={output!} failed={isFailed} />
-                )}
+                {hasOutput && detailOpen && <MobileStepOutputBox output={output!} failed />}
               </View>
             );
           })}
@@ -585,7 +482,247 @@ export function MobileTaskToolGroupBlock({
   );
 }
 
-/** Render one block from `buildTaskSessionStream`. */
+/**
+ * Quiet secondary metadata row inside Mobile Task Info (`执行步骤 · N 步 ›`) opening a fullscreen
+ * modal with the full per-turn execution step record (DESIGN 1.1, 4, 15).
+ */
+export function MobileTaskStepsInfoRow({
+  steps,
+  liveOutputs,
+}: {
+  steps: readonly TaskStep[];
+  liveOutputs?: Readonly<Record<number, string>> | undefined;
+}) {
+  const theme = useTheme();
+  const [modalOpen, setModalOpen] = useState(false);
+  const [openStepIds, setOpenStepIds] = useState<Record<number, boolean>>({});
+
+  if (steps.length === 0) return null;
+
+  const failedCount = steps.filter((s) => s.status === 'failed').length;
+  const valueLabel =
+    failedCount > 0
+      ? t('task.session.stepsCountFailed', { count: steps.length, failed: failedCount })
+      : t('task.session.stepsCount', { count: steps.length });
+
+  const turnNumbers = [...new Set(steps.map((s) => s.turn ?? 1))].sort((a, b) => a - b);
+  const multiTurn = turnNumbers.length > 1;
+
+  const renderSteps = (list: readonly TaskStep[]) =>
+    list.map((step, idx) => {
+      const label = cleanStepTitle(step.title);
+      const output = liveOutputs?.[step.id] ?? step.detail;
+      const hasOutput = Boolean(output?.trim());
+      const isFailed = step.status === 'failed';
+      const category = inferTaskStepCategory(step);
+      const detailOpen = openStepIds[step.id] ?? (isFailed && hasOutput);
+      const time = formatClock(step.at);
+      const icon = <StepCategoryIcon category={category} status={step.status} />;
+
+      return (
+        <View
+          key={step.id}
+          style={{
+            borderTopWidth: idx === 0 ? 0 : StyleSheet.hairlineWidth,
+            borderTopColor: theme.color.line,
+            paddingVertical: theme.space['1'],
+            gap: theme.space['1'],
+          }}
+        >
+          {hasOutput ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: detailOpen }}
+              onPress={() => setOpenStepIds((prev) => ({ ...prev, [step.id]: !detailOpen }))}
+              style={[styles.inlineRow, { minHeight: theme.size.touch, gap: theme.space['2'] }]}
+            >
+              <View style={styles.stepIcon}>{icon}</View>
+              <Text
+                numberOfLines={detailOpen ? undefined : 2}
+                style={[
+                  textStyle(theme, 'secondary', 'regular'),
+                  styles.flex1,
+                  {
+                    color: isFailed ? theme.color['status.failed'] : theme.color['text.primary'],
+                  },
+                ]}
+              >
+                {label}
+              </Text>
+              {step.outsideWorkspace && <OutsideWorkspacePill />}
+              {time ? (
+                <Text
+                  style={[
+                    textStyle(theme, 'caption', 'regular'),
+                    { color: theme.color['text.muted'], fontVariant: ['tabular-nums'] },
+                  ]}
+                >
+                  {time}
+                </Text>
+              ) : null}
+              {detailOpen ? (
+                <CaretUp size={14} color={theme.color['text.muted']} />
+              ) : (
+                <CaretDown size={14} color={theme.color['text.muted']} />
+              )}
+            </Pressable>
+          ) : (
+            <View style={[styles.inlineRow, { minHeight: 36, gap: theme.space['2'] }]}>
+              <View style={styles.stepIcon}>{icon}</View>
+              <Text
+                style={[
+                  textStyle(theme, 'secondary', 'regular'),
+                  styles.flex1,
+                  {
+                    color: isFailed ? theme.color['status.failed'] : theme.color['text.primary'],
+                  },
+                ]}
+              >
+                {label}
+              </Text>
+              {step.outsideWorkspace && <OutsideWorkspacePill />}
+              {time ? (
+                <Text
+                  style={[
+                    textStyle(theme, 'caption', 'regular'),
+                    { color: theme.color['text.muted'], fontVariant: ['tabular-nums'] },
+                  ]}
+                >
+                  {time}
+                </Text>
+              ) : null}
+            </View>
+          )}
+          {hasOutput && detailOpen && <MobileStepOutputBox output={output!} failed={isFailed} />}
+        </View>
+      );
+    });
+
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('task.session.stepsOpenAria', { count: steps.length })}
+        onPress={() => setModalOpen(true)}
+        style={({ pressed }) => [
+          styles.inlineRow,
+          styles.spaceBetween,
+          {
+            minHeight: theme.size.touch,
+            paddingHorizontal: theme.space['4'],
+            paddingVertical: theme.space['2'],
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: theme.color.line,
+            gap: theme.space['3'],
+            backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
+          },
+        ]}
+      >
+        <Text
+          style={[textStyle(theme, 'secondary', 'regular'), { color: theme.color['text.muted'] }]}
+        >
+          {t('task.session.stepsLabel')}
+        </Text>
+        <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
+          <Text
+            style={[
+              textStyle(theme, 'secondary', 'medium'),
+              {
+                color: failedCount > 0 ? theme.color['status.failed'] : theme.color['text.primary'],
+                fontVariant: ['tabular-nums'],
+              },
+            ]}
+          >
+            {valueLabel}
+          </Text>
+          <CaretRight size={14} color={theme.color['text.muted']} />
+        </View>
+      </Pressable>
+
+      <FullscreenModal
+        visible={modalOpen}
+        onClose={() => setModalOpen(false)}
+        header={
+          <View
+            style={[
+              styles.inlineRow,
+              styles.spaceBetween,
+              {
+                minHeight: 56,
+                paddingHorizontal: theme.space['4'],
+                borderBottomWidth: StyleSheet.hairlineWidth,
+                borderBottomColor: theme.color.line,
+                gap: theme.space['3'],
+              },
+            ]}
+          >
+            <View style={styles.flex1}>
+              <Text
+                numberOfLines={1}
+                style={[
+                  textStyle(theme, 'heading', 'semibold'),
+                  { color: theme.color['text.primary'] },
+                ]}
+              >
+                {t('task.session.stepsDialogTitle')}
+              </Text>
+              <Text
+                style={[
+                  textStyle(theme, 'caption', 'regular'),
+                  { color: theme.color['text.muted'], fontVariant: ['tabular-nums'] },
+                ]}
+              >
+                {valueLabel}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('detail.close')}
+              onPress={() => setModalOpen(false)}
+              style={({ pressed }) => [
+                styles.iconBtn,
+                {
+                  width: theme.size.touch,
+                  height: theme.size.touch,
+                  borderRadius: theme.radius.button,
+                  backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
+                },
+              ]}
+            >
+              <X size={20} color={theme.color['text.secondary']} />
+            </Pressable>
+          </View>
+        }
+      >
+        <ScrollView
+          contentContainerStyle={{
+            paddingHorizontal: theme.space['4'],
+            paddingVertical: theme.space['3'],
+            gap: theme.space['4'],
+          }}
+        >
+          {multiTurn
+            ? turnNumbers.map((num) => (
+                <View key={num} style={{ gap: theme.space['2'] }}>
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'semibold'),
+                      { color: theme.color['text.muted'] },
+                    ]}
+                  >
+                    {t('task.session.stepsTurnHeading', { num })}
+                  </Text>
+                  <View>{renderSteps(steps.filter((s) => (s.turn ?? 1) === num))}</View>
+                </View>
+              ))
+            : renderSteps(steps)}
+        </ScrollView>
+      </FullscreenModal>
+    </>
+  );
+}
+
+/** Render one block from `buildTaskSessionStream` in the calm mobile stream. */
 export function MobileTaskSessionBlockItem({
   block,
   isTurnConclusion,
@@ -595,7 +732,7 @@ export function MobileTaskSessionBlockItem({
 }) {
   switch (block.kind) {
     case 'thought':
-      return <MobileTaskThoughtBlock text={block.text} streaming={Boolean(block.streaming)} />;
+      return null;
     case 'text':
       return (
         <MobileTaskStreamTextBlock
@@ -620,12 +757,12 @@ const styles = StyleSheet.create({
   flex1: {
     flex: 1,
   },
-  selfStart: {
-    alignSelf: 'flex-start',
-  },
   inlineRow: {
     flexDirection: 'row',
     alignItems: 'center',
+  },
+  spaceBetween: {
+    justifyContent: 'space-between',
   },
   endRow: {
     flexDirection: 'row',
@@ -650,8 +787,5 @@ const styles = StyleSheet.create({
   iconBtn: {
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  rotated90: {
-    transform: [{ rotate: '90deg' }],
   },
 });

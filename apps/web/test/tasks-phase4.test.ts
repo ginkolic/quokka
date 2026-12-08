@@ -212,12 +212,14 @@ describe('Phase 4: Tasks list and Task detail', () => {
       'Ask Assistant button should not render on the task page',
     );
 
-    // Waiting state sections: Turn 1 user bubble, Conclusion prose, Diff, Steps, and active composer.
+    // Waiting state sections: Turn 1 user bubble, Conclusion prose, Diff, Task Info steps row, and active composer.
     // (ApprovalCard itself uses client-only usePlace() inside CardQuestion, verified live in browser.)
     assert.ok(headerHtml.includes(task.goal));
     assert.ok(headerHtml.includes(task.summary!));
     assert.ok(headerHtml.includes('test/date.test.ts'));
-    assert.ok(headerHtml.includes('运行全部测试'));
+    assert.ok(headerHtml.includes(t('task.session.stepsLabel')));
+    assert.ok(headerHtml.includes(t('task.session.stepsCount', { count: 2 })));
+    assert.equal(headerHtml.includes('运行全部测试'), false);
     assert.ok(headerHtml.includes(t('task.p4.composerActive')));
 
     // Back link also honors other origins (e.g. chat, tasks).
@@ -286,18 +288,16 @@ describe('Phase 4: Tasks list and Task detail', () => {
       }),
     );
     assert.ok(withoutResearchData.includes(research.goal));
-    assert.ok(
-      withoutResearchData.includes(
-        t('task.session.toolGroupCurrent', { current: '正在读 sqlite-vec 的文档', count: 2 }),
-      ),
-    );
+    assert.ok(withoutResearchData.includes('qk-eating-head'));
+    assert.ok(withoutResearchData.includes(t('assistant.livePhase.searching')));
+    assert.ok(withoutResearchData.includes(t('task.session.stepsCount', { count: 2 })));
     assert.ok(!withoutResearchData.includes('定下三个候选'));
     assert.equal(withoutResearchData.includes(t('task.p4.mandateWorkspaceWrite')), false);
     // #111 sections must be hidden when daemon does not provide structured research data.
     assert.ok(!withoutResearchData.includes(t('task.p4.findingsTitle')));
     assert.ok(!withoutResearchData.includes('读过的资料'));
 
-    // Once #111 populates structured research data (protocol Task.research), plan/findings/sources render cleanly.
+    // Structured research data keeps read sources in the right rail while omitting flat plan/findings cards while running.
     const withResearchDataTask: Task = {
       ...research,
       research: {
@@ -329,11 +329,11 @@ describe('Phase 4: Tasks list and Task detail', () => {
         initialSteps: steps,
       }),
     );
-    assert.ok(withResearchData.includes('sqlite-vec、LanceDB、Chroma'));
-    assert.ok(withResearchData.includes('写对比和建议'));
-    assert.ok(withResearchData.includes(t('task.p4.findingsTitle')));
-    assert.ok(withResearchData.includes('LanceDB 嵌入在进程里，不用另起服务。'));
-    assert.ok(withResearchData.includes('还没测性能，最后的建议以报告为准。'));
+    assert.ok(!withResearchData.includes('sqlite-vec、LanceDB、Chroma'));
+    assert.ok(!withResearchData.includes('写对比和建议'));
+    assert.ok(!withResearchData.includes(t('task.p4.findingsTitle')));
+    assert.ok(withResearchData.includes('qk-eating-head'));
+    assert.ok(withResearchData.includes(t('assistant.livePhase.searching')));
     assert.ok(withResearchData.includes(t('task.p4.sourcesTitle', { count: 2 })));
     assert.ok(withResearchData.includes('>lancedb.github.io<'));
     assert.ok(
@@ -355,6 +355,18 @@ describe('Phase 4: Tasks list and Task detail', () => {
         t('task.p4.sourcePreviewFile', { ref: 'github.com/asg017/sqlite-vec' }),
       ),
     );
+
+    // Stopped research task with no prose falls back to showing interim findings so partial work is preserved.
+    const stoppedResearchHtml = renderToStaticMarkup(
+      createElement(taskMod.TaskPage, {
+        id: research.id,
+        from: 'today',
+        state: makeState({ tasks: [{ ...withResearchDataTask, status: 'stopped' }] }),
+        initialSteps: steps,
+      }),
+    );
+    assert.ok(stoppedResearchHtml.includes(t('task.p4.findingsTitle')));
+    assert.ok(stoppedResearchHtml.includes('LanceDB 嵌入在进程里，不用另起服务。'));
 
     // Explicit repository workspace file source renders a clickable preview button; mount sources stay plain text.
     const repoWithSourcesTask = makeTask('t-repo-sources', {
@@ -445,11 +457,8 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.ok(failedHtml.includes(t('task.p4.retry')));
     assert.ok(failedHtml.includes(t('task.p4.tryOtherWorker', { runtime: 'pi' })));
     assert.ok(failedHtml.includes(t('task.p4.viewRawLog')));
-    assert.ok(
-      failedHtml.includes(
-        t('assistant.activity.failedSummary', { total: 2, failed: 1, label: '安装依赖' }),
-      ),
-    );
+    assert.ok(failedHtml.includes(t('assistant.activity.failedSingle', { label: '安装依赖' })));
+    assert.ok(failedHtml.includes(t('task.session.stepsCountFailed', { count: 2, failed: 1 })));
     assert.ok(!failedHtml.includes('列出可升级包'));
 
     // 2b. Failed before workspace creation: hides retry and switch-worker buttons, blocks composer
@@ -753,13 +762,13 @@ describe('Phase 4: Tasks list and Task detail', () => {
         ],
       }),
     );
-    const runStep1Idx = runningHtml.indexOf('第一轮的旧步骤');
     const runR1Idx = runningHtml.indexOf(turn1Reply);
     const runP2Idx = runningHtml.indexOf(turn2Prompt);
-    const runStep2Idx = runningHtml.indexOf('第二轮的实时步骤');
-    assert.ok(
-      runStep1Idx >= 0 && runR1Idx > runStep1Idx && runP2Idx > runR1Idx && runStep2Idx > runP2Idx,
-    );
+    const runLiveIdx = runningHtml.indexOf('qk-eating-head');
+    assert.ok(runR1Idx >= 0 && runP2Idx > runR1Idx && runLiveIdx > runP2Idx);
+    assert.equal(runningHtml.includes('第一轮的旧步骤'), false);
+    assert.equal(runningHtml.includes('第二轮的实时步骤'), false);
+    assert.ok(runningHtml.includes(t('task.session.stepsCount', { count: 2 })));
 
     // Waiting after Turn 2: Turn 1 stays at top and Turn 2 reply appears once after Turn 2 prompt.
     const waitingTask = makeTask('t-multi-wait', {
@@ -856,8 +865,8 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.ok(freshHtml.includes(t('task.turnSessionFreshNotice')));
   });
 
-  test('TaskPage folds long progress steps, research plans, and read sources by default with expand/collapse controls', () => {
-    // 1. Consecutive exploratory read steps (8 steps) group into one compact collapsed strip.
+  test('TaskPage hides routine steps from stream, keeps Execution Steps row in Task Info, and folds long read sources by default', () => {
+    // 1. Consecutive exploratory read steps (8 steps) stay out of the main stream while live indicator + Task Info row render.
     const longStepsTask = makeTask('t-long-steps', {
       title: '重构全部接口测试',
       status: 'running',
@@ -880,16 +889,13 @@ describe('Phase 4: Tasks list and Task detail', () => {
         initialSteps: manySteps,
       }),
     );
-    assert.ok(
-      stepsHtml.includes(
-        t('task.session.toolGroupCurrent', { current: '读取 · src/file-8.ts', count: 8 }),
-      ),
-    );
-    assert.ok(stepsHtml.includes('aria-expanded="false"'));
+    assert.ok(stepsHtml.includes('qk-eating-head'));
+    assert.ok(stepsHtml.includes(t('assistant.livePhase.searching')));
+    assert.ok(stepsHtml.includes(t('task.session.stepsCount', { count: 8 })));
     assert.ok(!stepsHtml.includes('src/file-1.ts'));
-    assert.ok(stepsHtml.includes('src/file-8.ts'));
+    assert.ok(!stepsHtml.includes('src/file-8.ts'));
 
-    // 2. Long structured research plan (7 steps) and read sources (6 sources) both fold by default.
+    // 2. Long read sources (6 sources) fold by default, and flat research plan cards stay out of the main stream.
     const longResearchTask = makeTask('t-long-research', {
       title: '调研本地推理引擎',
       status: 'running',
@@ -920,7 +926,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
         state: makeState({ tasks: [longResearchTask] }),
       }),
     );
-    assert.ok(researchHtml.includes(t('task.p4.progressExpandAll', { count: 7 })));
+    assert.ok(!researchHtml.includes(t('task.p4.progressExpandAll', { count: 7 })));
     assert.ok(researchHtml.includes(t('task.p4.sourcesTitle', { count: 6 })));
     assert.ok(researchHtml.includes(t('task.p4.sourcesExpandMore', { count: 3 })));
     assert.ok(researchHtml.includes('<div hidden="">'));
@@ -1188,12 +1194,10 @@ describe('Phase 4: Tasks list and Task detail', () => {
       'status label must appear once in embedded header, not duplicated',
     );
 
-    // 3. Consecutive read steps group cleanly in embedded panel and compact the deep path.
-    assert.ok(
-      embeddedHtml.includes('test/shared.test.ts'),
-      'embedded panel should compact deep paths so filenames stay visible',
-    );
-    assert.ok(embeddedHtml.includes('aria-expanded="false"'));
+    // 3. Embedded panel shows calm QuokkaEatingMark + searching phase instead of raw step paths.
+    assert.ok(embeddedHtml.includes('qk-eating-head'));
+    assert.ok(embeddedHtml.includes(t('assistant.livePhase.searching')));
+    assert.equal(embeddedHtml.includes('shared.test.ts'), false);
 
     // 4. Queued follow-up highlights 立即执行 distinctly from muted 排队中 status.
     assert.match(embeddedHtml, new RegExp(`text-status-needs-you[^>]*>${t('task.queuedRunNow')}<`));

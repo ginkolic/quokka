@@ -69,7 +69,7 @@ describe('Single-session task UI', () => {
     assert.equal(rTask.taskId, 'abc-123');
   });
 
-  test('TaskPage collapses tool runs like Conversation, omits composer cockpit/mandate footer and workspace active/clean chrome', () => {
+  test('TaskPage mirrors Conversation tools/loading: hides routine steps & thoughts in stream, exposes Execution Steps in Task Info, and surfaces failed steps inline', () => {
     const task = makeTask('t-single', {
       status: 'waiting',
       turnCount: 1,
@@ -173,27 +173,71 @@ describe('Single-session task UI', () => {
       else if (!inTag) visible += ch;
     }
     const goalIdx = visible.indexOf(task.goal);
-    const thoughtIdx = visible.indexOf(t('task.session.thoughtTitle'));
     const textIdx = visible.indexOf('我先查看相关文件并验证测试。');
-    const toolGroupIdx = visible.indexOf(
-      t('task.session.toolGroupDone', { count: 3, latest: '修改 · src/a.ts' }),
-    );
     const draftIdx = visible.indexOf('修改已完成，准备推送前请你确认。');
     const approvalIdx = visible.indexOf('推送分支 fix/session 到远端');
 
     assert.ok(goalIdx >= 0, 'Turn 1 user prompt renders');
-    assert.ok(thoughtIdx > goalIdx, 'thought renders after Turn 1 user bubble');
-    assert.ok(textIdx > thoughtIdx, 'interleaved text renders after thought');
-    assert.ok(toolGroupIdx > textIdx, 'all consecutive tool steps collapse into one quiet row');
-    assert.ok(
-      !visible.includes('搜索 · handleStream'),
-      'intermediate steps stay collapsed by default',
+    assert.ok(textIdx > goalIdx, 'interleaved text renders after Turn 1 user bubble');
+    assert.equal(
+      visible.includes(t('task.session.thoughtTitle')),
+      false,
+      'inline thought disclosures stay hidden in the calm main stream',
     );
-    assert.ok(draftIdx > toolGroupIdx, 'live task.draft renders at tail of turn');
+    assert.equal(
+      visible.includes('读取 · src/a.ts'),
+      false,
+      'routine tool steps stay hidden in the main stream',
+    );
+    assert.equal(
+      visible.includes('搜索 · handleStream'),
+      false,
+      'routine tool steps stay hidden in the main stream',
+    );
+    assert.equal(
+      visible.includes('修改 · src/a.ts'),
+      false,
+      'routine tool steps stay hidden in the main stream',
+    );
+    assert.ok(draftIdx > textIdx, 'live task.draft renders at tail of turn');
     assert.ok(
       approvalIdx > draftIdx,
       'pending approval card is anchored at bottom after live stream',
     );
+    // Secondary Execution Steps inspector row stays available in Task Info.
+    assert.ok(visible.includes(t('task.session.stepsLabel')));
+    assert.ok(visible.includes(t('task.session.stepsCount', { count: 3 })));
+
+    // Running task renders QuokkaEatingMark + calm phase label (no flat tool group).
+    const runningTask = makeTask('t-live', {
+      status: 'running',
+      startedAt: '2026-12-07T07:55:00.000Z',
+    });
+    const runningHtml = renderToStaticMarkup(
+      createElement(taskMod.TaskPage, {
+        id: runningTask.id,
+        state: makeState({ tasks: [runningTask] }),
+        initialTurns: [{ num: 1, at: runningTask.createdAt, prompt: runningTask.goal }],
+        initialSteps: [
+          {
+            id: 10,
+            taskId: runningTask.id,
+            at: '2026-12-07T08:00:10.000Z',
+            kind: 'tool',
+            category: 'read',
+            title: '读取 · src/parser.ts',
+            status: 'running',
+            turn: 1,
+          },
+        ],
+      }),
+    );
+    assert.ok(runningHtml.includes('qk-eating-head'), 'running task shows QuokkaEatingMark');
+    assert.ok(
+      runningHtml.includes(t('assistant.livePhase.searching')),
+      'running read step maps to calm searching phase label',
+    );
+    assert.equal(runningHtml.includes('读取 · src/parser.ts'), false);
 
     // Composer does not include model/thinking picker or mandate footer.
     assert.equal(html.includes(t('task.session.modelPickerAria')), false);

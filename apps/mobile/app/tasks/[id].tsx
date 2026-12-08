@@ -9,7 +9,6 @@ import {
   cacheHitPercent,
   canAskAssistant,
   classifyTaskFilePreview,
-  cleanStepTitle,
   clockTime,
   composerPlaceholder,
   fetchTaskAutoAllowedCounts,
@@ -26,9 +25,9 @@ import {
   parseDiffFiles,
   previewableSourceFilePath,
   proposalOutcomeText,
+  resolveTaskLivePhase,
   runtimeLimitNote,
   safeSourceExternalUrl,
-  selectTaskPlanWindow,
   selectTaskSourcesWindow,
   selectTaskWatchdogAlert,
   selectWorkspaceFilesWindow,
@@ -36,7 +35,6 @@ import {
   taskAutoAllowedText,
   taskElapsedMs,
   taskOriginMessage,
-  taskTurnView,
   type TaskAutoAllowedCounts,
 } from '@quokka/client-core';
 import type {
@@ -48,7 +46,6 @@ import type {
   TaskFile,
   TaskFileContent,
   TaskResearch,
-  TaskResearchPlanStep,
   TaskResearchSource,
   TaskResearchSourceKind,
   TaskStep,
@@ -91,6 +88,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { SettledCard } from '../../src/components/approval-card.tsx';
+import { ConversationLiveIndicator } from '../../src/components/chat-activity.tsx';
 import {
   ComposerAttachmentFeedback,
   ComposerAttachmentModals,
@@ -104,6 +102,7 @@ import { Markdown } from '../../src/components/markdown.tsx';
 import { MobileTaskNextCard } from '../../src/components/task-next-card.tsx';
 import {
   MobileTaskSessionBlockItem,
+  MobileTaskStepsInfoRow,
   MobileTaskTurnUserBubble,
 } from '../../src/components/task-session-blocks.tsx';
 import { NavOrb, PullUpBar } from '../../src/components/thumb-nav.tsx';
@@ -346,109 +345,6 @@ function CardFoldToggle({
         {label}
       </Text>
     </Pressable>
-  );
-}
-
-function ResearchPlanCard({
-  heading,
-  plan,
-  resetKey,
-}: {
-  heading: string;
-  plan: readonly TaskResearchPlanStep[];
-  resetKey?: string | undefined;
-}) {
-  const theme = useTheme();
-  const [showAll, setShowAll] = useState(false);
-  useEffect(() => {
-    setShowAll(false);
-  }, [resetKey]);
-
-  const planWindow = useMemo(() => selectTaskPlanWindow(plan), [plan]);
-  if (plan.length === 0) return null;
-
-  const visiblePlan =
-    planWindow.foldable && !showAll ? plan.slice(planWindow.start, planWindow.end) : plan;
-  const startIdx = planWindow.foldable && !showAll ? planWindow.start : 0;
-
-  return (
-    <View style={{ gap: theme.space['2'] }}>
-      <SectionLabel text={heading} />
-      <Card style={{ borderWidth: 0, overflow: 'hidden' }}>
-        {planWindow.foldable && showAll && (
-          <CardFoldToggle
-            edge="top"
-            expanded
-            label={t('task.p4.sectionCollapse')}
-            onToggle={() => setShowAll(false)}
-          />
-        )}
-        <View style={{ padding: theme.space['4'], gap: theme.space['2'] }}>
-          {visiblePlan.map((step, idx) => (
-            <View key={startIdx + idx} style={[styles.stepRow, { gap: theme.space['3'] }]}>
-              <View style={styles.stepIcon}>
-                {step.status === 'done' ? (
-                  <Check size={16} color={theme.color['status.done']} />
-                ) : step.status === 'current' ? (
-                  <WorkingRing size={12} borderWidth={2} color={theme.color.accent} />
-                ) : (
-                  <View
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: theme.radius.full,
-                      backgroundColor: theme.color.line,
-                    }}
-                  />
-                )}
-              </View>
-              <View style={styles.flex1}>
-                <Text
-                  style={[
-                    textStyle(theme, 'body', 'regular'),
-                    {
-                      color:
-                        step.status === 'planned'
-                          ? theme.color['text.muted']
-                          : theme.color['text.primary'],
-                    },
-                  ]}
-                >
-                  {step.text}
-                </Text>
-                {step.detail ? (
-                  <Text
-                    style={[
-                      textStyle(theme, 'secondary', 'regular'),
-                      {
-                        color:
-                          step.status === 'planned'
-                            ? theme.color['text.muted']
-                            : theme.color['text.secondary'],
-                      },
-                    ]}
-                  >
-                    {step.detail}
-                  </Text>
-                ) : null}
-              </View>
-            </View>
-          ))}
-        </View>
-        {planWindow.foldable && (
-          <CardFoldToggle
-            edge="bottom"
-            expanded={showAll}
-            label={
-              showAll
-                ? t('task.p4.sectionCollapse')
-                : t('task.p4.progressExpandAll', { count: plan.length })
-            }
-            onToggle={() => setShowAll((v) => !v)}
-          />
-        )}
-      </Card>
-    </View>
   );
 }
 
@@ -1709,15 +1605,21 @@ export default function TaskDetailScreen() {
     return res.ok;
   };
 
-  const turnView = useMemo(
-    () => (task ? taskTurnView(task, turns, steps) : undefined),
-    [task, turns, steps],
-  );
   const sessionStream = useMemo(
     () => (task ? buildTaskSessionStream({ task, turns, steps, drafts: taskDrafts }) : undefined),
     [task, turns, steps, taskDrafts],
   );
-  const activeStepLabel = turnView?.activeStepLabel;
+  const liveStepOutputs = useMemo(() => {
+    const map: Record<number, string> = {};
+    for (const entry of sessionStream?.turns ?? []) {
+      for (const block of entry.blocks) {
+        if (block.kind === 'tool-group' && block.liveOutputs) {
+          Object.assign(map, block.liveOutputs);
+        }
+      }
+    }
+    return map;
+  }, [sessionStream]);
   const canCleanWorkspace =
     Boolean(task) &&
     over &&
@@ -1782,10 +1684,11 @@ export default function TaskDetailScreen() {
         .filter(Boolean)
         .join(' · ')
     : '';
-  const showLiveResearchFindings = Boolean(
-    task &&
-    researchData?.findings?.length &&
-    (task.status === 'running' || task.status === 'queued' || task.status === 'stopped'),
+  const hasStreamProse = Boolean(
+    sessionStream?.turns.some((entry) => entry.blocks.some((block) => block.kind === 'text')),
+  );
+  const showStoppedResearchFindings = Boolean(
+    task && researchData?.findings?.length && task.status === 'stopped' && !hasStreamProse,
   );
   // On narrow phone screens, fold the initial goal quietly above Turn 1 (DESIGN 4) so live
   // progress is visible above the fold immediately.
@@ -2100,23 +2003,30 @@ export default function TaskDetailScreen() {
               {/* 2. Top Watchdog Alert */}
               {watchdogAlert && <WatchdogBanner alert={watchdogAlert} />}
 
-              {/* 3. Unified Single-Session Chronological Stream (Turn 1 = Turn 2+, interleaved blocks) */}
+              {/* 3. Unified Single-Session Chronological Stream (Turn 1 = Turn 2+, Conversation-aligned) */}
               <View style={{ gap: theme.space['4'] }}>
                 {(sessionStream?.turns ?? []).map((entry) => {
-                  const { turn, isFirst, isLatest, isInFlight, blocks } = entry;
-                  const showTurnPlan =
-                    isLatest &&
-                    Boolean(researchData?.plan && researchData.plan.length > 0) &&
-                    (isInFlight || task.status === 'stopped');
+                  const { turn, isFirst, isInFlight, blocks } = entry;
                   const lastCommittedTextIdx = blocks.findLastIndex(
                     (b) => b.kind === 'text' && !b.streaming,
                   );
-                  const hasRunningBlock = blocks.some(
-                    (b) =>
-                      (b.kind === 'thought' && b.streaming) ||
-                      (b.kind === 'text' && b.streaming) ||
-                      (b.kind === 'tool-group' && b.running),
+                  const hasStreamingText = blocks.some((b) => b.kind === 'text' && b.streaming);
+                  const livePhase = isInFlight
+                    ? resolveTaskLivePhase({
+                        task,
+                        steps,
+                        drafts: taskDrafts,
+                        turn: turn.num,
+                      })
+                    : undefined;
+                  const showLiveIndicator = Boolean(
+                    isInFlight && livePhase && (!hasStreamingText || livePhase.hasRunningTool),
                   );
+                  const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
+                  const startedMs = Date.parse(turnStartedAt);
+                  const liveDelayMs = Number.isFinite(startedMs)
+                    ? Math.max(0, 2500 - Math.max(0, now - startedMs))
+                    : 2500;
 
                   return (
                     <View
@@ -2158,18 +2068,6 @@ export default function TaskDetailScreen() {
                         </Text>
                       )}
 
-                      {showTurnPlan && researchData?.plan && (
-                        <ResearchPlanCard
-                          heading={
-                            isInFlight
-                              ? t('task.p4.progressTitle')
-                              : t('task.p4.progressWhereTitle')
-                          }
-                          plan={researchData.plan}
-                          resetKey={`${task.id}:${turn.num}`}
-                        />
-                      )}
-
                       {blocks.map((block, blockIdx) => (
                         <MobileTaskSessionBlockItem
                           key={block.id}
@@ -2182,27 +2080,12 @@ export default function TaskDetailScreen() {
                         />
                       ))}
 
-                      {isInFlight && !hasRunningBlock && (
-                        <View
-                          style={[
-                            styles.inlineRow,
-                            { gap: theme.space['2'], paddingVertical: theme.space['1'] },
-                          ]}
-                        >
-                          <WorkingRing size={12} borderWidth={2} color={theme.color.accent} />
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              textStyle(theme, 'secondary', 'regular'),
-                              styles.flex1,
-                              { color: theme.color['text.secondary'] },
-                            ]}
-                          >
-                            {activeStepLabel
-                              ? cleanStepTitle(activeStepLabel)
-                              : t('task.step.working')}
-                          </Text>
-                        </View>
+                      {showLiveIndicator && livePhase && (
+                        <ConversationLiveIndicator
+                          phase={livePhase}
+                          since={turnStartedAt}
+                          delayMs={liveDelayMs}
+                        />
                       )}
 
                       {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
@@ -2220,7 +2103,7 @@ export default function TaskDetailScreen() {
                 })}
               </View>
 
-              {showLiveResearchFindings && researchData && (
+              {showStoppedResearchFindings && researchData && (
                 <ResearchFindingsBlock data={researchData} />
               )}
 
@@ -2696,6 +2579,10 @@ export default function TaskDetailScreen() {
                   )}
 
                   {task.usage && <MobileTaskUsageRow usage={task.usage} />}
+
+                  {toolSteps.length > 0 && (
+                    <MobileTaskStepsInfoRow steps={toolSteps} liveOutputs={liveStepOutputs} />
+                  )}
 
                   {startupAudit && <MobileTaskStartupAuditRow entry={startupAudit} />}
 
