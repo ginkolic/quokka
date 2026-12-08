@@ -257,7 +257,13 @@ export function TasksPage({
         </header>
 
         {hasTasks && (
-          <div className="flex flex-col gap-2 tablet:flex-row tablet:flex-wrap tablet:items-center tablet:gap-x-4 tablet:gap-y-2">
+          <div
+            className={
+              split
+                ? 'flex flex-col gap-2'
+                : 'flex flex-col gap-2 tablet:flex-row tablet:flex-wrap tablet:items-center tablet:gap-x-4 tablet:gap-y-2'
+            }
+          >
             {isPhone && finding && (
               <div className="flex min-h-13 items-center gap-2 rounded-full bg-surface-card pr-2 pl-5 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent tablet:hidden">
                 <label htmlFor={searchId} className="sr-only">
@@ -287,7 +293,14 @@ export function TasksPage({
             <SegmentedControl
               aria-label={t('tasks.p4.filterLabel')}
               surface={isPhone ? 'grouped' : 'page'}
-              {...(isPhone ? { className: 'rounded-full [&_button]:rounded-full' } : {})}
+              {...(isPhone
+                ? { className: 'rounded-full [&_button]:rounded-full' }
+                : split
+                  ? {
+                      className:
+                        'w-full [&_button]:flex-auto [&_button]:px-2.5 [&_button]:whitespace-nowrap',
+                    }
+                  : {})}
               options={filterOptions}
               value={filter}
               onChange={setFilter}

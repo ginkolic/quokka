@@ -461,6 +461,8 @@ export const zhCN = {
   'task.status.failed': '失败',
   'task.status.stopped': '已停止',
   'tasks.list': '所有任务',
+  'tasks.sidebarResize': '调整任务列表宽度',
+  'tasks.sidebarResizeHint': '拖拽调整宽度，双击恢复默认',
   'tasks.emptyTitle': '还没有任务',
   'tasks.emptyBody':
     '跟助手说要做什么，它会派出一个任务。CI 失败时，也可以在“需要你”里点“修复这个 CI”。',
