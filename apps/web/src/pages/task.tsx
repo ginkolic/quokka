@@ -12,7 +12,6 @@ import {
   clockTime,
   composerPlaceholder,
   EMPTY_TASK_DRAFTS,
-  fetchTaskAutoAllowedCounts,
   dayAndTime,
   dayKey,
   defaultDiffPreviewMode,
@@ -45,7 +44,6 @@ import {
   type DiffFile,
   type NeedsYouState,
   type ParsedDiff,
-  type TaskAutoAllowedCounts,
   type TaskDraftSnapshot,
   type TaskDraftStore,
 } from '@quokka/client-core';
@@ -97,7 +95,6 @@ import {
   TaskRecoveryCard,
   TaskStickyBar,
   TaskWatchdogBanner,
-  WorkspaceFilesCard,
 } from '../components/task-detail-parts.tsx';
 import {
   TaskSessionBlockItem,
@@ -375,30 +372,6 @@ function useWorkspaceFiles(task: Task | undefined): TaskFile[] | undefined {
     };
   }, [id, standalone, status, count, ws]);
   return files;
-}
-
-/**
- * Count a finished task's auto-allowed steps on the daemon, over its whole record and split by
- * where they landed (#203), for the TaskDone summary link.
- */
-function useTaskAutoAuditCounts(task: Task | undefined): TaskAutoAllowedCounts | undefined {
-  const [counts, setCounts] = useState<TaskAutoAllowedCounts | undefined>();
-  const id = task?.id;
-  const isDone = task?.status === 'done';
-  useEffect(() => {
-    if (!id || !isDone) {
-      setCounts(undefined);
-      return;
-    }
-    let current = true;
-    void fetchTaskAutoAllowedCounts((q) => auditPage(q), id).then((res) => {
-      if (current && res.ok) setCounts(res.value);
-    });
-    return () => {
-      current = false;
-    };
-  }, [id, isDone]);
-  return counts;
 }
 
 /** Read task-scoped startup proposal/approval audit entry for the task detail metadata section (#183). */
@@ -1920,7 +1893,6 @@ export function TaskPage({
     return fromStat.files.length > 0 ? fromStat : undefined;
   }, [effectiveDiff]);
   const files = useWorkspaceFiles(task);
-  const autoAuditCounts = useTaskAutoAuditCounts(task);
   const startupAudit = useTaskStartupAudit(task, initialStartupAudit);
 
   const stopSettle = useSettle(settleNow ? { now: settleNow } : undefined);
@@ -2560,10 +2532,6 @@ export function TaskPage({
                   />
                 )}
 
-                {files && files.length > 0 && (
-                  <WorkspaceFilesCard taskId={task.id} files={files} resetKey={task.id} />
-                )}
-
                 {researchData && (
                   <ResearchSourcesCard
                     taskId={task.id}
@@ -2588,7 +2556,6 @@ export function TaskPage({
                   over={over}
                   hasChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
                   hasFiles={Boolean(files && files.length > 0)}
-                  autoAuditCounts={autoAuditCounts}
                   startupAudit={startupAudit}
                   stepsRow={
                     toolSteps.length > 0 ? (

@@ -1,8 +1,8 @@
 // Issue #176 regression tests:
 // 1. Chat scroll bottom-pinning, short/empty conversation bottom alignment, tab switch restore,
 //    streaming rAF gating without fighting manual scroll-up, stable keys, and latched window floor.
-// 2. Compact conversation TaskResultCard (no file list / direct download), and in-app file preview
-//    (markdown/text/image preview vs binary download) on Task detail WorkspaceFilesCard.
+// 2. Compact conversation TaskResultCard (no file list / direct download), and task file preview
+//    classification (markdown/text/image vs binary).
 // 3. Structured "今天的结果" cards (one-sentence conclusion, outputs, PR link, status & duration,
 //    graceful degradation without empty shells or truncated body prose for legacy tasks).
 import assert from 'node:assert/strict';
@@ -13,7 +13,7 @@ import {
   groupConversation,
   type NeedsYouState,
 } from '@quokka/client-core';
-import type { ChatMessage, Task, TaskFile } from '@quokka/protocol';
+import type { ChatMessage, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -32,7 +32,6 @@ const FIXED_NOW = Date.parse('2026-12-04T15:30:00+08:00');
 
 type ChatModule = typeof import('../src/pages/chat.tsx');
 type TodayModule = typeof import('../src/pages/today.tsx');
-type TaskDetailPartsModule = typeof import('../src/components/task-detail-parts.tsx');
 
 function makeTask(id: string, overrides: Partial<Task> = {}): Task {
   return {
@@ -265,14 +264,10 @@ test('Issue 2 & 3 (client-core): classifyTaskFilePreview and buildTaskCardSummar
 describe('Issue #176 rendered web UI verification', () => {
   let chatMod: ChatModule;
   let todayMod: TodayModule;
-  let detailPartsMod: TaskDetailPartsModule;
 
   before(async () => {
     chatMod = await loadWebModule<ChatModule>('/src/pages/chat.tsx');
     todayMod = await loadWebModule<TodayModule>('/src/pages/today.tsx');
-    detailPartsMod = await loadWebModule<TaskDetailPartsModule>(
-      '/src/components/task-detail-parts.tsx',
-    );
   });
 
   test('Issue 1: non-empty conversation aligns messages to viewport bottom without minHeight spacer hacks', () => {
@@ -298,7 +293,7 @@ describe('Issue #176 rendered web UI verification', () => {
     assert.ok(!html.includes('data-min-turn'), 'must not inject artificial minHeight turn spacers');
   });
 
-  test('Issue 2: Conversation TaskResultCard is compact with no inline file downloads, while Task Detail previews markdown/text/image in-app and downloads binary', () => {
+  test('Issue 2: Conversation TaskResultCard is compact with no inline file downloads', () => {
     const standaloneTask = makeTask('t-report', {
       title: '生成性能对比报告',
       summary: '## 背景\n详细测试正文...\n\n## 结论\n新方案延迟下降 42%，报告已输出。',
@@ -355,24 +350,6 @@ describe('Issue #176 rendered web UI verification', () => {
       !chatHtml.includes(t('assistant.taskCard.showMore')),
       'chat task card must not dump collapsible full markdown',
     );
-
-    // Task Detail WorkspaceFilesCard: markdown/text/image use in-app preview buttons; binary uses download.
-    const files: TaskFile[] = [
-      { path: 'report.md', size: 2048 },
-      { path: 'notes.txt', size: 512 },
-      { path: 'chart.png', size: 16_384 },
-      { path: 'archive.zip', size: 65_536 },
-    ];
-    const filesHtml = renderToStaticMarkup(
-      createElement(detailPartsMod.WorkspaceFilesCard, {
-        taskId: standaloneTask.id,
-        files,
-      }),
-    );
-    assert.ok(filesHtml.includes('data-file-action="preview-markdown"'));
-    assert.ok(filesHtml.includes('data-file-action="preview-text"'));
-    assert.ok(filesHtml.includes('data-file-action="preview-image"'));
-    assert.ok(filesHtml.includes('data-file-action="download"'));
   });
 
   test('Issue 3: Today Results card shows structured conclusion/outputs/PR/duration and degrades cleanly when summary is missing or unstructured', () => {

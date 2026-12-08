@@ -11,7 +11,6 @@ import {
   classifyTaskFilePreview,
   clockTime,
   composerPlaceholder,
-  fetchTaskAutoAllowedCounts,
   dayAndTime,
   dayKey,
   duration,
@@ -24,18 +23,14 @@ import {
   mergeTaskSteps,
   parseDiffFiles,
   previewableSourceFilePath,
-  proposalOutcomeText,
   resolveTaskLivePhase,
   runtimeLimitNote,
   safeSourceExternalUrl,
   selectTaskSourcesWindow,
   selectTaskWatchdogAlert,
-  selectWorkspaceFilesWindow,
   shouldShowWorkspaceRow,
-  taskAutoAllowedText,
   taskElapsedMs,
   taskOriginMessage,
-  type TaskAutoAllowedCounts,
 } from '@quokka/client-core';
 import type {
   Approval,
@@ -97,7 +92,6 @@ import {
 } from '../../src/components/composer-attachments.tsx';
 import { DiffView, parseDiffStatFiles } from '../../src/components/diff-view.tsx';
 import { TaskReposBlock } from '../../src/components/task-repos-card.tsx';
-import { ImagePreviewModal } from '../../src/components/image-preview-modal.tsx';
 import { Markdown } from '../../src/components/markdown.tsx';
 import { MobileTaskNextCard } from '../../src/components/task-next-card.tsx';
 import {
@@ -117,7 +111,6 @@ import {
   KEYBOARD_DISMISS_MODE,
   KeyboardContainer,
   OfflineBanner,
-  RowLink,
   ScrollToBottomButton,
   shouldAnimateScroll,
   SkeletonRows,
@@ -130,7 +123,6 @@ import {
 } from '../../src/components/ui.tsx';
 import { createChatScrollController, type ScrollDirective } from '../../src/lib/chat-scroll.ts';
 import { copyToClipboard } from '../../src/lib/clipboard.ts';
-import { remoteAttachmentSource, type MobileImageSource } from '../../src/lib/images.ts';
 import { cycleThreadTarget } from '../../src/lib/mobile-events.ts';
 import { useMobileNav } from '../../src/state/mobile-nav.tsx';
 import { useNow, useQuokka, useSettledCards, useTaskDrafts } from '../../src/state/quokka.tsx';
@@ -781,162 +773,6 @@ function InlineCleanupBlock({
   );
 }
 
-function WorkspaceFilesCard({
-  taskId,
-  files,
-  resetKey,
-}: {
-  taskId: string;
-  files: TaskFile[];
-  resetKey?: string | undefined;
-}) {
-  const theme = useTheme();
-  const { client, session } = useQuokka();
-  const [preview, setPreview] = useState<
-    { kind: 'markdown' | 'text'; file: TaskFileContent } | undefined
-  >();
-  const [imagePreview, setImagePreview] = useState<MobileImageSource | undefined>();
-  const [error, setError] = useState<string | undefined>();
-  const [loadingPath, setLoadingPath] = useState<string | undefined>();
-  const [expandedAll, setExpandedAll] = useState(false);
-
-  useEffect(() => {
-    setExpandedAll(false);
-    setPreview(undefined);
-    setImagePreview(undefined);
-    setError(undefined);
-  }, [resetKey]);
-
-  if (files.length === 0) return null;
-
-  const filesWindow = selectWorkspaceFilesWindow(files.length);
-  const visibleFiles =
-    filesWindow.foldable && !expandedAll ? files.slice(0, filesWindow.visibleCount) : files;
-
-  const openFile = async (file: TaskFile) => {
-    if (!client) return;
-    const kind = classifyTaskFilePreview(file.path);
-    const downloadUrl = client.taskFileDownloadUrl(taskId, file.path);
-    if (kind === 'binary') {
-      void Linking.openURL(downloadUrl).catch(() => {});
-      return;
-    }
-    if (kind === 'image') {
-      setError(undefined);
-      setImagePreview(remoteAttachmentSource(downloadUrl, session?.token));
-      return;
-    }
-    setLoadingPath(file.path);
-    setError(undefined);
-    const res = await client.taskFile(taskId, file.path);
-    setLoadingPath(undefined);
-    if (res.ok) {
-      setPreview({ kind, file: res.value });
-      return;
-    }
-    if (res.message === t('task.filesBinary')) {
-      void Linking.openURL(downloadUrl).catch(() => {});
-      return;
-    }
-    setError(res.message ?? t('task.filesNotFound'));
-  };
-
-  return (
-    <>
-      <View style={{ gap: theme.space['2'] }}>
-        <SectionLabel text={t('task.p4.filesCount', { count: files.length })} />
-        <Alert message={error} />
-        <Card style={{ borderWidth: 0, overflow: 'hidden' }}>
-          {visibleFiles.map((file, idx) => {
-            const kind = classifyTaskFilePreview(file.path);
-            const isBinary = kind === 'binary';
-            const isImage = kind === 'image';
-            return (
-              <Pressable
-                key={file.path}
-                accessibilityRole="button"
-                disabled={loadingPath === file.path}
-                onPress={() => void openFile(file)}
-                style={({ pressed }) => [
-                  styles.inlineRow,
-                  {
-                    minHeight: theme.size.touch,
-                    paddingHorizontal: theme.space['4'],
-                    paddingVertical: theme.space['3'],
-                    gap: theme.space['3'],
-                    borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
-                    borderTopColor: theme.color.line,
-                    backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
-                    opacity: loadingPath === file.path ? 0.6 : 1,
-                  },
-                ]}
-              >
-                {loadingPath === file.path ? (
-                  <WorkingRing size={14} borderWidth={2} color={theme.color.accent} />
-                ) : isImage ? (
-                  <ImageSquare size={16} color={theme.color.accent} />
-                ) : (
-                  <FileText
-                    size={16}
-                    color={isBinary ? theme.color['text.secondary'] : theme.color.accent}
-                  />
-                )}
-                <View style={styles.flex1}>
-                  <Text
-                    numberOfLines={1}
-                    ellipsizeMode="middle"
-                    style={[monoStyle(theme, 'secondary'), { color: theme.color['text.primary'] }]}
-                  >
-                    {file.path}
-                  </Text>
-                  <Text
-                    style={[
-                      textStyle(theme, 'caption', 'regular'),
-                      { color: theme.color['text.muted'] },
-                    ]}
-                  >
-                    {formatBytes(file.size)}
-                  </Text>
-                </View>
-                <Text
-                  style={[
-                    textStyle(theme, 'secondary', 'regular'),
-                    { color: isBinary ? theme.color['text.secondary'] : theme.color.accent },
-                  ]}
-                >
-                  {t(
-                    loadingPath === file.path
-                      ? 'common.loading'
-                      : isBinary
-                        ? 'task.downloadFile'
-                        : 'task.filesPreview',
-                  )}
-                </Text>
-              </Pressable>
-            );
-          })}
-          {filesWindow.foldable && (
-            <CardFoldToggle
-              edge="bottom"
-              expanded={expandedAll}
-              label={
-                expandedAll
-                  ? t('task.p4.sectionCollapse')
-                  : t('task.p4.filesExpandMore', { count: filesWindow.hiddenCount })
-              }
-              onToggle={() => setExpandedAll((v) => !v)}
-            />
-          )}
-        </Card>
-      </View>
-
-      <ImagePreviewModal source={imagePreview} onClose={() => setImagePreview(undefined)} />
-
-      <TaskFilePreviewModal preview={preview?.file} onClose={() => setPreview(undefined)} />
-    </>
-  );
-}
-
 function TaskFilePreviewModal({
   preview,
   onClose,
@@ -1328,7 +1164,6 @@ export default function TaskDetailScreen() {
   const [turns, setTurns] = useState<TaskTurn[] | undefined>();
   const [diff, setDiff] = useState<TaskDiff | undefined>();
   const [files, setFiles] = useState<TaskFile[] | undefined>();
-  const [autoAuditCounts, setAutoAuditCounts] = useState<TaskAutoAllowedCounts | undefined>();
   const [startupAudit, setStartupAudit] = useState<AuditEntry | undefined>();
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -1428,15 +1263,7 @@ export default function TaskDetailScreen() {
         setStartupAudit(findTaskStartupAudit(res.value.entries));
       }
     });
-    if (taskStatus === 'done') {
-      // Counted on the daemon over the task's whole record, split by where steps landed (#203).
-      void fetchTaskAutoAllowedCounts((q) => client.auditPage(q), id).then((res) => {
-        if (detailsSeqRef.current === seq && res.ok) setAutoAuditCounts(res.value);
-      });
-    } else {
-      setAutoAuditCounts(undefined);
-    }
-  }, [client, id, hasRepo, taskWs, taskStatus]);
+  }, [client, id, hasRepo, taskWs]);
 
   useEffect(() => {
     loadDetails();
@@ -1448,7 +1275,6 @@ export default function TaskDetailScreen() {
     setTurns(undefined);
     setDiff(undefined);
     setFiles(undefined);
-    setAutoAuditCounts(undefined);
     setStartupAudit(undefined);
     setConfirmStop(false);
     setConfirmClean(false);
@@ -2405,10 +2231,6 @@ export default function TaskDetailScreen() {
                 <DiffView taskId={task.id} diff={effectiveDiff} parsed={parsedDiff} borderless />
               )}
 
-              {files && files.length > 0 && (
-                <WorkspaceFilesCard taskId={task.id} files={files} resetKey={task.id} />
-              )}
-
               {researchData && (
                 <ResearchSourcesBlock
                   taskId={task.id}
@@ -2633,20 +2455,6 @@ export default function TaskDetailScreen() {
                       </View>
                     )}
                 </Card>
-
-                {autoAuditCounts && autoAuditCounts.count > 0 && (
-                  <Card style={{ borderWidth: 0, overflow: 'hidden' }}>
-                    <RowLink
-                      title={taskAutoAllowedText(autoAuditCounts)}
-                      onPress={() =>
-                        router.push({
-                          pathname: '/settings/audit',
-                          params: { filter: autoAuditCounts.outside > 0 ? 'outside' : 'auto' },
-                        })
-                      }
-                    />
-                  </Card>
-                )}
               </View>
             </>
           )}
@@ -2701,11 +2509,7 @@ function MobileTaskStartupAuditRow({ entry }: { entry: AuditEntry }) {
   const [open, setOpen] = useState(false);
   const reason = approvalReasonText(entry.reasonCode);
   const mode = approvalModeText(entry.approvalMode);
-  const outcome = proposalOutcomeText(entry.proposalOutcome);
-  const summary =
-    outcome && mode
-      ? t('task.p4.proposalAuditSummary', { outcome, mode })
-      : (outcome ?? reason?.short ?? mode);
+  const summary = mode ?? reason?.short;
   if (!summary) return null;
 
   return (
@@ -2718,19 +2522,43 @@ function MobileTaskStartupAuditRow({ entry }: { entry: AuditEntry }) {
         gap: theme.space['2'],
       }}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={t('task.p4.proposalAuditToggleAria')}
-        onPress={() => setOpen((prev) => !prev)}
-        style={[styles.inlineRow, styles.spaceBetween, { minHeight: theme.size.touch }]}
-      >
-        <Text
-          style={[textStyle(theme, 'secondary', 'regular'), { color: theme.color['text.muted'] }]}
+      {reason ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          accessibilityLabel={t('task.p4.proposalAuditToggleAria')}
+          onPress={() => setOpen((prev) => !prev)}
+          style={[styles.inlineRow, styles.spaceBetween, { minHeight: theme.size.touch }]}
         >
-          {t('task.p4.proposalAuditLabel')}
-        </Text>
-        <View style={[styles.inlineRow, { gap: theme.space['1'], flexShrink: 1 }]}>
+          <Text
+            style={[textStyle(theme, 'secondary', 'regular'), { color: theme.color['text.muted'] }]}
+          >
+            {t('task.p4.proposalAuditLabel')}
+          </Text>
+          <View style={[styles.inlineRow, { gap: theme.space['1'], flexShrink: 1 }]}>
+            <Text
+              numberOfLines={1}
+              style={[
+                textStyle(theme, 'secondary', 'medium'),
+                { color: theme.color['text.primary'], flexShrink: 1 },
+              ]}
+            >
+              {summary}
+            </Text>
+            {open ? (
+              <CaretDown size={14} color={theme.color['text.muted']} />
+            ) : (
+              <CaretRight size={14} color={theme.color['text.muted']} />
+            )}
+          </View>
+        </Pressable>
+      ) : (
+        <View style={[styles.inlineRow, styles.spaceBetween, { minHeight: theme.size.touch }]}>
+          <Text
+            style={[textStyle(theme, 'secondary', 'regular'), { color: theme.color['text.muted'] }]}
+          >
+            {t('task.p4.proposalAuditLabel')}
+          </Text>
           <Text
             numberOfLines={1}
             style={[
@@ -2740,14 +2568,9 @@ function MobileTaskStartupAuditRow({ entry }: { entry: AuditEntry }) {
           >
             {summary}
           </Text>
-          {open ? (
-            <CaretDown size={14} color={theme.color['text.muted']} />
-          ) : (
-            <CaretRight size={14} color={theme.color['text.muted']} />
-          )}
         </View>
-      </Pressable>
-      {open && (
+      )}
+      {open && reason && (
         <View
           style={{
             backgroundColor: theme.color['surface.sunken'],
@@ -2757,7 +2580,7 @@ function MobileTaskStartupAuditRow({ entry }: { entry: AuditEntry }) {
             gap: theme.space['1'],
           }}
         >
-          {reason && (
+          {mode && (
             <Text
               style={[
                 textStyle(theme, 'caption', 'medium'),
@@ -2767,23 +2590,14 @@ function MobileTaskStartupAuditRow({ entry }: { entry: AuditEntry }) {
               {reason.short}
             </Text>
           )}
-          {reason && (
-            <Text
-              style={[
-                textStyle(theme, 'caption', 'regular'),
-                { color: theme.color['text.secondary'] },
-              ]}
-            >
-              {reason.detail}
-            </Text>
-          )}
-          {mode && (
-            <Text
-              style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
-            >
-              {t('settings.audit.modeTag', { mode })}
-            </Text>
-          )}
+          <Text
+            style={[
+              textStyle(theme, 'caption', 'regular'),
+              { color: theme.color['text.secondary'] },
+            ]}
+          >
+            {reason.detail}
+          </Text>
         </View>
       )}
     </View>

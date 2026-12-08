@@ -51,7 +51,6 @@ describe('token usage web UI', () => {
         task: baseTask,
         runtimeLabel: 'codex · gpt-5.3-codex',
         over: true,
-        autoAuditCounts: undefined,
       }),
     );
     assert.ok(reportedHtml.includes(t('task.usage.label')));
@@ -76,7 +75,6 @@ describe('token usage web UI', () => {
         },
         runtimeLabel: 'agy',
         over: true,
-        autoAuditCounts: undefined,
       }),
     );
     assert.ok(unreportedHtml.includes(t('task.usage.label')));
