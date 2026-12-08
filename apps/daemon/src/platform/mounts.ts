@@ -1,10 +1,15 @@
 // Named local workspace mounts (PRODUCT 3.2, 5): user-configured local directories exposed to
 // workers by short alias (`read-only`, `read-write`, or `git-worktree`). The main assistant sees
 // only `{ alias, mode, available }` and never receives raw host absolute paths.
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
-import type { LocalMount, LocalMountMode } from '@quokka/protocol';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import type {
+  DirectoryBrowseResult,
+  DirectoryEntry,
+  LocalMount,
+  LocalMountMode,
+} from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { UserError } from '../shared/errors.ts';
 import { git } from '../tasks/workspace.ts';
@@ -130,6 +135,190 @@ export function isSensitiveMountPath(targetRealPath: string, stateRoot?: string)
     if (sameOrInside(resolved, forbidden)) return true;
   }
   return false;
+}
+
+/**
+ * True when a directory itself is inside a forbidden OS/credential/state root and must not even be
+ * browsed in the Settings directory picker. Unlike `isSensitiveMountPath`, `$HOME` and drive/fs
+ * roots remain browsable containers so users can navigate down to their own project folders.
+ */
+function isForbiddenBrowseRoot(targetRealPath: string, stateRoot?: string): boolean {
+  const resolved = safeRealpath(targetRealPath);
+  if (stateRoot) {
+    const realState = safeRealpath(stateRoot);
+    if (sameOrInside(resolved, realState)) return true;
+  }
+  for (const forbidden of forbiddenRoots(stateRoot)) {
+    if (sameOrInside(resolved, forbidden)) return true;
+  }
+  return false;
+}
+
+/** Derive a valid mount alias (`MOUNT_ALIAS_RE`) from a directory path's base name. */
+export function suggestMountAlias(dirPath: string): string {
+  const base = basename(dirPath.replace(/[\\/]+$/, ''));
+  const cleaned = base
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[^a-z0-9]+/, '')
+    .replace(/-+$/, '')
+    .slice(0, 40);
+  return MOUNT_ALIAS_RE.test(cleaned) ? cleaned : 'folder';
+}
+
+const MAX_BROWSE_ENTRIES = 400;
+const SKIP_DIR_NAMES = new Set(['$recycle.bin', 'system volume information']);
+
+function listWindowsDrives(): DirectoryEntry[] {
+  const entries: DirectoryEntry[] = [];
+  for (let code = 67; code <= 90; code++) {
+    const drive = `${String.fromCharCode(code)}:\\`;
+    try {
+      if (statSync(drive).isDirectory()) {
+        entries.push({ name: drive, path: drive, isGitRepo: false });
+      }
+    } catch {
+      // Drive letter not mounted or unreadable; skip quietly.
+    }
+  }
+  return entries;
+}
+
+function hasGitAncestor(startDir: string): boolean {
+  let cur = startDir;
+  for (let depth = 0; depth < 12; depth++) {
+    try {
+      if (existsSync(join(cur, '.git'))) return true;
+    } catch {
+      return false;
+    }
+    const parent = dirname(cur);
+    if (samePath(parent, cur)) break;
+    cur = parent;
+  }
+  return false;
+}
+
+/**
+ * List immediate visible non-sensitive subdirectories for the user-only Settings folder picker.
+ * Never returns files, never scans recursively, and never exposes forbidden host directories.
+ */
+export async function browseDirectories(
+  rawPath: string | null | undefined,
+  stateRoot?: string,
+): Promise<DirectoryBrowseResult> {
+  const home = safeRealpath(homedir());
+
+  // On Windows, explicit empty string lists mounted drive roots (C:\, D:\, ...).
+  if (rawPath === '' && process.platform === 'win32') {
+    return {
+      path: '',
+      home,
+      isGitRepo: false,
+      sensitive: true,
+      entries: listWindowsDrives(),
+    };
+  }
+
+  let target: string;
+  if (rawPath === undefined || rawPath === null || rawPath.trim() === '') {
+    target = home;
+  } else {
+    const trimmed = rawPath.trim();
+    if (trimmed === '~') {
+      target = home;
+    } else if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+      target = join(home, trimmed.slice(2));
+    } else {
+      if (trimmed.includes('\0') || !isAbsolute(trimmed)) {
+        throw new UserError(t('mounts.badPath'));
+      }
+      target = trimmed;
+    }
+  }
+
+  let realPath: string;
+  try {
+    realPath = realpathSync(target);
+    if (!statSync(realPath).isDirectory()) throw new Error('not dir');
+  } catch {
+    throw new UserError(t('mounts.notDir'));
+  }
+
+  if (isForbiddenBrowseRoot(realPath, stateRoot)) {
+    throw new UserError(t('mounts.sensitivePath'));
+  }
+
+  const parentDir = dirname(realPath);
+  const atRoot = samePath(parentDir, realPath);
+  const parent: string | undefined = atRoot
+    ? process.platform === 'win32'
+      ? ''
+      : undefined
+    : parentDir;
+
+  const entries: DirectoryEntry[] = [];
+  try {
+    const dirents = readdirSync(realPath, { withFileTypes: true });
+    for (const dirent of dirents) {
+      if (dirent.name.startsWith('.')) continue;
+      if (process.platform === 'win32' && SKIP_DIR_NAMES.has(dirent.name.toLowerCase())) continue;
+      const childPath = join(realPath, dirent.name);
+      let isDir = dirent.isDirectory();
+      if (!isDir && dirent.isSymbolicLink()) {
+        try {
+          isDir = statSync(childPath).isDirectory();
+        } catch {
+          isDir = false;
+        }
+      }
+      if (!isDir) continue;
+      const childReal = safeRealpath(childPath);
+      if (isForbiddenBrowseRoot(childReal, stateRoot)) continue;
+      let childGit = false;
+      try {
+        childGit = existsSync(join(childPath, '.git'));
+      } catch {
+        childGit = false;
+      }
+      entries.push({ name: dirent.name, path: childPath, isGitRepo: childGit });
+    }
+  } catch {
+    // Unreadable directory yields an empty list rather than crashing the picker.
+  }
+
+  entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+  if (entries.length > MAX_BROWSE_ENTRIES) {
+    entries.length = MAX_BROWSE_ENTRIES;
+  }
+
+  const sensitive = isSensitiveMountPath(realPath, stateRoot);
+  let isGitRepo = false;
+  let gitRoot: string | undefined;
+  if (!sensitive && hasGitAncestor(realPath)) {
+    try {
+      const top = await git(realPath, ['rev-parse', '--show-toplevel']);
+      const topReal = safeRealpath(top);
+      if (!isSensitiveMountPath(topReal, stateRoot)) {
+        isGitRepo = true;
+        gitRoot = topReal;
+      }
+    } catch {
+      // Not a usable git worktree; treat as an ordinary folder.
+    }
+  }
+
+  const suggestedAlias = !sensitive ? suggestMountAlias(gitRoot ?? realPath) : undefined;
+  return {
+    path: realPath,
+    ...(parent !== undefined ? { parent } : {}),
+    home,
+    isGitRepo,
+    ...(gitRoot ? { gitRoot } : {}),
+    ...(suggestedAlias ? { suggestedAlias } : {}),
+    sensitive,
+    entries,
+  };
 }
 
 /** Validate a user-supplied mount definition and return its canonical real path. */

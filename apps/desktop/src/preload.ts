@@ -11,6 +11,7 @@ import {
   type DesktopUpdateInstallResult,
   type DesktopUpdateProgress,
   type PairRemoteResult,
+  type PickDirectoryResult,
   type ThemeSource,
   type TitleBarKind,
   type UpdateCheckResult,
@@ -35,6 +36,7 @@ export interface QuokkaDesktopBridge {
   connectSsh(input: ConnectSshInput): Promise<ConnectSshResult>;
   cancelSshConnect(): Promise<void>;
   switchToLocal(): Promise<void>;
+  pickDirectory(options?: { title?: string; defaultPath?: string }): Promise<PickDirectoryResult>;
   setOverlayActive(active: boolean): void;
 }
 
@@ -104,6 +106,8 @@ const bridge: QuokkaDesktopBridge = {
     ipcRenderer.invoke('desktop:connect-ssh', input) as Promise<ConnectSshResult>,
   cancelSshConnect: () => ipcRenderer.invoke('desktop:cancel-ssh-connect') as Promise<void>,
   switchToLocal: () => ipcRenderer.invoke('desktop:switch-local') as Promise<void>,
+  pickDirectory: (options) =>
+    ipcRenderer.invoke('desktop:pick-directory', options ?? {}) as Promise<PickDirectoryResult>,
   setOverlayActive: (active) => ipcRenderer.send('desktop:set-overlay-active', Boolean(active)),
 };
 

@@ -31,11 +31,11 @@ test('parseAppearance preserves valid fields and defaults invalid ones individua
   });
 });
 
-test('router resolves /settings/appearance', () => {
-  assert.equal(settingsPath('appearance'), '/settings/appearance');
+test('router resolves /settings/appearance into unified general settings', () => {
+  assert.equal(settingsPath('appearance'), '/settings/general');
   assert.deepEqual(routeOf('/settings/appearance'), {
     place: 'settings',
-    settingsSection: 'appearance',
+    settingsSection: 'general',
   });
 });
 

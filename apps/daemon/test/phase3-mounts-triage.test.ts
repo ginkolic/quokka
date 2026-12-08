@@ -13,7 +13,7 @@ import {
 } from '@earendil-works/pi-ai';
 import { obj, str } from '@earendil-works/pi-schema';
 import { definePlugin, type Plugin } from '@quokka/plugin-sdk';
-import type { Settings } from '@quokka/protocol';
+import type { DirectoryBrowseResult, Settings } from '@quokka/protocol';
 import type { AssistantRuntime } from '../src/assistant/config.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { removeTaskWorkspace } from '../src/tasks/cleanup.ts';
@@ -394,4 +394,98 @@ test('speculative read-only triage is opt-in, diagnoses CI failures silently, an
   await daemon.triage.whenIdle();
   assert.equal(builtinRuns, 1);
   assert.equal(daemon.ledger.needsYou.get('github:ci:42')?.triage?.status, 'done');
+});
+
+test('GET /api/settings/fs/browse lists immediate non-sensitive subdirs, detects git repos, and blocks sensitive roots', async (t) => {
+  const root = tempDir(t);
+  const stateDir = join(root, 'state');
+  const mountRoot = mountTempDir(t);
+  const notesDir = join(mountRoot, 'Notes Dir');
+  const repoDir = join(mountRoot, 'My-Repo');
+  const repoSubDir = join(repoDir, 'packages', 'web');
+  const hiddenDir = join(mountRoot, '.hidden-dir');
+  mkdirSync(notesDir, { recursive: true });
+  mkdirSync(repoSubDir, { recursive: true });
+  mkdirSync(hiddenDir, { recursive: true });
+  writeFileSync(join(mountRoot, 'ignore-me.txt'), 'file', 'utf8');
+
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+  writeFileSync(join(repoDir, 'README.md'), '# Repo\n', 'utf8');
+  execFileSync('git', ['add', '.'], { cwd: repoDir });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
+
+  const daemon = await startDaemon({
+    stateDir,
+    port: 0,
+    plugins: [],
+    runtimes: {},
+  });
+  t.after(() => daemon.stop());
+
+  const token = readFileSync(daemon.paths.apiToken, 'utf8').trim();
+  const headers = { Authorization: `Bearer ${token}` };
+
+  // Default browse starts at $HOME, marks it sensitive (cannot mount $HOME itself), and hides dotfiles.
+  const homeRes = await fetch(`${daemon.url}/api/settings/fs/browse`, { headers });
+  assert.equal(homeRes.status, 200);
+  const homeBody = (await homeRes.json()) as DirectoryBrowseResult;
+  assert.equal(homeBody.sensitive, true);
+  assert.ok(homeBody.home.length > 0);
+  assert.equal(
+    homeBody.entries.some((e) => e.name.startsWith('.')),
+    false,
+    'hidden dotfiles must not appear in directory picker',
+  );
+
+  // Browsing mountRoot lists only visible subdirectories (no files, no dotfiles) and tags git repos.
+  const rootRes = await fetch(
+    `${daemon.url}/api/settings/fs/browse?path=${encodeURIComponent(mountRoot)}`,
+    { headers },
+  );
+  assert.equal(rootRes.status, 200);
+  const rootBody = (await rootRes.json()) as DirectoryBrowseResult;
+  assert.equal(rootBody.sensitive, false);
+  assert.equal(rootBody.isGitRepo, false);
+  const names = rootBody.entries.map((e) => [e.name, e.isGitRepo]);
+  assert.deepEqual(names, [
+    ['My-Repo', true],
+    ['Notes Dir', false],
+  ]);
+
+  // Browsing a subdirectory inside a git repo resolves gitRoot and suggests a valid alias.
+  const subRes = await fetch(
+    `${daemon.url}/api/settings/fs/browse?path=${encodeURIComponent(repoSubDir)}`,
+    { headers },
+  );
+  assert.equal(subRes.status, 200);
+  const subBody = (await subRes.json()) as DirectoryBrowseResult;
+  assert.equal(subBody.isGitRepo, true);
+  assert.ok(subBody.gitRoot?.toLowerCase().endsWith('my-repo'));
+  assert.equal(subBody.suggestedAlias, 'my-repo');
+
+  // Browsing an ordinary folder suggests a slugified alias and reports isGitRepo=false.
+  const notesRes = await fetch(
+    `${daemon.url}/api/settings/fs/browse?path=${encodeURIComponent(notesDir)}`,
+    { headers },
+  );
+  assert.equal(notesRes.status, 200);
+  const notesBody = (await notesRes.json()) as DirectoryBrowseResult;
+  assert.equal(notesBody.isGitRepo, false);
+  assert.equal(notesBody.suggestedAlias, 'notes-dir');
+
+  // Browsing Quokka's state directory is forbidden.
+  const stateRes = await fetch(
+    `${daemon.url}/api/settings/fs/browse?path=${encodeURIComponent(stateDir)}`,
+    { headers },
+  );
+  assert.equal(stateRes.status, 400);
+
+  // Non-existent path returns 400.
+  const missingRes = await fetch(
+    `${daemon.url}/api/settings/fs/browse?path=${encodeURIComponent(join(mountRoot, 'nope'))}`,
+    { headers },
+  );
+  assert.equal(missingRes.status, 400);
 });

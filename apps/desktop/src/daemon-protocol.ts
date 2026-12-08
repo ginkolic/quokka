@@ -74,6 +74,8 @@ export type PairRemoteResult =
   | { ok: true; origin: string; deviceName: string }
   | { ok: false; status: 'denied' | 'expired' | 'cancelled' | 'error'; message?: string };
 
+export type PickDirectoryResult = { canceled: true } | { canceled: false; path: string };
+
 export type {
   DesktopUpdateArtifact,
   DesktopUpdateInstallResult,

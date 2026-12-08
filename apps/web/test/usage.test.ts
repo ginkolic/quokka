@@ -19,9 +19,9 @@ describe('token usage web UI', () => {
     usagePage = await loadWebModule<UsagePageModule>('/src/pages/settings-usage.tsx');
   });
 
-  test('router maps /settings/usage cleanly', () => {
-    assert.equal(settingsPath('usage'), '/settings/usage');
-    assert.deepEqual(routeOf('/settings/usage'), { place: 'settings', settingsSection: 'usage' });
+  test('router maps /settings/usage cleanly into unified records settings', () => {
+    assert.equal(settingsPath('usage'), '/settings/records?tab=usage');
+    assert.deepEqual(routeOf('/settings/usage'), { place: 'settings', settingsSection: 'records' });
   });
 
   test('TaskInfoSection renders reported and unreported token usage rows without cost', () => {

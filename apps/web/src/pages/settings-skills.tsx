@@ -9,8 +9,8 @@ import {
 } from '@quokka/client-core';
 import type { SkillDetail, SkillSummary } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { ArrowSquareOut, Plus, Trash, Warning } from '@phosphor-icons/react';
-import { useCallback, useEffect, useId, useState } from 'react';
+import { ArrowSquareOut, FileArrowUp, Plus, Trash, Warning } from '@phosphor-icons/react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { RichText } from '../components/rich-text.tsx';
 import { SkeletonRows } from '../components/parts.tsx';
 import {
@@ -336,8 +336,11 @@ function AddSkillForm({
   const [description, setDescription] = useState('');
   const [sourceUrl, setSourceUrl] = useState('');
   const [content, setContent] = useState('');
+  const [importedName, setImportedName] = useState<string | undefined>();
+  const [dragging, setDragging] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const ids = {
     id: useId(),
     desc: useId(),
@@ -352,6 +355,25 @@ function AddSkillForm({
       if (parsed.name && !id.trim()) setId(slugifySkillName(parsed.name));
       if (parsed.description && !description.trim()) setDescription(parsed.description);
     }
+  };
+
+  const importLocalFile = (file: File | undefined) => {
+    if (!file) return;
+    setError(undefined);
+    void file
+      .text()
+      .then((raw) => {
+        const parsed = extractFrontmatter(raw);
+        setContent(raw);
+        const fallbackId = slugifySkillName(file.name.replace(/\.(md|markdown|txt)$/i, ''));
+        if (parsed.name) setId(slugifySkillName(parsed.name));
+        else if (!id.trim() && fallbackId && fallbackId !== 'skill') setId(fallbackId);
+        if (parsed.description) setDescription(parsed.description);
+        setImportedName(file.name);
+      })
+      .catch(() => {
+        setError(t('settings.skills.importFailed'));
+      });
   };
 
   const handleSubmit = (event: React.FormEvent) => {
@@ -382,9 +404,49 @@ function AddSkillForm({
   return (
     <form
       onSubmit={handleSubmit}
-      className={`${cardClass} flex w-full flex-col gap-4 p-4 tablet:p-6`}
+      onDragOver={(event) => {
+        event.preventDefault();
+        if (!dragging) setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(event) => {
+        event.preventDefault();
+        setDragging(false);
+        importLocalFile(event.dataTransfer.files[0]);
+      }}
+      className={`${cardClass} flex w-full flex-col gap-4 p-4 tablet:p-6 ${
+        dragging ? 'border-accent bg-accent-soft/30' : ''
+      }`}
     >
-      <h3 className="text-body font-semibold text-text-primary">{t('settings.skills.addTitle')}</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-body font-semibold text-text-primary">
+          {t('settings.skills.addTitle')}
+        </h3>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".md,.markdown,.txt,text/markdown,text/plain"
+          className="sr-only"
+          onChange={(event) => {
+            importLocalFile(event.target.files?.[0]);
+            event.target.value = '';
+          }}
+        />
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={saving}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <FileArrowUp aria-hidden size={16} />
+          <span>{t('settings.skills.importFile')}</span>
+        </Button>
+      </div>
+      <p className={noteClass}>
+        {importedName
+          ? t('settings.skills.importLoaded', { name: importedName })
+          : t('settings.skills.importHint')}
+      </p>
 
       <div className="flex flex-col gap-2">
         <label htmlFor={ids.id} className="text-secondary font-medium text-text-primary">

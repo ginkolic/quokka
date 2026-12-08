@@ -228,13 +228,14 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     }
   });
 
-  test('resolveSettingsLocation handles /settings?section=audit opened from Today', () => {
+  test('resolveSettingsLocation handles legacy audit/usage/general routes and Today origin', () => {
     const fromQuery = settingsMod.resolveSettingsLocation({
       propSection: 'assistant',
       pathname: '/settings',
       search: '?section=audit&from=today',
     });
-    assert.equal(fromQuery.section, 'audit');
+    assert.equal(fromQuery.section, 'records');
+    assert.equal(fromQuery.initialRecordsTab, 'audit');
     assert.equal(fromQuery.explicitSection, true);
     assert.equal(fromQuery.from, 'today');
     assert.equal(fromQuery.initialAuditRange, 'today');
@@ -246,9 +247,29 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
       search: '?section=audit',
       historyFrom: 'today',
     });
-    assert.equal(fromHistory.section, 'audit');
+    assert.equal(fromHistory.section, 'records');
+    assert.equal(fromHistory.initialRecordsTab, 'audit');
     assert.equal(fromHistory.from, 'today');
     assert.equal(fromHistory.initialAuditRange, 'today');
+
+    const usagePath = settingsMod.resolveSettingsLocation({
+      propSection: 'assistant',
+      pathname: '/settings/usage',
+      search: '',
+    });
+    assert.equal(usagePath.section, 'records');
+    assert.equal(usagePath.initialRecordsTab, 'usage');
+    assert.equal(usagePath.explicitSection, true);
+
+    for (const legacy of ['/settings/appearance', '/settings/cleanup', '/settings/desktop']) {
+      const res = settingsMod.resolveSettingsLocation({
+        propSection: 'assistant',
+        pathname: legacy,
+        search: '',
+      });
+      assert.equal(res.section, 'general', `expected ${legacy} -> general`);
+      assert.equal(res.explicitSection, true);
+    }
 
     const directSettings = settingsMod.resolveSettingsLocation({
       propSection: 'assistant',
@@ -264,7 +285,7 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
   test('opening Audit from Today renders the "‹ 今天" back link to /today', () => {
     const html = renderToStaticMarkup(
       createElement(settingsMod.SettingsPage, {
-        section: 'audit',
+        section: 'records',
         from: 'today',
         state: {
           items: [],
@@ -422,10 +443,9 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.deepEqual(
       SETTINGS_GROUPS.map((g) => [g.id, [...g.sections]]),
       [
-        ['core', ['assistant', 'workers', 'projects']],
+        ['core', ['assistant', 'workers', 'projects', 'approvals']],
         ['extensions', ['plugins', 'skills', 'memory']],
-        ['safety', ['approvals', 'audit', 'usage']],
-        ['system', ['devices', 'appearance', 'cleanup', 'desktop']],
+        ['system', ['general', 'devices', 'records']],
       ],
     );
 
@@ -455,6 +475,8 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     // Unified titles across nav and phone directory.
     assert.ok(html.includes(`>${t('settings.nav.projects')}</span>`));
     assert.ok(html.includes(`>${t('settings.nav.approvals')}</span>`));
+    assert.ok(html.includes(`>${t('settings.nav.general')}</span>`));
+    assert.ok(html.includes(`>${t('settings.nav.records')}</span>`));
   });
 
   test('workers and projects render in separate sections with collapsed add forms, and plugins group active vs inactive', () => {
@@ -521,13 +543,13 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
         },
       }),
     );
-    assert.ok(workersHtml.includes(t('settings.workers.builtinSection')));
     assert.ok(workersHtml.includes(t('settings.workers.externalSection')));
+    assert.ok(workersHtml.includes(t('settings.workers.advancedTitle')));
+    assert.ok(workersHtml.includes(t('settings.workers.builtinSection')));
     assert.ok(workersHtml.includes(t('settings.triage.section')));
-    // Projects, local repositories and folders live in their own Settings -> Projects section now.
+    // Directories & projects live in their own Settings -> Projects section now.
     assert.equal(workersHtml.includes(t('settings.projects.add')), false);
-    assert.equal(workersHtml.includes(t('settings.localRepos.add')), false);
-    assert.equal(workersHtml.includes(t('settings.folders.add')), false);
+    assert.equal(workersHtml.includes(t('settings.dirs.add')), false);
 
     const projectsHtml = renderToStaticMarkup(
       createElement(settingsMod.SettingsPage, {
@@ -547,14 +569,56 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
       }),
     );
     assert.ok(projectsHtml.includes(t('settings.nav.projects')));
-    // Projects, local repositories and folders, each with its add button (PRODUCT 3.2).
-    assert.ok(projectsHtml.includes(t('settings.projects.add')));
-    assert.ok(projectsHtml.includes(t('settings.localRepos.add')));
-    assert.ok(projectsHtml.includes(t('settings.folders.add')));
+    // Unified local directories appear first, followed by optional multi-repo projects.
+    const dirsIdx = projectsHtml.indexOf(t('settings.dirs.add'));
+    const projectsIdx = projectsHtml.indexOf(t('settings.projects.add'));
+    assert.ok(dirsIdx > 0, 'expected unified add-directory button');
+    assert.ok(projectsIdx > dirsIdx, 'expected multi-repo projects below local directories');
     // Add forms are collapsed behind their buttons at rest (DESIGN 1.1).
     assert.equal(projectsHtml.includes(t('settings.mounts.pathPlaceholder')), false);
-    assert.equal(projectsHtml.includes(t('settings.localRepos.pathPlaceholder')), false);
     assert.equal(projectsHtml.includes(t('settings.projects.nameLabel')), false);
+
+    // Unified General section renders Appearance and Workspace Cleanup together.
+    const generalHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'general',
+        pathname: '/settings/general',
+        search: '',
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: baseSettings,
+          connection: 'live',
+        },
+      }),
+    );
+    assert.ok(generalHtml.includes(t('settings.appearance.title')));
+    assert.ok(generalHtml.includes(t('settings.cleanup.title')));
+
+    // Unified Records section renders SegmentedControl switching between Audit and Usage.
+    const recordsHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'records',
+        pathname: '/settings/records',
+        search: '',
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: baseSettings,
+          connection: 'live',
+        },
+      }),
+    );
+    assert.ok(recordsHtml.includes(t('settings.audit.title')));
+    assert.ok(recordsHtml.includes(t('settings.usage.title')));
 
     const pluginsHtml = renderToStaticMarkup(
       createElement(settingsMod.SettingsPage, {
