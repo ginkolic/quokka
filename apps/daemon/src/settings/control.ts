@@ -526,8 +526,8 @@ export class SettingsControl {
     if (
       typeof rawAlias !== 'string' ||
       typeof rawPath !== 'string' ||
-      typeof rawMode !== 'string' ||
-      !MOUNT_MODES.includes(rawMode as LocalMountMode)
+      (rawMode !== undefined &&
+        (typeof rawMode !== 'string' || !MOUNT_MODES.includes(rawMode as LocalMountMode)))
     ) {
       throw new UserError(t('api.badBody'));
     }
@@ -536,7 +536,11 @@ export class SettingsControl {
       throw new UserError(t('assistant.tooMany', { max: MAX_MOUNTS }));
     }
     const validated = await validateNewMount(
-      { alias: rawAlias, path: rawPath, mode: rawMode as LocalMountMode },
+      {
+        alias: rawAlias,
+        path: rawPath,
+        ...(rawMode !== undefined ? { mode: rawMode as LocalMountMode } : {}),
+      },
       dirname(this.secrets),
     );
     if (this.ledger.mounts.get(validated.alias)) {

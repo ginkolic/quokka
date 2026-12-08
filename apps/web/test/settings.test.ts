@@ -569,13 +569,20 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
       }),
     );
     assert.ok(projectsHtml.includes(t('settings.nav.projects')));
-    // Unified local directories appear first, followed by optional multi-repo projects.
+    // Unified local directories appear first, followed by collapsed optional multi-repo disclosure.
     const dirsIdx = projectsHtml.indexOf(t('settings.dirs.add'));
+    const projectsTitleIdx = projectsHtml.indexOf(t('settings.projects.title'));
     const projectsIdx = projectsHtml.indexOf(t('settings.projects.add'));
     assert.ok(dirsIdx > 0, 'expected unified add-directory button');
-    assert.ok(projectsIdx > dirsIdx, 'expected multi-repo projects below local directories');
-    // Add forms are collapsed behind their buttons at rest (DESIGN 1.1).
+    assert.ok(projectsTitleIdx > dirsIdx, 'expected multi-repo disclosure below local directories');
+    assert.ok(projectsIdx > projectsTitleIdx, 'expected multi-repo add button inside disclosure');
+    assert.ok(
+      projectsHtml.includes(t('settings.projects.advancedHint')),
+      'expected advanced hint on multi-repo disclosure',
+    );
+    // Add forms are collapsed behind their buttons at rest (DESIGN 1.1), and no mode picker is shown.
     assert.equal(projectsHtml.includes(t('settings.mounts.pathPlaceholder')), false);
+    assert.equal(projectsHtml.includes(t('settings.mounts.modeLabel')), false);
     assert.equal(projectsHtml.includes(t('settings.projects.nameLabel')), false);
 
     // Unified General section renders Appearance and Workspace Cleanup together.

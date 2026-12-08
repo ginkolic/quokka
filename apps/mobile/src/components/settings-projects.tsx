@@ -8,9 +8,9 @@ import type {
   RepositorySource,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { Plus, Warning } from 'phosphor-react-native';
+import { CaretDown, CaretUp, Plus, Warning } from 'phosphor-react-native';
 import { useState } from 'react';
-import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useQuokka } from '../state/quokka.tsx';
 import { monoStyle, textStyle, useTheme } from '../theme/index.tsx';
 import { Alert, Button, Card, Chip, SegmentedControl, Switch } from './ui.tsx';
@@ -406,65 +406,95 @@ function ProjectCard({ project, mounts }: { project: Project; mounts: LocalMount
 
 export function ProjectsCard({ projects, mounts }: { projects: Project[]; mounts: LocalMount[] }) {
   const theme = useTheme();
+  const [expanded, setExpanded] = useState(projects.length > 0);
   const [adding, setAdding] = useState(false);
+  const isOpen = expanded || adding;
   return (
     <View style={{ gap: theme.space['2'] }}>
-      <View style={{ gap: theme.space['1'], paddingHorizontal: theme.space['1'] }}>
-        <Text
-          accessibilityRole="header"
-          style={[
-            textStyle(theme, 'secondary', 'semibold'),
-            { color: theme.color['text.secondary'] },
-          ]}
+      <Card style={styles.borderless}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: isOpen }}
+          onPress={() => setExpanded((prev) => !prev)}
+          style={{
+            minHeight: theme.size.touch,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: theme.space['3'],
+            paddingHorizontal: theme.space['4'],
+            paddingVertical: theme.space['3'],
+          }}
         >
-          {t('settings.projects.title')}
-        </Text>
-        <Text
-          style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
-        >
-          {t('settings.projects.subtitle')}
-        </Text>
-      </View>
-      {projects.length === 0 && !adding ? (
-        <Card style={styles.borderless}>
-          <Text
-            style={[
-              textStyle(theme, 'secondary', 'regular'),
-              {
-                color: theme.color['text.secondary'],
-                paddingHorizontal: theme.space['4'],
-                paddingVertical: theme.space['3'],
-              },
-            ]}
-          >
-            {t('settings.projects.empty')}
-          </Text>
-        </Card>
-      ) : null}
-      {projects.map((project) => (
-        <ProjectCard key={project.id} project={project} mounts={mounts} />
-      ))}
-      {adding ? (
-        <Card style={styles.borderless}>
-          <ProjectEditor mounts={mounts} onDone={() => setAdding(false)} />
-        </Card>
-      ) : (
-        <View style={{ alignSelf: 'flex-start' }}>
-          <Button variant="secondary" onPress={() => setAdding(true)}>
-            <View style={[styles.wrapRow, { gap: theme.space['2'] }]}>
-              <Plus size={16} color={theme.color['text.primary']} />
+          <View style={[styles.flex1, { gap: theme.space['1'] }]}>
+            <Text
+              style={[
+                textStyle(theme, 'secondary', 'semibold'),
+                { color: theme.color['text.primary'] },
+              ]}
+            >
+              {t('settings.projects.title')}
+            </Text>
+            <Text
+              style={[
+                textStyle(theme, 'caption', 'regular'),
+                { color: theme.color['text.secondary'] },
+              ]}
+            >
+              {t('settings.projects.advancedHint')}
+            </Text>
+          </View>
+          {isOpen ? (
+            <CaretUp size={16} color={theme.color['text.muted']} />
+          ) : (
+            <CaretDown size={16} color={theme.color['text.muted']} />
+          )}
+        </Pressable>
+      </Card>
+      {isOpen ? (
+        <>
+          {projects.length === 0 && !adding ? (
+            <Card style={styles.borderless}>
               <Text
                 style={[
-                  textStyle(theme, 'secondary', 'medium'),
-                  { color: theme.color['text.primary'] },
+                  textStyle(theme, 'secondary', 'regular'),
+                  {
+                    color: theme.color['text.secondary'],
+                    paddingHorizontal: theme.space['4'],
+                    paddingVertical: theme.space['3'],
+                  },
                 ]}
               >
-                {t('settings.projects.add')}
+                {t('settings.projects.empty')}
               </Text>
+            </Card>
+          ) : null}
+          {projects.map((project) => (
+            <ProjectCard key={project.id} project={project} mounts={mounts} />
+          ))}
+          {adding ? (
+            <Card style={styles.borderless}>
+              <ProjectEditor mounts={mounts} onDone={() => setAdding(false)} />
+            </Card>
+          ) : (
+            <View style={{ alignSelf: 'flex-start' }}>
+              <Button variant="secondary" onPress={() => setAdding(true)}>
+                <View style={[styles.wrapRow, { gap: theme.space['2'] }]}>
+                  <Plus size={16} color={theme.color['text.primary']} />
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'medium'),
+                      { color: theme.color['text.primary'] },
+                    ]}
+                  >
+                    {t('settings.projects.add')}
+                  </Text>
+                </View>
+              </Button>
             </View>
-          </Button>
-        </View>
-      )}
+          )}
+        </>
+      ) : null}
     </View>
   );
 }

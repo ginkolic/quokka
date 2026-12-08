@@ -138,7 +138,7 @@ test('Settings mounts API validates paths, blocks sensitive host dirs, supports 
   });
   assert.equal(dupRes.status, 409);
 
-  // Adds git-worktree mount
+  // Adds git-worktree mount explicitly
   const gitRes = await fetch(`${daemon.url}/api/settings/mounts`, {
     method: 'POST',
     headers,
@@ -147,6 +147,50 @@ test('Settings mounts API validates paths, blocks sensitive host dirs, supports 
   assert.equal(gitRes.status, 200);
   const s2 = (await gitRes.json()) as Settings;
   assert.equal(s2.mounts?.length, 2);
+
+  // Omitting mode auto-detects: ordinary folder defaults to read-write, git subdir resolves to git-worktree at repo root
+  const subDir = join(repoDir, 'src');
+  mkdirSync(subDir, { recursive: true });
+  const autoFolderRes = await fetch(`${daemon.url}/api/settings/mounts`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ alias: 'auto-folder', path: notesDir }),
+  });
+  assert.equal(autoFolderRes.status, 200);
+  const sAuto1 = (await autoFolderRes.json()) as Settings;
+  const autoFolder = sAuto1.mounts?.find((m) => m.alias === 'auto-folder');
+  assert.equal(autoFolder?.mode, 'read-write');
+
+  const autoGitRes = await fetch(`${daemon.url}/api/settings/mounts`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ alias: 'auto-repo', path: subDir }),
+  });
+  assert.equal(autoGitRes.status, 200);
+  const sAuto2 = (await autoGitRes.json()) as Settings;
+  const autoRepo = sAuto2.mounts?.find((m) => m.alias === 'auto-repo');
+  assert.equal(autoRepo?.mode, 'git-worktree');
+  assert.equal(autoRepo?.path, s2.mounts?.find((m) => m.alias === 'local-app')?.path);
+
+  // Clean up auto-detected test mounts before testing delete below
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/mounts/auto-folder`, {
+        method: 'DELETE',
+        headers,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/mounts/auto-repo`, {
+        method: 'DELETE',
+        headers,
+      })
+    ).status,
+    200,
+  );
 
   // Removes mount
   const delRes = await fetch(`${daemon.url}/api/settings/mounts/notes`, {
