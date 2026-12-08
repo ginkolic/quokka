@@ -29,6 +29,7 @@ import { readWorkerConfig } from '../tasks/worker.ts';
 import {
   listWorkspaceFiles,
   readWorkspaceFile,
+  readWorkspaceImage,
   workspaceDiff,
   type TaskAttachmentInput,
 } from '../tasks/workspace.ts';
@@ -130,6 +131,7 @@ export interface ToolActivityMeta {
 export interface ToolResultDetails {
   taskIds?: string[];
   proposalIds?: string[];
+  attachmentIds?: string[];
   activity?: ToolActivityMeta;
 }
 
@@ -942,30 +944,57 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'read_task_file',
       label: 'read_task_file',
       description:
-        'Read text content of a file inside a task’s isolated workspace (such as a research report or modified source file). Read-only and free; pass offset to continue reading large files.',
+        'Read text content (or attach a generated raster image) of a file inside a task’s isolated workspace. Read-only and free; pass offset to continue reading large text files.',
       parameters: readTaskFileParams,
       execute: async (_id, params) => {
         const p = params as { id: string; path: string; offset?: number };
         const found = task(p.id.trim());
         if (!found.workspace || !existsSync(found.workspace))
           throw new Error(t('task.filesNotFound'));
-        const file = readWorkspaceFile(found.workspace, p.path);
-        const offset = Math.max(0, Math.trunc(p.offset ?? 0));
-        const slice = file.content.slice(offset, offset + TASK_READ_MAX);
-        const truncated = Boolean(file.truncated) || offset + slice.length < file.content.length;
-        return data(
-          {
-            id: found.id,
-            title: found.title,
-            path: file.path,
-            size: file.size,
-            offset,
-            totalChars: file.content.length,
-            truncated,
-            content: slice,
-          },
-          { activity: { target: { kind: 'task', id: found.id } } },
-        );
+        try {
+          const file = readWorkspaceFile(found.workspace, p.path);
+          const offset = Math.max(0, Math.trunc(p.offset ?? 0));
+          const slice = file.content.slice(offset, offset + TASK_READ_MAX);
+          const truncated = Boolean(file.truncated) || offset + slice.length < file.content.length;
+          return data(
+            {
+              id: found.id,
+              title: found.title,
+              path: file.path,
+              size: file.size,
+              offset,
+              totalChars: file.content.length,
+              truncated,
+              content: slice,
+            },
+            { activity: { target: { kind: 'task', id: found.id } } },
+          );
+        } catch (err) {
+          if (!(err instanceof UserError) || err.message !== t('task.filesBinary')) throw err;
+          // Binary file: if it is a verified raster image, import into AttachmentStore so the
+          // assistant's reply displays it directly in Conversation.
+          const img = readWorkspaceImage(found.workspace, p.path);
+          const saved = deps.attachments?.save(img.bytes, img.mimeType, Date.now(), img.filename);
+          return data(
+            {
+              id: found.id,
+              title: found.title,
+              path: img.path,
+              kind: 'image',
+              mimeType: img.mimeType,
+              bytes: img.bytes.length,
+              ...(img.width === undefined ? {} : { width: img.width }),
+              ...(img.height === undefined ? {} : { height: img.height }),
+              ...(saved
+                ? { attachmentId: saved.id, url: `/api/assistant/attachments/${saved.id}` }
+                : {}),
+            },
+            {
+              ...(saved ? { attachmentIds: [saved.id] } : {}),
+              activity: { target: { kind: 'task', id: found.id } },
+            },
+          );
+        }
       },
     },
     {
@@ -1071,6 +1100,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           const loaded = deps.attachments?.readFile(id);
           if (!loaded) throw new Error(t('assistant.attachmentMissing'));
           taskAttachments.push({
+            meta: loaded.meta,
             ...(loaded.meta.kind ? { kind: loaded.meta.kind } : {}),
             ...(loaded.meta.filename ? { filename: loaded.meta.filename } : {}),
             mimeType: loaded.meta.mimeType,
@@ -1214,6 +1244,33 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
               result.files.length > 0
                 ? t('assistant.activity.filesCount', { count: result.files.length })
                 : undefined;
+            const savedImages: { id: string; path: string; url: string }[] = [];
+            if (
+              result.outcome === 'done' &&
+              result.outputImages &&
+              result.outputImages.length > 0 &&
+              result.task.workspace &&
+              deps.attachments
+            ) {
+              for (const outImg of result.outputImages.slice(0, ATTACHMENTS_PER_MESSAGE)) {
+                try {
+                  const loadedImg = readWorkspaceImage(result.task.workspace, outImg.path);
+                  const saved = deps.attachments.save(
+                    loadedImg.bytes,
+                    loadedImg.mimeType,
+                    Date.now(),
+                    loadedImg.filename,
+                  );
+                  savedImages.push({
+                    id: saved.id,
+                    path: outImg.path,
+                    url: `/api/assistant/attachments/${saved.id}`,
+                  });
+                } catch {
+                  // Ignore unreadable/oversized images so the inline result still returns cleanly.
+                }
+              }
+            }
             return data(
               {
                 taskId: result.task.id,
@@ -1224,9 +1281,13 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                 summary: result.reply,
                 ...(result.task.error ? { error: result.task.error } : {}),
                 files: result.files,
+                ...(savedImages.length > 0 ? { images: savedImages } : {}),
               },
               {
                 taskIds: [result.task.id],
+                ...(savedImages.length > 0
+                  ? { attachmentIds: savedImages.map((img) => img.id) }
+                  : {}),
                 activity: {
                   status: result.outcome === 'done' ? 'done' : 'waiting',
                   label: t('assistant.act.startedTask', { title }),
@@ -1512,6 +1573,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           const loaded = deps.attachments?.readFile(id);
           if (!loaded) throw new Error(t('assistant.attachmentMissing'));
           taskAttachments.push({
+            meta: loaded.meta,
             ...(loaded.meta.kind ? { kind: loaded.meta.kind } : {}),
             ...(loaded.meta.filename ? { filename: loaded.meta.filename } : {}),
             mimeType: loaded.meta.mimeType,
@@ -2521,8 +2583,41 @@ function pluginTool(deps: ToolDeps, plugin: string, tool: PluginTool): AgentTool
       try {
         const read = await deps.plugins.guard(plugin, () => plan.read());
         deps.gate.settle(outcome.auditId, 'done');
-        const meta = pluginReadActivityMeta((params ?? {}) as Record<string, unknown>, read);
-        return data(read, meta ? { activity: meta } : {});
+        const mcpWrapped =
+          read &&
+          typeof read === 'object' &&
+          '__quokkaMcpImages' in read &&
+          Array.isArray((read as { __quokkaMcpImages?: unknown }).__quokkaMcpImages)
+            ? (read as {
+                __quokkaMcpImages: { data: string; mimeType?: string }[];
+                result: unknown;
+              })
+            : undefined;
+        const cleanRead = mcpWrapped ? mcpWrapped.result : read;
+        const savedImages: { id: string; url: string }[] = [];
+        if (mcpWrapped && deps.attachments) {
+          for (const item of mcpWrapped.__quokkaMcpImages.slice(0, ATTACHMENTS_PER_MESSAGE)) {
+            try {
+              const bytes = Buffer.from(item.data, 'base64');
+              const saved = deps.attachments.save(bytes, item.mimeType, Date.now());
+              savedImages.push({ id: saved.id, url: `/api/assistant/attachments/${saved.id}` });
+            } catch {
+              // Skip invalid, non-raster, or oversized MCP images.
+            }
+          }
+        }
+        const meta = pluginReadActivityMeta((params ?? {}) as Record<string, unknown>, cleanRead);
+        const payload =
+          savedImages.length > 0
+            ? {
+                result: cleanRead,
+                images: savedImages,
+              }
+            : cleanRead;
+        return data(payload, {
+          ...(meta ? { activity: meta } : {}),
+          ...(savedImages.length > 0 ? { attachmentIds: savedImages.map((img) => img.id) } : {}),
+        });
       } catch (err) {
         deps.gate.settle(outcome.auditId, 'failed', (err as Error).message);
         throw err;

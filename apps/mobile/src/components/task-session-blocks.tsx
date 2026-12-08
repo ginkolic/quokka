@@ -29,8 +29,10 @@ import {
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { copyToClipboard } from '../lib/clipboard.ts';
+import { isImageAttachmentMeta, type MobileImageSource } from '../lib/images.ts';
 import { useMobileSmoothStream } from '../lib/use-smooth-stream.ts';
 import { monoStyle, textStyle, useTheme } from '../theme/index.tsx';
+import { MobileAttachmentGallery, MobileFileAttachmentPills } from './composer-attachments.tsx';
 import { Markdown } from './markdown.tsx';
 import { Card, CollapsibleText, FullscreenModal, WorkingRing } from './ui.tsx';
 
@@ -82,10 +84,14 @@ export function MobileTaskTurnUserBubble({
   task,
   turn,
   isFirst,
+  attachmentSource,
+  onPreviewImage,
 }: {
   task: Pick<Task, 'origin' | 'repository'>;
   turn: TaskTurn;
   isFirst: boolean;
+  attachmentSource?: ((id: string) => MobileImageSource) | undefined;
+  onPreviewImage?: ((src: MobileImageSource) => void) | undefined;
 }) {
   const theme = useTheme();
 
@@ -116,6 +122,13 @@ export function MobileTaskTurnUserBubble({
   if (turn.interruptedPrev) captionParts.push(t('task.turnInterrupted'));
   if (turn.sessionFresh) captionParts.push(t('task.turnSessionFresh'));
 
+  const allAtts = turn.attachments ?? [];
+  const imageSources =
+    attachmentSource && allAtts.length > 0
+      ? allAtts.filter((att) => isImageAttachmentMeta(att)).map((att) => attachmentSource(att.id))
+      : [];
+  const fileAtts = allAtts.filter((att) => !isImageAttachmentMeta(att));
+
   return (
     <View style={[styles.userWrap, { gap: theme.space['1'] }]}>
       <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
@@ -125,23 +138,29 @@ export function MobileTaskTurnUserBubble({
           {captionParts.join(' · ')}
         </Text>
       </View>
-      <View
-        style={{
-          maxWidth: '88%',
-          backgroundColor: theme.color['accent.soft'],
-          borderRadius: theme.radius.sheet,
-          paddingHorizontal: theme.space['4'],
-          paddingVertical: theme.space['2'] + 2,
-        }}
-      >
-        <CollapsibleText
-          text={turn.prompt}
-          maxLines={8}
-          maxChars={400}
-          selectable
-          style={[textStyle(theme, 'body', 'regular'), { color: theme.color['text.primary'] }]}
-        />
-      </View>
+      {imageSources.length > 0 && onPreviewImage && (
+        <MobileAttachmentGallery sources={imageSources} onPreview={onPreviewImage} align="end" />
+      )}
+      {fileAtts.length > 0 && <MobileFileAttachmentPills files={fileAtts} align="end" />}
+      {Boolean(turn.prompt.trim()) && (
+        <View
+          style={{
+            maxWidth: '88%',
+            backgroundColor: theme.color['accent.soft'],
+            borderRadius: theme.radius.sheet,
+            paddingHorizontal: theme.space['4'],
+            paddingVertical: theme.space['2'] + 2,
+          }}
+        >
+          <CollapsibleText
+            text={turn.prompt}
+            maxLines={8}
+            maxChars={400}
+            selectable
+            style={[textStyle(theme, 'body', 'regular'), { color: theme.color['text.primary'] }]}
+          />
+        </View>
+      )}
     </View>
   );
 }

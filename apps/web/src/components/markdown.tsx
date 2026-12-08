@@ -3,8 +3,9 @@
 // blocks horizontally scrollable with a fade hint, and folds code blocks longer than 12 lines.
 // Raw HTML is never rendered, unsafe link protocols are stripped, and built-in Streamdown controls
 // are disabled so every element uses our tokens and string catalog.
+import { resolveMarkdownImageUrl } from '@quokka/client-core';
 import { t } from '@quokka/strings';
-import { CaretDown } from '@phosphor-icons/react';
+import { CaretDown, ImageBroken } from '@phosphor-icons/react';
 import { cjk } from '@streamdown/cjk';
 import {
   isValidElement,
@@ -24,6 +25,7 @@ import {
   extractMarkdownSections,
   type MarkdownSection,
 } from '../lib/chat-helpers.ts';
+import { useMarkdownMedia } from './markdown-context.tsx';
 import { CopyButton } from './ui.tsx';
 
 export { CODE_FOLD_LINES, countCodeLines, extractMarkdownSections, type MarkdownSection };
@@ -219,6 +221,71 @@ function ScrollableTable({ children, reading }: { children?: ReactNode; reading:
   );
 }
 
+function MarkdownImage({
+  src,
+  alt,
+  taskId,
+  onPreview,
+}: {
+  src?: string | undefined;
+  alt?: string | undefined;
+  taskId?: string | undefined;
+  onPreview?: ((url: string, alt?: string) => void) | undefined;
+}) {
+  const [failed, setFailed] = useState(false);
+  const resolved = useMemo(
+    () => resolveMarkdownImageUrl(src, taskId ? { taskId } : {}),
+    [src, taskId],
+  );
+  useEffect(() => {
+    setFailed(false);
+  }, [resolved?.url]);
+
+  if (!resolved) {
+    return alt ? <span>{alt}</span> : null;
+  }
+  const label = alt?.trim() || t('assistant.imageAlt');
+  if (failed) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-mark bg-surface-sunken px-2 py-0.5 text-caption text-text-muted">
+        <ImageBroken aria-hidden size={14} className="shrink-0" />
+        <span>{alt?.trim() || t('assistant.imageLoadFailed')}</span>
+      </span>
+    );
+  }
+  if (onPreview) {
+    return (
+      <button
+        type="button"
+        onClick={() => onPreview(resolved.url, alt)}
+        aria-label={t('assistant.imagePreview')}
+        className="my-1 inline-block max-w-full cursor-pointer overflow-hidden rounded-card border border-line bg-surface-sunken align-top transition-opacity hover:opacity-90"
+      >
+        <img
+          src={resolved.url}
+          alt={label}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="block max-h-96 max-w-full object-contain"
+        />
+      </button>
+    );
+  }
+  return (
+    <img
+      src={resolved.url}
+      alt={label}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="my-1 block max-h-96 max-w-full rounded-card border border-line bg-surface-sunken object-contain"
+    />
+  );
+}
+
 function buildComponents(options: {
   reading: boolean;
   nested: boolean;
@@ -229,6 +296,8 @@ function buildComponents(options: {
   sectionOffset?: number;
   sectionTitlesRef: { current: string[] | undefined };
   headingCounter: { current: number };
+  taskIdRef: { current: string | undefined };
+  onPreviewRef: { current: ((src: string, alt?: string) => void) | undefined };
 }): Components {
   const {
     reading,
@@ -240,6 +309,8 @@ function buildComponents(options: {
     sectionOffset = 0,
     sectionTitlesRef,
     headingCounter,
+    taskIdRef,
+    onPreviewRef,
   } = options;
   const proseClass = compact ? 'text-secondary' : reading ? 'text-reading' : 'text-body';
   // Inside a block that has its own heading, a heading is never larger than the text around it.
@@ -406,7 +477,14 @@ function buildComponents(options: {
       </td>
     ),
     hr: () => <hr className="border-line" />,
-    img: ({ alt }) => (alt ? <span>{alt}</span> : null),
+    img: ({ src, alt }) => (
+      <MarkdownImage
+        src={typeof src === 'string' ? src : undefined}
+        alt={typeof alt === 'string' ? alt : undefined}
+        taskId={taskIdRef.current}
+        onPreview={onPreviewRef.current}
+      />
+    ),
     sup: ({ children }) => <sup>{children}</sup>,
     sub: ({ children }) => <sub>{children}</sub>,
     section: ({ children }) => <section>{children}</section>,
@@ -444,6 +522,10 @@ export interface MarkdownProps {
   sectionPrefix?: string;
   /** Starting heading index when a single assistant entry renders multiple RichText segments. */
   sectionOffset?: number;
+  /** Optional task id to resolve workspace-relative raster image paths in Markdown. */
+  taskId?: string | undefined;
+  /** Optional full-size preview callback when a Markdown image is clicked. */
+  onPreviewImage?: ((src: string, alt?: string) => void) | undefined;
 }
 
 export const Markdown = memo(function Markdown({
@@ -456,7 +538,18 @@ export const Markdown = memo(function Markdown({
   surface = 'default',
   sectionPrefix,
   sectionOffset = 0,
+  taskId: taskIdProp,
+  onPreviewImage: onPreviewProp,
 }: MarkdownProps) {
+  const mediaCtx = useMarkdownMedia();
+  const effectiveTaskId = taskIdProp ?? mediaCtx.taskId;
+  const effectiveOnPreview = onPreviewProp ?? mediaCtx.onPreviewImage;
+  const taskIdRef = useRef<string | undefined>(effectiveTaskId);
+  taskIdRef.current = effectiveTaskId;
+  const onPreviewRef = useRef<((src: string, alt?: string) => void) | undefined>(
+    effectiveOnPreview,
+  );
+  onPreviewRef.current = effectiveOnPreview;
   const sectionTitles = useMemo(
     () => (sectionPrefix ? extractMarkdownSections(children).map((s) => s.title) : undefined),
     [children, sectionPrefix],
@@ -480,8 +573,10 @@ export const Markdown = memo(function Markdown({
         sectionOffset,
         sectionTitlesRef,
         headingCounter,
+        taskIdRef,
+        onPreviewRef,
       }),
-    [reading, nested, compact, surface, streaming, sectionPrefix, sectionOffset],
+    [reading, nested, compact, surface, streaming, sectionPrefix, sectionOffset, effectiveTaskId],
   );
 
   return (

@@ -2,15 +2,18 @@
 // marked.lexer, memoizes completed blocks while streaming, supports 17px conversation reading
 // mode, horizontal scrolling for tables/code, >12-line code folding, and long-press paragraph
 // quoting on phones.
+import { resolveMarkdownImageUrl } from '@quokka/client-core';
 import { t } from '@quokka/strings';
 import * as WebBrowser from 'expo-web-browser';
-import { CaretDown, CaretUp, Check, Copy } from 'phosphor-react-native';
+import { CaretDown, CaretUp, Check, Copy, ImageBroken } from 'phosphor-react-native';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  Image,
   Pressable,
   StyleSheet,
   Text,
   View,
+  type ImageLoadEvent,
   type LayoutChangeEvent,
   type TextStyle,
 } from 'react-native';
@@ -25,6 +28,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { copyToClipboard } from '../lib/clipboard.ts';
+import { remoteAttachmentSource, type MobileImageSource } from '../lib/images.ts';
 import {
   computeOrderedMarkerWidth,
   computeTableColumnWidths,
@@ -32,9 +36,11 @@ import {
   isSameMarkdownBlockRender,
   lexMarkdown,
   safeHref,
+  splitParagraphSegments,
   type Token,
   type Tokens,
 } from '../lib/markdown-ast.ts';
+import { useQuokka } from '../state/quokka.tsx';
 import {
   monoStyle,
   proseStyle,
@@ -43,6 +49,7 @@ import {
   useTheme,
   type MobileTheme,
 } from '../theme/index.tsx';
+import { useMobileMarkdownMedia } from './markdown-context.tsx';
 import { StreamingCaret, usePrefersReducedMotion } from './ui.tsx';
 
 const CODE_FOLD_LINES = 12;
@@ -449,6 +456,10 @@ function MarkdownList({
   compact = false,
   surface = 'default',
   onLongPressBlock,
+  taskId,
+  base,
+  authToken,
+  onPreviewImage,
   depth = 0,
 }: {
   list: Tokens.List;
@@ -457,6 +468,10 @@ function MarkdownList({
   compact?: boolean;
   surface?: 'default' | 'sunken';
   onLongPressBlock?: (text: string) => void;
+  taskId?: string | undefined;
+  base: string;
+  authToken?: string | undefined;
+  onPreviewImage?: ((source: MobileImageSource) => void) | undefined;
   depth?: number;
 }) {
   const start = typeof list.start === 'number' ? list.start : 1;
@@ -561,6 +576,10 @@ function MarkdownList({
                       reading={reading}
                       compact={compact}
                       surface={surface}
+                      taskId={taskId}
+                      base={base}
+                      authToken={authToken}
+                      onPreviewImage={onPreviewImage}
                       {...(onLongPressBlock ? { onLongPressBlock } : {})}
                       depth={depth + 1}
                     />
@@ -577,6 +596,10 @@ function MarkdownList({
                     streaming={false}
                     isFirst={ci === 0}
                     hasNext={ci < visibleChildren.length - 1}
+                    taskId={taskId}
+                    base={base}
+                    authToken={authToken}
+                    onPreviewImage={onPreviewImage}
                     {...(onLongPressBlock ? { onLongPressBlock } : {})}
                   />
                 );
@@ -642,6 +665,122 @@ function InlineStreamingCaret({ color }: { color: string }) {
   );
 }
 
+function MarkdownInlineImage({
+  token,
+  theme,
+  taskId,
+  base,
+  authToken,
+  onPreviewImage,
+}: {
+  token: Tokens.Image;
+  theme: MobileTheme;
+  taskId?: string | undefined;
+  base: string;
+  authToken?: string | undefined;
+  onPreviewImage?: ((source: MobileImageSource) => void) | undefined;
+}) {
+  const [failed, setFailed] = useState(false);
+  const [aspectRatio, setAspectRatio] = useState(16 / 10);
+  const resolved = useMemo(
+    () =>
+      resolveMarkdownImageUrl(token.href, {
+        ...(taskId ? { taskId } : {}),
+        base,
+      }),
+    [token.href, taskId, base],
+  );
+  useEffect(() => {
+    setFailed(false);
+  }, [resolved?.url]);
+
+  if (!resolved) {
+    return token.text ? (
+      <Text
+        selectable
+        style={[textStyle(theme, 'body', 'regular'), { color: theme.color['text.secondary'] }]}
+      >
+        {token.text}
+      </Text>
+    ) : null;
+  }
+
+  // SECURITY: never attach Quokka's Bearer credential to external https:// hosts.
+  const source: MobileImageSource = resolved.external
+    ? { uri: resolved.url }
+    : remoteAttachmentSource(resolved.url, authToken);
+
+  if (failed) {
+    return (
+      <View
+        style={[
+          styles.imageFallback,
+          {
+            gap: theme.space['2'],
+            paddingHorizontal: theme.space['3'],
+            paddingVertical: theme.space['2'],
+            borderRadius: theme.radius.mark,
+            backgroundColor: theme.color['surface.sunken'],
+          },
+        ]}
+      >
+        <ImageBroken size={16} color={theme.color['text.muted']} />
+        <Text
+          style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
+        >
+          {token.text?.trim() || t('assistant.imageLoadFailed')}
+        </Text>
+      </View>
+    );
+  }
+
+  const handleLoad = (ev: ImageLoadEvent) => {
+    const w = ev.nativeEvent.source?.width;
+    const h = ev.nativeEvent.source?.height;
+    if (w && h && w > 0 && h > 0) {
+      setAspectRatio(Math.min(2.5, Math.max(0.5, w / h)));
+    }
+  };
+
+  const imageEl = (
+    <Image
+      source={source}
+      accessibilityLabel={token.text?.trim() || t('assistant.imageAlt')}
+      onLoad={handleLoad}
+      onError={() => setFailed(true)}
+      resizeMode="contain"
+      style={{
+        width: '100%',
+        aspectRatio,
+        maxHeight: 280,
+      }}
+    />
+  );
+
+  const frameStyle = {
+    width: '100%' as const,
+    overflow: 'hidden' as const,
+    borderRadius: theme.radius.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.color.line,
+    backgroundColor: theme.color['surface.sunken'],
+  };
+
+  if (onPreviewImage) {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('assistant.imagePreview')}
+        onPress={() => onPreviewImage(source)}
+        style={frameStyle}
+      >
+        {imageEl}
+      </Pressable>
+    );
+  }
+  return <View style={frameStyle}>{imageEl}</View>;
+}
+
 const MarkdownBlock = memo(
   function MarkdownBlock({
     token,
@@ -655,6 +794,10 @@ const MarkdownBlock = memo(
     hasNext,
     tone = 'primary',
     onLongPressBlock,
+    taskId,
+    base,
+    authToken,
+    onPreviewImage,
   }: {
     token: Token;
     theme: MobileTheme;
@@ -667,6 +810,10 @@ const MarkdownBlock = memo(
     hasNext: boolean;
     tone?: 'primary' | 'secondary';
     onLongPressBlock?: (text: string) => void;
+    taskId?: string | undefined;
+    base: string;
+    authToken?: string | undefined;
+    onPreviewImage?: ((source: MobileImageSource) => void) | undefined;
   }) {
     const textColor =
       tone === 'secondary' ? theme.color['text.secondary'] : theme.color['text.primary'];
@@ -677,16 +824,62 @@ const MarkdownBlock = memo(
         return null;
       case 'paragraph': {
         const p = token as Tokens.Paragraph;
-        const plain = inlineText(p.tokens).trim();
+        const segments = splitParagraphSegments(p.tokens);
+        const hasImages = segments.some((seg) => seg.kind === 'image');
+        if (!hasImages) {
+          const plain = inlineText(p.tokens).trim();
+          return (
+            <Text
+              selectable
+              onLongPress={onLongPressBlock && plain ? () => onLongPressBlock(plain) : undefined}
+              style={[readingProseStyle(theme, reading, 'regular', compact), { color: textColor }]}
+            >
+              {renderInline(p.tokens, theme, 'p', surface)}
+              {showInlineCaret ? <InlineStreamingCaret color={theme.color.accent} /> : null}
+            </Text>
+          );
+        }
+        const lastInlineIdx = segments.reduce(
+          (acc, seg, idx) => (seg.kind === 'inline' ? idx : acc),
+          -1,
+        );
         return (
-          <Text
-            selectable
-            onLongPress={onLongPressBlock && plain ? () => onLongPressBlock(plain) : undefined}
-            style={[readingProseStyle(theme, reading, 'regular', compact), { color: textColor }]}
-          >
-            {renderInline(p.tokens, theme, 'p', surface)}
-            {showInlineCaret ? <InlineStreamingCaret color={theme.color.accent} /> : null}
-          </Text>
+          <View style={{ width: '100%', gap: theme.space['2'] }}>
+            {segments.map((seg, segIdx) => {
+              if (seg.kind === 'image') {
+                return (
+                  <MarkdownInlineImage
+                    key={`img-${segIdx}`}
+                    token={seg.token}
+                    theme={theme}
+                    taskId={taskId}
+                    base={base}
+                    authToken={authToken}
+                    onPreviewImage={onPreviewImage}
+                  />
+                );
+              }
+              const plain = inlineText(seg.tokens).trim();
+              return (
+                <Text
+                  key={`txt-${segIdx}`}
+                  selectable
+                  onLongPress={
+                    onLongPressBlock && plain ? () => onLongPressBlock(plain) : undefined
+                  }
+                  style={[
+                    readingProseStyle(theme, reading, 'regular', compact),
+                    { color: textColor },
+                  ]}
+                >
+                  {renderInline(seg.tokens, theme, `p-${segIdx}`, surface)}
+                  {showInlineCaret && segIdx === lastInlineIdx ? (
+                    <InlineStreamingCaret color={theme.color.accent} />
+                  ) : null}
+                </Text>
+              );
+            })}
+          </View>
         );
       }
       case 'heading': {
@@ -760,6 +953,10 @@ const MarkdownBlock = memo(
                 isFirst={i === 0}
                 hasNext={i < children.length - 1}
                 tone="secondary"
+                taskId={taskId}
+                base={base}
+                authToken={authToken}
+                onPreviewImage={onPreviewImage}
                 {...(onLongPressBlock ? { onLongPressBlock } : {})}
               />
             ))}
@@ -774,6 +971,10 @@ const MarkdownBlock = memo(
             reading={reading}
             compact={compact}
             surface={surface}
+            taskId={taskId}
+            base={base}
+            authToken={authToken}
+            onPreviewImage={onPreviewImage}
             {...(onLongPressBlock ? { onLongPressBlock } : {})}
             depth={0}
           />
@@ -811,6 +1012,10 @@ const MarkdownBlock = memo(
     prev.streaming === next.streaming &&
     prev.showInlineCaret === next.showInlineCaret &&
     prev.onLongPressBlock === next.onLongPressBlock &&
+    prev.taskId === next.taskId &&
+    prev.base === next.base &&
+    prev.authToken === next.authToken &&
+    prev.onPreviewImage === next.onPreviewImage &&
     isSameMarkdownBlockRender(
       {
         raw: prev.token.raw,
@@ -839,6 +1044,8 @@ export function Markdown({
   compact = false,
   surface = 'default',
   onLongPressBlock,
+  taskId: taskIdProp,
+  onPreviewImage: onPreviewProp,
 }: {
   children: string;
   streaming?: boolean;
@@ -852,8 +1059,18 @@ export function Markdown({
   surface?: 'default' | 'sunken';
   /** Long-press callback for quoting a paragraph in the conversation. */
   onLongPressBlock?: (text: string) => void;
+  /** Optional task id to resolve workspace-relative raster image paths in Markdown. */
+  taskId?: string | undefined;
+  /** Optional full-size image preview callback when a Markdown image is tapped. */
+  onPreviewImage?: ((source: MobileImageSource) => void) | undefined;
 }) {
   const theme = useTheme();
+  const { client, session } = useQuokka();
+  const mediaCtx = useMobileMarkdownMedia();
+  const taskId = taskIdProp ?? mediaCtx.taskId;
+  const onPreviewImage = onPreviewProp ?? mediaCtx.onPreviewImage;
+  const base = client?.base ?? '/api';
+  const authToken = session?.token;
   const blocks = useMemo(
     () => lexMarkdown(children).filter((tok) => tok.type !== 'space' && tok.type !== 'html'),
     [children],
@@ -883,6 +1100,10 @@ export function Markdown({
               showInlineCaret={streaming && showCaret && isLast && lastSupportsInlineCaret}
               isFirst={idx === 0}
               hasNext={!isLast}
+              taskId={taskId}
+              base={base}
+              authToken={authToken}
+              onPreviewImage={onPreviewImage}
               {...(onLongPressBlock ? { onLongPressBlock } : {})}
             />
           </StreamingBlockFade>
@@ -934,5 +1155,10 @@ const styles = StyleSheet.create({
   },
   tableRow: {
     flexDirection: 'row',
+  },
+  imageFallback: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
   },
 });

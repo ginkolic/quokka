@@ -1,6 +1,6 @@
 // Pure Markdown parsing helpers (testable in Node without RN runtime) and native block-memoized
-// Markdown renderer (DESIGN 6, 10). Safe URL protocols only; raw HTML stripped; images shown as
-// alt text only; code blocks horizontally scrollable.
+// Markdown renderer (DESIGN 6, 10). Safe URL protocols only; raw HTML stripped; HTTPS and
+// first-party/workspace images render natively with tap-to-preview; code blocks scroll horizontally.
 import { Marked, type Token, type Tokens } from 'marked';
 
 const SAFE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
@@ -328,6 +328,38 @@ export function computeTableColumnWidths(
   }
 
   return widths;
+}
+
+export type ParagraphSegment =
+  { kind: 'inline'; tokens: Token[] } | { kind: 'image'; token: Tokens.Image };
+
+/**
+ * Split a paragraph's inline tokens into interleaved text runs and standalone image blocks so
+ * React Native can lay out native `<Image>` views cleanly without nesting block views inside `<Text>`.
+ */
+export function splitParagraphSegments(tokens: Token[] | undefined): ParagraphSegment[] {
+  if (!tokens || tokens.length === 0) return [];
+  const out: ParagraphSegment[] = [];
+  let buf: Token[] = [];
+  const flush = () => {
+    if (buf.length === 0) return;
+    // Skip whitespace-only text buffers between consecutive images.
+    const hasContent = buf.some(
+      (tok) => tok.type !== 'text' || Boolean((tok as Tokens.Text).text.trim()),
+    );
+    if (hasContent) out.push({ kind: 'inline', tokens: buf });
+    buf = [];
+  };
+  for (const tok of tokens) {
+    if (tok.type === 'image') {
+      flush();
+      out.push({ kind: 'image', token: tok as Tokens.Image });
+    } else {
+      buf.push(tok);
+    }
+  }
+  flush();
+  return out;
 }
 
 export type { Token, Tokens };

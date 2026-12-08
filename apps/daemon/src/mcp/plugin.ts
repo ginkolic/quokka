@@ -82,6 +82,29 @@ function sanitizeToolId(pluginId: string, toolName: string): string {
   return `mcp_${p}_${n}`;
 }
 
+export interface McpImageItem {
+  data: string;
+  mimeType?: string;
+}
+
+export interface McpReadWithImages {
+  __quokkaMcpImages: McpImageItem[];
+  result: unknown;
+}
+
+function extractImages(result: McpCallResult): McpImageItem[] {
+  const out: McpImageItem[] = [];
+  for (const c of result.content) {
+    if (c.type === 'image' && typeof c.data === 'string' && c.data.length > 0) {
+      out.push({
+        data: c.data,
+        ...(typeof c.mimeType === 'string' && c.mimeType ? { mimeType: c.mimeType } : {}),
+      });
+    }
+  }
+  return out;
+}
+
 function summarizeResult(result: McpCallResult): string {
   const texts = result.content
     .flatMap((c) => (typeof c.text === 'string' && c.text.trim() ? [c.text.trim()] : []))
@@ -334,13 +357,24 @@ export function mcpPlugin(spec: McpPluginSpec, options: McpPluginOptions = {}): 
                 op: { ...baseOp, effect: 'read-only' as const },
                 async read() {
                   const res = await invoke();
+                  const images = extractImages(res);
+                  let payload: unknown;
                   if (res.structuredContent !== undefined) {
                     const serialized = JSON.stringify(res.structuredContent);
-                    return serialized.length > MAX_MCP_TEXT_CHARS
-                      ? capMcpText(serialized)
-                      : res.structuredContent;
+                    payload =
+                      serialized.length > MAX_MCP_TEXT_CHARS
+                        ? capMcpText(serialized)
+                        : res.structuredContent;
+                  } else {
+                    payload = capMcpText(summarizeResult(res));
                   }
-                  return capMcpText(summarizeResult(res));
+                  if (images.length > 0) {
+                    return {
+                      __quokkaMcpImages: images,
+                      result: payload,
+                    } satisfies McpReadWithImages;
+                  }
+                  return payload;
                 },
               };
             }

@@ -35,6 +35,7 @@ import {
 import type {
   Approval,
   AuditEntry,
+  ChatAttachment,
   NeedsYouItem,
   Task,
   TaskDiff,
@@ -88,11 +89,20 @@ import {
   ComposerAttachmentFeedback,
   ComposerAttachmentModals,
   ComposerAttachmentStrip,
+  MobileAttachmentGallery,
+  MobileFileAttachmentPills,
   useMobileImageDraft,
 } from '../../src/components/composer-attachments.tsx';
 import { DiffView, parseDiffStatFiles } from '../../src/components/diff-view.tsx';
+import { ImagePreviewModal } from '../../src/components/image-preview-modal.tsx';
 import { TaskReposBlock } from '../../src/components/task-repos-card.tsx';
 import { Markdown } from '../../src/components/markdown.tsx';
+import { MobileMarkdownMediaProvider } from '../../src/components/markdown-context.tsx';
+import {
+  isImageAttachmentMeta,
+  remoteAttachmentSource,
+  type MobileImageSource,
+} from '../../src/lib/images.ts';
 import { MobileTaskNextCard } from '../../src/components/task-next-card.tsx';
 import {
   MobileTaskSessionBlockItem,
@@ -866,7 +876,7 @@ function TaskComposer({
 }: {
   task: Task;
   onCycleThread: (delta: 1 | -1) => void;
-  onSent?: (sent: { text: string; startedTurn: boolean }) => void;
+  onSent?: (sent: { text: string; startedTurn: boolean; attachments?: ChatAttachment[] }) => void;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -905,12 +915,14 @@ function TaskComposer({
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     try {
       let attachmentIds: string[] = [];
+      let uploadedAttachments: ChatAttachment[] = [];
       if (currentImages.length > 0) {
         const uploaded = await imageDraft.prepareAndUploadAll();
         if (!uploaded.ok) return;
-        attachmentIds = uploaded.items
-          .map((item) => item.attachment?.id)
-          .filter((id): id is string => typeof id === 'string');
+        uploadedAttachments = uploaded.items
+          .map((item) => item.attachment)
+          .filter((att): att is ChatAttachment => att !== undefined);
+        attachmentIds = uploadedAttachments.map((att) => att.id);
       }
       const result = await client.instructTask(task.id, value || undefined, {
         mode,
@@ -921,7 +933,11 @@ function TaskComposer({
         imageDraft.clearImages();
         const fallbackText =
           value || `[${t('assistant.imageCount', { count: attachmentIds.length })}]`;
-        onSent?.({ text: fallbackText, startedTurn: over });
+        onSent?.({
+          text: fallbackText,
+          startedTurn: over,
+          ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
+        });
       } else {
         setError(result.status === 0 ? t('task.instruct.offline') : result.message);
       }
@@ -1146,9 +1162,34 @@ export default function TaskDetailScreen() {
   const from = typeof params.from === 'string' ? params.from : undefined;
 
   const now = useNow(15_000);
-  const { client, state, reconnect, setAssistantPrefill } = useQuokka();
+  const { client, session, state, reconnect, setAssistantPrefill } = useQuokka();
   const { setActiveTaskId, requestHomePage } = useMobileNav();
   const task = state.tasks.find((item) => item.id === id);
+  const [previewSrc, setPreviewSrc] = useState<MobileImageSource | undefined>();
+  const markdownMedia = useMemo(
+    () => ({ taskId: id || undefined, onPreviewImage: setPreviewSrc }),
+    [id],
+  );
+  const attachmentSource = useCallback(
+    (attId: string): MobileImageSource =>
+      remoteAttachmentSource(
+        client
+          ? client.attachmentUrl(attId)
+          : `/api/assistant/attachments/${encodeURIComponent(attId)}`,
+        session?.token,
+      ),
+    [client, session?.token],
+  );
+  const taskOutputImageSource = useCallback(
+    (taskId: string, relPath: string): MobileImageSource =>
+      remoteAttachmentSource(
+        client
+          ? client.taskImageUrl(taskId, relPath)
+          : `/api/tasks/${encodeURIComponent(taskId)}/image?path=${encodeURIComponent(relPath)}`,
+        session?.token,
+      ),
+    [client, session?.token],
+  );
 
   const stopSettle = useSettle();
   const cleanSettle = useSettle();
@@ -1520,7 +1561,7 @@ export default function TaskDetailScreen() {
   // progress is visible above the fold immediately.
 
   return (
-    <>
+    <MobileMarkdownMediaProvider value={markdownMedia}>
       <Stack.Screen
         options={{
           headerShown: true,
@@ -1868,7 +1909,13 @@ export default function TaskDetailScreen() {
                           : undefined,
                       ]}
                     >
-                      <MobileTaskTurnUserBubble task={task} turn={turn} isFirst={isFirst} />
+                      <MobileTaskTurnUserBubble
+                        task={task}
+                        turn={turn}
+                        isFirst={isFirst}
+                        attachmentSource={attachmentSource}
+                        onPreviewImage={setPreviewSrc}
+                      />
 
                       {turn.stopped && (
                         <Text
@@ -1906,6 +1953,16 @@ export default function TaskDetailScreen() {
                         />
                       ))}
 
+                      {turn.outputImages && turn.outputImages.length > 0 && (
+                        <MobileAttachmentGallery
+                          align="start"
+                          sources={turn.outputImages.map((img) =>
+                            taskOutputImageSource(task.id, img.path),
+                          )}
+                          onPreview={setPreviewSrc}
+                        />
+                      )}
+
                       {showLiveIndicator && livePhase && (
                         <ConversationLiveIndicator
                           phase={livePhase}
@@ -1936,93 +1993,112 @@ export default function TaskDetailScreen() {
               {/* Queued follow-up bubbles */}
               {task.queued && task.queued.length > 0 && client && (
                 <View style={{ gap: theme.space['3'] }}>
-                  {task.queued.map((item) => (
-                    <View key={item.id} style={[styles.userWrap, { gap: theme.space['1'] }]}>
-                      <View
-                        style={{
-                          maxWidth: '88%',
-                          backgroundColor: theme.color['accent.soft'],
-                          borderRadius: theme.radius.sheet,
-                          paddingHorizontal: theme.space['4'],
-                          paddingVertical: theme.space['2'],
-                          opacity: 0.8,
-                        }}
-                      >
-                        <CollapsibleText
-                          text={item.text}
-                          maxLines={4}
-                          maxChars={220}
-                          selectable
-                          style={[
-                            textStyle(theme, 'body', 'regular'),
-                            { color: theme.color['text.primary'] },
-                          ]}
-                        />
-                      </View>
-                      <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
-                        <Text
-                          style={[
-                            textStyle(theme, 'caption', 'regular'),
-                            { color: theme.color['text.muted'] },
-                          ]}
-                        >
-                          {t('task.queuedLabel')}
-                        </Text>
-                        <Pressable
-                          accessibilityRole="button"
-                          disabled={actionBusy !== undefined || offline}
-                          onPress={actionSettle.guard(
-                            () =>
-                              void runAction(`promote:${item.id}`, () =>
-                                client.promoteQueuedInstruction(task.id, item.id),
-                              ),
-                            { moves: true },
-                          )}
-                          style={{
-                            minHeight: theme.size.touch,
-                            justifyContent: 'center',
-                            paddingHorizontal: theme.space['1'],
-                            opacity: actionBusy !== undefined || offline ? 0.5 : 1,
-                          }}
-                        >
-                          <Text
-                            style={[
-                              textStyle(theme, 'caption', 'medium'),
-                              { color: theme.color['status.needsYou'] },
-                            ]}
+                  {task.queued.map((item) => {
+                    const qAtts = item.attachments ?? [];
+                    const qImages = qAtts
+                      .filter((att) => isImageAttachmentMeta(att))
+                      .map((att) => attachmentSource(att.id));
+                    const qFiles = qAtts.filter((att) => !isImageAttachmentMeta(att));
+                    return (
+                      <View key={item.id} style={[styles.userWrap, { gap: theme.space['1'] }]}>
+                        {qImages.length > 0 && (
+                          <MobileAttachmentGallery
+                            sources={qImages}
+                            onPreview={setPreviewSrc}
+                            align="end"
+                          />
+                        )}
+                        {qFiles.length > 0 && (
+                          <MobileFileAttachmentPills files={qFiles} align="end" />
+                        )}
+                        {Boolean(item.text.trim()) && (
+                          <View
+                            style={{
+                              maxWidth: '88%',
+                              backgroundColor: theme.color['accent.soft'],
+                              borderRadius: theme.radius.sheet,
+                              paddingHorizontal: theme.space['4'],
+                              paddingVertical: theme.space['2'],
+                              opacity: 0.8,
+                            }}
                           >
-                            {t('task.queuedRunNow')}
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          accessibilityRole="button"
-                          disabled={actionBusy !== undefined || offline}
-                          onPress={actionSettle.guard(
-                            () =>
-                              void runAction(`cancel:${item.id}`, () =>
-                                client.cancelQueuedInstruction(task.id, item.id),
-                              ),
-                            { moves: true },
-                          )}
-                          style={{
-                            minHeight: theme.size.touch,
-                            justifyContent: 'center',
-                            paddingHorizontal: theme.space['1'],
-                            opacity: actionBusy !== undefined || offline ? 0.5 : 1,
-                          }}
-                        >
+                            <CollapsibleText
+                              text={item.text}
+                              maxLines={4}
+                              maxChars={220}
+                              selectable
+                              style={[
+                                textStyle(theme, 'body', 'regular'),
+                                { color: theme.color['text.primary'] },
+                              ]}
+                            />
+                          </View>
+                        )}
+                        <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
                           <Text
                             style={[
                               textStyle(theme, 'caption', 'regular'),
-                              { color: theme.color['text.secondary'] },
+                              { color: theme.color['text.muted'] },
                             ]}
                           >
-                            {t('task.queuedCancel')}
+                            {t('task.queuedLabel')}
                           </Text>
-                        </Pressable>
+                          <Pressable
+                            accessibilityRole="button"
+                            disabled={actionBusy !== undefined || offline}
+                            onPress={actionSettle.guard(
+                              () =>
+                                void runAction(`promote:${item.id}`, () =>
+                                  client.promoteQueuedInstruction(task.id, item.id),
+                                ),
+                              { moves: true },
+                            )}
+                            style={{
+                              minHeight: theme.size.touch,
+                              justifyContent: 'center',
+                              paddingHorizontal: theme.space['1'],
+                              opacity: actionBusy !== undefined || offline ? 0.5 : 1,
+                            }}
+                          >
+                            <Text
+                              style={[
+                                textStyle(theme, 'caption', 'medium'),
+                                { color: theme.color['status.needsYou'] },
+                              ]}
+                            >
+                              {t('task.queuedRunNow')}
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            accessibilityRole="button"
+                            disabled={actionBusy !== undefined || offline}
+                            onPress={actionSettle.guard(
+                              () =>
+                                void runAction(`cancel:${item.id}`, () =>
+                                  client.cancelQueuedInstruction(task.id, item.id),
+                                ),
+                              { moves: true },
+                            )}
+                            style={{
+                              minHeight: theme.size.touch,
+                              justifyContent: 'center',
+                              paddingHorizontal: theme.space['1'],
+                              opacity: actionBusy !== undefined || offline ? 0.5 : 1,
+                            }}
+                          >
+                            <Text
+                              style={[
+                                textStyle(theme, 'caption', 'regular'),
+                                { color: theme.color['text.secondary'] },
+                              ]}
+                            >
+                              {t('task.queuedCancel')}
+                            </Text>
+                          </Pressable>
+                        </View>
                       </View>
-                    </View>
-                  ))}
+                    );
+                  })}
                 </View>
               )}
 
@@ -2471,7 +2547,7 @@ export default function TaskDetailScreen() {
             <TaskComposer
               task={task}
               onCycleThread={cycleThread}
-              onSent={({ text: sentText, startedTurn }) => {
+              onSent={({ text: sentText, startedTurn, attachments: sentAttachments }) => {
                 if (startedTurn) {
                   setTurns((prev) => {
                     const base: TaskTurn[] =
@@ -2489,7 +2565,12 @@ export default function TaskDetailScreen() {
                     const lastNum = base.at(-1)?.num ?? 1;
                     return [
                       ...base,
-                      { num: lastNum + 1, at: new Date().toISOString(), prompt: sentText },
+                      {
+                        num: lastNum + 1,
+                        at: new Date().toISOString(),
+                        prompt: sentText,
+                        ...(sentAttachments ? { attachments: sentAttachments } : {}),
+                      },
                     ];
                   });
                 }
@@ -2500,7 +2581,8 @@ export default function TaskDetailScreen() {
           </View>
         )}
       </KeyboardContainer>
-    </>
+      <ImagePreviewModal source={previewSrc} onClose={() => setPreviewSrc(undefined)} />
+    </MobileMarkdownMediaProvider>
   );
 }
 

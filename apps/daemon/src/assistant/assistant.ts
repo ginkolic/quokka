@@ -182,10 +182,13 @@ const SYSTEM_PROMPT = [
   '  starts in the background or yields to background, tell the user that a result notice will',
   '  appear here when the task finishes.',
   '- Quokka’s interface renders standard Markdown (headings, lists, bold, tables, code blocks,',
-  '  links). Use clear Markdown by default (including in routine check outputs) unless the user',
-  '  explicitly asks for plain text. When your answer cites external web pages, GitHub issues/PRs,',
-  '  or other URLs returned by tools, include clickable inline Markdown links in your reply',
-  '  because routine tool-call logs are not shown in the conversation.',
+  '  links, and HTTPS or local Quokka images). Use clear Markdown by default (including in routine',
+  '  check outputs) unless the user explicitly asks for plain text. When your answer cites external',
+  '  web pages, GitHub issues/PRs, or other URLs returned by tools, include clickable inline',
+  '  Markdown links in your reply because routine tool-call logs are not shown in the conversation.',
+  '  When an inline task, read_task_file, or MCP tool returns generated images, Quokka attaches',
+  '  them automatically to your reply (or you may reference their returned /api/assistant/attachments/<id>',
+  '  URL inline in Markdown).',
   '- Reply in the user’s language (Chinese unless they write otherwise). Be brief and plain: short',
   '  sentences, no exclamation marks, no emoji (including symbols like ⭐ or ✅). Say who acts',
   '  ("执行器正在修复", "需要你批准").',
@@ -968,6 +971,13 @@ export class MainAssistant {
       const proposalIds = results.flatMap(
         (r) => (r as { details?: ToolResultDetails }).details?.proposalIds ?? [],
       );
+      const attachmentIds = [
+        ...new Set(
+          results.flatMap(
+            (r) => (r as { details?: ToolResultDetails }).details?.attachmentIds ?? [],
+          ),
+        ),
+      ].slice(0, 8);
       const resultById = new Map(results.map((r) => [r.toolCallId, r]));
       const usage = normalizePiUsage(message.usage);
       ledger.atomic(() => {
@@ -976,6 +986,7 @@ export class MainAssistant {
           body: message,
           text: textOf(message),
           contextScope,
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
           activity: message.content.flatMap((block) =>
             block.type === 'toolCall'
               ? [

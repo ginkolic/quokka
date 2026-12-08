@@ -621,6 +621,10 @@ export const taskFile = (id: string, path: string, options: CallOptions = {}) =>
 export const taskFileDownloadUrl = (id: string, path: string, base = '/api'): string =>
   `${base}/tasks/${encodeURIComponent(id)}/download?path=${encodeURIComponent(path)}`;
 
+/** Inline image URL for a verified raster image (PNG/JPEG/WebP/GIF) saved in a task's workspace. */
+export const taskImageUrl = (id: string, path: string, base = '/api'): string =>
+  `${base}/tasks/${encodeURIComponent(id)}/image?path=${encodeURIComponent(path)}`;
+
 /** Propose pushing unpushed commits on the task's branch through the approval gate. */
 export const pushTask = (id: string, options: CallOptions = {}) =>
   call<Task>(`/tasks/${encodeURIComponent(id)}/push`, { method: 'POST' }, options);
@@ -1477,6 +1481,7 @@ export function watchNeedsYou(options: WatchOptions): () => void {
 export function createQuokkaClient(defaults: CallOptions = {}) {
   const opts = <T extends CallOptions>(override?: T): T => ({ ...defaults, ...override }) as T;
   return {
+    base: defaults.base ?? '/api',
     actOnItem: (id: string, o?: CallOptions) => actOnItem(id, opts(o)),
     dismissItem: (id: string, o?: CallOptions) => dismissItem(id, opts(o)),
     markItemDone: (id: string, o?: CallOptions) => markItemDone(id, opts(o)),
@@ -1534,6 +1539,7 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
     },
     attachmentUrl: (id: string) => attachmentUrl(id, defaults.base),
     taskFileDownloadUrl: (id: string, path: string) => taskFileDownloadUrl(id, path, defaults.base),
+    taskImageUrl: (id: string, path: string) => taskImageUrl(id, path, defaults.base),
     sendMessage: (
       text: string,
       o?: CallOptions & { about?: NewChatMessage['about']; attachmentIds?: string[] },

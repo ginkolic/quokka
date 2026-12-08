@@ -397,3 +397,15 @@ export interface MobileImageSource {
 export function remoteAttachmentSource(uri: string, token: string | undefined): MobileImageSource {
   return token ? { uri, headers: { Authorization: `Bearer ${token}` } } : { uri };
 }
+
+export function isImageAttachmentMeta(att: Pick<ChatAttachment, 'kind' | 'mimeType'>): boolean {
+  if (att.kind === 'file') return false;
+  if (att.kind === 'image') return true;
+  return att.mimeType.startsWith('image/');
+}
+
+export function formatAttachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}

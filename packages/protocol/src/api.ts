@@ -1229,6 +1229,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/{id}/image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read a verified raster image (PNG, JPEG, WebP, or GIF) from the task's workspace for inline display. */
+        get: operations["Tasks_image"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/{id}/instruct": {
         parameters: {
             query?: never;
@@ -1878,7 +1895,7 @@ export interface components {
             at: string;
             role: components["schemas"]["ChatRole"];
             text: string;
-            /** @description For a user message: images attached to it. */
+            /** @description Images or files attached to this message (user uploads, inline task outputs, or MCP image results). */
             attachments?: components["schemas"]["ChatAttachment"][];
             /** @description For an assistant message: the product tools it used. */
             activity?: components["schemas"]["ChatActivity"][];
@@ -2509,6 +2526,8 @@ export interface components {
             text: string;
             /** Format: date-time */
             at: string;
+            /** @description Images or files attached to this queued follow-up instruction. */
+            attachments?: components["schemas"]["ChatAttachment"][];
         };
         /**
          * @description Where a repository comes from: a plugin that provides repositories, or a local repository.
@@ -2965,6 +2984,18 @@ export interface components {
             label: string;
             url?: string;
         };
+        /** @description One raster image produced in a task's workspace during a turn. Served from `/tasks/{id}/image?path=...`. */
+        TaskOutputImage: {
+            path: string;
+            /** @enum {string} */
+            mimeType: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+            /** Format: int32 */
+            bytes: number;
+            /** Format: int32 */
+            width?: number;
+            /** Format: int32 */
+            height?: number;
+        };
         TaskPrRequest: {
             title?: string;
             body?: string;
@@ -3168,6 +3199,10 @@ export interface components {
             finishedAt?: string;
             prompt: string;
             reply?: string;
+            /** @description Images or files attached by the user when starting or following up on this turn. */
+            attachments?: components["schemas"]["ChatAttachment"][];
+            /** @description Newly produced raster images created in the task workspace during this turn (deduplicated against Markdown). */
+            outputImages?: components["schemas"]["TaskOutputImage"][];
             interruptedPrev?: boolean;
             /**
              * @description True when this follow-up turn (`num > 1`) started a fresh worker session instead of resuming
@@ -8452,6 +8487,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskFile"][];
+                };
+            };
+            /** @description The server could not understand the request due to invalid syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Access is unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server cannot find the requested resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state of the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Client error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    Tasks_image: {
+        parameters: {
+            query: {
+                path: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": string;
                 };
             };
             /** @description The server could not understand the request due to invalid syntax. */

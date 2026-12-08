@@ -192,15 +192,28 @@ export class ChatStore {
     };
   }
 
+  /** Mark attachments as referenced by a task turn/queue so orphan cleanup keeps them on disk. */
+  bindAttachmentsToTask(ids: readonly string[]): void {
+    if (ids.length === 0) return;
+    const stmt = this.ledger.db.prepare(
+      'UPDATE chat_attachment SET bound_to_task = 1 WHERE id = ?',
+    );
+    for (const id of ids) stmt.run(id);
+  }
+
   /** Delete unbound attachments older than `beforeMs` and return their ids for file removal. */
   pruneOrphanAttachments(beforeMs: number): string[] {
     return this.ledger.atomic(() => {
       const rows = this.ledger.db
-        .prepare('SELECT id FROM chat_attachment WHERE message_id IS NULL AND created_at < ?')
+        .prepare(
+          'SELECT id FROM chat_attachment WHERE message_id IS NULL AND bound_to_task = 0 AND created_at < ?',
+        )
         .all(beforeMs) as unknown as { id: string }[];
       if (rows.length === 0) return [];
       this.ledger.db
-        .prepare('DELETE FROM chat_attachment WHERE message_id IS NULL AND created_at < ?')
+        .prepare(
+          'DELETE FROM chat_attachment WHERE message_id IS NULL AND bound_to_task = 0 AND created_at < ?',
+        )
         .run(beforeMs);
       return rows.map((r) => r.id);
     });

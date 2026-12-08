@@ -4,11 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import {
   validateTaskResultSummary,
+  type ChatAttachment,
   type QueuedInstruction,
   type Task,
   type TaskClosure,
   type TaskMandate,
   type TaskOrigin,
+  type TaskOutputImage,
   type TaskRepository,
   type TaskResearch,
   type TaskResultSummary,
@@ -174,6 +176,16 @@ function parseStoredClosure(raw: string | null | undefined): TaskClosure | undef
   if (!raw) return undefined;
   try {
     return validateTaskClosure(JSON.parse(raw));
+  } catch {
+    return undefined;
+  }
+}
+
+function parseJsonArray<T>(raw: string | null | undefined): T[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as T[]) : undefined;
   } catch {
     return undefined;
   }
@@ -421,11 +433,23 @@ export class TaskStore {
     const queuedByTask = new Map<string, QueuedInstruction[]>();
     for (const r of this.ledger.db
       .prepare(
-        `SELECT id, task_id, at, text FROM task_queue WHERE task_id IN (${placeholders}) ORDER BY task_id, at, id`,
+        `SELECT id, task_id, at, text, attachments FROM task_queue WHERE task_id IN (${placeholders}) ORDER BY task_id, at, id`,
       )
-      .all(...ids) as unknown as { id: string; task_id: string; at: number; text: string }[]) {
+      .all(...ids) as unknown as {
+      id: string;
+      task_id: string;
+      at: number;
+      text: string;
+      attachments: string | null;
+    }[]) {
       const list = queuedByTask.get(r.task_id) ?? [];
-      list.push({ id: r.id, text: r.text, at: iso(r.at) });
+      const attachments = parseJsonArray<ChatAttachment>(r.attachments);
+      list.push({
+        id: r.id,
+        text: r.text,
+        at: iso(r.at),
+        ...(attachments ? { attachments } : {}),
+      });
       queuedByTask.set(r.task_id, list);
     }
 
@@ -778,6 +802,8 @@ export class TaskStore {
       finished_at: number | null;
       prompt: string;
       reply: string | null;
+      attachments: string | null;
+      output_images: string | null;
       interrupted_prev: number;
       session_fresh: number;
       stopped: number;
@@ -786,12 +812,16 @@ export class TaskStore {
     const usageByTurn = this.ledger.usage.forTaskTurns(taskId);
     return rows.map((row) => {
       const usage = usageByTurn.get(row.num);
+      const attachments = parseJsonArray<ChatAttachment>(row.attachments);
+      const outputImages = parseJsonArray<TaskOutputImage>(row.output_images);
       return {
         num: row.num,
         at: iso(row.at),
         ...(row.finished_at === null ? {} : { finishedAt: iso(row.finished_at) }),
         prompt: row.prompt,
         ...(row.reply === null ? {} : { reply: row.reply }),
+        ...(attachments ? { attachments } : {}),
+        ...(outputImages ? { outputImages } : {}),
         ...(row.interrupted_prev ? { interruptedPrev: true } : {}),
         ...(row.session_fresh ? { sessionFresh: true } : {}),
         ...(row.stopped ? { stopped: true } : {}),
@@ -812,7 +842,12 @@ export class TaskStore {
   startTurn(
     taskId: string,
     prompt: string,
-    options: { interruptedPrev?: boolean; sessionFresh?: boolean; resumed?: boolean } = {},
+    options: {
+      interruptedPrev?: boolean;
+      sessionFresh?: boolean;
+      resumed?: boolean;
+      attachments?: ChatAttachment[];
+    } = {},
     now = Date.now(),
   ): TaskTurn {
     return this.ledger.atomic(() => {
@@ -822,10 +857,12 @@ export class TaskStore {
       const num = row.m + 1;
       const sessionFresh = num > 1 && options.sessionFresh === true;
       const resumed = options.resumed === true;
+      const attachments =
+        options.attachments && options.attachments.length > 0 ? options.attachments : undefined;
       this.ledger.db
         .prepare(
-          `INSERT INTO task_turn (task_id, num, at, prompt, interrupted_prev, session_fresh, resumed)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO task_turn (task_id, num, at, prompt, interrupted_prev, session_fresh, resumed, attachments)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           taskId,
@@ -835,13 +872,18 @@ export class TaskStore {
           options.interruptedPrev ? 1 : 0,
           sessionFresh ? 1 : 0,
           resumed ? 1 : 0,
+          attachments ? JSON.stringify(attachments) : null,
         );
+      if (attachments) {
+        this.ledger.chat.bindAttachmentsToTask(attachments.map((a) => a.id));
+      }
       const record = this.announce(taskId, now);
       this.indexTurn(taskId, num, record.title, prompt, undefined, now);
       return {
         num,
         at: iso(now),
         prompt,
+        ...(attachments ? { attachments } : {}),
         ...(options.interruptedPrev ? { interruptedPrev: true } : {}),
         ...(sessionFresh ? { sessionFresh: true } : {}),
         ...(resumed ? { resumed: true } : {}),
@@ -887,12 +929,21 @@ export class TaskStore {
     });
   }
 
-  /** Record a turn's finished reply and completion time. */
-  finishTurn(taskId: string, num: number, reply: string | undefined, now = Date.now()): void {
+  /** Record a turn's finished reply, optional auto-collected output images, and completion time. */
+  finishTurn(
+    taskId: string,
+    num: number,
+    reply: string | undefined,
+    now = Date.now(),
+    outputImages?: TaskOutputImage[],
+  ): void {
     this.ledger.atomic(() => {
+      const images = outputImages && outputImages.length > 0 ? outputImages : undefined;
       this.ledger.db
-        .prepare('UPDATE task_turn SET reply = ?, finished_at = ? WHERE task_id = ? AND num = ?')
-        .run(reply ?? null, now, taskId, num);
+        .prepare(
+          'UPDATE task_turn SET reply = ?, finished_at = ?, output_images = ? WHERE task_id = ? AND num = ?',
+        )
+        .run(reply ?? null, now, images ? JSON.stringify(images) : null, taskId, num);
       const task = this.get(taskId);
       const turn = this.ledger.db
         .prepare('SELECT prompt FROM task_turn WHERE task_id = ? AND num = ?')
@@ -930,20 +981,42 @@ export class TaskStore {
   /** Queued follow-up instructions for a task, oldest first. */
   queued(taskId: string): QueuedInstruction[] {
     const rows = this.ledger.db
-      .prepare('SELECT id, at, text FROM task_queue WHERE task_id = ? ORDER BY at, id')
-      .all(taskId) as unknown as { id: string; at: number; text: string }[];
-    return rows.map((row) => ({ id: row.id, text: row.text, at: iso(row.at) }));
+      .prepare('SELECT id, at, text, attachments FROM task_queue WHERE task_id = ? ORDER BY at, id')
+      .all(taskId) as unknown as {
+      id: string;
+      at: number;
+      text: string;
+      attachments: string | null;
+    }[];
+    return rows.map((row) => {
+      const attachments = parseJsonArray<ChatAttachment>(row.attachments);
+      return {
+        id: row.id,
+        text: row.text,
+        at: iso(row.at),
+        ...(attachments ? { attachments } : {}),
+      };
+    });
   }
 
   /** Queue a follow-up instruction to run after the current turn ends. */
-  enqueue(taskId: string, text: string, now = Date.now()): QueuedInstruction {
+  enqueue(
+    taskId: string,
+    text: string,
+    now = Date.now(),
+    attachments?: ChatAttachment[],
+  ): QueuedInstruction {
     const id = randomUUID().slice(0, 12);
+    const list = attachments && attachments.length > 0 ? attachments : undefined;
     return this.ledger.atomic(() => {
       this.ledger.db
-        .prepare('INSERT INTO task_queue (id, task_id, at, text) VALUES (?, ?, ?, ?)')
-        .run(id, taskId, now, text);
+        .prepare(
+          'INSERT INTO task_queue (id, task_id, at, text, attachments) VALUES (?, ?, ?, ?, ?)',
+        )
+        .run(id, taskId, now, text, list ? JSON.stringify(list) : null);
+      if (list) this.ledger.chat.bindAttachmentsToTask(list.map((a) => a.id));
       this.announce(taskId, now);
-      return { id, text, at: iso(now) };
+      return { id, text, at: iso(now), ...(list ? { attachments: list } : {}) };
     });
   }
 
@@ -951,12 +1024,21 @@ export class TaskStore {
   dequeue(taskId: string, now = Date.now()): QueuedInstruction | undefined {
     return this.ledger.atomic(() => {
       const row = this.ledger.db
-        .prepare('SELECT id, at, text FROM task_queue WHERE task_id = ? ORDER BY at, id LIMIT 1')
-        .get(taskId) as { id: string; at: number; text: string } | undefined;
+        .prepare(
+          'SELECT id, at, text, attachments FROM task_queue WHERE task_id = ? ORDER BY at, id LIMIT 1',
+        )
+        .get(taskId) as
+        { id: string; at: number; text: string; attachments: string | null } | undefined;
       if (!row) return undefined;
       this.ledger.db.prepare('DELETE FROM task_queue WHERE id = ?').run(row.id);
       this.announce(taskId, now);
-      return { id: row.id, text: row.text, at: iso(row.at) };
+      const attachments = parseJsonArray<ChatAttachment>(row.attachments);
+      return {
+        id: row.id,
+        text: row.text,
+        at: iso(row.at),
+        ...(attachments ? { attachments } : {}),
+      };
     });
   }
 
@@ -964,12 +1046,19 @@ export class TaskStore {
   takeQueued(taskId: string, queueId: string, now = Date.now()): QueuedInstruction | undefined {
     return this.ledger.atomic(() => {
       const row = this.ledger.db
-        .prepare('SELECT id, at, text FROM task_queue WHERE task_id = ? AND id = ?')
-        .get(taskId, queueId) as { id: string; at: number; text: string } | undefined;
+        .prepare('SELECT id, at, text, attachments FROM task_queue WHERE task_id = ? AND id = ?')
+        .get(taskId, queueId) as
+        { id: string; at: number; text: string; attachments: string | null } | undefined;
       if (!row) return undefined;
       this.ledger.db.prepare('DELETE FROM task_queue WHERE id = ?').run(row.id);
       this.announce(taskId, now);
-      return { id: row.id, text: row.text, at: iso(row.at) };
+      const attachments = parseJsonArray<ChatAttachment>(row.attachments);
+      return {
+        id: row.id,
+        text: row.text,
+        at: iso(row.at),
+        ...(attachments ? { attachments } : {}),
+      };
     });
   }
 

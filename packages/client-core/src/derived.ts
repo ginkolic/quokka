@@ -7,6 +7,7 @@ import {
   type Approval,
   type ChatAbout,
   type ChatActivity,
+  type ChatAttachment,
   type ChatMessage,
   type NeedsYouItem,
   type NewChatMessage,
@@ -769,6 +770,8 @@ export type ConversationEntry =
       error?: string;
       /** Deduplicated task ids referenced or started across the merged turns. */
       taskIds: string[];
+      /** Deduplicated images or files attached across the merged assistant turns, if any. */
+      attachments?: ChatAttachment[];
     };
 
 /** ISO timestamp of any grouped conversation entry (for day dividers and quiet timestamps). */
@@ -807,16 +810,30 @@ export function groupConversation(messages: ChatMessage[], replying = false): Gr
     trailingPendingActivity: ChatActivity[];
     trailingPendingTaskIds: string[];
     trailingPendingMessageIds: number[];
+    trailingPendingAttachments: ChatAttachment[];
     trailingPendingId: number | undefined;
     trailingPendingAt: string | undefined;
     error: string | undefined;
     taskIds: string[];
+    attachments: ChatAttachment[];
   };
 
   let current: ActiveAssistant | undefined;
 
+  const dedupeAttachments = (list: ChatAttachment[]): ChatAttachment[] => {
+    const seen = new Set<string>();
+    const out: ChatAttachment[] = [];
+    for (const att of list) {
+      if (seen.has(att.id)) continue;
+      seen.add(att.id);
+      out.push(att);
+    }
+    return out;
+  };
+
   const absorbPending = (group: ActiveAssistant) => {
-    if (group.trailingPendingActivity.length === 0) return;
+    if (group.trailingPendingActivity.length === 0 && group.trailingPendingAttachments.length === 0)
+      return;
     if (group.segments.length === 0) {
       group.leadingActivity.push(...group.trailingPendingActivity);
     } else {
@@ -824,6 +841,7 @@ export function groupConversation(messages: ChatMessage[], replying = false): Gr
     }
     group.messageIds.push(...group.trailingPendingMessageIds);
     group.taskIds.push(...group.trailingPendingTaskIds);
+    group.attachments.push(...group.trailingPendingAttachments);
     if (group.id === undefined) group.id = group.trailingPendingId;
     if (group.at === undefined || group.segments.length === 0) {
       group.at = group.trailingPendingAt ?? group.at;
@@ -831,6 +849,7 @@ export function groupConversation(messages: ChatMessage[], replying = false): Gr
     group.trailingPendingActivity = [];
     group.trailingPendingTaskIds = [];
     group.trailingPendingMessageIds = [];
+    group.trailingPendingAttachments = [];
     group.trailingPendingId = undefined;
     group.trailingPendingAt = undefined;
   };
@@ -842,6 +861,7 @@ export function groupConversation(messages: ChatMessage[], replying = false): Gr
       .filter((part) => part.trim().length > 0)
       .join('\n\n');
     const trailingActivity = group.segments.flatMap((seg) => seg.activity);
+    const attachments = dedupeAttachments(group.attachments);
     entries.push({
       kind: 'assistant',
       id: group.id,
@@ -853,6 +873,7 @@ export function groupConversation(messages: ChatMessage[], replying = false): Gr
       trailingActivity,
       ...(group.error ? { error: group.error } : {}),
       taskIds: dedupe(group.taskIds),
+      ...(attachments.length > 0 ? { attachments } : {}),
     });
   };
 
@@ -878,19 +899,23 @@ export function groupConversation(messages: ChatMessage[], replying = false): Gr
       trailingPendingActivity: [],
       trailingPendingTaskIds: [],
       trailingPendingMessageIds: [],
+      trailingPendingAttachments: [],
       trailingPendingId: undefined,
       trailingPendingAt: undefined,
       error: undefined,
       taskIds: [],
+      attachments: [],
     };
     const hasText = Boolean(message.text.trim());
     const hasError = Boolean(message.error);
     const acts = message.activity ?? [];
     const tids = message.taskIds ?? [];
+    const atts = message.attachments ?? [];
     if (!hasText && !hasError && acts.length > 0) {
       current.trailingPendingActivity.push(...acts);
       current.trailingPendingTaskIds.push(...tids);
       current.trailingPendingMessageIds.push(message.id);
+      current.trailingPendingAttachments.push(...atts);
       current.trailingPendingId ??= message.id;
       current.trailingPendingAt = message.at;
       continue;
@@ -900,6 +925,7 @@ export function groupConversation(messages: ChatMessage[], replying = false): Gr
     current.at = message.at;
     current.messageIds.push(message.id);
     current.taskIds.push(...tids);
+    current.attachments.push(...atts);
     if (hasError) current.error = message.error;
     if (hasText) {
       const prevSeg = current.segments.at(-1);

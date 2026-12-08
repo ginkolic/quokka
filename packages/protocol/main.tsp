@@ -58,6 +58,8 @@ model QueuedInstruction {
   id: string;
   text: string;
   at: utcDateTime;
+  /** Images or files attached to this queued follow-up instruction. */
+  attachments?: ChatAttachment[];
 }
 
 /** Status of one planned step in a task's research/execution progress. */
@@ -376,6 +378,15 @@ model TaskStep {
   outsideWorkspace?: boolean;
 }
 
+/** One raster image produced in a task's workspace during a turn. Served from `/tasks/{id}/image?path=...`. */
+model TaskOutputImage {
+  path: string;
+  mimeType: ImageMimeType;
+  bytes: int32;
+  width?: int32;
+  height?: int32;
+}
+
 /** One user-worker turn in a task's multi-turn iteration thread. */
 model TaskTurn {
   num: int32;
@@ -383,6 +394,10 @@ model TaskTurn {
   finishedAt?: utcDateTime;
   prompt: string;
   reply?: string;
+  /** Images or files attached by the user when starting or following up on this turn. */
+  attachments?: ChatAttachment[];
+  /** Newly produced raster images created in the task workspace during this turn (deduplicated against Markdown). */
+  outputImages?: TaskOutputImage[];
   interruptedPrev?: boolean;
   /**
    * True when this follow-up turn (`num > 1`) started a fresh worker session instead of resuming
@@ -804,7 +819,7 @@ model ChatMessage {
   at: utcDateTime;
   role: ChatRole;
   text: string;
-  /** For a user message: images attached to it. */
+  /** Images or files attached to this message (user uploads, inline task outputs, or MCP image results). */
   attachments?: ChatAttachment[];
   /** For an assistant message: the product tools it used. */
   activity?: ChatActivity[];
@@ -2019,6 +2034,12 @@ interface Tasks {
 
   /** Download a file (text or binary) saved in the task's workspace as an attachment. */
   @get @route("/{id}/download") downloadFile(@path id: string, @query path: string): {
+    @header("content-type") contentType: string;
+    @body content: bytes;
+  } | Problem;
+
+  /** Read a verified raster image (PNG, JPEG, WebP, or GIF) from the task's workspace for inline display. */
+  @get @route("/{id}/image") image(@path id: string, @query path: string): {
     @header("content-type") contentType: string;
     @body content: bytes;
   } | Problem;

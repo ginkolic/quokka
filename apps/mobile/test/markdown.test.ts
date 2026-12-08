@@ -8,6 +8,7 @@ import {
   isSameMarkdownBlockRender,
   lexMarkdown,
   safeHref,
+  splitParagraphSegments,
   type Tokens,
 } from '../src/lib/markdown-ast.ts';
 
@@ -205,4 +206,17 @@ test('lexMarkdown caches immutable AST results and extractH2Titles returns only 
   assert.deepEqual(extractH2Titles(sample), ['第一部分', '第二部分  code']);
   assert.deepEqual(extractH2Titles('普通正文，不含二级标题'), []);
   assert.deepEqual(extractH2Titles(''), []);
+});
+
+test('splitParagraphSegments separates inline text runs from standalone image tokens', () => {
+  const [p] = lexMarkdown(
+    '前面的文字\n![图一](https://example.com/a.png)\n![图二](charts/b.png)\n后面的文字',
+  ) as [Tokens.Paragraph];
+  const segments = splitParagraphSegments(p.tokens);
+  assert.deepEqual(
+    segments.map((s) => s.kind),
+    ['inline', 'image', 'image', 'inline'],
+  );
+  const imgs = segments.filter((s) => s.kind === 'image').map((s) => s.token.href);
+  assert.deepEqual(imgs, ['https://example.com/a.png', 'charts/b.png']);
 });

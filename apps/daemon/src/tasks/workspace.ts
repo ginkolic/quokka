@@ -15,9 +15,20 @@ import {
 } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import type { TaskReferenceInput } from '@quokka/plugin-sdk';
-import type { ImageMimeType, TaskFile, TaskFileContent } from '@quokka/protocol';
+import type {
+  ChatAttachment,
+  ImageMimeType,
+  TaskFile,
+  TaskFileContent,
+  TaskOutputImage,
+} from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { isAllowedImageMime, sanitizeFilename } from '../assistant/attachments.ts';
+import {
+  ATTACHMENT_MAX_BYTES,
+  inspectImage,
+  isAllowedImageMime,
+  sanitizeFilename,
+} from '../assistant/attachments.ts';
 import { GIT_GUARD } from '../sandbox/sandbox.ts';
 import { UserError } from '../shared/errors.ts';
 import type { StagedSkillSource } from '../skills/store.ts';
@@ -157,6 +168,8 @@ export async function ensureQuokkaGitExcluded(workspace: Workspace): Promise<voi
 }
 
 export interface TaskAttachmentInput {
+  /** Original uploaded attachment metadata (from AttachmentStore), when available for display. */
+  meta?: ChatAttachment;
   kind?: 'image' | 'file';
   filename?: string;
   mimeType: string;
@@ -1256,4 +1269,206 @@ export function readWorkspaceFileRaw(root: string, relPath: string): WorkspaceDo
     bytes,
     mimeType,
   };
+}
+
+export interface WorkspaceImageFile {
+  path: string;
+  filename: string;
+  bytes: Buffer;
+  mimeType: ImageMimeType;
+  width?: number;
+  height?: number;
+}
+
+const RASTER_EXT_SET = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const MAX_COLLECTED_TURN_IMAGES = 8;
+
+/**
+ * Read a verified raster image (PNG, JPEG, WebP, or GIF) from a task workspace for safe inline
+ * rendering. Rejects path traversal, symlinks, `.git`/`.quokka`, SVG/HTML, and oversized files.
+ */
+export function readWorkspaceImage(root: string, relPath: string): WorkspaceImageFile {
+  const { realFull, relNorm, size } = resolveSafeWorkspaceFile(root, relPath);
+  if (size === 0) throw new UserError(t('assistant.badAttachment'));
+  if (size > ATTACHMENT_MAX_BYTES) throw new UserError(t('assistant.attachmentTooBig'));
+  const ext = extname(realFull).toLowerCase();
+  if (!RASTER_EXT_SET.has(ext)) throw new UserError(t('assistant.badAttachment'));
+  const bytes = readFileSync(realFull);
+  const info = inspectImage(bytes);
+  if (!info) throw new UserError(t('assistant.badAttachment'));
+  return {
+    path: relNorm,
+    filename: basename(realFull),
+    bytes,
+    mimeType: info.mimeType,
+    ...(info.width === undefined ? {} : { width: info.width }),
+    ...(info.height === undefined ? {} : { height: info.height }),
+  };
+}
+
+export interface WorkspaceImageStamp {
+  mtimeMs: number;
+  size: number;
+}
+
+/** Snapshot raster image files currently in a task workspace before a turn begins. */
+export function snapshotWorkspaceImages(root: string): Map<string, WorkspaceImageStamp> {
+  const out = new Map<string, WorkspaceImageStamp>();
+  if (!root || !existsSync(root)) return out;
+  const base = resolve(root);
+  const walk = (dir: string, depth: number) => {
+    if (depth > 5 || out.size >= MAX_FILES) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (out.size >= MAX_FILES) break;
+      if (entry.isSymbolicLink()) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(entry.name)) walk(full, depth + 1);
+      } else if (entry.isFile()) {
+        const ext = extname(entry.name).toLowerCase();
+        if (!RASTER_EXT_SET.has(ext)) continue;
+        try {
+          const st = statSync(full);
+          const rel = relative(base, full).replaceAll('\\', '/');
+          out.set(rel, { mtimeMs: st.mtimeMs, size: st.size });
+        } catch {
+          // Ignore transient files disappearing while walking.
+        }
+      }
+    }
+  };
+  walk(base, 0);
+  return out;
+}
+
+/**
+ * Collect newly created or modified verified raster images produced during a worker turn.
+ * `excludePaths` omits workspace paths already rendered inline via Markdown in the turn's reply.
+ */
+export function collectNewWorkspaceImages(
+  root: string,
+  before: ReadonlyMap<string, WorkspaceImageStamp>,
+  excludePaths: ReadonlySet<string> = new Set(),
+  maxCount = MAX_COLLECTED_TURN_IMAGES,
+): TaskOutputImage[] {
+  if (!root || !existsSync(root)) return [];
+  const after = snapshotWorkspaceImages(root);
+  const candidates: { path: string; mtimeMs: number }[] = [];
+  for (const [relPath, stamp] of after) {
+    if (excludePaths.has(relPath)) continue;
+    const prev = before.get(relPath);
+    if (prev && prev.size === stamp.size && Math.abs(prev.mtimeMs - stamp.mtimeMs) < 1) continue;
+    candidates.push({ path: relPath, mtimeMs: stamp.mtimeMs });
+  }
+  candidates.sort((a, b) => a.mtimeMs - b.mtimeMs || a.path.localeCompare(b.path));
+  const out: TaskOutputImage[] = [];
+  for (const item of candidates) {
+    if (out.length >= maxCount) break;
+    try {
+      const img = readWorkspaceImage(root, item.path);
+      out.push({
+        path: img.path,
+        mimeType: img.mimeType,
+        bytes: img.bytes.length,
+        ...(img.width === undefined ? {} : { width: img.width }),
+        ...(img.height === undefined ? {} : { height: img.height }),
+      });
+    } catch {
+      // Skip corrupt, oversized, or non-raster files.
+    }
+  }
+  return out;
+}
+
+/**
+ * Rewrite Markdown image links pointing to absolute host paths or `file://` URLs inside
+ * `workspacePath` into clean workspace-relative paths so they never leak host paths and render
+ * cleanly across desktop, web, and mobile.
+ */
+export function rewriteWorkspaceMarkdownImagePaths(text: string, workspacePath: string): string {
+  if (!text || !workspacePath || !text.includes('![')) return text;
+  let realBase: string;
+  try {
+    realBase = realpathSync(resolve(workspacePath));
+  } catch {
+    realBase = resolve(workspacePath);
+  }
+  const baseNorm = realBase.replaceAll('\\', '/').replace(/\/+$/, '');
+  const baseLower = process.platform === 'win32' ? baseNorm.toLowerCase() : baseNorm;
+
+  return text.replace(
+    /!\[((?:\\.|[^\]\\])*)\]\((<[^>]+>|[^)\s]+)([^)]*)\)/g,
+    (match, alt: string, rawDest: string, tail: string) => {
+      const wrapped = rawDest.startsWith('<') && rawDest.endsWith('>');
+      const inner = wrapped ? rawDest.slice(1, -1).trim() : rawDest.trim();
+      let candidate = inner;
+      if (/^file:\/\//i.test(candidate)) {
+        try {
+          candidate = decodeURIComponent(new URL(candidate).pathname);
+          if (process.platform === 'win32' && /^\/[a-zA-Z]:\//.test(candidate)) {
+            candidate = candidate.slice(1);
+          }
+        } catch {
+          return match;
+        }
+      }
+      const norm = candidate.replaceAll('\\', '/');
+      const isAbs = norm.startsWith('/') || /^[a-zA-Z]:\//.test(norm);
+      if (!isAbs) return match;
+      const cmp = process.platform === 'win32' ? norm.toLowerCase() : norm;
+      if (!cmp.startsWith(`${baseLower}/`)) return match;
+      const rel = norm.slice(baseNorm.length + 1);
+      if (!rel || rel.split('/').includes('..')) return match;
+      const firstSeg = (rel.split('/')[0] ?? '').toLowerCase();
+      if (firstSeg === '.git' || firstSeg === '.quokka') return match;
+      const ext = extname(rel).toLowerCase();
+      if (!RASTER_EXT_SET.has(ext)) return match;
+      const formatted = rel.includes(' ') ? `<${rel}>` : rel;
+      return `![${alt}](${formatted}${tail})`;
+    },
+  );
+}
+
+/**
+ * Extract normalized workspace-relative raster image paths already embedded in Markdown prose
+ * (outside fenced/inline code blocks), so auto-collected `outputImages` skip duplicates.
+ */
+export function extractWorkspaceMarkdownImagePaths(markdown: string): Set<string> {
+  const out = new Set<string>();
+  if (!markdown || !markdown.includes('![')) return out;
+  const stripped = markdown
+    .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, '')
+    .replace(/`+[^`\n]*`+/g, '');
+  const re = /!\[(?:\\.|[^\]\\])*\]\((<[^>]+>|[^)\s]+)[^)]*\)/g;
+  for (const m of stripped.matchAll(re)) {
+    const raw = m[1] ?? '';
+    let dest = raw.startsWith('<') && raw.endsWith('>') ? raw.slice(1, -1).trim() : raw.trim();
+    if (!dest || dest.startsWith('//') || /^[a-zA-Z][a-zA-Z\d+.-]*:/.test(dest)) continue;
+    const taskImgMatch = /^(?:\/api)?\/tasks\/[\w-]{1,64}\/image\?(.+)$/.exec(dest);
+    if (taskImgMatch?.[1]) {
+      dest = new URLSearchParams(taskImgMatch[1]).get('path') ?? '';
+    }
+    const qIdx = dest.search(/[?#]/);
+    if (qIdx >= 0) dest = dest.slice(0, qIdx);
+    try {
+      dest = decodeURIComponent(dest);
+    } catch {
+      // Keep raw if not percent-encoded.
+    }
+    dest = dest.replaceAll('\\', '/').trim();
+    while (dest.startsWith('./')) dest = dest.slice(2);
+    const segments = dest.split('/').filter((s) => s.length > 0 && s !== '.');
+    if (segments.length === 0 || segments.includes('..')) continue;
+    const first = (segments[0] ?? '').toLowerCase();
+    if (first === '.git' || first === '.quokka') continue;
+    const rel = segments.join('/');
+    if (RASTER_EXT_SET.has(extname(rel).toLowerCase())) out.add(rel);
+  }
+  return out;
 }
