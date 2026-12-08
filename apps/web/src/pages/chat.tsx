@@ -1,14 +1,17 @@
 // The conversation with the main assistant (DESIGN 2, 4, 8, 13; Today redesign §5.4, §4.4.4):
-// centered 720px reading column with a sticky day-grouped outline on desktop (>=1024) and a
+// centered 720px reading column with a sticky dot message navigator on desktop (>=1024) and a
 // scrim-backed drawer/bottom sheet below 1024. User messages sit in accent.soft bubbles with
 // hover-revealed timestamps; assistant replies have no bubble and use 17px reading text. Only the
 // move the page; streaming and queued messages never scroll the reader's place.
+import { Popover } from '@base-ui/react/popover';
+import { Tooltip } from '@base-ui/react/tooltip';
 import {
   attachmentUrl,
   buildTaskCardSummary,
   chatAboutRef,
   cleanStepTitle,
   clockTime,
+  dayAndTime,
   dayHeading,
   dayKey,
   detectComposerTrigger,
@@ -116,6 +119,7 @@ import {
   ImagePreviewDialog,
   MetaLine,
   OfflineBanner,
+  popoverPopupMotionClass,
   ScrollToBottomButton,
   useDelayedBusy,
   useSettle,
@@ -1330,6 +1334,144 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
   );
 });
 
+interface OutlineDotPayload {
+  group: OutlineGroup;
+  index: number;
+  total: number;
+  timeLabel: string;
+}
+
+/**
+ * Quiet desktop message navigator (DESIGN 1, 5, 7, 8, 11, 14): a slim vertical dot rail on the
+ * right side of the conversation that reveals a floating preview card (title, reply snippet,
+ * index, and timestamp) on hover or keyboard focus, and jumps straight to the turn on press.
+ */
+const DesktopOutlineRail = memo(function DesktopOutlineRail({
+  groups,
+  activeGroupId,
+  dayAnchorMs,
+  onSelect,
+}: {
+  groups: readonly OutlineGroup[];
+  activeGroupId: string | undefined;
+  dayAnchorMs: number;
+  onSelect: (id: string) => void;
+}) {
+  const tooltipHandle = useMemo(() => Tooltip.createHandle<OutlineDotPayload>(), []);
+  const todayKey = useMemo(() => dayKey(new Date(dayAnchorMs).toISOString()), [dayAnchorMs]);
+  const total = groups.length;
+
+  return (
+    <Tooltip.Provider delay={120} closeDelay={80} timeout={400}>
+      {groups.map((group, index) => {
+        const isCurrentGroup = group.id === activeGroupId;
+        const timeLabel = group.at
+          ? dayKey(group.at) === todayKey
+            ? clockTime(group.at)
+            : dayAndTime(group.at, dayAnchorMs)
+          : '';
+        return (
+          <Tooltip.Trigger
+            key={group.id}
+            type="button"
+            handle={tooltipHandle}
+            payload={{ group, index, total, timeLabel }}
+            data-outline-dot=""
+            aria-current={isCurrentGroup ? 'location' : undefined}
+            aria-label={t('chat.outline.itemAria', {
+              index: index + 1,
+              total,
+              title: group.title,
+            })}
+            onClick={() => onSelect(group.id)}
+            onKeyDown={(event) => {
+              if (
+                event.key !== 'ArrowDown' &&
+                event.key !== 'ArrowUp' &&
+                event.key !== 'Home' &&
+                event.key !== 'End'
+              ) {
+                return;
+              }
+              const nav = event.currentTarget.closest<HTMLElement>('[data-desktop-outline]');
+              const buttons = nav
+                ? Array.from(nav.querySelectorAll<HTMLButtonElement>('[data-outline-dot]'))
+                : [];
+              if (buttons.length === 0) return;
+              event.preventDefault();
+              const currentIdx = buttons.indexOf(event.currentTarget as HTMLButtonElement);
+              let nextIdx = currentIdx;
+              if (event.key === 'ArrowDown') nextIdx = Math.min(buttons.length - 1, currentIdx + 1);
+              else if (event.key === 'ArrowUp') nextIdx = Math.max(0, currentIdx - 1);
+              else if (event.key === 'Home') nextIdx = 0;
+              else if (event.key === 'End') nextIdx = buttons.length - 1;
+              buttons[nextIdx]?.focus();
+            }}
+            className="group relative flex h-5 w-8 shrink-0 cursor-pointer items-center justify-center rounded-row outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            <span
+              aria-hidden
+              className={
+                'size-1.5 rounded-full bg-text-primary transition-[transform,opacity] motion-reduce:transition-none ' +
+                (isCurrentGroup
+                  ? 'scale-125 opacity-100'
+                  : 'opacity-25 group-hover:scale-125 group-hover:opacity-60 group-focus-visible:scale-125 group-focus-visible:opacity-60 group-data-[popup-open]:scale-125 group-data-[popup-open]:opacity-100')
+              }
+            />
+          </Tooltip.Trigger>
+        );
+      })}
+      <Tooltip.Root handle={tooltipHandle}>
+        {({ payload }) => (
+          <Tooltip.Portal>
+            <Tooltip.Positioner
+              side="left"
+              align="center"
+              sideOffset={10}
+              collisionPadding={{ top: 68, right: 16, bottom: 88, left: 16 }}
+              className="z-40"
+            >
+              <Tooltip.Popup
+                data-outline-preview=""
+                className={`w-72 max-w-[calc(100vw-96px)] rounded-card border border-line bg-surface-card p-3.5 text-left text-text-primary shadow-overlay outline-none ${popoverPopupMotionClass}`}
+              >
+                {payload && (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-start gap-2">
+                      {payload.group.taskStatus && (
+                        <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+                          <StatusMark status={payload.group.taskStatus} />
+                        </span>
+                      )}
+                      <p className="line-clamp-2 min-w-0 flex-1 text-body font-semibold text-text-primary">
+                        {payload.group.title}
+                      </p>
+                    </div>
+                    {payload.group.preview && (
+                      <p className="line-clamp-3 text-caption text-text-secondary">
+                        {payload.group.preview}
+                      </p>
+                    )}
+                    <div className="flex items-center justify-between gap-3 pt-0.5 text-caption text-text-muted tabular-nums">
+                      <span>
+                        {t('chat.outline.position', {
+                          index: payload.index + 1,
+                          total: payload.total,
+                        })}
+                      </span>
+                      {payload.timeLabel && <span>{payload.timeLabel}</span>}
+                    </div>
+                  </div>
+                )}
+              </Tooltip.Popup>
+            </Tooltip.Positioner>
+          </Tooltip.Portal>
+        )}
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  );
+});
+
 const OutlineList = memo(function OutlineList({
   groups,
   activeId,
@@ -1472,6 +1614,9 @@ export function Composer({
   const [text, setText] = useState(initialText ?? '');
   const [refs, setRefs] = useState<ChatRefs>({});
   const [popoverMode, setPopoverMode] = useState<'menu' | 'project' | 'skill' | null>(null);
+  const lastPopoverModeRef = useRef<'menu' | 'project' | 'skill'>('menu');
+  if (popoverMode) lastPopoverModeRef.current = popoverMode;
+  const renderedPopoverMode = popoverMode ?? lastPopoverModeRef.current;
   const [popoverQuery, setPopoverQuery] = useState('');
   const [popoverActive, setPopoverActive] = useState(0);
   const [typingTrigger, setTypingTrigger] = useState<ComposerTriggerMatch | undefined>();
@@ -1481,7 +1626,7 @@ export function Composer({
   const [fieldHeight, setFieldHeight] = useState(COMPOSER_MIN_HEIGHT);
   const [fieldOverflow, setFieldOverflow] = useState<'hidden' | 'auto'>('hidden');
   const formRef = useRef<HTMLFormElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const plusBtnRef = useRef<HTMLButtonElement>(null);
   const popoverSearchRef = useRef<HTMLInputElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -1496,18 +1641,6 @@ export function Composer({
     setPopoverQuery('');
     setPopoverActive(0);
   }, []);
-
-  useEffect(() => {
-    if (!popoverMode) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!target) return;
-      if (formRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
-      closePopover();
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [popoverMode, closePopover]);
 
   useEffect(() => {
     if (instructTarget) closePopover();
@@ -1857,223 +1990,146 @@ export function Composer({
         (dragging ? 'border-accent' : 'border-line')
       }
     >
-      {popoverMode && !instructTarget && (
-        <div
-          ref={popoverRef}
-          role="dialog"
-          aria-label={t('chat.composer.plusMenuLabel')}
-          className="qk-enter absolute bottom-[calc(100%+8px)] left-0 z-30 flex max-h-80 w-[min(380px,100%)] flex-col overflow-hidden rounded-card border border-line bg-surface-card shadow-overlay"
-        >
-          {popoverMode !== 'menu' && !typingTrigger && (
-            <div className="flex items-center gap-2 border-b border-line px-3 py-2">
-              <MagnifyingGlass aria-hidden size={16} className="shrink-0 text-text-muted" />
-              <input
-                ref={popoverSearchRef}
-                type="text"
-                value={popoverQuery}
-                placeholder={
-                  popoverMode === 'project'
-                    ? t('chat.refs.searchProject')
-                    : t('chat.refs.searchSkill')
-                }
-                aria-label={
-                  popoverMode === 'project'
-                    ? t('chat.refs.searchProject')
-                    : t('chat.refs.searchSkill')
-                }
-                onChange={(event) => {
-                  setPopoverQuery(event.target.value);
-                  setPopoverActive(0);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape') {
-                    event.preventDefault();
-                    closePopover();
-                    field.current?.focus({ preventScroll: true });
-                    return;
-                  }
-                  const len =
-                    popoverMode === 'project' ? flatProjectItems.length : skillItems.length;
-                  if (event.key === 'ArrowDown' && len > 0) {
-                    event.preventDefault();
-                    setPopoverActive((i) => (i + 1) % len);
-                  } else if (event.key === 'ArrowUp' && len > 0) {
-                    event.preventDefault();
-                    setPopoverActive((i) => (i - 1 + len) % len);
-                  } else if (event.key === 'Enter' && len > 0) {
-                    event.preventDefault();
-                    const idx = Math.min(popoverActive, len - 1);
-                    if (popoverMode === 'project') pickProjectCandidate(flatProjectItems[idx]!);
-                    else pickSkillCandidate(skillItems[idx]!);
-                  }
-                }}
-                className="min-w-0 flex-1 bg-transparent text-secondary text-text-primary placeholder:text-text-muted focus:outline-none"
-              />
-            </div>
-          )}
-
-          <div className="flex flex-col gap-0.5 overflow-y-auto p-1.5">
-            {popoverMode === 'menu' ? (
-              <>
-                <button
-                  type="button"
-                  disabled={!canAddMore}
-                  onClick={() => {
-                    closePopover();
-                    fileInput.current?.click();
-                  }}
-                  className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Paperclip aria-hidden size={16} className="shrink-0 text-text-secondary" />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-body font-medium text-text-primary">
-                      {t('chat.composer.menuAttach')}
-                    </span>
-                    <span className="truncate text-caption text-text-muted">
-                      {visionBlocked
-                        ? t('chat.composer.menuAttachFileOnlyDesc')
-                        : t('chat.composer.menuAttachDesc')}
-                    </span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openPicker('project')}
-                  className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken"
-                >
-                  <Folder aria-hidden size={16} className="shrink-0 text-text-secondary" />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-body font-medium text-text-primary">
-                      {t('chat.composer.menuProject')}
-                    </span>
-                    <span className="truncate text-caption text-text-muted">
-                      {t('chat.composer.menuProjectDesc')}
-                    </span>
-                  </span>
-                  <span className="shrink-0 font-mono text-caption text-text-muted">@</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openPicker('skill')}
-                  className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken"
-                >
-                  <BookOpenText aria-hidden size={16} className="shrink-0 text-text-secondary" />
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-body font-medium text-text-primary">
-                      {t('chat.composer.menuSkill')}
-                    </span>
-                    <span className="truncate text-caption text-text-muted">
-                      {t('chat.composer.menuSkillDesc')}
-                    </span>
-                  </span>
-                  <span className="shrink-0 font-mono text-caption text-text-muted">/</span>
-                </button>
-              </>
-            ) : popoverMode === 'project' ? (
-              flatProjectItems.length === 0 ? (
-                <p className="px-3 py-3 text-secondary text-text-muted">
-                  {popoverQuery.trim() ? t('chat.refs.noMatch') : t('chat.refs.emptyProjects')}
-                </p>
-              ) : (
-                <>
-                  {projectGroups.projects.length > 0 && (
-                    <span className="px-2.5 pt-1.5 pb-0.5 text-caption font-medium text-text-muted">
-                      {t('chat.refs.groupProjects')}
-                    </span>
-                  )}
-                  {projectGroups.projects.map((item, idx) => {
-                    const selected =
-                      refs.project?.kind === item.kind && refs.project.id === item.id;
-                    const active = idx === Math.min(popoverActive, flatProjectItems.length - 1);
-                    return (
-                      <button
-                        key={`${item.kind}:${item.id}`}
-                        type="button"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onMouseEnter={() => setPopoverActive(idx)}
-                        onClick={() => pickProjectCandidate(item)}
-                        className={
-                          'flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors ' +
-                          (active ? 'bg-surface-sunken' : 'hover:bg-surface-sunken')
-                        }
-                      >
-                        <Folder aria-hidden size={16} className="shrink-0 text-text-secondary" />
-                        <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="truncate text-body font-medium text-text-primary">
-                            {item.name}
-                          </span>
-                          <span className="truncate text-caption text-text-muted">
-                            {item.description}
-                          </span>
-                        </span>
-                        {selected && (
-                          <Check aria-hidden size={16} className="shrink-0 text-accent" />
-                        )}
-                      </button>
-                    );
-                  })}
-                  {projectGroups.repositories.length > 0 && (
-                    <span className="px-2.5 pt-2 pb-0.5 text-caption font-medium text-text-muted">
-                      {t('chat.refs.groupCachedRepos')}
-                    </span>
-                  )}
-                  {projectGroups.repositories.map((item, rIdx) => {
-                    const idx = projectGroups.projects.length + rIdx;
-                    const selected =
-                      refs.project?.kind === item.kind && refs.project.id === item.id;
-                    const active = idx === Math.min(popoverActive, flatProjectItems.length - 1);
-                    return (
-                      <button
-                        key={`${item.kind}:${item.id}`}
-                        type="button"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onMouseEnter={() => setPopoverActive(idx)}
-                        onClick={() => pickProjectCandidate(item)}
-                        className={
-                          'flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors ' +
-                          (active ? 'bg-surface-sunken' : 'hover:bg-surface-sunken')
-                        }
-                      >
-                        <GitBranch aria-hidden size={16} className="shrink-0 text-text-secondary" />
-                        <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="truncate font-mono text-body font-medium text-text-primary">
-                            {item.name}
-                          </span>
-                          <span className="truncate text-caption text-text-muted">
-                            {item.description}
-                          </span>
-                        </span>
-                        {selected && (
-                          <Check aria-hidden size={16} className="shrink-0 text-accent" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </>
-              )
-            ) : skillItems.length === 0 ? (
-              <p className="px-3 py-3 text-secondary text-text-muted">
-                {popoverQuery.trim() ? t('chat.refs.noMatch') : t('chat.refs.emptySkills')}
-              </p>
-            ) : (
-              <>
-                <span className="px-2.5 pt-1.5 pb-0.5 text-caption font-medium text-text-muted">
-                  {t('chat.refs.groupSkills')}
-                </span>
-                {skillItems.map((skill, idx) => {
-                  const selected = Boolean(refs.skills?.some((s) => s.id === skill.id));
-                  const active = idx === Math.min(popoverActive, skillItems.length - 1);
-                  return (
-                    <button
-                      key={skill.id}
-                      type="button"
-                      onMouseDown={(event) => event.preventDefault()}
-                      onMouseEnter={() => setPopoverActive(idx)}
-                      onClick={() => pickSkillCandidate(skill)}
-                      className={
-                        'flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors ' +
-                        (active ? 'bg-surface-sunken' : 'hover:bg-surface-sunken')
+      {/* Portaled above the bottom dock so .qk-gutter-match (overflow: hidden) never clips the menu or @ / pickers. */}
+      <Popover.Root
+        open={Boolean(popoverMode && !instructTarget)}
+        modal={false}
+        onOpenChange={(nextOpen, details) => {
+          if (nextOpen) return;
+          if (details.reason === 'outside-press') {
+            const target = details.event?.target as Node | null;
+            if (
+              target &&
+              (plusBtnRef.current?.contains(target) ||
+                (popoverMode !== 'menu' && formRef.current?.contains(target)))
+            ) {
+              details.cancel();
+              return;
+            }
+          }
+          if (details.reason === 'focus-out') {
+            const related = (details.event as FocusEvent | undefined)?.relatedTarget as Node | null;
+            if (related && formRef.current?.contains(related)) {
+              details.cancel();
+              return;
+            }
+          }
+          closePopover();
+        }}
+      >
+        <Popover.Portal>
+          <Popover.Positioner
+            anchor={formRef}
+            side="top"
+            align="start"
+            sideOffset={8}
+            collisionPadding={12}
+            className="z-50"
+          >
+            <Popover.Popup
+              data-composer-popover=""
+              initialFocus={false}
+              finalFocus={false}
+              aria-label={t('chat.composer.plusMenuLabel')}
+              className={`flex max-h-80 w-[min(380px,var(--anchor-width),calc(100vw-24px))] flex-col overflow-hidden rounded-card border border-line bg-surface-card text-text-primary shadow-overlay outline-none ${popoverPopupMotionClass}`}
+            >
+              {renderedPopoverMode !== 'menu' && !typingTrigger && (
+                <div className="flex items-center gap-2 border-b border-line px-3 py-2">
+                  <MagnifyingGlass aria-hidden size={16} className="shrink-0 text-text-muted" />
+                  <input
+                    ref={popoverSearchRef}
+                    type="text"
+                    value={popoverQuery}
+                    placeholder={
+                      renderedPopoverMode === 'project'
+                        ? t('chat.refs.searchProject')
+                        : t('chat.refs.searchSkill')
+                    }
+                    aria-label={
+                      renderedPopoverMode === 'project'
+                        ? t('chat.refs.searchProject')
+                        : t('chat.refs.searchSkill')
+                    }
+                    onChange={(event) => {
+                      setPopoverQuery(event.target.value);
+                      setPopoverActive(0);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        event.preventDefault();
+                        closePopover();
+                        field.current?.focus({ preventScroll: true });
+                        return;
                       }
+                      const len =
+                        renderedPopoverMode === 'project'
+                          ? flatProjectItems.length
+                          : skillItems.length;
+                      if (event.key === 'ArrowDown' && len > 0) {
+                        event.preventDefault();
+                        setPopoverActive((i) => (i + 1) % len);
+                      } else if (event.key === 'ArrowUp' && len > 0) {
+                        event.preventDefault();
+                        setPopoverActive((i) => (i - 1 + len) % len);
+                      } else if (event.key === 'Enter' && len > 0) {
+                        event.preventDefault();
+                        const idx = Math.min(popoverActive, len - 1);
+                        if (renderedPopoverMode === 'project') {
+                          pickProjectCandidate(flatProjectItems[idx]!);
+                        } else {
+                          pickSkillCandidate(skillItems[idx]!);
+                        }
+                      }
+                    }}
+                    className="min-w-0 flex-1 bg-transparent text-secondary text-text-primary placeholder:text-text-muted focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div className="flex flex-col gap-0.5 overflow-y-auto p-1.5">
+                {renderedPopoverMode === 'menu' ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!canAddMore}
+                      onClick={() => {
+                        closePopover();
+                        fileInput.current?.click();
+                      }}
+                      className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <Paperclip aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate text-body font-medium text-text-primary">
+                          {t('chat.composer.menuAttach')}
+                        </span>
+                        <span className="truncate text-caption text-text-muted">
+                          {visionBlocked
+                            ? t('chat.composer.menuAttachFileOnlyDesc')
+                            : t('chat.composer.menuAttachDesc')}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openPicker('project')}
+                      className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken"
+                    >
+                      <Folder aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate text-body font-medium text-text-primary">
+                          {t('chat.composer.menuProject')}
+                        </span>
+                        <span className="truncate text-caption text-text-muted">
+                          {t('chat.composer.menuProjectDesc')}
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-mono text-caption text-text-muted">@</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openPicker('skill')}
+                      className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors hover:bg-surface-sunken"
                     >
                       <BookOpenText
                         aria-hidden
@@ -2081,27 +2137,161 @@ export function Composer({
                         className="shrink-0 text-text-secondary"
                       />
                       <span className="flex min-w-0 flex-1 flex-col">
-                        <span className="truncate font-mono text-body font-medium text-text-primary">
-                          {skill.name}
+                        <span className="truncate text-body font-medium text-text-primary">
+                          {t('chat.composer.menuSkill')}
                         </span>
                         <span className="truncate text-caption text-text-muted">
-                          {skill.description}
+                          {t('chat.composer.menuSkillDesc')}
                         </span>
                       </span>
-                      {skill.hasScripts && (
-                        <span className="shrink-0 rounded-mark bg-surface-sunken px-1.5 py-0.5 text-caption text-text-secondary">
-                          {t('chat.refs.skillScriptTag')}
+                      <span className="shrink-0 font-mono text-caption text-text-muted">/</span>
+                    </button>
+                  </>
+                ) : renderedPopoverMode === 'project' ? (
+                  flatProjectItems.length === 0 ? (
+                    <p className="px-3 py-3 text-secondary text-text-muted">
+                      {popoverQuery.trim() ? t('chat.refs.noMatch') : t('chat.refs.emptyProjects')}
+                    </p>
+                  ) : (
+                    <>
+                      {projectGroups.projects.length > 0 && (
+                        <span className="px-2.5 pt-1.5 pb-0.5 text-caption font-medium text-text-muted">
+                          {t('chat.refs.groupProjects')}
                         </span>
                       )}
-                      {selected && <Check aria-hidden size={16} className="shrink-0 text-accent" />}
-                    </button>
-                  );
-                })}
-              </>
-            )}
-          </div>
-        </div>
-      )}
+                      {projectGroups.projects.map((item, idx) => {
+                        const selected =
+                          refs.project?.kind === item.kind && refs.project.id === item.id;
+                        const active = idx === Math.min(popoverActive, flatProjectItems.length - 1);
+                        return (
+                          <button
+                            key={`${item.kind}:${item.id}`}
+                            type="button"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onMouseEnter={() => setPopoverActive(idx)}
+                            onClick={() => pickProjectCandidate(item)}
+                            className={
+                              'flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors ' +
+                              (active ? 'bg-surface-sunken' : 'hover:bg-surface-sunken')
+                            }
+                          >
+                            <Folder
+                              aria-hidden
+                              size={16}
+                              className="shrink-0 text-text-secondary"
+                            />
+                            <span className="flex min-w-0 flex-1 flex-col">
+                              <span className="truncate text-body font-medium text-text-primary">
+                                {item.name}
+                              </span>
+                              <span className="truncate text-caption text-text-muted">
+                                {item.description}
+                              </span>
+                            </span>
+                            {selected && (
+                              <Check aria-hidden size={16} className="shrink-0 text-accent" />
+                            )}
+                          </button>
+                        );
+                      })}
+                      {projectGroups.repositories.length > 0 && (
+                        <span className="px-2.5 pt-2 pb-0.5 text-caption font-medium text-text-muted">
+                          {t('chat.refs.groupCachedRepos')}
+                        </span>
+                      )}
+                      {projectGroups.repositories.map((item, rIdx) => {
+                        const idx = projectGroups.projects.length + rIdx;
+                        const selected =
+                          refs.project?.kind === item.kind && refs.project.id === item.id;
+                        const active = idx === Math.min(popoverActive, flatProjectItems.length - 1);
+                        return (
+                          <button
+                            key={`${item.kind}:${item.id}`}
+                            type="button"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onMouseEnter={() => setPopoverActive(idx)}
+                            onClick={() => pickProjectCandidate(item)}
+                            className={
+                              'flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors ' +
+                              (active ? 'bg-surface-sunken' : 'hover:bg-surface-sunken')
+                            }
+                          >
+                            <GitBranch
+                              aria-hidden
+                              size={16}
+                              className="shrink-0 text-text-secondary"
+                            />
+                            <span className="flex min-w-0 flex-1 flex-col">
+                              <span className="truncate font-mono text-body font-medium text-text-primary">
+                                {item.name}
+                              </span>
+                              <span className="truncate text-caption text-text-muted">
+                                {item.description}
+                              </span>
+                            </span>
+                            {selected && (
+                              <Check aria-hidden size={16} className="shrink-0 text-accent" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </>
+                  )
+                ) : skillItems.length === 0 ? (
+                  <p className="px-3 py-3 text-secondary text-text-muted">
+                    {popoverQuery.trim() ? t('chat.refs.noMatch') : t('chat.refs.emptySkills')}
+                  </p>
+                ) : (
+                  <>
+                    <span className="px-2.5 pt-1.5 pb-0.5 text-caption font-medium text-text-muted">
+                      {t('chat.refs.groupSkills')}
+                    </span>
+                    {skillItems.map((skill, idx) => {
+                      const selected = Boolean(refs.skills?.some((s) => s.id === skill.id));
+                      const active = idx === Math.min(popoverActive, skillItems.length - 1);
+                      return (
+                        <button
+                          key={skill.id}
+                          type="button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseEnter={() => setPopoverActive(idx)}
+                          onClick={() => pickSkillCandidate(skill)}
+                          className={
+                            'flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-row px-2.5 py-2 text-left transition-colors ' +
+                            (active ? 'bg-surface-sunken' : 'hover:bg-surface-sunken')
+                          }
+                        >
+                          <BookOpenText
+                            aria-hidden
+                            size={16}
+                            className="shrink-0 text-text-secondary"
+                          />
+                          <span className="flex min-w-0 flex-1 flex-col">
+                            <span className="truncate font-mono text-body font-medium text-text-primary">
+                              {skill.name}
+                            </span>
+                            <span className="truncate text-caption text-text-muted">
+                              {skill.description}
+                            </span>
+                          </span>
+                          {skill.hasScripts && (
+                            <span className="shrink-0 rounded-mark bg-surface-sunken px-1.5 py-0.5 text-caption text-text-secondary">
+                              {t('chat.refs.skillScriptTag')}
+                            </span>
+                          )}
+                          {selected && (
+                            <Check aria-hidden size={16} className="shrink-0 text-accent" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+              </div>
+            </Popover.Popup>
+          </Popover.Positioner>
+        </Popover.Portal>
+      </Popover.Root>
       {dragging && (
         <p className="px-3 pt-1 text-caption text-accent">{t('assistant.dropImages')}</p>
       )}
@@ -2305,6 +2495,7 @@ export function Composer({
           </button>
         ) : (
           <button
+            ref={plusBtnRef}
             type="button"
             aria-expanded={popoverMode !== null}
             aria-label={t('chat.composer.plusAria')}
@@ -4105,7 +4296,7 @@ const Conversation = memo(
                   'relative mx-auto flex min-h-full w-full items-start px-4 pt-6 pb-8 tablet:px-6 ' +
                   (taskPanelOpen
                     ? 'max-w-[calc(var(--qk-reading-width)+48px)] justify-center'
-                    : 'max-w-[calc(var(--qk-reading-width)+352px)] gap-12 desktop:gap-16')
+                    : 'max-w-[calc(var(--qk-reading-width)+120px)] gap-8')
                 }
               >
                 <div
@@ -4392,7 +4583,7 @@ const Conversation = memo(
                   )}
                 </div>
 
-                {/* Sticky right outline on desktop (>=1024px) when the task detail panel is closed. */}
+                {/* Sticky right dot navigator on desktop (>=1024px) when the task detail panel is closed. */}
                 {outlineGroups.length > 0 && !taskPanelOpen && (
                   <nav
                     ref={bindDesktopOutline}
@@ -4401,16 +4592,15 @@ const Conversation = memo(
                     aria-label={t('chat.outline.label')}
                     style={
                       viewportHeight > 0
-                        ? { maxHeight: `${Math.max(160, viewportHeight - 48)}px` }
+                        ? { maxHeight: `${Math.max(160, Math.min(480, viewportHeight - 96))}px` }
                         : undefined
                     }
-                    className={`${ON_DEMAND_SCROLLBAR_CLASS} sticky top-6 hidden w-60 shrink-0 flex-col overflow-y-auto p-1 text-secondary desktop:flex`}
+                    className={`${ON_DEMAND_SCROLLBAR_CLASS} sticky top-6 hidden w-10 shrink-0 flex-col items-center overflow-y-auto p-1 desktop:flex`}
                   >
-                    <OutlineList
+                    <DesktopOutlineRail
                       groups={outlineGroups}
-                      activeId={resolvedOutlineId}
                       activeGroupId={activeGroup?.id}
-                      compact={false}
+                      dayAnchorMs={dayAnchorMs}
                       onSelect={jumpToId}
                     />
                   </nav>
@@ -4470,14 +4660,14 @@ const Conversation = memo(
                     'mx-auto flex w-full pr-3 pl-16 tablet:px-6 ' +
                     (taskPanelOpen
                       ? 'max-w-[calc(var(--qk-reading-width)+48px)] justify-center'
-                      : 'max-w-[calc(var(--qk-reading-width)+352px)] gap-12 desktop:gap-16')
+                      : 'max-w-[calc(var(--qk-reading-width)+120px)] gap-8')
                   }
                 >
                   <div className="flex min-w-0 max-w-(--qk-reading-width) flex-1 justify-center">
                     <ScrollToBottomButton visible onClick={scrollToBottom} floating={false} />
                   </div>
                   {outlineGroups.length > 0 && !taskPanelOpen && (
-                    <span aria-hidden className="hidden w-60 shrink-0 desktop:block" />
+                    <span aria-hidden className="hidden w-10 shrink-0 desktop:block" />
                   )}
                 </div>
               </div>
@@ -4488,7 +4678,7 @@ const Conversation = memo(
                   'mx-auto flex w-full items-end pt-1 pr-3 pb-[calc(env(safe-area-inset-bottom)+12px)] pl-16 tablet:px-6 tablet:pb-6 ' +
                   (taskPanelOpen
                     ? 'max-w-[calc(var(--qk-reading-width)+48px)] justify-center'
-                    : 'max-w-[calc(var(--qk-reading-width)+352px)] gap-12 desktop:gap-16')
+                    : 'max-w-[calc(var(--qk-reading-width)+120px)] gap-8')
                 }
               >
                 <div
@@ -4636,9 +4826,9 @@ const Conversation = memo(
                   </div>
                 </div>
 
-                {/* Mirrors desktop outline width so composer aligns under the 720px reading column. */}
+                {/* Mirrors desktop dot rail width so composer aligns under the reading column. */}
                 {outlineGroups.length > 0 && !taskPanelOpen && (
-                  <span aria-hidden className="hidden w-60 shrink-0 desktop:block" />
+                  <span aria-hidden className="hidden w-10 shrink-0 desktop:block" />
                 )}
               </div>
             </div>

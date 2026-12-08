@@ -342,6 +342,10 @@ export interface OutlinePart {
 export interface OutlineGroup {
   id: string;
   title: string;
+  /** Plain-text preview snippet (e.g. assistant reply or task conclusion) for hover preview cards. */
+  preview?: string;
+  /** ISO timestamp of the message that starts this outline group. */
+  at?: string;
   day?: string;
   taskStatus?: Task['status'];
   parts: OutlinePart[];
@@ -372,6 +376,36 @@ function stripInlineMarkdown(text: string): string {
     .replace(/~~([^~]+)~~/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** Extract a short plain-text preview snippet from Markdown for desktop outline hover cards. */
+export function extractOutlinePreview(source: string, maxLen = 180): string {
+  if (!source) return '';
+  const lines: string[] = [];
+  let fence: string | undefined;
+  for (const rawLine of source.split('\n')) {
+    const line = rawLine.trim();
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!fence) fence = marker[0]!.repeat(marker.length);
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
+      continue;
+    }
+    if (fence || !line) continue;
+    if (/^[-*_]{3,}$/.test(line) || /^\|?[\s:|-]+\|?$/.test(line)) continue;
+    const cleaned = stripInlineMarkdown(
+      line
+        .replace(/^#{1,6}\s+/, '')
+        .replace(/^>\s*/, '')
+        .replace(/^(?:[-*+]|\d+\.)\s+/, ''),
+    );
+    if (cleaned) lines.push(cleaned);
+    if (lines.join(' ').length > maxLen) break;
+  }
+  const joined = lines.join(' ').replace(/\s+/g, ' ').trim();
+  if (!joined) return '';
+  return joined.length > maxLen ? `${joined.slice(0, maxLen).trimEnd()}…` : joined;
 }
 
 /** Extract level-2 headings (`## ...`) outside fenced code blocks for the conversation outline. */
@@ -514,6 +548,7 @@ export function buildChatOutline(
       groups.push({
         id: `q-${entry.message.id}`,
         title,
+        ...(entry.message.at ? { at: entry.message.at } : {}),
         ...(dayLabel ? { day: dayLabel } : {}),
         parts: [],
       });
@@ -525,14 +560,18 @@ export function buildChatOutline(
         id: `a-${entry.id}-h-${sec.index}`,
         title: sec.title,
       }));
+      const preview = extractOutlinePreview(entry.text);
       const current = groups.at(-1);
       if (current) {
+        if (!current.preview && preview) current.preview = preview;
         current.parts.push(...sections);
       } else if (sections.length > 0) {
         lastDayKey = dk;
         groups.push({
           id: `a-${entry.id}`,
           title: sections[0]!.title,
+          ...(preview ? { preview } : {}),
+          ...(entry.at ? { at: entry.at } : {}),
           ...(dayLabel ? { day: dayLabel } : {}),
           parts: sections,
         });
@@ -545,8 +584,10 @@ export function buildChatOutline(
         id: `a-${entry.message.id}-h-${sec.index}`,
         title: sec.title,
       }));
+      const preview = extractOutlinePreview(entry.message.text);
       const current = groups.at(-1);
       if (current) {
+        if (!current.preview && preview) current.preview = preview;
         current.parts.push(...sections);
       }
       continue;
@@ -555,9 +596,12 @@ export function buildChatOutline(
     if (entry.kind === 'message' && entry.message.role === 'notice' && entry.message.routineId) {
       lastDayKey = dk;
       const title = entry.message.routineTitle || t('source.routine');
+      const preview = extractOutlinePreview(entry.message.text);
       groups.push({
         id: `q-${entry.message.id}`,
         title,
+        ...(preview ? { preview } : {}),
+        ...(entry.message.at ? { at: entry.message.at } : {}),
         ...(dayLabel ? { day: dayLabel } : {}),
         parts: [],
       });
@@ -568,11 +612,16 @@ export function buildChatOutline(
       const resolved = taskResults.cardsByMessageId.get(entry.message.id);
       if (resolved) {
         const title = resolved.task.title || t('assistant.taskCard.label');
+        const preview = extractOutlinePreview(
+          resolved.task.resultSummary?.conclusion || resolved.task.goal || entry.message.text,
+        );
         const prev = groups.at(-1);
         if (prev && lastDayKey === dk && prev.title === title) {
           if (prev.taskStatus !== undefined) {
             prev.id = `q-${entry.message.id}`;
             prev.taskStatus = resolved.task.status;
+            if (preview) prev.preview = preview;
+            if (entry.message.at) prev.at = entry.message.at;
           }
           continue;
         }
@@ -580,6 +629,8 @@ export function buildChatOutline(
         groups.push({
           id: `q-${entry.message.id}`,
           title,
+          ...(preview ? { preview } : {}),
+          ...(entry.message.at ? { at: entry.message.at } : {}),
           ...(dayLabel ? { day: dayLabel } : {}),
           taskStatus: resolved.task.status,
           parts: [],
