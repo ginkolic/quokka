@@ -4,6 +4,7 @@
 // reusable step list for the secondary TaskInfo inspector dialog.
 import { Dialog } from '@base-ui/react/dialog';
 import {
+  attachmentUrl,
   cleanStepTitle,
   compactStepTitle,
   inferTaskStepCategory,
@@ -25,10 +26,12 @@ import {
   XCircle,
 } from '@phosphor-icons/react';
 import { useState } from 'react';
+import { isImageChatAttachment } from '../lib/image.ts';
 import { useSmoothStream } from '../lib/use-smooth-stream.ts';
 import { RichText } from './rich-text.tsx';
 import { TaskReplyBlock } from './task-detail-parts.tsx';
 import {
+  AttachmentGallery,
   backdropClass,
   CollapsibleText,
   dialogPopupMotionClass,
@@ -66,11 +69,13 @@ export function TaskTurnUserBubble({
   turn,
   isFirst,
   embedded = false,
+  onPreviewImage,
 }: {
   task: Pick<Task, 'origin' | 'repository'>;
   turn: TaskTurn;
   isFirst: boolean;
   embedded?: boolean;
+  onPreviewImage?: ((src: string) => void) | undefined;
 }) {
   if (!isFirst && (turn.resumed || turn.prompt === t('task.step.resumed'))) {
     return (
@@ -96,26 +101,45 @@ export function TaskTurnUserBubble({
   if (turn.interruptedPrev) captionParts.push(t('task.turnInterrupted'));
   if (turn.sessionFresh) captionParts.push(t('task.turnSessionFresh'));
 
+  const attachments = turn.attachments ?? [];
+
   return (
     <div className="flex min-w-0 flex-col items-end gap-1">
       <span className="inline-flex flex-wrap items-center justify-end gap-1.5 text-caption text-text-muted">
         <span>{captionParts.join(' · ')}</span>
       </span>
-      <div
-        className={
-          'min-w-0 rounded-sheet bg-accent-soft px-4 py-2.5 text-text-primary ' +
-          (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
-        }
-      >
-        <CollapsibleText
-          text={turn.prompt}
-          maxChars={500}
-          maxLines={10}
-          clampClass="line-clamp-10"
-          textClassName="whitespace-pre-wrap text-text-primary"
-          buttonClassName="-ml-3 -mb-1 px-3"
+      {attachments.length > 0 && (
+        <AttachmentGallery
+          align="end"
+          attachments={attachments.map((att) => ({
+            id: att.id,
+            kind: isImageChatAttachment(att) ? 'image' : 'file',
+            url: attachmentUrl(att.id),
+            ...(att.filename ? { filename: att.filename } : {}),
+            bytes: att.bytes,
+            width: att.width,
+            height: att.height,
+          }))}
+          onPreview={(src) => onPreviewImage?.(src)}
         />
-      </div>
+      )}
+      {turn.prompt.trim() && (
+        <div
+          className={
+            'min-w-0 rounded-sheet bg-accent-soft px-4 py-2.5 text-text-primary ' +
+            (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
+          }
+        >
+          <CollapsibleText
+            text={turn.prompt}
+            maxChars={500}
+            maxLines={10}
+            clampClass="line-clamp-10"
+            textClassName="whitespace-pre-wrap text-text-primary"
+            buttonClassName="-ml-3 -mb-1 px-3"
+          />
+        </div>
+      )}
     </div>
   );
 }

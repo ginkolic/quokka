@@ -4,6 +4,7 @@
 // per-file DiffView, and watchdog alerts.
 import { Dialog } from '@base-ui/react/dialog';
 import {
+  attachmentUrl,
   auditPage,
   buildTaskSessionStream,
   canAskAssistant,
@@ -37,6 +38,7 @@ import {
   taskElapsedMs,
   taskFile,
   taskFiles,
+  taskImageUrl,
   taskOriginMessage,
   taskSteps,
   taskTurns,
@@ -85,6 +87,7 @@ import {
 } from 'react';
 import { ApprovalCard, SettledCard } from '../components/approval-card.tsx';
 import { ConversationLiveIndicator } from '../components/chat-activity.tsx';
+import { MarkdownMediaProvider } from '../components/markdown-context.tsx';
 import { EmptyState, SignedOut, SkeletonRows } from '../components/parts.tsx';
 import { RichText } from '../components/rich-text.tsx';
 import {
@@ -112,6 +115,7 @@ import { TaskNextCard } from '../components/task-next-card.tsx';
 import { useShell } from '../lib/shell-context.ts';
 import {
   Alert,
+  AttachmentGallery,
   backdropClass,
   BackLink,
   Button,
@@ -1370,7 +1374,7 @@ function TaskComposer({
   offline: boolean;
   isPhone: boolean;
   embedded?: boolean;
-  onSent?: (sent: { text: string; startedTurn: boolean }) => void;
+  onSent?: (sent: { text: string; startedTurn: boolean; attachments?: ChatAttachment[] }) => void;
 }) {
   const [text, setText] = useState('');
   const [items, setItems] = useState<PendingTaskAttachment[]>([]);
@@ -1521,7 +1525,12 @@ function TaskComposer({
         `[${t(allImages ? 'assistant.imageCount' : 'assistant.attachmentCount', {
           count: sentItems.length,
         })}]`;
-      onSent?.({ text: fallbackText, startedTurn: over });
+      const sentAttachments = sentItems.map((item) => item.attachment);
+      onSent?.({
+        text: fallbackText,
+        startedTurn: over,
+        ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}),
+      });
     } else setError(result.status === 0 ? t('task.instruct.offline') : result.message);
   };
 
@@ -1865,7 +1874,11 @@ export function TaskPage({
   const isPhone = useIsPhone();
   const now = useNow(15_000);
   const [turnsRefreshKey, setTurnsRefreshKey] = useState(0);
-  const [optimisticQueued, setOptimisticQueued] = useState<{ id: string; text: string }[]>([]);
+  const [previewSrc, setPreviewSrc] = useState<string | undefined>();
+  const markdownMedia = useMemo(() => ({ taskId: id, onPreviewImage: setPreviewSrc }), [id]);
+  const [optimisticQueued, setOptimisticQueued] = useState<
+    { id: string; text: string; attachments?: ChatAttachment[] }[]
+  >([]);
   const steps = useSteps(task, state.liveSteps?.[id], initialSteps);
   const [turns, setTurns] = useTurns(task, initialTurns, turnsRefreshKey);
   const diff = useDiff(task, steps, initialDiff);
@@ -2091,568 +2104,636 @@ export function TaskPage({
   const showRail = !embedded && (!twoCol || inspectorOpen);
 
   return (
-    <div
-      ref={containerRef}
-      className={
-        'qk-task-container relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ' +
-        (embedded ? 'bg-surface-page' : 'bg-surface-grouped tablet:bg-surface-page')
-      }
-    >
-      {/* Independent scroll viewport so the bottom composer dock never clips cards */}
+    <MarkdownMediaProvider value={markdownMedia}>
       <div
-        ref={scrollRef}
-        className="qk-gutter qk-task-scroll relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
-      >
-        {headerStuck && (
-          <TaskStickyBar
-            task={task}
-            embedded={embedded || inSplit}
-            effectiveBack={effectiveBack}
-            hasHistory={hasHistory}
-            over={over}
-            offline={offline}
-            confirmStop={confirmStop}
-            stopping={stopping}
-            stopSettle={stopSettle}
-            onRequestStop={() => setConfirmStop(true)}
-            onConfirmStop={handleStopConfirm}
-            onCancelStop={() => setConfirmStop(false)}
-          />
-        )}
-
-        <div
-          className={
-            'mx-auto w-full ' +
-            (embedded
-              ? 'px-4 pt-3 pb-6'
-              : 'max-w-[calc(var(--qk-reading-width)+352px)] px-4 pt-3 pb-6 tablet:px-8 tablet:pt-6 tablet:pb-8')
-          }
-        >
-          <div className={showRail ? 'qk-task-layout' : 'flex flex-col gap-5'}>
-            {/* LEFT / MAIN READING COLUMN: Header -> Watchdog -> Single-Session Stream -> Bottom Cards */}
-            <article className="qk-task-main flex flex-col gap-4 tablet:gap-6">
-              {!embedded && state.connection === 'reconnecting' && (
-                <OfflineBanner message={t('tasks.offline')} />
-              )}
-
-              {/* 1. Common Header: ‹ origin (or status in embedded panel) on left; Inspector toggle & Stop on right */}
-              <div className="flex flex-col gap-3 tablet:gap-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  {!embedded && !inSplit && effectiveBack && (
-                    <BackLink from={effectiveBack} hasHistory={hasHistory} />
-                  )}
-                  {(embedded || inSplit) && <StatusWord status={task.status} verbose />}
-                  <span className="flex-1" />
-                  {!embedded && twoCol && (
-                    <button
-                      type="button"
-                      aria-pressed={inspectorOpen}
-                      aria-label={t('task.session.toggleInspector')}
-                      title={t('task.session.toggleInspector')}
-                      onClick={() => setInspectorOpen((v) => !v)}
-                      className={
-                        'flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-button transition-colors ' +
-                        (inspectorOpen
-                          ? 'bg-surface-sunken text-text-primary'
-                          : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
-                      }
-                    >
-                      <SidebarSimple aria-hidden size={20} />
-                    </button>
-                  )}
-                  {!over &&
-                    !isPendingNextTask(task) &&
-                    (confirmStop ? (
-                      <div className="flex items-center gap-1">
-                        <Button
-                          variant="danger"
-                          loading={stopping}
-                          loadingLabel={t('task.stopping')}
-                          disabled={offline}
-                          onClick={stopSettle.guard(handleStopConfirm, { moves: true })}
-                        >
-                          {t('task.stopConfirm')}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          disabled={stopping}
-                          onClick={stopSettle.guard(() => setConfirmStop(false), { moves: true })}
-                        >
-                          {t('common.cancel')}
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button
-                        variant="ghost"
-                        disabled={offline}
-                        onClick={stopSettle.guard(() => setConfirmStop(true), { moves: true })}
-                      >
-                        {t('task.stop')}
-                      </Button>
-                    ))}
-                </div>
-
-                <header className="flex flex-col gap-2">
-                  <Heading
-                    className={
-                      (embedded || inSplit ? 'text-title' : 'text-display') +
-                      ' font-semibold break-words text-text-primary'
-                    }
-                  >
-                    {task.title}
-                  </Heading>
-
-                  {/* Primary meta line: status (when not on top bar) · time · workspace/repo */}
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-secondary text-text-secondary">
-                    {!embedded && !inSplit && (
-                      <>
-                        <StatusWord status={task.status} verbose />
-                        <span aria-hidden className="text-text-muted">
-                          ·
-                        </span>
-                      </>
-                    )}
-                    <span className="tabular-nums">{headerTime}</span>
-                    <span aria-hidden className="text-text-muted">
-                      ·
-                    </span>
-                    {githubRepo ? (
-                      <a
-                        href={`https://github.com/${githubRepo}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex min-w-0 max-w-full items-center gap-1 py-1 font-mono [overflow-wrap:anywhere] text-accent hover:underline pointer-coarse:min-h-11"
-                      >
-                        {githubRepo}
-                        <ArrowSquareOut aria-hidden size={14} className="shrink-0" />
-                      </a>
-                    ) : task.repository ? (
-                      <span className="min-w-0 max-w-full font-mono [overflow-wrap:anywhere]">
-                        {task.repository}
-                      </span>
-                    ) : task.repositories?.length ? (
-                      <span className="min-w-0 max-w-full [overflow-wrap:anywhere]">
-                        {task.project
-                          ? t('task.repos.whereProject', {
-                              project: task.project,
-                              count: task.repositories.length,
-                            })
-                          : t('task.repos.where', { count: task.repositories.length })}
-                      </span>
-                    ) : (
-                      <span>{t('task.standaloneWorkspace')}</span>
-                    )}
-                    {/* Origin, kept across states (DESIGN 2, 4); Back already says it when opened from there */}
-                    {task.origin?.kind === 'assistant' && effectiveBack !== 'chat' && (
-                      <>
-                        <span aria-hidden className="text-text-muted">
-                          ·
-                        </span>
-                        <a
-                          href={PATHS.chat}
-                          onClick={onLinkClick('chat', 'tasks')}
-                          title={
-                            originChatMsg
-                              ? t('task.p4.originFromChat', { time: clockTime(originChatMsg.at) })
-                              : t('task.p4.originFromChatBare')
-                          }
-                          className="inline-flex items-center gap-0.5 py-1 text-accent hover:underline pointer-coarse:min-h-11"
-                        >
-                          {t('task.p4.originChatShort')}
-                          <CaretRight aria-hidden size={14} />
-                        </a>
-                      </>
-                    )}
-                    {task.origin && task.origin.kind !== 'assistant' && task.origin.url && (
-                      <>
-                        <span aria-hidden className="text-text-muted">
-                          ·
-                        </span>
-                        <a
-                          href={task.origin.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex min-w-0 max-w-full items-center gap-1 py-1 text-accent hover:underline pointer-coarse:min-h-11"
-                        >
-                          <span className="min-w-0 truncate">{task.origin.label}</span>
-                          <ArrowSquareOut aria-hidden size={14} className="shrink-0" />
-                        </a>
-                      </>
-                    )}
-                  </div>
-                </header>
-                <div ref={headerSentinelRef} aria-hidden className="h-px w-full" />
-              </div>
-
-              {/* 2. Top Watchdog Alert (stays prominent whenever stalled/looping) */}
-              {watchdogAlert && <TaskWatchdogBanner alert={watchdogAlert} />}
-
-              {/* 3. Unified Single-Session Chronological Stream (Turn 1 = Turn 2+, Conversation-aligned) */}
-              <div className="flex min-w-0 flex-col gap-5 tablet:gap-6">
-                {sessionStream.turns.map((entry) => {
-                  const { turn, isFirst, isInFlight, blocks } = entry;
-                  const lastCommittedTextIdx = blocks.findLastIndex(
-                    (b) => b.kind === 'text' && !b.streaming,
-                  );
-                  const hasStreamingText = blocks.some((b) => b.kind === 'text' && b.streaming);
-                  const livePhase = isInFlight
-                    ? resolveTaskLivePhase({
-                        task,
-                        steps,
-                        drafts: taskDrafts,
-                        turn: turn.num,
-                      })
-                    : undefined;
-                  const showLiveIndicator = Boolean(
-                    isInFlight && livePhase && (!hasStreamingText || livePhase.hasRunningTool),
-                  );
-                  const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
-                  const startedMs = Date.parse(turnStartedAt);
-                  const liveDelayMs = Number.isFinite(startedMs)
-                    ? Math.max(0, 2500 - Math.max(0, now - startedMs))
-                    : 2500;
-
-                  return (
-                    <div
-                      key={turn.num}
-                      className={
-                        'flex min-w-0 flex-col gap-3.5 ' +
-                        (!isFirst ? 'border-t border-line pt-5' : '')
-                      }
-                    >
-                      <TaskTurnUserBubble
-                        task={task}
-                        turn={turn}
-                        isFirst={isFirst}
-                        embedded={embedded}
-                      />
-
-                      {turn.stopped && (
-                        <p className="text-caption text-text-muted">
-                          {task.status === 'done'
-                            ? t('task.turn.stoppedPriorKept')
-                            : t('task.turn.stoppedBadge')}
-                        </p>
-                      )}
-
-                      {turn.sessionFresh && (
-                        <p className="text-caption text-text-muted">
-                          {t('task.turnSessionFreshNotice')}
-                        </p>
-                      )}
-
-                      {blocks.map((block, blockIdx) => (
-                        <TaskSessionBlockItem
-                          key={block.id}
-                          block={block}
-                          isTurnConclusion={
-                            block.kind === 'text' &&
-                            !block.streaming &&
-                            blockIdx === lastCommittedTextIdx
-                          }
-                          compact={embedded}
-                          onStreamAdvance={
-                            block.kind === 'text' && block.streaming
-                              ? handleStreamAdvance
-                              : undefined
-                          }
-                        />
-                      ))}
-
-                      {showLiveIndicator && livePhase && (
-                        <ConversationLiveIndicator
-                          phase={livePhase}
-                          since={turnStartedAt}
-                          delayMs={liveDelayMs}
-                        />
-                      )}
-
-                      {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
-                        <p className="text-caption text-text-muted tabular-nums">
-                          {t('task.usage.turnTokens', { tokens: formatTokens(turn.usage.total) })}
-                        </p>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {steps === undefined && turns === undefined && state.connection === 'live' && (
-                <p
-                  role="status"
-                  className="inline-flex items-center gap-2 text-caption text-text-muted"
-                >
-                  <WorkingRing size="xs" tone="muted" />
-                  {t('task.loadingDetails')}
-                </p>
-              )}
-
-              {showStoppedResearchFindings && researchData && (
-                <ResearchFindingsCard data={researchData} />
-              )}
-
-              {/* Queued follow-up bubbles (including optimistic local items before SSE arrives) */}
-              {((task.queued && task.queued.length > 0) || optimisticQueued.length > 0) && (
-                <section aria-label={t('task.queuedLabel')} className="flex flex-col gap-3">
-                  {(task.queued ?? []).map((item) => (
-                    <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
-                      <div
-                        className={
-                          'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-85 ' +
-                          (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
-                        }
-                      >
-                        <CollapsibleText
-                          text={item.text}
-                          maxChars={200}
-                          maxLines={4}
-                          clampClass="line-clamp-4"
-                          textClassName="whitespace-pre-wrap"
-                          buttonClassName="-ml-3 -mb-1 px-3"
-                        />
-                      </div>
-                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5 pr-1 text-caption text-text-muted">
-                        <span>{t('task.queuedLabel')}</span>
-                        <span aria-hidden>·</span>
-                        <button
-                          type="button"
-                          disabled={actionBusy !== undefined || offline}
-                          onClick={actionSettle.guard(
-                            () =>
-                              void runAction(`promote:${item.id}`, () =>
-                                promoteQueuedInstruction(task.id, item.id),
-                              ),
-                            { moves: true },
-                          )}
-                          className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-status-needs-you transition-colors hover:bg-surface-sunken disabled:opacity-50"
-                        >
-                          {t('task.queuedRunNow')}
-                        </button>
-                        <span aria-hidden>·</span>
-                        <button
-                          type="button"
-                          disabled={actionBusy !== undefined || offline}
-                          onClick={actionSettle.guard(
-                            () =>
-                              void runAction(`cancel:${item.id}`, () =>
-                                cancelQueuedInstruction(task.id, item.id),
-                              ),
-                            { moves: true },
-                          )}
-                          className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-50"
-                        >
-                          {t('task.queuedCancel')}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                  {optimisticQueued.map((item) => (
-                    <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
-                      <div
-                        className={
-                          'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-80 ' +
-                          (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
-                        }
-                      >
-                        <p className="whitespace-pre-wrap text-text-primary">{item.text}</p>
-                      </div>
-                      <span className="pr-1 text-caption text-text-muted">
-                        {t('task.queuedLabel')}
-                      </span>
-                    </div>
-                  ))}
-                </section>
-              )}
-
-              {/* 4. Bottom-Anchored Action & Closure Zone (directly above composer, DESIGN 4) */}
-              <TaskPendingCards
-                cards={cards}
-                taskTitle={task.title}
-                conversation={state.assistant}
-              />
-
-              <TaskSettledCards state={state} taskId={task.id} />
-
-              <TaskNextCard task={task} offline={offline} settle={actionSettle} />
-
-              <TaskRecoveryCard
-                task={task}
-                hasFileChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
-                toolStepCount={toolSteps.length}
-                failedDetail={failedStep?.detail}
-                otherWorker={otherWorker}
-                showAsk={showAsk}
-                offline={offline}
-                rawLogOpen={rawLogOpen}
-                onToggleRawLog={() => setRawLogOpen((v) => !v)}
-                canCleanWorkspace={canCleanWorkspace}
-                isStandaloneDirty={isStandaloneDirty}
-                confirmClean={confirmClean}
-                cleanError={cleanError}
-                actionBusy={actionBusy}
-                actionSettle={actionSettle}
-                cleanSettle={cleanSettle}
-                onRetry={() =>
-                  void runAction('retry', () =>
-                    instructTask(
-                      task.id,
-                      undefined,
-                      task.sessionResumeFailed ? { freshSession: true } : undefined,
-                    ),
-                  )
-                }
-                onTryOtherWorker={handleTryOtherWorker}
-                onResume={() => void runAction('resume', () => resumeTask(task.id))}
-                onAskClean={() => setConfirmClean(true)}
-                onCancelClean={handleCleanCancel}
-                onConfirmClean={handleCleanConfirm}
-              />
-
-              <Alert message={actionError} />
-            </article>
-
-            {/* RIGHT / CONTEXT & ARTIFACTS INSPECTOR (sticky on >=920px container; collapsible) */}
-            {showRail && (
-              <aside
-                aria-label={t('task.p4.contextRailLabel')}
-                data-align={(!embedded && effectiveBack) || !over ? 'title' : undefined}
-                className="qk-task-rail flex flex-col gap-5 tablet:gap-6"
-              >
-                {task.repositories?.length ? (
-                  <TaskReposCard task={task} files={parsedDiff?.files ?? []} />
-                ) : null}
-
-                {effectiveDiff && parsedDiff && (
-                  <DiffView
-                    taskId={task.id}
-                    diff={effectiveDiff}
-                    parsed={parsedDiff}
-                    taskTitle={task.title}
-                    preferModalInRail={twoCol}
-                  />
-                )}
-
-                {researchData && (
-                  <ResearchSourcesCard
-                    taskId={task.id}
-                    data={researchData}
-                    canPreviewWorkspace={
-                      task.workspaceState !== 'cleaned' && task.canRunAgain !== false
-                    }
-                    hasRepository={Boolean(task.repository)}
-                    workspaceFiles={files}
-                    collapsedByDefault={
-                      task.status === 'done' ||
-                      task.status === 'waiting' ||
-                      task.status === 'failed'
-                    }
-                    resetKey={task.id}
-                  />
-                )}
-
-                <TaskInfoSection
-                  task={task}
-                  runtimeLabel={runtimeLabel}
-                  over={over}
-                  hasChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
-                  hasFiles={Boolean(files && files.length > 0)}
-                  startupAudit={startupAudit}
-                  stepsRow={
-                    toolSteps.length > 0 ? (
-                      <TaskStepsInfoRow steps={toolSteps} liveOutputs={liveStepOutputs} />
-                    ) : undefined
-                  }
-                />
-              </aside>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Fixed Bottom Composer Dock (outside scrollport so cards are never clipped) */}
-      <div
+        ref={containerRef}
         className={
-          'relative shrink-0 border-t border-line ' +
+          'qk-task-container relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ' +
           (embedded ? 'bg-surface-page' : 'bg-surface-grouped tablet:bg-surface-page')
         }
       >
-        {/* Placed outside .qk-gutter-match (overflow: hidden) so the floating button is never clipped. */}
-        {scrollAway && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-[calc(100%+12px)] z-20">
+        {/* Independent scroll viewport so the bottom composer dock never clips cards */}
+        <div
+          ref={scrollRef}
+          className="qk-gutter qk-task-scroll relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+        >
+          {headerStuck && (
+            <TaskStickyBar
+              task={task}
+              embedded={embedded || inSplit}
+              effectiveBack={effectiveBack}
+              hasHistory={hasHistory}
+              over={over}
+              offline={offline}
+              confirmStop={confirmStop}
+              stopping={stopping}
+              stopSettle={stopSettle}
+              onRequestStop={() => setConfirmStop(true)}
+              onConfirmStop={handleStopConfirm}
+              onCancelStop={() => setConfirmStop(false)}
+            />
+          )}
+
+          <div
+            className={
+              'mx-auto w-full ' +
+              (embedded
+                ? 'px-4 pt-3 pb-6'
+                : 'max-w-[calc(var(--qk-reading-width)+352px)] px-4 pt-3 pb-6 tablet:px-8 tablet:pt-6 tablet:pb-8')
+            }
+          >
+            <div className={showRail ? 'qk-task-layout' : 'flex flex-col gap-5'}>
+              {/* LEFT / MAIN READING COLUMN: Header -> Watchdog -> Single-Session Stream -> Bottom Cards */}
+              <article className="qk-task-main flex flex-col gap-4 tablet:gap-6">
+                {!embedded && state.connection === 'reconnecting' && (
+                  <OfflineBanner message={t('tasks.offline')} />
+                )}
+
+                {/* 1. Common Header: ‹ origin (or status in embedded panel) on left; Inspector toggle & Stop on right */}
+                <div className="flex flex-col gap-3 tablet:gap-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!embedded && !inSplit && effectiveBack && (
+                      <BackLink from={effectiveBack} hasHistory={hasHistory} />
+                    )}
+                    {(embedded || inSplit) && <StatusWord status={task.status} verbose />}
+                    <span className="flex-1" />
+                    {!embedded && twoCol && (
+                      <button
+                        type="button"
+                        aria-pressed={inspectorOpen}
+                        aria-label={t('task.session.toggleInspector')}
+                        title={t('task.session.toggleInspector')}
+                        onClick={() => setInspectorOpen((v) => !v)}
+                        className={
+                          'flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-button transition-colors ' +
+                          (inspectorOpen
+                            ? 'bg-surface-sunken text-text-primary'
+                            : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                        }
+                      >
+                        <SidebarSimple aria-hidden size={20} />
+                      </button>
+                    )}
+                    {!over &&
+                      !isPendingNextTask(task) &&
+                      (confirmStop ? (
+                        <div className="flex items-center gap-1">
+                          <Button
+                            variant="danger"
+                            loading={stopping}
+                            loadingLabel={t('task.stopping')}
+                            disabled={offline}
+                            onClick={stopSettle.guard(handleStopConfirm, { moves: true })}
+                          >
+                            {t('task.stopConfirm')}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            disabled={stopping}
+                            onClick={stopSettle.guard(() => setConfirmStop(false), { moves: true })}
+                          >
+                            {t('common.cancel')}
+                          </Button>
+                        </div>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          disabled={offline}
+                          onClick={stopSettle.guard(() => setConfirmStop(true), { moves: true })}
+                        >
+                          {t('task.stop')}
+                        </Button>
+                      ))}
+                  </div>
+
+                  <header className="flex flex-col gap-2">
+                    <Heading
+                      className={
+                        (embedded || inSplit ? 'text-title' : 'text-display') +
+                        ' font-semibold break-words text-text-primary'
+                      }
+                    >
+                      {task.title}
+                    </Heading>
+
+                    {/* Primary meta line: status (when not on top bar) · time · workspace/repo */}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-secondary text-text-secondary">
+                      {!embedded && !inSplit && (
+                        <>
+                          <StatusWord status={task.status} verbose />
+                          <span aria-hidden className="text-text-muted">
+                            ·
+                          </span>
+                        </>
+                      )}
+                      <span className="tabular-nums">{headerTime}</span>
+                      <span aria-hidden className="text-text-muted">
+                        ·
+                      </span>
+                      {githubRepo ? (
+                        <a
+                          href={`https://github.com/${githubRepo}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex min-w-0 max-w-full items-center gap-1 py-1 font-mono [overflow-wrap:anywhere] text-accent hover:underline pointer-coarse:min-h-11"
+                        >
+                          {githubRepo}
+                          <ArrowSquareOut aria-hidden size={14} className="shrink-0" />
+                        </a>
+                      ) : task.repository ? (
+                        <span className="min-w-0 max-w-full font-mono [overflow-wrap:anywhere]">
+                          {task.repository}
+                        </span>
+                      ) : task.repositories?.length ? (
+                        <span className="min-w-0 max-w-full [overflow-wrap:anywhere]">
+                          {task.project
+                            ? t('task.repos.whereProject', {
+                                project: task.project,
+                                count: task.repositories.length,
+                              })
+                            : t('task.repos.where', { count: task.repositories.length })}
+                        </span>
+                      ) : (
+                        <span>{t('task.standaloneWorkspace')}</span>
+                      )}
+                      {/* Origin, kept across states (DESIGN 2, 4); Back already says it when opened from there */}
+                      {task.origin?.kind === 'assistant' && effectiveBack !== 'chat' && (
+                        <>
+                          <span aria-hidden className="text-text-muted">
+                            ·
+                          </span>
+                          <a
+                            href={PATHS.chat}
+                            onClick={onLinkClick('chat', 'tasks')}
+                            title={
+                              originChatMsg
+                                ? t('task.p4.originFromChat', { time: clockTime(originChatMsg.at) })
+                                : t('task.p4.originFromChatBare')
+                            }
+                            className="inline-flex items-center gap-0.5 py-1 text-accent hover:underline pointer-coarse:min-h-11"
+                          >
+                            {t('task.p4.originChatShort')}
+                            <CaretRight aria-hidden size={14} />
+                          </a>
+                        </>
+                      )}
+                      {task.origin && task.origin.kind !== 'assistant' && task.origin.url && (
+                        <>
+                          <span aria-hidden className="text-text-muted">
+                            ·
+                          </span>
+                          <a
+                            href={task.origin.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex min-w-0 max-w-full items-center gap-1 py-1 text-accent hover:underline pointer-coarse:min-h-11"
+                          >
+                            <span className="min-w-0 truncate">{task.origin.label}</span>
+                            <ArrowSquareOut aria-hidden size={14} className="shrink-0" />
+                          </a>
+                        </>
+                      )}
+                    </div>
+                  </header>
+                  <div ref={headerSentinelRef} aria-hidden className="h-px w-full" />
+                </div>
+
+                {/* 2. Top Watchdog Alert (stays prominent whenever stalled/looping) */}
+                {watchdogAlert && <TaskWatchdogBanner alert={watchdogAlert} />}
+
+                {/* 3. Unified Single-Session Chronological Stream (Turn 1 = Turn 2+, Conversation-aligned) */}
+                <div className="flex min-w-0 flex-col gap-5 tablet:gap-6">
+                  {sessionStream.turns.map((entry) => {
+                    const { turn, isFirst, isInFlight, blocks } = entry;
+                    const lastCommittedTextIdx = blocks.findLastIndex(
+                      (b) => b.kind === 'text' && !b.streaming,
+                    );
+                    const hasStreamingText = blocks.some((b) => b.kind === 'text' && b.streaming);
+                    const livePhase = isInFlight
+                      ? resolveTaskLivePhase({
+                          task,
+                          steps,
+                          drafts: taskDrafts,
+                          turn: turn.num,
+                        })
+                      : undefined;
+                    const showLiveIndicator = Boolean(
+                      isInFlight && livePhase && (!hasStreamingText || livePhase.hasRunningTool),
+                    );
+                    const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
+                    const startedMs = Date.parse(turnStartedAt);
+                    const liveDelayMs = Number.isFinite(startedMs)
+                      ? Math.max(0, 2500 - Math.max(0, now - startedMs))
+                      : 2500;
+
+                    return (
+                      <div
+                        key={turn.num}
+                        className={
+                          'flex min-w-0 flex-col gap-3.5 ' +
+                          (!isFirst ? 'border-t border-line pt-5' : '')
+                        }
+                      >
+                        <TaskTurnUserBubble
+                          task={task}
+                          turn={turn}
+                          isFirst={isFirst}
+                          embedded={embedded}
+                          onPreviewImage={setPreviewSrc}
+                        />
+
+                        {turn.stopped && (
+                          <p className="text-caption text-text-muted">
+                            {task.status === 'done'
+                              ? t('task.turn.stoppedPriorKept')
+                              : t('task.turn.stoppedBadge')}
+                          </p>
+                        )}
+
+                        {turn.sessionFresh && (
+                          <p className="text-caption text-text-muted">
+                            {t('task.turnSessionFreshNotice')}
+                          </p>
+                        )}
+
+                        {blocks.map((block, blockIdx) => (
+                          <TaskSessionBlockItem
+                            key={block.id}
+                            block={block}
+                            isTurnConclusion={
+                              block.kind === 'text' &&
+                              !block.streaming &&
+                              blockIdx === lastCommittedTextIdx
+                            }
+                            compact={embedded}
+                            onStreamAdvance={
+                              block.kind === 'text' && block.streaming
+                                ? handleStreamAdvance
+                                : undefined
+                            }
+                          />
+                        ))}
+
+                        {turn.outputImages && turn.outputImages.length > 0 && (
+                          <AttachmentGallery
+                            align="start"
+                            ariaLabel={t('task.outputImages')}
+                            attachments={turn.outputImages.map((img) => ({
+                              id: img.path,
+                              kind: 'image' as const,
+                              url: taskImageUrl(task.id, img.path),
+                              filename: img.path.split('/').pop() ?? img.path,
+                              bytes: img.bytes,
+                              width: img.width,
+                              height: img.height,
+                            }))}
+                            onPreview={setPreviewSrc}
+                          />
+                        )}
+
+                        {showLiveIndicator && livePhase && (
+                          <ConversationLiveIndicator
+                            phase={livePhase}
+                            since={turnStartedAt}
+                            delayMs={liveDelayMs}
+                          />
+                        )}
+
+                        {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
+                          <p className="text-caption text-text-muted tabular-nums">
+                            {t('task.usage.turnTokens', { tokens: formatTokens(turn.usage.total) })}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {steps === undefined && turns === undefined && state.connection === 'live' && (
+                  <p
+                    role="status"
+                    className="inline-flex items-center gap-2 text-caption text-text-muted"
+                  >
+                    <WorkingRing size="xs" tone="muted" />
+                    {t('task.loadingDetails')}
+                  </p>
+                )}
+
+                {showStoppedResearchFindings && researchData && (
+                  <ResearchFindingsCard data={researchData} />
+                )}
+
+                {/* Queued follow-up bubbles (including optimistic local items before SSE arrives) */}
+                {((task.queued && task.queued.length > 0) || optimisticQueued.length > 0) && (
+                  <section aria-label={t('task.queuedLabel')} className="flex flex-col gap-3">
+                    {(task.queued ?? []).map((item) => (
+                      <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
+                        {item.attachments && item.attachments.length > 0 && (
+                          <AttachmentGallery
+                            align="end"
+                            attachments={item.attachments.map((att) => ({
+                              id: att.id,
+                              kind: isImageChatAttachment(att) ? 'image' : 'file',
+                              url: attachmentUrl(att.id),
+                              ...(att.filename ? { filename: att.filename } : {}),
+                              bytes: att.bytes,
+                              width: att.width,
+                              height: att.height,
+                            }))}
+                            onPreview={setPreviewSrc}
+                          />
+                        )}
+                        {item.text.trim() && (
+                          <div
+                            className={
+                              'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-85 ' +
+                              (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
+                            }
+                          >
+                            <CollapsibleText
+                              text={item.text}
+                              maxChars={200}
+                              maxLines={4}
+                              clampClass="line-clamp-4"
+                              textClassName="whitespace-pre-wrap"
+                              buttonClassName="-ml-3 -mb-1 px-3"
+                            />
+                          </div>
+                        )}
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5 pr-1 text-caption text-text-muted">
+                          <span>{t('task.queuedLabel')}</span>
+                          <span aria-hidden>·</span>
+                          <button
+                            type="button"
+                            disabled={actionBusy !== undefined || offline}
+                            onClick={actionSettle.guard(
+                              () =>
+                                void runAction(`promote:${item.id}`, () =>
+                                  promoteQueuedInstruction(task.id, item.id),
+                                ),
+                              { moves: true },
+                            )}
+                            className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-status-needs-you transition-colors hover:bg-surface-sunken disabled:opacity-50"
+                          >
+                            {t('task.queuedRunNow')}
+                          </button>
+                          <span aria-hidden>·</span>
+                          <button
+                            type="button"
+                            disabled={actionBusy !== undefined || offline}
+                            onClick={actionSettle.guard(
+                              () =>
+                                void runAction(`cancel:${item.id}`, () =>
+                                  cancelQueuedInstruction(task.id, item.id),
+                                ),
+                              { moves: true },
+                            )}
+                            className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-50"
+                          >
+                            {t('task.queuedCancel')}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {optimisticQueued.map((item) => (
+                      <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
+                        {item.attachments && item.attachments.length > 0 && (
+                          <AttachmentGallery
+                            align="end"
+                            attachments={item.attachments.map((att) => ({
+                              id: att.id,
+                              kind: isImageChatAttachment(att) ? 'image' : 'file',
+                              url: attachmentUrl(att.id),
+                              ...(att.filename ? { filename: att.filename } : {}),
+                              bytes: att.bytes,
+                              width: att.width,
+                              height: att.height,
+                            }))}
+                            onPreview={setPreviewSrc}
+                          />
+                        )}
+                        {item.text.trim() && (
+                          <div
+                            className={
+                              'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-80 ' +
+                              (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
+                            }
+                          >
+                            <p className="whitespace-pre-wrap text-text-primary">{item.text}</p>
+                          </div>
+                        )}
+                        <span className="pr-1 text-caption text-text-muted">
+                          {t('task.queuedLabel')}
+                        </span>
+                      </div>
+                    ))}
+                  </section>
+                )}
+
+                {/* 4. Bottom-Anchored Action & Closure Zone (directly above composer, DESIGN 4) */}
+                <TaskPendingCards
+                  cards={cards}
+                  taskTitle={task.title}
+                  conversation={state.assistant}
+                />
+
+                <TaskSettledCards state={state} taskId={task.id} />
+
+                <TaskNextCard task={task} offline={offline} settle={actionSettle} />
+
+                <TaskRecoveryCard
+                  task={task}
+                  hasFileChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
+                  toolStepCount={toolSteps.length}
+                  failedDetail={failedStep?.detail}
+                  otherWorker={otherWorker}
+                  showAsk={showAsk}
+                  offline={offline}
+                  rawLogOpen={rawLogOpen}
+                  onToggleRawLog={() => setRawLogOpen((v) => !v)}
+                  canCleanWorkspace={canCleanWorkspace}
+                  isStandaloneDirty={isStandaloneDirty}
+                  confirmClean={confirmClean}
+                  cleanError={cleanError}
+                  actionBusy={actionBusy}
+                  actionSettle={actionSettle}
+                  cleanSettle={cleanSettle}
+                  onRetry={() =>
+                    void runAction('retry', () =>
+                      instructTask(
+                        task.id,
+                        undefined,
+                        task.sessionResumeFailed ? { freshSession: true } : undefined,
+                      ),
+                    )
+                  }
+                  onTryOtherWorker={handleTryOtherWorker}
+                  onResume={() => void runAction('resume', () => resumeTask(task.id))}
+                  onAskClean={() => setConfirmClean(true)}
+                  onCancelClean={handleCleanCancel}
+                  onConfirmClean={handleCleanConfirm}
+                />
+
+                <Alert message={actionError} />
+              </article>
+
+              {/* RIGHT / CONTEXT & ARTIFACTS INSPECTOR (sticky on >=920px container; collapsible) */}
+              {showRail && (
+                <aside
+                  aria-label={t('task.p4.contextRailLabel')}
+                  data-align={(!embedded && effectiveBack) || !over ? 'title' : undefined}
+                  className="qk-task-rail flex flex-col gap-5 tablet:gap-6"
+                >
+                  {task.repositories?.length ? (
+                    <TaskReposCard task={task} files={parsedDiff?.files ?? []} />
+                  ) : null}
+
+                  {effectiveDiff && parsedDiff && (
+                    <DiffView
+                      taskId={task.id}
+                      diff={effectiveDiff}
+                      parsed={parsedDiff}
+                      taskTitle={task.title}
+                      preferModalInRail={twoCol}
+                    />
+                  )}
+
+                  {researchData && (
+                    <ResearchSourcesCard
+                      taskId={task.id}
+                      data={researchData}
+                      canPreviewWorkspace={
+                        task.workspaceState !== 'cleaned' && task.canRunAgain !== false
+                      }
+                      hasRepository={Boolean(task.repository)}
+                      workspaceFiles={files}
+                      collapsedByDefault={
+                        task.status === 'done' ||
+                        task.status === 'waiting' ||
+                        task.status === 'failed'
+                      }
+                      resetKey={task.id}
+                    />
+                  )}
+
+                  <TaskInfoSection
+                    task={task}
+                    runtimeLabel={runtimeLabel}
+                    over={over}
+                    hasChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
+                    hasFiles={Boolean(files && files.length > 0)}
+                    startupAudit={startupAudit}
+                    stepsRow={
+                      toolSteps.length > 0 ? (
+                        <TaskStepsInfoRow steps={toolSteps} liveOutputs={liveStepOutputs} />
+                      ) : undefined
+                    }
+                  />
+                </aside>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Fixed Bottom Composer Dock (outside scrollport so cards are never clipped) */}
+        <div
+          className={
+            'relative shrink-0 border-t border-line ' +
+            (embedded ? 'bg-surface-page' : 'bg-surface-grouped tablet:bg-surface-page')
+          }
+        >
+          {/* Placed outside .qk-gutter-match (overflow: hidden) so the floating button is never clipped. */}
+          {scrollAway && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-[calc(100%+12px)] z-20">
+              <div
+                className={
+                  embedded
+                    ? 'w-full px-4'
+                    : 'mx-auto w-full max-w-[calc(var(--qk-reading-width)+352px)] pr-4 pl-16 tablet:px-8'
+                }
+              >
+                <div className={showRail ? 'qk-task-layout' : ''}>
+                  <div className="qk-task-main flex justify-center">
+                    <ScrollToBottomButton visible onClick={scrollToBottom} floating={false} />
+                  </div>
+                  {showRail && <div aria-hidden className="qk-task-dock-spacer" />}
+                </div>
+              </div>
+            </div>
+          )}
+          <div
+            className={
+              'qk-gutter-match ' +
+              (embedded
+                ? 'px-4 pt-2.5 pb-4'
+                : 'pt-2 pb-[calc(env(safe-area-inset-bottom)+14px)] tablet:pt-3 tablet:pb-5')
+            }
+          >
             <div
               className={
                 embedded
-                  ? 'w-full px-4'
+                  ? 'w-full'
                   : 'mx-auto w-full max-w-[calc(var(--qk-reading-width)+352px)] pr-4 pl-16 tablet:px-8'
               }
             >
               <div className={showRail ? 'qk-task-layout' : ''}>
-                <div className="qk-task-main flex justify-center">
-                  <ScrollToBottomButton visible onClick={scrollToBottom} floating={false} />
+                <div className="qk-task-main">
+                  <TaskComposer
+                    task={task}
+                    offline={offline}
+                    isPhone={isPhone}
+                    embedded={embedded}
+                    onSent={({ text: sentText, startedTurn, attachments: sentAttachments }) => {
+                      if (startedTurn) {
+                        setTurns((prev) => {
+                          const base: TaskTurn[] =
+                            prev && prev.length > 0
+                              ? prev
+                              : [
+                                  {
+                                    num: 1,
+                                    at: task.createdAt,
+                                    prompt: task.goal,
+                                    ...(task.summary ? { reply: task.summary } : {}),
+                                    finishedAt: task.updatedAt,
+                                  },
+                                ];
+                          const lastNum = base.at(-1)?.num ?? 1;
+                          return [
+                            ...base,
+                            {
+                              num: lastNum + 1,
+                              at: new Date().toISOString(),
+                              prompt: sentText,
+                              ...(sentAttachments ? { attachments: sentAttachments } : {}),
+                            },
+                          ];
+                        });
+                      } else {
+                        setOptimisticQueued((prev) => [
+                          ...prev,
+                          {
+                            id: `opt-${Date.now()}`,
+                            text: sentText,
+                            ...(sentAttachments ? { attachments: sentAttachments } : {}),
+                          },
+                        ]);
+                      }
+                      setTurnsRefreshKey((k) => k + 1);
+                    }}
+                  />
                 </div>
                 {showRail && <div aria-hidden className="qk-task-dock-spacer" />}
               </div>
             </div>
           </div>
-        )}
-        <div
-          className={
-            'qk-gutter-match ' +
-            (embedded
-              ? 'px-4 pt-2.5 pb-4'
-              : 'pt-2 pb-[calc(env(safe-area-inset-bottom)+14px)] tablet:pt-3 tablet:pb-5')
-          }
-        >
-          <div
-            className={
-              embedded
-                ? 'w-full'
-                : 'mx-auto w-full max-w-[calc(var(--qk-reading-width)+352px)] pr-4 pl-16 tablet:px-8'
-            }
-          >
-            <div className={showRail ? 'qk-task-layout' : ''}>
-              <div className="qk-task-main">
-                <TaskComposer
-                  task={task}
-                  offline={offline}
-                  isPhone={isPhone}
-                  embedded={embedded}
-                  onSent={({ text: sentText, startedTurn }) => {
-                    if (startedTurn) {
-                      setTurns((prev) => {
-                        const base: TaskTurn[] =
-                          prev && prev.length > 0
-                            ? prev
-                            : [
-                                {
-                                  num: 1,
-                                  at: task.createdAt,
-                                  prompt: task.goal,
-                                  ...(task.summary ? { reply: task.summary } : {}),
-                                  finishedAt: task.updatedAt,
-                                },
-                              ];
-                        const lastNum = base.at(-1)?.num ?? 1;
-                        return [
-                          ...base,
-                          { num: lastNum + 1, at: new Date().toISOString(), prompt: sentText },
-                        ];
-                      });
-                    } else {
-                      setOptimisticQueued((prev) => [
-                        ...prev,
-                        { id: `opt-${Date.now()}`, text: sentText },
-                      ]);
-                    }
-                    setTurnsRefreshKey((k) => k + 1);
-                  }}
-                />
-              </div>
-              {showRail && <div aria-hidden className="qk-task-dock-spacer" />}
-            </div>
-          </div>
         </div>
+        <ImagePreviewDialog
+          src={previewSrc}
+          alt={t('assistant.imageAlt')}
+          onClose={() => setPreviewSrc(undefined)}
+        />
       </div>
-    </div>
+    </MarkdownMediaProvider>
   );
 }

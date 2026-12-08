@@ -30,6 +30,7 @@ export {
   taskFiles,
   taskFile,
   taskFileDownloadUrl,
+  taskImageUrl,
   pushTask,
   createTaskPr,
   cleanTaskWorkspace,
@@ -314,3 +315,11 @@ export {
   type SmoothStreamState,
 } from './smooth-stream.ts';
 export * from './task-handoff.ts';
+export {
+  RASTER_IMAGE_EXTS,
+  extractMarkdownImageTargets,
+  normalizeWorkspaceImagePath,
+  resolveMarkdownImageUrl,
+  type ResolveMarkdownImageOptions,
+  type ResolvedMarkdownImage,
+} from './markdown-images.ts';

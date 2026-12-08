@@ -39,7 +39,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 43;
+export const LEDGER_SCHEMA = 44;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1106,6 +1106,14 @@ const MIGRATIONS: Record<number, MigrationStep> = {
         ON task_step (task_id, external_id)
         WHERE external_id IS NOT NULL;
     `);
+  },
+  44: (db) => {
+    // Task turn user attachments, auto-collected worker output images, queued attachments, and
+    // task-bound attachment retention so task-uploaded images are never orphan-pruned.
+    addColumnIfMissing(db, 'chat_attachment', 'bound_to_task', 'INTEGER NOT NULL DEFAULT 0');
+    addColumnIfMissing(db, 'task_turn', 'attachments', 'TEXT');
+    addColumnIfMissing(db, 'task_turn', 'output_images', 'TEXT');
+    addColumnIfMissing(db, 'task_queue', 'attachments', 'TEXT');
   },
 };
 

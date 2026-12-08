@@ -4,16 +4,25 @@
 // - Compress to ~1600px JPEG on send and upload via existing `/assistant/attachments` endpoint.
 // - Offline draft retention: selected images stay in the draft until connected and sent.
 import type { QuokkaClient } from '@quokka/client-core';
+import type { ChatAttachment } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import * as Linking from 'expo-linking';
-import { ArrowClockwise, Camera, Image as ImageIcon, X } from 'phosphor-react-native';
+import {
+  ArrowClockwise,
+  Camera,
+  FileText,
+  Image as ImageIcon,
+  ImageBroken,
+  X,
+} from 'phosphor-react-native';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Image, Pressable, StyleSheet, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   appendDraftImages,
+  formatAttachmentSize,
   MAX_MOBILE_ATTACHMENTS,
   prepareMobileImageForUpload,
   readLocalImageBytes,
@@ -24,7 +33,7 @@ import {
   type MobileImagePrepareErrorCode,
   type MobileImageSource,
 } from '../lib/images.ts';
-import { useTheme } from '../theme/index.tsx';
+import { monoStyle, textStyle, useTheme } from '../theme/index.tsx';
 import { ImagePreviewModal } from './image-preview-modal.tsx';
 import { Alert, BottomSheet, Button, SheetItem, WorkingRing } from './ui.tsx';
 
@@ -488,6 +497,162 @@ export function ComposerAttachmentModals({
   );
 }
 
+/** Shared file attachment pills for Conversation and Task messages (DESIGN 4, 8, 10). */
+export function MobileFileAttachmentPills({
+  files,
+  align = 'end',
+}: {
+  files: readonly ChatAttachment[];
+  align?: 'start' | 'end';
+}) {
+  const theme = useTheme();
+  if (files.length === 0) return null;
+  return (
+    <View
+      style={[
+        styles.galleryWrap,
+        {
+          gap: theme.space['2'],
+          maxWidth: align === 'start' ? '100%' : '85%',
+          justifyContent: align === 'start' ? 'flex-start' : 'flex-end',
+        },
+      ]}
+    >
+      {files.map((file) => (
+        <View
+          key={file.id}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            minHeight: theme.size.touch,
+            gap: theme.space['2'],
+            paddingHorizontal: theme.space['3'],
+            borderRadius: theme.radius.row,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.color.line,
+            backgroundColor: theme.color['surface.card'],
+          }}
+        >
+          <FileText size={16} color={theme.color['text.secondary']} />
+          <Text
+            numberOfLines={1}
+            ellipsizeMode="middle"
+            style={[
+              monoStyle(theme, 'caption'),
+              { color: theme.color['text.primary'], maxWidth: 180 },
+            ]}
+          >
+            {file.filename ?? file.id}
+          </Text>
+          <Text
+            style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
+          >
+            {formatAttachmentSize(file.bytes)}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function MobileAttachmentImageTile({
+  source,
+  single,
+  onPreview,
+}: {
+  source: MobileImageSource;
+  single: boolean;
+  onPreview: (src: MobileImageSource) => void;
+}) {
+  const theme = useTheme();
+  const [failed, setFailed] = useState(false);
+
+  if (failed) {
+    return (
+      <View
+        style={[
+          styles.inlineRow,
+          {
+            minHeight: theme.size.touch,
+            gap: theme.space['2'],
+            paddingHorizontal: theme.space['3'],
+            borderRadius: theme.radius.card,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.color.line,
+            backgroundColor: theme.color['surface.sunken'],
+          },
+        ]}
+      >
+        <ImageBroken size={16} color={theme.color['text.muted']} />
+        <Text
+          style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
+        >
+          {t('assistant.imageLoadFailed')}
+        </Text>
+      </View>
+    );
+  }
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t('assistant.imagePreview')}
+      onPress={() => onPreview(source)}
+      style={{
+        overflow: 'hidden',
+        borderRadius: theme.radius.card,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: theme.color.line,
+        backgroundColor: theme.color['surface.sunken'],
+      }}
+    >
+      <Image
+        source={source}
+        accessibilityLabel={t('assistant.imageAlt')}
+        onError={() => setFailed(true)}
+        style={single ? styles.singleImage : styles.gridImage}
+        resizeMode={single ? 'contain' : 'cover'}
+      />
+    </Pressable>
+  );
+}
+
+/** Shared image attachment gallery for Conversation and Task messages (DESIGN 4, 8, 10). */
+export function MobileAttachmentGallery({
+  sources,
+  onPreview,
+  align = 'end',
+}: {
+  sources: MobileImageSource[];
+  onPreview: (src: MobileImageSource) => void;
+  align?: 'start' | 'end';
+}) {
+  const theme = useTheme();
+  if (sources.length === 0) return null;
+  const single = sources.length === 1;
+  return (
+    <View
+      style={[
+        styles.galleryWrap,
+        {
+          gap: theme.space['2'],
+          maxWidth: align === 'start' ? '100%' : '85%',
+          justifyContent: align === 'start' ? 'flex-start' : 'flex-end',
+        },
+      ]}
+    >
+      {sources.map((src, i) => (
+        <MobileAttachmentImageTile
+          key={`${src.uri}-${i}`}
+          source={src}
+          single={single}
+          onPreview={onPreview}
+        />
+      ))}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   inlineRow: {
     flexDirection: 'row',
@@ -496,6 +661,18 @@ const styles = StyleSheet.create({
   pendingRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
+  },
+  galleryWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  singleImage: {
+    width: 240,
+    height: 180,
+  },
+  gridImage: {
+    width: 108,
+    height: 108,
   },
   thumbImage: {
     width: '100%',

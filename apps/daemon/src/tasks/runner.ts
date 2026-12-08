@@ -8,12 +8,14 @@ import {
   extractStructuredConclusion,
   TASK_SUMMARY_MAX_OUTPUTS,
   validateTaskResultSummary,
+  type ChatAttachment,
   type TaskClosure,
   type TaskDraft,
   type TaskFile,
   type TaskMandate,
   type TaskNextRequest,
   type TaskOrigin,
+  type TaskOutputImage,
   type TaskPrRequest,
   type TaskResultSummary,
   type WorkerModelCatalog,
@@ -66,11 +68,13 @@ import { BUILTIN_RUNTIME_NAME } from './builtin-worker.ts';
 import { ENDED, isMultiRepo, type TaskRecord, type TaskRepoRecord } from './store.ts';
 import { reachesOutside } from './outside-workspace.ts';
 import {
+  collectNewWorkspaceImages,
   commitLog,
   commitsSince,
   diffStat,
   ensureQuokkaGitExcluded,
   ensureWorkspaceBranch,
+  extractWorkspaceMarkdownImagePaths,
   git,
   hasWorkspaceChanges,
   headCommit,
@@ -91,8 +95,10 @@ import {
   remoteBranchCommit,
   remoteUrl,
   reopenWorkspace,
+  rewriteWorkspaceMarkdownImagePaths,
   saveWorkspaceContextTaskIds,
   saveWorkspaceSkillIds,
+  snapshotWorkspaceImages,
   stageBriefReferences,
   stageEnabledSkills,
   stagePriorTurnsFile,
@@ -177,6 +183,8 @@ export type StartAndWaitResult =
       task: TaskRecord;
       reply: string;
       files: TaskFile[];
+      /** Raster images produced in the inline task's workspace (ready to attach to the assistant's reply). */
+      outputImages?: TaskOutputImage[];
     }
   | {
       outcome: 'yielded';
@@ -184,6 +192,14 @@ export type StartAndWaitResult =
       task: TaskRecord;
       approvalId?: string;
     };
+
+function attachmentMetas(
+  attachments?: readonly TaskAttachmentInput[],
+): ChatAttachment[] | undefined {
+  if (!attachments || attachments.length === 0) return undefined;
+  const metas = attachments.flatMap((a) => (a.meta ? [a.meta] : []));
+  return metas.length > 0 ? metas : undefined;
+}
 
 export interface StartAndWaitOptions {
   /** Maximum milliseconds to wait inline before yielding to background (default 25_000). */
@@ -442,7 +458,12 @@ export class TaskRunner {
       ...(input.project ? { project: input.project } : {}),
       ...(input.repos && input.repos.length > 0 ? { repos: input.repos } : {}),
     });
-    const firstTurn = this.options.ledger.tasks.startTurn(task.id, input.goal);
+    const firstTurnMetas = attachmentMetas(input.attachments);
+    const firstTurn = this.options.ledger.tasks.startTurn(
+      task.id,
+      input.goal,
+      firstTurnMetas ? { attachments: firstTurnMetas } : {},
+    );
     if (input.usageSource) this.usageSources.set(task.id, input.usageSource);
     const created = this.options.ledger.tasks.get(task.id)!;
     beforeLaunch?.(created);
@@ -528,6 +549,10 @@ export class TaskRunner {
             doneTask.workspace && existsSync(doneTask.workspace)
               ? listWorkspaceFiles(doneTask.workspace)
               : [];
+          const outputImages =
+            doneTask.workspace && existsSync(doneTask.workspace)
+              ? collectNewWorkspaceImages(doneTask.workspace, new Map())
+              : [];
           const outcome =
             doneTask.status === 'done'
               ? 'done'
@@ -539,6 +564,7 @@ export class TaskRunner {
             task: doneTask,
             reply: doneTask.summary ?? doneTask.error ?? t('task.noSummary'),
             files,
+            ...(outputImages.length > 0 ? { outputImages } : {}),
           });
         },
         resolveYield: (reason, approvalId) => {
@@ -652,7 +678,12 @@ export class TaskRunner {
         ledger.tasks.update(id, modelUpdate);
       }
       if (mode === 'queue') {
-        const queued = ledger.tasks.enqueue(id, effectiveSaid);
+        const queued = ledger.tasks.enqueue(
+          id,
+          effectiveSaid,
+          Date.now(),
+          attachmentMetas(extraAttachments),
+        );
         if (extraAttachments) this.queuedAttachments.set(queued.id, extraAttachments);
         return ledger.tasks.get(id)!;
       }
@@ -683,7 +714,16 @@ export class TaskRunner {
       (freshSession && task.sessionResumeFailed ? t('task.step.continueFreshSession') : task.goal);
     const willStartFresh = freshSession || !task.sessionId || !effectiveSaid;
     ledger.needsYou.remove(reviewItemId(id), now);
-    const nextTurn = ledger.tasks.startTurn(id, turnPrompt, { sessionFresh: willStartFresh }, now);
+    const extraMetas = attachmentMetas(extraAttachments);
+    const nextTurn = ledger.tasks.startTurn(
+      id,
+      turnPrompt,
+      {
+        sessionFresh: willStartFresh,
+        ...(extraMetas ? { attachments: extraMetas } : {}),
+      },
+      now,
+    );
     if (effectiveSaid) this.recordInstruction(id, task, effectiveSaid, nextTurn.num, now);
     const again = ledger.tasks.update(
       id,
@@ -1821,6 +1861,7 @@ export class TaskRunner {
           }
         };
         clearHandoffFile(workspace.path);
+        const beforeImages = snapshotWorkspaceImages(workspace.path);
         const builtTurn = await this.turn(
           task.id,
           runtime,
@@ -1882,11 +1923,13 @@ export class TaskRunner {
         if (interrupted()) {
           const nextText = control.interruptText;
           const nextAttachments = control.interruptAttachments;
+          const intMetas = attachmentMetas(nextAttachments);
           tasks.finishTurn(task.id, turnNum, t('task.turnInterruptedReply'));
           const latest = tasks.get(task.id)!;
           const next = tasks.startTurn(task.id, nextText || latest.goal, {
             interruptedPrev: true,
             sessionFresh: !latest.sessionId || !nextText,
+            ...(intMetas ? { attachments: intMetas } : {}),
           });
           turnNum = next.num;
           followUpPrompt = nextText;
@@ -1895,6 +1938,18 @@ export class TaskRunner {
           set({ durationMs: accumulateDuration() });
           continue;
         }
+        const normalizedTurnText = turn.text
+          ? rewriteWorkspaceMarkdownImagePaths(turn.text, workspace.path)
+          : '';
+        const collectTurnOutputImages = (): TaskOutputImage[] => {
+          const referenced = extractWorkspaceMarkdownImagePaths(normalizedTurnText);
+          for (const s of tasks.steps(task.id)) {
+            if (s.turn === turnNum && s.kind === 'text' && s.detail) {
+              for (const p of extractWorkspaceMarkdownImagePaths(s.detail)) referenced.add(p);
+            }
+          }
+          return collectNewWorkspaceImages(workspace.path, beforeImages, referenced);
+        };
         if (turn.stopReason === 'cancelled') {
           const error =
             turnDenial === 'denied'
@@ -1904,20 +1959,25 @@ export class TaskRunner {
                 : turnDenial === 'blocked'
                   ? t('task.cancelledByBlock')
                   : t('task.cancelledByWorker');
-          if (turn.text)
+          if (normalizedTurnText)
             tasks.step(task.id, {
               kind: 'message',
               title: t('task.step.reply'),
               status: 'done',
-              detail: turn.text,
+              detail: normalizedTurnText,
               turn: turnNum,
             });
-          tasks.finishTurn(task.id, turnNum, turn.text || error);
-          const resultSummary = await this.collectResultSummary(workspace, research, turn.text);
+          const outputImages = collectTurnOutputImages();
+          tasks.finishTurn(task.id, turnNum, normalizedTurnText || error, Date.now(), outputImages);
+          const resultSummary = await this.collectResultSummary(
+            workspace,
+            research,
+            normalizedTurnText,
+          );
           const failed = set({
             status: 'failed',
             currentStep: null,
-            ...(turn.text ? { summary: turn.text } : {}),
+            ...(normalizedTurnText ? { summary: normalizedTurnText } : {}),
             resultSummary: resultSummary ?? null,
             durationMs: accumulateDuration(),
             error,
@@ -1925,22 +1985,27 @@ export class TaskRunner {
           this.settleTaskEnded(failed);
           return;
         }
-        const replyText = turn.text || t('task.noSummary');
-        if (turn.text)
+        const replyText = normalizedTurnText || t('task.noSummary');
+        if (normalizedTurnText)
           tasks.step(task.id, {
             kind: 'message',
             title: t('task.step.reply'),
             status: 'done',
-            detail: turn.text,
+            detail: normalizedTurnText,
             turn: turnNum,
           });
-        tasks.finishTurn(task.id, turnNum, replyText);
+        const turnOutputImages = collectTurnOutputImages();
+        tasks.finishTurn(task.id, turnNum, replyText, Date.now(), turnOutputImages);
         if (turn.stopReason === 'refusal' || turn.stopReason === 'max_turn_requests') {
-          const resultSummary = await this.collectResultSummary(workspace, research, turn.text);
+          const resultSummary = await this.collectResultSummary(
+            workspace,
+            research,
+            normalizedTurnText,
+          );
           const failed = set({
             status: 'failed',
             currentStep: null,
-            summary: turn.text,
+            summary: normalizedTurnText,
             resultSummary: resultSummary ?? null,
             durationMs: accumulateDuration(),
             error: t(turn.stopReason === 'refusal' ? 'task.refused' : 'task.tooManyTurns'),
@@ -1954,9 +2019,11 @@ export class TaskRunner {
         if (nextQueued) {
           const queuedAtts = this.queuedAttachments.get(nextQueued.id);
           this.queuedAttachments.delete(nextQueued.id);
+          const queuedMetas = nextQueued.attachments ?? attachmentMetas(queuedAtts);
           const latest = tasks.get(task.id)!;
           const next = tasks.startTurn(task.id, nextQueued.text, {
             sessionFresh: !latest.sessionId || !nextQueued.text,
+            ...(queuedMetas ? { attachments: queuedMetas } : {}),
           });
           turnNum = next.num;
           followUpPrompt = nextQueued.text;
@@ -1970,10 +2037,12 @@ export class TaskRunner {
         if (interrupted()) {
           const nextText = control.interruptText;
           const nextAttachments = control.interruptAttachments;
+          const intMetas = attachmentMetas(nextAttachments);
           const latest = tasks.get(task.id)!;
           const next = tasks.startTurn(task.id, nextText || latest.goal, {
             interruptedPrev: true,
             sessionFresh: !latest.sessionId || !nextText,
+            ...(intMetas ? { attachments: intMetas } : {}),
           });
           turnNum = next.num;
           followUpPrompt = nextText;
@@ -2545,13 +2614,17 @@ export class TaskRunner {
             step.title,
             step.status === 'running' ? step.detail : undefined,
           ]);
+        const stepDetail =
+          kind === 'text' && step.detail !== undefined
+            ? rewriteWorkspaceMarkdownImagePaths(step.detail, workspace.path)
+            : step.detail;
         tasks.step(taskId, {
           externalId: step.id,
           kind,
           ...(step.category ? { category: step.category } : {}),
           title: step.title,
           status: step.status,
-          ...(step.detail === undefined ? {} : { detail: step.detail }),
+          ...(stepDetail === undefined ? {} : { detail: stepDetail }),
           turn: turnNum,
           ...(outsideWorkspace ? { outsideWorkspace } : {}),
         });

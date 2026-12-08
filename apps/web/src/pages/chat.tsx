@@ -14,6 +14,7 @@ import {
   EMPTY_DRAFT,
   ended,
   entryAt,
+  extractMarkdownImageTargets,
   formatTaskStartedAt,
   groupConversation,
   instructTask,
@@ -81,6 +82,7 @@ import {
 } from 'react';
 import { ApprovalCard } from '../components/approval-card.tsx';
 import { ChatActivityGroup, ConversationLiveIndicator } from '../components/chat-activity.tsx';
+import { MarkdownMediaProvider } from '../components/markdown-context.tsx';
 import { EmptyState, LinkButton, SignedOut, SkeletonRows, Welcome } from '../components/parts.tsx';
 import { RichText } from '../components/rich-text.tsx';
 import { TaskHandoffList } from '../components/task-handoff-card.tsx';
@@ -88,6 +90,7 @@ import { StatusMark, TaskTime } from '../components/task-parts.tsx';
 import { TaskResultCard } from '../components/task-result-card.tsx';
 import {
   Alert,
+  AttachmentGallery,
   Button,
   cardClass,
   CollapsibleText,
@@ -131,7 +134,6 @@ import {
 import {
   ACCEPTED_CHAT_ATTACHMENTS,
   ACCEPTED_FILE_ACCEPT,
-  formatAttachmentSize,
   isImageChatAttachment,
   MAX_ATTACHMENTS,
   normalizeImageMime,
@@ -615,90 +617,6 @@ function Tasks({
   );
 }
 
-function AttachmentGallery({
-  attachments,
-  onPreview,
-}: {
-  attachments: readonly {
-    id?: string;
-    kind: 'image' | 'file';
-    url?: string;
-    filename?: string;
-    bytes?: number;
-  }[];
-  onPreview: (src: string) => void;
-}) {
-  if (attachments.length === 0) return null;
-  const images = attachments.filter((a) => a.kind === 'image' && a.url);
-  const files = attachments.filter((a) => a.kind === 'file');
-  const single = images.length === 1;
-  return (
-    <div className="flex max-w-full flex-col items-end gap-2">
-      {images.length > 0 && (
-        <div className="flex max-w-full flex-wrap justify-end gap-2">
-          {images.map((img, i) => (
-            <button
-              key={`${img.url}-${i}`}
-              type="button"
-              onClick={() => onPreview(img.url!)}
-              aria-label={t('assistant.imagePreview')}
-              className="cursor-pointer overflow-hidden rounded-card border border-line bg-surface-sunken transition-opacity hover:opacity-90"
-            >
-              <img
-                src={img.url}
-                alt={t('assistant.imageAlt')}
-                loading="lazy"
-                className={
-                  single
-                    ? 'block max-h-64 max-w-64 object-cover'
-                    : 'block size-28 object-cover tablet:size-36'
-                }
-              />
-            </button>
-          ))}
-        </div>
-      )}
-      {files.length > 0 && (
-        <div className="flex max-w-full flex-wrap justify-end gap-2">
-          {files.map((file, i) => {
-            const label = file.filename ?? file.id ?? t('assistant.attachFileOnly');
-            const content = (
-              <>
-                <FileText aria-hidden size={16} className="shrink-0 text-text-secondary" />
-                <span className="min-w-0 max-w-52 flex-1 truncate font-mono text-caption text-text-primary">
-                  {label}
-                </span>
-                {file.bytes !== undefined && (
-                  <span className="shrink-0 text-caption text-text-muted">
-                    {formatAttachmentSize(file.bytes)}
-                  </span>
-                )}
-              </>
-            );
-            return file.url ? (
-              <a
-                key={`${file.id ?? label}-${i}`}
-                href={file.url}
-                download={file.filename}
-                className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-row border border-line bg-surface-card px-3 transition-colors hover:bg-surface-sunken"
-              >
-                {content}
-              </a>
-            ) : (
-              <span
-                key={`${file.id ?? label}-${i}`}
-                className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-row border border-line bg-surface-card px-3"
-              >
-                {content}
-              </span>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
 const highlightBg = 'rounded-card bg-accent-soft transition-colors';
 
 function RoutineCheckNotice({
@@ -1058,6 +976,12 @@ const Message = memo(function Message({
   ) {
     return null;
   }
+  const visibleAttachments = useMemo(() => {
+    const all = message.attachments ?? [];
+    if (all.length === 0) return all;
+    const embeddedIds = extractMarkdownImageTargets(message.text).attachmentIds;
+    return all.filter((att) => !embeddedIds.has(att.id));
+  }, [message.attachments, message.text]);
   return (
     <li
       ref={itemRef}
@@ -1073,6 +997,21 @@ const Message = memo(function Message({
             {message.text}
           </RichText>
         </div>
+      )}
+      {visibleAttachments.length > 0 && (
+        <AttachmentGallery
+          align="start"
+          attachments={visibleAttachments.map((att) => ({
+            id: att.id,
+            kind: isImageChatAttachment(att) ? 'image' : 'file',
+            url: attachmentUrl(att.id),
+            ...(att.filename ? { filename: att.filename } : {}),
+            bytes: att.bytes,
+            width: att.width,
+            height: att.height,
+          }))}
+          onPreview={onPreview}
+        />
       )}
       {visibleActivity.length > 0 && <ChatActivityGroup activities={visibleActivity} />}
       {message.error && onRetry && (
@@ -1128,6 +1067,7 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
   onContinueTask,
   onRetryEntry,
   retryDisabled = false,
+  onPreview,
 }: {
   entry: Extract<ConversationEntry, { kind: 'assistant' }>;
   entryIndex: number;
@@ -1153,6 +1093,7 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
   onContinueTask?: ((task: Task) => void) | undefined;
   onRetryEntry?: ((index: number) => void) | undefined;
   retryDisabled?: boolean;
+  onPreview: (src: string) => void;
 }) {
   const itemRef = useCallback(
     (el: HTMLLIElement | null) => {
@@ -1231,10 +1172,17 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
   const hasVisibleSegments = resolvedSegments.some(
     ({ segment, activity }) => Boolean(segment.text) || activity.length > 0,
   );
+  const visibleAttachments = useMemo(() => {
+    const all = entry.attachments ?? [];
+    if (all.length === 0) return all;
+    const embeddedIds = extractMarkdownImageTargets(entry.text).attachmentIds;
+    return all.filter((att) => !embeddedIds.has(att.id));
+  }, [entry.attachments, entry.text]);
   if (
     leadingActivity.length === 0 &&
     !hasVisibleSegments &&
     !entry.text &&
+    visibleAttachments.length === 0 &&
     trailingActivity.length === 0 &&
     !entry.error &&
     visibleProposals.length === 0 &&
@@ -1284,6 +1232,21 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
       )}
       {entry.error && onRetry && (
         <IncompleteReplyRow reason={entry.error} disabled={retryDisabled} onRetry={onRetry} />
+      )}
+      {visibleAttachments.length > 0 && (
+        <AttachmentGallery
+          align="start"
+          attachments={visibleAttachments.map((att) => ({
+            id: att.id,
+            kind: isImageChatAttachment(att) ? 'image' : 'file',
+            url: attachmentUrl(att.id),
+            ...(att.filename ? { filename: att.filename } : {}),
+            bytes: att.bytes,
+            width: att.width,
+            height: att.height,
+          }))}
+          onPreview={onPreview}
+        />
       )}
       {visibleProposals.length > 0 && (
         <TaskHandoffList
@@ -2143,6 +2106,7 @@ const Conversation = memo(
     const [stopRequested, setStopRequested] = useState(false);
     const [stoppedAtId, setStoppedAtId] = useState<number | undefined>();
     const [previewSrc, setPreviewSrc] = useState<string | undefined>();
+    const markdownMedia = useMemo(() => ({ onPreviewImage: setPreviewSrc }), []);
     const [outlineOpen, setOutlineOpen] = useState(false);
     const [activeOutlineId, setActiveOutlineId] = useState('');
     const [away, setAway] = useState(false);
@@ -3543,105 +3507,172 @@ const Conversation = memo(
         )}
 
         {/* Scrollable conversation + desktop sticky outline. */}
-        <div className="relative min-h-0 flex-1">
-          <div
-            ref={bindScroller}
-            data-chat-scroller=""
-            onScroll={handleScrollEvent}
-            onWheel={handleWheel}
-            onTouchMove={releaseAnchor}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerEnd}
-            onPointerCancel={handlePointerEnd}
-            onKeyDown={handleKeyDown}
-            className="qk-gutter absolute inset-0 overflow-x-hidden overflow-y-auto"
-          >
+        <MarkdownMediaProvider value={markdownMedia}>
+          <div className="relative min-h-0 flex-1">
             <div
-              className={
-                'relative mx-auto flex min-h-full w-full items-start px-4 pt-6 pb-8 tablet:px-6 ' +
-                (taskPanelOpen
-                  ? 'max-w-[calc(var(--qk-reading-width)+48px)] justify-center'
-                  : 'max-w-[calc(var(--qk-reading-width)+352px)] gap-12 desktop:gap-16')
-              }
+              ref={bindScroller}
+              data-chat-scroller=""
+              onScroll={handleScrollEvent}
+              onWheel={handleWheel}
+              onTouchMove={releaseAnchor}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerEnd}
+              onPointerCancel={handlePointerEnd}
+              onKeyDown={handleKeyDown}
+              className="qk-gutter absolute inset-0 overflow-x-hidden overflow-y-auto"
             >
               <div
-                ref={contentColRef}
                 className={
-                  'flex min-w-0 max-w-(--qk-reading-width) flex-1 flex-col gap-12 ' +
-                  (hasConversationContent ? 'self-stretch justify-end' : '')
+                  'relative mx-auto flex min-h-full w-full items-start px-4 pt-6 pb-8 tablet:px-6 ' +
+                  (taskPanelOpen
+                    ? 'max-w-[calc(var(--qk-reading-width)+48px)] justify-center'
+                    : 'max-w-[calc(var(--qk-reading-width)+352px)] gap-12 desktop:gap-16')
                 }
               >
-                {!hasConversationContent ? (
-                  <Welcome title={t('assistant.emptyTitle')}>
-                    <Button
-                      onClick={() => {
-                        setFill(t('assistant.emptyExample'));
-                        setFocusSignal((n) => n + 1);
-                      }}
+                <div
+                  ref={contentColRef}
+                  className={
+                    'flex min-w-0 max-w-(--qk-reading-width) flex-1 flex-col gap-12 ' +
+                    (hasConversationContent ? 'self-stretch justify-end' : '')
+                  }
+                >
+                  {!hasConversationContent ? (
+                    <Welcome title={t('assistant.emptyTitle')}>
+                      <Button
+                        onClick={() => {
+                          setFill(t('assistant.emptyExample'));
+                          setFocusSignal((n) => n + 1);
+                        }}
+                      >
+                        {t('assistant.emptyExample')}
+                      </Button>
+                    </Welcome>
+                  ) : (
+                    <ol
+                      ref={listRef}
+                      aria-label={t('assistant.list')}
+                      role="log"
+                      aria-live="polite"
+                      className="flex min-w-0 flex-col gap-8"
                     >
-                      {t('assistant.emptyExample')}
-                    </Button>
-                  </Welcome>
-                ) : (
-                  <ol
-                    ref={listRef}
-                    aria-label={t('assistant.list')}
-                    role="log"
-                    aria-live="polite"
-                    className="flex min-w-0 flex-col gap-8"
-                  >
-                    {renderedEntries.map((entry, localIdx) => {
-                      const idx = renderStart + localIdx;
-                      const at = entryAt(entry);
-                      const prev = idx > 0 ? visibleEntries[idx - 1] : undefined;
-                      const showDay = !prev || dayKey(entryAt(prev)) !== dayKey(at);
-                      const entryId = entry.kind === 'assistant' ? entry.id : entry.message.id;
-                      const resolvedTaskResult =
-                        entry.kind === 'message'
-                          ? taskCards.cardsByMessageId.get(entry.message.id)
-                          : undefined;
-                      const key = stableConversationEntryKey(entry, resolvedTaskResult);
-                      const isStoppedNote = stoppedAtId === entryId && !replying;
-                      const deferBody = idx < visibleEntries.length - CHAT_DEFER_TAIL_COUNT;
+                      {renderedEntries.map((entry, localIdx) => {
+                        const idx = renderStart + localIdx;
+                        const at = entryAt(entry);
+                        const prev = idx > 0 ? visibleEntries[idx - 1] : undefined;
+                        const showDay = !prev || dayKey(entryAt(prev)) !== dayKey(at);
+                        const entryId = entry.kind === 'assistant' ? entry.id : entry.message.id;
+                        const resolvedTaskResult =
+                          entry.kind === 'message'
+                            ? taskCards.cardsByMessageId.get(entry.message.id)
+                            : undefined;
+                        const key = stableConversationEntryKey(entry, resolvedTaskResult);
+                        const isStoppedNote = stoppedAtId === entryId && !replying;
+                        const deferBody = idx < visibleEntries.length - CHAT_DEFER_TAIL_COUNT;
 
-                      if (entry.kind === 'assistant') {
-                        const entryProposals = proposalsByEntryId.get(entry.id) ?? EMPTY_PROPOSALS;
-                        const entryTaskLinkIds = taskCards.taskLinkIdsByEntryId.get(entry.id);
+                        if (entry.kind === 'assistant') {
+                          const entryProposals =
+                            proposalsByEntryId.get(entry.id) ?? EMPTY_PROPOSALS;
+                          const entryTaskLinkIds = taskCards.taskLinkIdsByEntryId.get(entry.id);
+                          const needsTasks =
+                            entryProposals.length > 0 || (entryTaskLinkIds?.length ?? 0) > 0;
+                          const needsApprovals = entryProposals.length > 0;
+                          const needsLiveFlags =
+                            needsApprovals ||
+                            Boolean(entry.error) ||
+                            idx === visibleEntries.length - 1;
+                          return (
+                            <Fragment key={key}>
+                              {showDay && <DayDivider label={dayHeading(at, dayAnchorMs)} />}
+                              <GroupedAssistantEntry
+                                entry={entry}
+                                entryIndex={idx}
+                                proposals={entryProposals}
+                                approvals={needsApprovals ? state.approvals : undefined}
+                                settledApprovals={needsApprovals ? state.settled : undefined}
+                                resultCardTaskIds={
+                                  needsApprovals ? taskCards.resultCardTaskIds : undefined
+                                }
+                                tasks={needsTasks ? state.tasks : EMPTY_TASKS}
+                                taskLinkIds={entryTaskLinkIds}
+                                now={needsTasks ? now : 0}
+                                replying={needsLiveFlags ? replying : false}
+                                streaming={replying && idx === visibleEntries.length - 1}
+                                offline={needsLiveFlags ? offline : false}
+                                settle={needsApprovals ? settle : undefined}
+                                highlighted={highlightedId === entryId}
+                                latest={idx === latestIndex}
+                                deferBody={deferBody}
+                                onRegisterEl={setEntryEl}
+                                onReplyMessage={replyToMessage}
+                                onContinueTask={needsApprovals ? handleContinueTask : undefined}
+                                onRetryEntry={entry.error ? handleRetryEntry : undefined}
+                                retryDisabled={entry.error ? offline || replying : false}
+                                onPreview={setPreviewSrc}
+                              />
+                              {isStoppedNote && (
+                                <li className="-mt-6 text-secondary text-text-muted">
+                                  {t('chat.live.stopped')}
+                                </li>
+                              )}
+                            </Fragment>
+                          );
+                        }
+
+                        const entryTaskLinkIds = taskCards.taskLinkIdsByEntryId.get(
+                          entry.message.id,
+                        );
+                        const hasProposals = (entry.message.proposals?.length ?? 0) > 0;
                         const needsTasks =
-                          entryProposals.length > 0 || (entryTaskLinkIds?.length ?? 0) > 0;
-                        const needsApprovals = entryProposals.length > 0;
+                          Boolean(resolvedTaskResult) ||
+                          hasProposals ||
+                          (entryTaskLinkIds?.length ?? 0) > 0;
                         const needsLiveFlags =
-                          needsApprovals ||
-                          Boolean(entry.error) ||
-                          idx === visibleEntries.length - 1;
+                          hasProposals ||
+                          Boolean(entry.message.error) ||
+                          Boolean(resolvedTaskResult);
                         return (
                           <Fragment key={key}>
                             {showDay && <DayDivider label={dayHeading(at, dayAnchorMs)} />}
-                            <GroupedAssistantEntry
-                              entry={entry}
+                            <Message
+                              message={entry.message}
                               entryIndex={idx}
-                              proposals={entryProposals}
-                              approvals={needsApprovals ? state.approvals : undefined}
-                              settledApprovals={needsApprovals ? state.settled : undefined}
-                              resultCardTaskIds={
-                                needsApprovals ? taskCards.resultCardTaskIds : undefined
-                              }
                               tasks={needsTasks ? state.tasks : EMPTY_TASKS}
                               taskLinkIds={entryTaskLinkIds}
+                              resolvedTaskResult={resolvedTaskResult}
+                              routines={
+                                entry.message.role === 'notice' && entry.message.routineId
+                                  ? state.routines
+                                  : undefined
+                              }
                               now={needsTasks ? now : 0}
+                              approvals={hasProposals ? state.approvals : undefined}
+                              settledApprovals={hasProposals ? state.settled : undefined}
+                              resultCardTaskIds={
+                                hasProposals ? taskCards.resultCardTaskIds : undefined
+                              }
                               replying={needsLiveFlags ? replying : false}
-                              streaming={replying && idx === visibleEntries.length - 1}
                               offline={needsLiveFlags ? offline : false}
-                              settle={needsApprovals ? settle : undefined}
+                              settle={hasProposals ? settle : undefined}
                               highlighted={highlightedId === entryId}
                               latest={idx === latestIndex}
                               deferBody={deferBody}
                               onRegisterEl={setEntryEl}
+                              canJump={
+                                entry.message.about?.kind === 'message'
+                                  ? canJumpToMessage
+                                  : undefined
+                              }
+                              onJumpToMessage={
+                                entry.message.about?.kind === 'message' ? jumpToMessage : undefined
+                              }
+                              onContinueTask={
+                                resolvedTaskResult || hasProposals ? handleContinueTask : undefined
+                              }
+                              onRetryEntry={entry.message.error ? handleRetryEntry : undefined}
+                              retryDisabled={entry.message.error ? offline || replying : false}
                               onReplyMessage={replyToMessage}
-                              onContinueTask={needsApprovals ? handleContinueTask : undefined}
-                              onRetryEntry={entry.error ? handleRetryEntry : undefined}
-                              retryDisabled={entry.error ? offline || replying : false}
+                              onPreview={setPreviewSrc}
                             />
                             {isStoppedNote && (
                               <li className="-mt-6 text-secondary text-text-muted">
@@ -3650,504 +3681,447 @@ const Conversation = memo(
                             )}
                           </Fragment>
                         );
-                      }
+                      })}
 
-                      const entryTaskLinkIds = taskCards.taskLinkIdsByEntryId.get(entry.message.id);
-                      const hasProposals = (entry.message.proposals?.length ?? 0) > 0;
-                      const needsTasks =
-                        Boolean(resolvedTaskResult) ||
-                        hasProposals ||
-                        (entryTaskLinkIds?.length ?? 0) > 0;
-                      const needsLiveFlags =
-                        hasProposals || Boolean(entry.message.error) || Boolean(resolvedTaskResult);
-                      return (
-                        <Fragment key={key}>
-                          {showDay && <DayDivider label={dayHeading(at, dayAnchorMs)} />}
-                          <Message
-                            message={entry.message}
-                            entryIndex={idx}
-                            tasks={needsTasks ? state.tasks : EMPTY_TASKS}
-                            taskLinkIds={entryTaskLinkIds}
-                            resolvedTaskResult={resolvedTaskResult}
-                            routines={
-                              entry.message.role === 'notice' && entry.message.routineId
-                                ? state.routines
-                                : undefined
-                            }
-                            now={needsTasks ? now : 0}
-                            approvals={hasProposals ? state.approvals : undefined}
-                            settledApprovals={hasProposals ? state.settled : undefined}
-                            resultCardTaskIds={
-                              hasProposals ? taskCards.resultCardTaskIds : undefined
-                            }
-                            replying={needsLiveFlags ? replying : false}
-                            offline={needsLiveFlags ? offline : false}
-                            settle={hasProposals ? settle : undefined}
-                            highlighted={highlightedId === entryId}
-                            latest={idx === latestIndex}
-                            deferBody={deferBody}
-                            onRegisterEl={setEntryEl}
-                            canJump={
-                              entry.message.about?.kind === 'message' ? canJumpToMessage : undefined
-                            }
-                            onJumpToMessage={
-                              entry.message.about?.kind === 'message' ? jumpToMessage : undefined
-                            }
-                            onContinueTask={
-                              resolvedTaskResult || hasProposals ? handleContinueTask : undefined
-                            }
-                            onRetryEntry={entry.message.error ? handleRetryEntry : undefined}
-                            retryDisabled={entry.message.error ? offline || replying : false}
-                            onReplyMessage={replyToMessage}
-                            onPreview={setPreviewSrc}
-                          />
-                          {isStoppedNote && (
-                            <li className="-mt-6 text-secondary text-text-muted">
-                              {t('chat.live.stopped')}
-                            </li>
-                          )}
-                        </Fragment>
-                      );
-                    })}
-
-                    {visibleOutgoing.map((o) => (
-                      <li
-                        key={`out-${o.key}`}
-                        data-id={`q-out-${o.key}`}
-                        tabIndex={-1}
-                        className="qk-user-message self-end max-w-[85%] flex flex-col items-end gap-1 outline-none"
-                      >
-                        {o.about && (
-                          <AboutLine
-                            about={o.about}
-                            canJump={
-                              o.about.kind === 'message'
-                                ? entryIdByMessageId.has(Number(o.about.id))
-                                : false
-                            }
-                            onJumpToMessage={jumpToMessage}
-                          />
-                        )}
-                        <div className="relative flex min-w-0 max-w-full flex-col items-end gap-1">
-                          <time
-                            dateTime={o.at}
-                            className="qk-user-time pointer-events-none absolute right-full bottom-1 mr-2 select-none whitespace-nowrap text-caption text-text-muted tabular-nums"
-                          >
-                            {clockTime(o.at)}
-                          </time>
-                          {o.attachments && o.attachments.length > 0 && (
-                            <AttachmentGallery
-                              attachments={o.attachments.map((att) => ({
-                                kind: att.kind,
-                                ...(att.previewUrl ? { url: att.previewUrl } : {}),
-                                ...(att.filename ? { filename: att.filename } : {}),
-                              }))}
-                              onPreview={setPreviewSrc}
+                      {visibleOutgoing.map((o) => (
+                        <li
+                          key={`out-${o.key}`}
+                          data-id={`q-out-${o.key}`}
+                          tabIndex={-1}
+                          className="qk-user-message self-end max-w-[85%] flex flex-col items-end gap-1 outline-none"
+                        >
+                          {o.about && (
+                            <AboutLine
+                              about={o.about}
+                              canJump={
+                                o.about.kind === 'message'
+                                  ? entryIdByMessageId.has(Number(o.about.id))
+                                  : false
+                              }
+                              onJumpToMessage={jumpToMessage}
                             />
                           )}
-                          {o.text && (
-                            <div className="min-w-0 max-w-full rounded-sheet bg-accent-soft px-4 py-3">
-                              <CollapsibleText
-                                text={o.text}
-                                maxChars={600}
-                                maxLines={12}
-                                clampClass="line-clamp-12"
-                                textClassName="text-reading whitespace-pre-wrap"
-                                buttonClassName="-ml-3 -mb-1 px-3"
+                          <div className="relative flex min-w-0 max-w-full flex-col items-end gap-1">
+                            <time
+                              dateTime={o.at}
+                              className="qk-user-time pointer-events-none absolute right-full bottom-1 mr-2 select-none whitespace-nowrap text-caption text-text-muted tabular-nums"
+                            >
+                              {clockTime(o.at)}
+                            </time>
+                            {o.attachments && o.attachments.length > 0 && (
+                              <AttachmentGallery
+                                attachments={o.attachments.map((att) => ({
+                                  kind: att.kind,
+                                  ...(att.previewUrl ? { url: att.previewUrl } : {}),
+                                  ...(att.filename ? { filename: att.filename } : {}),
+                                }))}
+                                onPreview={setPreviewSrc}
                               />
-                            </div>
-                          )}
-                        </div>
-                        <OutgoingStatus />
-                      </li>
-                    ))}
-                  </ol>
-                )}
-
-                {lastUser &&
-                  visibleOutgoing.length === 0 &&
-                  messages.at(-1)?.id === lastUser.id &&
-                  !replying && (
-                    <p className="-mt-10 text-right text-caption text-text-muted">
-                      {t('assistant.delivered')}
-                    </p>
+                            )}
+                            {o.text && (
+                              <div className="min-w-0 max-w-full rounded-sheet bg-accent-soft px-4 py-3">
+                                <CollapsibleText
+                                  text={o.text}
+                                  maxChars={600}
+                                  maxLines={12}
+                                  clampClass="line-clamp-12"
+                                  textClassName="text-reading whitespace-pre-wrap"
+                                  buttonClassName="-ml-3 -mb-1 px-3"
+                                />
+                              </div>
+                            )}
+                          </div>
+                          <OutgoingStatus />
+                        </li>
+                      ))}
+                    </ol>
                   )}
 
-                {/* Live streaming reply (Stop sits above the composer, never here or on Send). */}
-                {replying && (
-                  <LiveReplySection
-                    draftStore={draftStore}
-                    fallbackDraft={draft}
-                    fallbackActivity={draftActivity}
-                    livePrefixActivity={grouped.livePrefixActivity}
-                    replyStartedAt={replyStartedAt}
-                    replying={replying}
-                    offline={offline}
-                    visibleLiveTaskIds={visibleLiveTaskIds}
-                    tasks={state.tasks}
-                    now={now}
-                    liveReplyRef={liveReplyRef}
-                    onLiveGrowth={scheduleSmoothFollow}
-                  />
-                )}
-
-                {orphanProposals.length > 0 && (
-                  <TaskHandoffList
-                    proposals={orphanProposals}
-                    approvals={state.approvals}
-                    settled={state.settled}
-                    tasks={state.tasks}
-                    resultCardTaskIds={taskCards.resultCardTaskIds}
-                    now={now}
-                    replying={replying}
-                    offline={offline}
-                    settle={settle}
-                    onContinueTask={handleContinueTask}
-                  />
-                )}
-
-                {/* Approvals in conversation (Phase 2 ApprovalCard + calm settled outcome rows). */}
-                {(cards.length > 0 || settled.length > 0) && (
-                  <div ref={approvalSectionRef} className="flex flex-col gap-3">
-                    <ul className="flex flex-col gap-3">
-                      {settled.map((approval) => (
-                        <ConversationSettledRow key={approval.id} approval={approval} />
-                      ))}
-                      {cards.map((approval) => (
-                        <ApprovalCard
-                          key={approval.id}
-                          approval={approval}
-                          taskTitle={t('assistant.cardFrom')}
-                          conversation={conversation}
-                        />
-                      ))}
-                    </ul>
-                    {cards.length > 0 && (
-                      <p className="text-secondary text-text-secondary">
-                        {t('chat.approval.hint')}
+                  {lastUser &&
+                    visibleOutgoing.length === 0 &&
+                    messages.at(-1)?.id === lastUser.id &&
+                    !replying && (
+                      <p className="-mt-10 text-right text-caption text-text-muted">
+                        {t('assistant.delivered')}
                       </p>
                     )}
-                  </div>
-                )}
 
-                {/* Compensates lost height when an approval card shrinks near the bottom. */}
-                {keepSpace > 0 && (
-                  <span
-                    aria-hidden
-                    data-keep-space=""
-                    style={{ display: 'block', height: `${keepSpace}px` }}
-                  />
+                  {/* Live streaming reply (Stop sits above the composer, never here or on Send). */}
+                  {replying && (
+                    <LiveReplySection
+                      draftStore={draftStore}
+                      fallbackDraft={draft}
+                      fallbackActivity={draftActivity}
+                      livePrefixActivity={grouped.livePrefixActivity}
+                      replyStartedAt={replyStartedAt}
+                      replying={replying}
+                      offline={offline}
+                      visibleLiveTaskIds={visibleLiveTaskIds}
+                      tasks={state.tasks}
+                      now={now}
+                      liveReplyRef={liveReplyRef}
+                      onLiveGrowth={scheduleSmoothFollow}
+                    />
+                  )}
+
+                  {orphanProposals.length > 0 && (
+                    <TaskHandoffList
+                      proposals={orphanProposals}
+                      approvals={state.approvals}
+                      settled={state.settled}
+                      tasks={state.tasks}
+                      resultCardTaskIds={taskCards.resultCardTaskIds}
+                      now={now}
+                      replying={replying}
+                      offline={offline}
+                      settle={settle}
+                      onContinueTask={handleContinueTask}
+                    />
+                  )}
+
+                  {/* Approvals in conversation (Phase 2 ApprovalCard + calm settled outcome rows). */}
+                  {(cards.length > 0 || settled.length > 0) && (
+                    <div ref={approvalSectionRef} className="flex flex-col gap-3">
+                      <ul className="flex flex-col gap-3">
+                        {settled.map((approval) => (
+                          <ConversationSettledRow key={approval.id} approval={approval} />
+                        ))}
+                        {cards.map((approval) => (
+                          <ApprovalCard
+                            key={approval.id}
+                            approval={approval}
+                            taskTitle={t('assistant.cardFrom')}
+                            conversation={conversation}
+                          />
+                        ))}
+                      </ul>
+                      {cards.length > 0 && (
+                        <p className="text-secondary text-text-secondary">
+                          {t('chat.approval.hint')}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Compensates lost height when an approval card shrinks near the bottom. */}
+                  {keepSpace > 0 && (
+                    <span
+                      aria-hidden
+                      data-keep-space=""
+                      style={{ display: 'block', height: `${keepSpace}px` }}
+                    />
+                  )}
+                </div>
+
+                {/* Sticky right outline on desktop (>=1024px) when the task detail panel is closed. */}
+                {outlineGroups.length > 0 && !taskPanelOpen && (
+                  <nav
+                    ref={bindDesktopOutline}
+                    data-desktop-outline=""
+                    tabIndex={0}
+                    aria-label={t('chat.outline.label')}
+                    style={
+                      viewportHeight > 0
+                        ? { maxHeight: `${Math.max(160, viewportHeight - 48)}px` }
+                        : undefined
+                    }
+                    className={`${ON_DEMAND_SCROLLBAR_CLASS} sticky top-6 hidden w-60 shrink-0 flex-col overflow-y-auto p-1 text-secondary desktop:flex`}
+                  >
+                    <OutlineList
+                      groups={outlineGroups}
+                      activeId={resolvedOutlineId}
+                      activeGroupId={activeGroup?.id}
+                      compact={false}
+                      onSelect={jumpToId}
+                    />
+                  </nav>
                 )}
               </div>
 
-              {/* Sticky right outline on desktop (>=1024px) when the task detail panel is closed. */}
-              {outlineGroups.length > 0 && !taskPanelOpen && (
-                <nav
-                  ref={bindDesktopOutline}
-                  data-desktop-outline=""
-                  tabIndex={0}
-                  aria-label={t('chat.outline.label')}
-                  style={
-                    viewportHeight > 0
-                      ? { maxHeight: `${Math.max(160, viewportHeight - 48)}px` }
-                      : undefined
-                  }
-                  className={`${ON_DEMAND_SCROLLBAR_CLASS} sticky top-6 hidden w-60 shrink-0 flex-col overflow-y-auto p-1 text-secondary desktop:flex`}
+              {/* Floating selection ask/copy toolbar centered above the selected passage. */}
+              {toolbar && (
+                <div
+                  data-selection-toolbar=""
+                  role="group"
+                  aria-label={t('chat.selection.label')}
+                  style={{ top: `${toolbar.top}px`, left: `${toolbar.left}px` }}
+                  className="absolute z-30 flex overflow-hidden rounded-full bg-text-primary text-surface-page shadow-overlay"
                 >
-                  <OutlineList
-                    groups={outlineGroups}
-                    activeId={resolvedOutlineId}
-                    activeGroupId={activeGroup?.id}
-                    compact={false}
-                    onSelect={jumpToId}
-                  />
-                </nav>
-              )}
-            </div>
-
-            {/* Floating selection ask/copy toolbar centered above the selected passage. */}
-            {toolbar && (
-              <div
-                data-selection-toolbar=""
-                role="group"
-                aria-label={t('chat.selection.label')}
-                style={{ top: `${toolbar.top}px`, left: `${toolbar.left}px` }}
-                className="absolute z-30 flex overflow-hidden rounded-full bg-text-primary text-surface-page shadow-overlay"
-              >
-                <button
-                  type="button"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={handleAskSelection}
-                  className="min-h-11 cursor-pointer pr-3 pl-5 text-body font-semibold text-surface-page transition-opacity hover:opacity-85"
-                >
-                  {t('chat.selection.ask')}
-                </button>
-                <button
-                  type="button"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={handleCopySelection}
-                  className={
-                    'min-h-11 cursor-pointer pl-3 text-body font-medium text-surface-page transition-opacity hover:opacity-85 ' +
-                    (toolbar.press ? 'pr-3' : 'pr-5')
-                  }
-                >
-                  {toolbarCopyLabel || t('chat.selection.copy')}
-                </button>
-                {toolbar.press && (
                   <button
                     type="button"
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={handlePickText}
-                    className="min-h-11 cursor-pointer pr-5 pl-3 text-body font-medium text-surface-page transition-opacity hover:opacity-85"
+                    onClick={handleAskSelection}
+                    className="min-h-11 cursor-pointer pr-3 pl-5 text-body font-semibold text-surface-page transition-opacity hover:opacity-85"
                   >
-                    {t('chat.selection.pickText')}
+                    {t('chat.selection.ask')}
                   </button>
-                )}
+                  <button
+                    type="button"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={handleCopySelection}
+                    className={
+                      'min-h-11 cursor-pointer pl-3 text-body font-medium text-surface-page transition-opacity hover:opacity-85 ' +
+                      (toolbar.press ? 'pr-3' : 'pr-5')
+                    }
+                  >
+                    {toolbarCopyLabel || t('chat.selection.copy')}
+                  </button>
+                  {toolbar.press && (
+                    <button
+                      type="button"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={handlePickText}
+                      className="min-h-11 cursor-pointer pr-5 pl-3 text-body font-medium text-surface-page transition-opacity hover:opacity-85"
+                    >
+                      {t('chat.selection.pickText')}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Bottom dock: back-to-card bar, queued message bubbles, Stop bar, and Composer. */}
+          <div className="relative shrink-0 bg-surface-page">
+            {/* Placed outside .qk-gutter-match (overflow: hidden) so the floating button is never clipped. */}
+            {away && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-[calc(100%+12px)] z-20">
+                <div
+                  className={
+                    'mx-auto flex w-full pr-3 pl-16 tablet:px-6 ' +
+                    (taskPanelOpen
+                      ? 'max-w-[calc(var(--qk-reading-width)+48px)] justify-center'
+                      : 'max-w-[calc(var(--qk-reading-width)+352px)] gap-12 desktop:gap-16')
+                  }
+                >
+                  <div className="flex min-w-0 max-w-(--qk-reading-width) flex-1 justify-center">
+                    <ScrollToBottomButton visible onClick={scrollToBottom} floating={false} />
+                  </div>
+                  {outlineGroups.length > 0 && !taskPanelOpen && (
+                    <span aria-hidden className="hidden w-60 shrink-0 desktop:block" />
+                  )}
+                </div>
               </div>
             )}
-          </div>
-        </div>
-
-        {/* Bottom dock: back-to-card bar, queued message bubbles, Stop bar, and Composer. */}
-        <div className="relative shrink-0 bg-surface-page">
-          {/* Placed outside .qk-gutter-match (overflow: hidden) so the floating button is never clipped. */}
-          {away && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-[calc(100%+12px)] z-20">
+            <div className="qk-gutter-match">
               <div
                 className={
-                  'mx-auto flex w-full pr-3 pl-16 tablet:px-6 ' +
+                  'mx-auto flex w-full items-end pt-1 pr-3 pb-[calc(env(safe-area-inset-bottom)+12px)] pl-16 tablet:px-6 tablet:pb-6 ' +
                   (taskPanelOpen
                     ? 'max-w-[calc(var(--qk-reading-width)+48px)] justify-center'
                     : 'max-w-[calc(var(--qk-reading-width)+352px)] gap-12 desktop:gap-16')
                 }
               >
-                <div className="flex min-w-0 max-w-(--qk-reading-width) flex-1 justify-center">
-                  <ScrollToBottomButton visible onClick={scrollToBottom} floating={false} />
+                <div
+                  className={
+                    'relative flex min-w-0 max-w-(--qk-reading-width) flex-1 flex-col gap-1 transition-opacity ' +
+                    (taskPanelOpen && !instructTarget ? 'opacity-50 focus-within:opacity-100' : '')
+                  }
+                >
+                  <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+                    {spoken}
+                  </div>
+
+                  <Alert message={error} />
+
+                  {/* Back-to-card notice when an approval card is scrolled out of view. */}
+                  {showBackToCard && latestApproval && (
+                    <div
+                      role="status"
+                      className="flex min-h-11 items-center gap-2 pl-1 text-secondary text-text-secondary"
+                    >
+                      {latestApproval.state === 'waiting' ? (
+                        <span
+                          aria-hidden
+                          className="size-2 shrink-0 rounded-full bg-status-needs-you"
+                        />
+                      ) : latestApproval.state === 'approved' ? (
+                        <Check aria-hidden size={16} className="shrink-0 text-status-done" />
+                      ) : null}
+                      <span className="min-w-0 flex-1 truncate">
+                        {latestApproval.state === 'waiting'
+                          ? t('chat.approval.waitingBanner', { what: latestApproval.what })
+                          : latestApproval.state === 'approved'
+                            ? t('chat.approval.settledNoticeApproved', {
+                                time: latestApproval.decidedAt
+                                  ? clockTime(latestApproval.decidedAt)
+                                  : '',
+                                what: latestApproval.what,
+                              })
+                            : t('chat.approval.settledNoticeDenied', {
+                                time: latestApproval.decidedAt
+                                  ? clockTime(latestApproval.decidedAt)
+                                  : '',
+                              })}
+                      </span>
+                      <Button variant="link" onClick={jumpToApprovalCard}>
+                        {t('chat.approval.backToCard')}
+                      </Button>
+                    </div>
+                  )}
+
+                  {pendingImmediate && (
+                    <div
+                      role="status"
+                      className="flex min-h-11 shrink-0 items-center gap-2 rounded-sheet bg-surface-sunken px-4 text-secondary"
+                    >
+                      <WorkingRing size="xs" tone="accent" />
+                      <span className="shrink-0 text-text-muted">
+                        {t('assistant.interruptingAndSending')}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-text-primary">
+                        {pendingImmediate.text}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Queued messages: muted bubbles with send-now and withdraw actions, guarded by useSettle. */}
+                  {queue.length > 0 && (
+                    <div className="flex max-h-40 flex-col gap-2 overflow-y-auto">
+                      {queue.map((item) => {
+                        const stateLabel =
+                          item.state === 'offline'
+                            ? t('chat.queue.waitingOnline')
+                            : item.state === 'held'
+                              ? t('chat.queue.held')
+                              : t('chat.queue.queued');
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex min-h-11 shrink-0 items-center gap-2 rounded-sheet bg-surface-sunken pr-1 pl-4 text-secondary"
+                          >
+                            <span className="shrink-0 text-text-muted">{stateLabel}</span>
+                            <span className="min-w-0 flex-1 truncate text-text-primary">
+                              {item.text}
+                            </span>
+                            {!offline && (
+                              <Button
+                                variant="ghost"
+                                onClick={settle.guard(() => handleSendQueuedNow(item))}
+                                className="shrink-0 px-3"
+                              >
+                                {t('chat.queue.sendNow')}
+                              </Button>
+                            )}
+                            <Button
+                              variant="ghost"
+                              aria-label={t('chat.queue.withdrawAria', { text: item.text })}
+                              onClick={settle.guard(() => handleWithdrawQueued(item.id))}
+                              className="shrink-0 px-3"
+                            >
+                              {t('chat.queue.withdraw')}
+                            </Button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Quiet live status above composer only when scrolled away (Stop lives in the single composer button). */}
+                  {replying && !stopRequested && (
+                    <LiveComposerStatus
+                      draftStore={draftStore}
+                      fallbackDraft={draft}
+                      fallbackActivity={draftActivity}
+                      livePrefixActivity={grouped.livePrefixActivity}
+                      offline={offline}
+                      liveInView={liveInView}
+                    />
+                  )}
+
+                  <div className="mt-1 flex items-end gap-2">
+                    <Composer
+                      offline={offline}
+                      replying={replying}
+                      stopRequested={stopRequested}
+                      vision={vision}
+                      {...(initialPrefill?.text ? { initialText: initialPrefill.text } : {})}
+                      prefillValue={prefillValue}
+                      about={about}
+                      instructTarget={instructTarget}
+                      focusSignal={focusSignal}
+                      fill={fill}
+                      onAboutChange={setAbout}
+                      onClearInstruct={() => setInstructTarget(undefined)}
+                      onSend={handleComposerSend}
+                      onStop={handleStop}
+                      onInstruct={handleComposerInstruct}
+                      onError={setError}
+                      onPreview={setPreviewSrc}
+                      settle={settle}
+                    />
+                  </div>
                 </div>
+
+                {/* Mirrors desktop outline width so composer aligns under the 720px reading column. */}
                 {outlineGroups.length > 0 && !taskPanelOpen && (
                   <span aria-hidden className="hidden w-60 shrink-0 desktop:block" />
                 )}
               </div>
             </div>
-          )}
-          <div className="qk-gutter-match">
+          </div>
+
+          {/* Outline drawer (<1024 tablet, or desktop when task panel is open) / bottom sheet (phone) over scrim. */}
+          {outlineOpen && (
             <div
               className={
-                'mx-auto flex w-full items-end pt-1 pr-3 pb-[calc(env(safe-area-inset-bottom)+12px)] pl-16 tablet:px-6 tablet:pb-6 ' +
-                (taskPanelOpen
-                  ? 'max-w-[calc(var(--qk-reading-width)+48px)] justify-center'
-                  : 'max-w-[calc(var(--qk-reading-width)+352px)] gap-12 desktop:gap-16')
+                'fixed inset-0 z-40 flex flex-col justify-end tablet:flex-row tablet:justify-end' +
+                (taskPanelOpen ? '' : ' desktop:hidden')
               }
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') closeOutline();
+              }}
             >
+              <button
+                type="button"
+                aria-label={t('chat.outline.close')}
+                tabIndex={-1}
+                onClick={closeOutline}
+                className="absolute inset-0 cursor-pointer bg-overlay-scrim"
+              />
               <div
-                className={
-                  'relative flex min-w-0 max-w-(--qk-reading-width) flex-1 flex-col gap-1 transition-opacity ' +
-                  (taskPanelOpen && !instructTarget ? 'opacity-50 focus-within:opacity-100' : '')
-                }
+                role="dialog"
+                aria-modal="true"
+                aria-label={t('chat.outline.title')}
+                className="relative z-10 flex max-h-[72%] w-full flex-col rounded-t-sheet bg-surface-card p-3 pb-7 shadow-overlay tablet:h-full tablet:max-h-none tablet:w-80 tablet:rounded-none tablet:border-l tablet:border-line"
               >
-                <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-                  {spoken}
+                <div className="flex shrink-0 items-center pl-3">
+                  <h2 className="flex-1 text-heading font-semibold text-text-primary">
+                    {t('chat.outline.title')}
+                  </h2>
+                  <button
+                    ref={outlineCloseRef}
+                    type="button"
+                    onClick={closeOutline}
+                    aria-label={t('chat.outline.close')}
+                    title={t('chat.outline.close')}
+                    className="flex size-11 cursor-pointer items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                  >
+                    <X aria-hidden size={20} />
+                  </button>
                 </div>
-
-                <Alert message={error} />
-
-                {/* Back-to-card notice when an approval card is scrolled out of view. */}
-                {showBackToCard && latestApproval && (
-                  <div
-                    role="status"
-                    className="flex min-h-11 items-center gap-2 pl-1 text-secondary text-text-secondary"
-                  >
-                    {latestApproval.state === 'waiting' ? (
-                      <span
-                        aria-hidden
-                        className="size-2 shrink-0 rounded-full bg-status-needs-you"
-                      />
-                    ) : latestApproval.state === 'approved' ? (
-                      <Check aria-hidden size={16} className="shrink-0 text-status-done" />
-                    ) : null}
-                    <span className="min-w-0 flex-1 truncate">
-                      {latestApproval.state === 'waiting'
-                        ? t('chat.approval.waitingBanner', { what: latestApproval.what })
-                        : latestApproval.state === 'approved'
-                          ? t('chat.approval.settledNoticeApproved', {
-                              time: latestApproval.decidedAt
-                                ? clockTime(latestApproval.decidedAt)
-                                : '',
-                              what: latestApproval.what,
-                            })
-                          : t('chat.approval.settledNoticeDenied', {
-                              time: latestApproval.decidedAt
-                                ? clockTime(latestApproval.decidedAt)
-                                : '',
-                            })}
-                    </span>
-                    <Button variant="link" onClick={jumpToApprovalCard}>
-                      {t('chat.approval.backToCard')}
-                    </Button>
-                  </div>
-                )}
-
-                {pendingImmediate && (
-                  <div
-                    role="status"
-                    className="flex min-h-11 shrink-0 items-center gap-2 rounded-sheet bg-surface-sunken px-4 text-secondary"
-                  >
-                    <WorkingRing size="xs" tone="accent" />
-                    <span className="shrink-0 text-text-muted">
-                      {t('assistant.interruptingAndSending')}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-text-primary">
-                      {pendingImmediate.text}
-                    </span>
-                  </div>
-                )}
-
-                {/* Queued messages: muted bubbles with send-now and withdraw actions, guarded by useSettle. */}
-                {queue.length > 0 && (
-                  <div className="flex max-h-40 flex-col gap-2 overflow-y-auto">
-                    {queue.map((item) => {
-                      const stateLabel =
-                        item.state === 'offline'
-                          ? t('chat.queue.waitingOnline')
-                          : item.state === 'held'
-                            ? t('chat.queue.held')
-                            : t('chat.queue.queued');
-                      return (
-                        <div
-                          key={item.id}
-                          className="flex min-h-11 shrink-0 items-center gap-2 rounded-sheet bg-surface-sunken pr-1 pl-4 text-secondary"
-                        >
-                          <span className="shrink-0 text-text-muted">{stateLabel}</span>
-                          <span className="min-w-0 flex-1 truncate text-text-primary">
-                            {item.text}
-                          </span>
-                          {!offline && (
-                            <Button
-                              variant="ghost"
-                              onClick={settle.guard(() => handleSendQueuedNow(item))}
-                              className="shrink-0 px-3"
-                            >
-                              {t('chat.queue.sendNow')}
-                            </Button>
-                          )}
-                          <Button
-                            variant="ghost"
-                            aria-label={t('chat.queue.withdrawAria', { text: item.text })}
-                            onClick={settle.guard(() => handleWithdrawQueued(item.id))}
-                            className="shrink-0 px-3"
-                          >
-                            {t('chat.queue.withdraw')}
-                          </Button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Quiet live status above composer only when scrolled away (Stop lives in the single composer button). */}
-                {replying && !stopRequested && (
-                  <LiveComposerStatus
-                    draftStore={draftStore}
-                    fallbackDraft={draft}
-                    fallbackActivity={draftActivity}
-                    livePrefixActivity={grouped.livePrefixActivity}
-                    offline={offline}
-                    liveInView={liveInView}
-                  />
-                )}
-
-                <div className="mt-1 flex items-end gap-2">
-                  <Composer
-                    offline={offline}
-                    replying={replying}
-                    stopRequested={stopRequested}
-                    vision={vision}
-                    {...(initialPrefill?.text ? { initialText: initialPrefill.text } : {})}
-                    prefillValue={prefillValue}
-                    about={about}
-                    instructTarget={instructTarget}
-                    focusSignal={focusSignal}
-                    fill={fill}
-                    onAboutChange={setAbout}
-                    onClearInstruct={() => setInstructTarget(undefined)}
-                    onSend={handleComposerSend}
-                    onStop={handleStop}
-                    onInstruct={handleComposerInstruct}
-                    onError={setError}
-                    onPreview={setPreviewSrc}
-                    settle={settle}
+                <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1">
+                  <OutlineList
+                    groups={outlineGroups}
+                    activeId={activeOutlineId || activeGroup?.id || ''}
+                    activeGroupId={activeGroup?.id}
+                    compact
+                    onSelect={(id) => {
+                      setOutlineOpen(false);
+                      requestAnimationFrame(() => jumpToId(id));
+                    }}
                   />
                 </div>
               </div>
-
-              {/* Mirrors desktop outline width so composer aligns under the 720px reading column. */}
-              {outlineGroups.length > 0 && !taskPanelOpen && (
-                <span aria-hidden className="hidden w-60 shrink-0 desktop:block" />
-              )}
             </div>
-          </div>
-        </div>
+          )}
 
-        {/* Outline drawer (<1024 tablet, or desktop when task panel is open) / bottom sheet (phone) over scrim. */}
-        {outlineOpen && (
-          <div
-            className={
-              'fixed inset-0 z-40 flex flex-col justify-end tablet:flex-row tablet:justify-end' +
-              (taskPanelOpen ? '' : ' desktop:hidden')
-            }
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') closeOutline();
-            }}
-          >
-            <button
-              type="button"
-              aria-label={t('chat.outline.close')}
-              tabIndex={-1}
-              onClick={closeOutline}
-              className="absolute inset-0 cursor-pointer bg-overlay-scrim"
-            />
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-label={t('chat.outline.title')}
-              className="relative z-10 flex max-h-[72%] w-full flex-col rounded-t-sheet bg-surface-card p-3 pb-7 shadow-overlay tablet:h-full tablet:max-h-none tablet:w-80 tablet:rounded-none tablet:border-l tablet:border-line"
-            >
-              <div className="flex shrink-0 items-center pl-3">
-                <h2 className="flex-1 text-heading font-semibold text-text-primary">
-                  {t('chat.outline.title')}
-                </h2>
-                <button
-                  ref={outlineCloseRef}
-                  type="button"
-                  onClick={closeOutline}
-                  aria-label={t('chat.outline.close')}
-                  title={t('chat.outline.close')}
-                  className="flex size-11 cursor-pointer items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-                >
-                  <X aria-hidden size={20} />
-                </button>
-              </div>
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1">
-                <OutlineList
-                  groups={outlineGroups}
-                  activeId={activeOutlineId || activeGroup?.id || ''}
-                  activeGroupId={activeGroup?.id}
-                  compact
-                  onSelect={(id) => {
-                    setOutlineOpen(false);
-                    requestAnimationFrame(() => jumpToId(id));
-                  }}
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        <ImagePreviewDialog
-          src={previewSrc}
-          alt={t('assistant.imageAlt')}
-          onClose={() => setPreviewSrc(undefined)}
-        />
+          <ImagePreviewDialog
+            src={previewSrc}
+            alt={t('assistant.imageAlt')}
+            onClose={() => setPreviewSrc(undefined)}
+          />
+        </MarkdownMediaProvider>
       </main>
     );
   },

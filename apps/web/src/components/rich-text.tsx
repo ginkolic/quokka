@@ -34,6 +34,8 @@ export const RichText = memo(function RichText({
   surface = 'default',
   sectionPrefix,
   sectionOffset,
+  taskId,
+  onPreviewImage,
 }: MarkdownProps) {
   if (loadedMarkdown) {
     const Markdown = loadedMarkdown;
@@ -47,6 +49,8 @@ export const RichText = memo(function RichText({
         surface={surface}
         {...(sectionPrefix ? { sectionPrefix } : {})}
         {...(sectionOffset !== undefined ? { sectionOffset } : {})}
+        {...(taskId ? { taskId } : {})}
+        {...(onPreviewImage ? { onPreviewImage } : {})}
       >
         {children}
       </Markdown>
@@ -74,6 +78,8 @@ export const RichText = memo(function RichText({
         surface={surface}
         {...(sectionPrefix ? { sectionPrefix } : {})}
         {...(sectionOffset !== undefined ? { sectionOffset } : {})}
+        {...(taskId ? { taskId } : {})}
+        {...(onPreviewImage ? { onPreviewImage } : {})}
       >
         {children}
       </LazyMarkdown>

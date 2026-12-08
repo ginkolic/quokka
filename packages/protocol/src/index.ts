@@ -29,6 +29,7 @@ export type TaskStepCategory = Schemas['TaskStepCategory'];
 export type TaskDraftKind = Schemas['TaskDraftKind'];
 export type TaskDraft = Schemas['TaskDraft'];
 export type TaskTurn = Schemas['TaskTurn'];
+export type TaskOutputImage = Schemas['TaskOutputImage'];
 export type TaskDiff = Schemas['TaskDiff'];
 export type TaskFile = Schemas['TaskFile'];
 export type TaskFileContent = Schemas['TaskFileContent'];

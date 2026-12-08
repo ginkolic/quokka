@@ -14,6 +14,8 @@ import {
   CaretRight,
   Check,
   Copy,
+  FileText,
+  ImageBroken,
   WifiSlash,
   X,
 } from '@phosphor-icons/react';
@@ -29,6 +31,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { formatAttachmentSize } from '../lib/image.ts';
 import { navigate, PATHS, PLACE_LABEL_KEYS, type Place } from '../lib/router.ts';
 import { RichText } from './rich-text.tsx';
 import {
@@ -1166,12 +1169,145 @@ export function ImagePreviewDialog({
             <img
               src={src}
               alt={alt}
+              decoding="async"
+              referrerPolicy="no-referrer"
               className="max-h-[calc(90vh-88px)] max-w-full rounded-card bg-surface-sunken object-contain"
             />
           )}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+export interface AttachmentGalleryItem {
+  id?: string | undefined;
+  kind: 'image' | 'file';
+  url?: string | undefined;
+  filename?: string | undefined;
+  bytes?: number | undefined;
+  width?: number | undefined;
+  height?: number | undefined;
+  alt?: string | undefined;
+}
+
+function AttachmentImageTile({
+  item,
+  single,
+  onPreview,
+}: {
+  item: AttachmentGalleryItem;
+  single: boolean;
+  onPreview: (src: string) => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  const label = item.alt || item.filename || t('assistant.imageAlt');
+  if (failed || !item.url) {
+    return (
+      <span className="inline-flex min-h-11 items-center gap-2 rounded-card border border-line bg-surface-sunken px-3 py-2 text-caption text-text-muted">
+        <ImageBroken aria-hidden size={16} className="shrink-0" />
+        <span className="max-w-52 truncate">{item.filename ?? t('assistant.imageLoadFailed')}</span>
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onPreview(item.url!)}
+      aria-label={t('assistant.imagePreview')}
+      className="cursor-pointer overflow-hidden rounded-card border border-line bg-surface-sunken transition-opacity hover:opacity-90"
+    >
+      <img
+        src={item.url}
+        alt={label}
+        width={item.width}
+        height={item.height}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className={
+          single
+            ? 'block max-h-72 max-w-full object-contain tablet:max-w-96'
+            : 'block size-28 object-cover tablet:size-36'
+        }
+      />
+    </button>
+  );
+}
+
+/** Shared image and file attachment gallery for Conversation and Task messages (DESIGN 4, 8, 10). */
+export function AttachmentGallery({
+  attachments,
+  onPreview,
+  align = 'end',
+  ariaLabel,
+}: {
+  attachments: readonly AttachmentGalleryItem[];
+  onPreview: (src: string) => void;
+  align?: 'start' | 'end';
+  ariaLabel?: string | undefined;
+}) {
+  if (attachments.length === 0) return null;
+  const images = attachments.filter((a) => a.kind === 'image' && a.url);
+  const files = attachments.filter((a) => a.kind === 'file');
+  if (images.length === 0 && files.length === 0) return null;
+  const single = images.length === 1;
+  const alignCol = align === 'start' ? 'items-start' : 'items-end';
+  const alignRow = align === 'start' ? 'justify-start' : 'justify-end';
+
+  return (
+    <div aria-label={ariaLabel} className={`flex max-w-full flex-col gap-2 ${alignCol}`}>
+      {images.length > 0 && (
+        <div className={`flex max-w-full flex-wrap gap-2 ${alignRow}`}>
+          {images.map((img, i) => (
+            <AttachmentImageTile
+              key={`${img.id ?? img.url}-${i}`}
+              item={img}
+              single={single}
+              onPreview={onPreview}
+            />
+          ))}
+        </div>
+      )}
+      {files.length > 0 && (
+        <div className={`flex max-w-full flex-wrap gap-2 ${alignRow}`}>
+          {files.map((file, i) => {
+            const label = file.filename ?? file.id ?? t('assistant.attachFileOnly');
+            const content = (
+              <>
+                <FileText aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                <span className="min-w-0 max-w-52 flex-1 truncate font-mono text-caption text-text-primary">
+                  {label}
+                </span>
+                {file.bytes !== undefined && (
+                  <span className="shrink-0 text-caption text-text-muted">
+                    {formatAttachmentSize(file.bytes)}
+                  </span>
+                )}
+              </>
+            );
+            return file.url ? (
+              <a
+                key={`${file.id ?? label}-${i}`}
+                href={file.url}
+                download={file.filename ?? true}
+                className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-row border border-line bg-surface-card px-3 py-1.5 transition-colors hover:bg-surface-sunken"
+              >
+                {content}
+              </a>
+            ) : (
+              <span
+                key={`${file.id ?? label}-${i}`}
+                className="inline-flex min-h-11 max-w-full items-center gap-2 rounded-row border border-line bg-surface-card px-3 py-1.5"
+              >
+                {content}
+              </span>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 

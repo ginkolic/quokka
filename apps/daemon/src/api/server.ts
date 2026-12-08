@@ -34,6 +34,7 @@ import {
   listWorkspaceFiles,
   readWorkspaceFile,
   readWorkspaceFileRaw,
+  readWorkspaceImage,
   reposDiff,
   workspaceDiff,
   type TaskAttachmentInput,
@@ -1174,6 +1175,7 @@ function taskRoutes(
               const found = assistant?.readAttachment(attId);
               if (!found) return problem(res, 400, t('assistant.attachmentMissing'));
               taskAttachments.push({
+                meta: found.meta,
                 ...(found.meta.kind ? { kind: found.meta.kind } : {}),
                 ...(found.meta.filename ? { filename: found.meta.filename } : {}),
                 mimeType: found.meta.mimeType,
@@ -1344,7 +1346,7 @@ function taskRoutes(
     return problem(res, 404, t('api.notFound'));
   }
   const match = path.match(
-    /^\/tasks\/([\w-]{1,64})(\/steps|\/turns|\/diff|\/files|\/file|\/download|\/stop|\/resume|\/instruct|\/push|\/pr|\/clean|\/next)?$/,
+    /^\/tasks\/([\w-]{1,64})(\/steps|\/turns|\/diff|\/files|\/file|\/download|\/image|\/stop|\/resume|\/instruct|\/push|\/pr|\/clean|\/next)?$/,
   );
   if (!match) return problem(res, 404, t('api.notFound'));
   const [, id, action] = match as [string, string, string | undefined];
@@ -1434,6 +1436,28 @@ function taskRoutes(
       return problem(res, err.message === t('task.filesNotFound') ? 404 : 400, err.message);
     }
   }
+  if (req.method === 'GET' && action === '/image') {
+    const filePath = query.get('path') ?? '';
+    if (!task.workspace || !existsSync(task.workspace))
+      return problem(res, 404, t('task.filesNotFound'));
+    try {
+      const img = readWorkspaceImage(task.workspace, filePath);
+      res
+        .writeHead(200, {
+          'Content-Type': img.mimeType,
+          'Content-Length': String(img.bytes.length),
+          'Content-Disposition': 'inline',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+          'Cache-Control': 'private, max-age=60',
+        })
+        .end(img.bytes);
+      return;
+    } catch (err) {
+      if (!(err instanceof UserError)) throw err;
+      return problem(res, err.message === t('task.filesNotFound') ? 404 : 400, err.message);
+    }
+  }
   if (req.method === 'POST' && action === '/instruct') {
     void readJson(req, MESSAGE_BODY)
       .then(
@@ -1482,6 +1506,7 @@ function taskRoutes(
               const found = assistant?.readAttachment(attId);
               if (!found) return problem(res, 400, t('assistant.attachmentMissing'));
               taskAttachments.push({
+                meta: found.meta,
                 ...(found.meta.kind ? { kind: found.meta.kind } : {}),
                 ...(found.meta.filename ? { filename: found.meta.filename } : {}),
                 mimeType: found.meta.mimeType,
