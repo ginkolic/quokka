@@ -16,7 +16,15 @@ import {
   X,
   type Icon as PhosphorIcon,
 } from '@phosphor-icons/react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { BrandMark } from './components/brand-mark.tsx';
 import { CommandPalette } from './components/command-palette.tsx';
 import { EmptyState, ConnectionState, LinkButton, NeedsYouCount } from './components/parts.tsx';
@@ -43,8 +51,18 @@ import {
   RAIL_FOOT_PLACES,
   RAIL_PRIMARY_PLACES,
 } from './lib/shell-nav.ts';
+import {
+  clampTasksSidebarWidth,
+  maxTasksSidebarWidth,
+  nextTasksSidebarWidthForKey,
+  resetTasksSidebarWidth,
+  setTasksSidebarWidth,
+  TASKS_SIDEBAR_MIN_WIDTH,
+  useTasksSidebarWidth,
+} from './lib/tasks-sidebar-width.ts';
 import { useNeedsYouWithDraft } from './lib/use-needs-you.ts';
 import { useNow } from './lib/use-now.ts';
+import { ON_DEMAND_SCROLLBAR_CLASS, useOnDemandScrollbar } from './lib/use-on-demand-scrollbar.ts';
 import { ChatPage } from './pages/chat.tsx';
 import { TodayPage } from './pages/today.tsx';
 import { ReportPage } from './pages/report.tsx';
@@ -478,6 +496,174 @@ const widthOf = (place: Place, taskId: string | undefined) =>
 
 const WIDE_DETAIL_QUERY = '(min-width: 1280px)';
 
+export function TasksWorkbenchSplit({
+  state,
+  splitTaskId,
+  onSelectTask,
+}: {
+  state: ReturnType<typeof useNeedsYouWithDraft>['state'];
+  splitTaskId: string | undefined;
+  onSelectTask: (task: Task) => void;
+}) {
+  const savedWidth = useTasksSidebarWidth();
+  const workbenchRef = useRef<HTMLDivElement>(null);
+  const bindSidebarScrollbar = useOnDemandScrollbar<HTMLElement>();
+  const [containerWidth, setContainerWidth] = useState<number | undefined>();
+  const [dragging, setDragging] = useState(false);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+    lastWidth: number;
+    moved: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const el = workbenchRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const next = el.getBoundingClientRect().width;
+      if (next > 0) setContainerWidth(next);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!dragging || typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const prevCursor = root.style.cursor;
+    const prevSelect = root.style.userSelect;
+    root.style.cursor = 'col-resize';
+    root.style.userSelect = 'none';
+    return () => {
+      root.style.cursor = prevCursor;
+      root.style.userSelect = prevSelect;
+    };
+  }, [dragging]);
+
+  const effectiveWidth = clampTasksSidebarWidth(savedWidth, containerWidth);
+  const maxWidth = maxTasksSidebarWidth(containerWidth);
+
+  const handleResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic or unsupported pointer capture in tests.
+    }
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: effectiveWidth,
+      lastWidth: effectiveWidth,
+      moved: false,
+    };
+    setDragging(true);
+  };
+
+  const handleResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    const next = clampTasksSidebarWidth(
+      active.startWidth + (event.clientX - active.startX),
+      containerWidth,
+    );
+    if (next !== active.lastWidth) active.moved = true;
+    active.lastWidth = next;
+    setTasksSidebarWidth(next, false);
+  };
+
+  const handleResizeEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+    if (active.moved) setTasksSidebarWidth(active.lastWidth, true);
+  };
+
+  const handleResizeCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+    setTasksSidebarWidth(active.startWidth, false);
+  };
+
+  const handleResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const next = nextTasksSidebarWidthForKey({
+      key: event.key,
+      shiftKey: event.shiftKey,
+      currentWidth: effectiveWidth,
+      containerWidth,
+    });
+    if (next === undefined) return;
+    event.preventDefault();
+    setTasksSidebarWidth(next, true);
+  };
+
+  return (
+    <div ref={workbenchRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <aside
+        ref={bindSidebarScrollbar}
+        aria-label={t('tasks.list')}
+        style={{ width: `${effectiveWidth}px` }}
+        className={`${ON_DEMAND_SCROLLBAR_CLASS} flex h-full shrink-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain bg-surface-page py-4 pr-2 pl-3`}
+      >
+        <TasksPage state={state} split selectedTaskId={splitTaskId} onSelectTask={onSelectTask} />
+      </aside>
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={t('tasks.sidebarResize')}
+        aria-valuenow={effectiveWidth}
+        aria-valuemin={TASKS_SIDEBAR_MIN_WIDTH}
+        aria-valuemax={maxWidth}
+        tabIndex={0}
+        title={t('tasks.sidebarResizeHint')}
+        onPointerDown={handleResizeStart}
+        onPointerMove={handleResizeMove}
+        onPointerUp={handleResizeEnd}
+        onPointerCancel={handleResizeCancel}
+        onLostPointerCapture={handleResizeEnd}
+        onDoubleClick={() => resetTasksSidebarWidth()}
+        onKeyDown={handleResizeKeyDown}
+        className="group relative z-10 -mr-2 flex w-2 shrink-0 cursor-col-resize touch-none select-none focus-visible:outline-none"
+      >
+        <span aria-hidden className="h-full w-px bg-line" />
+        <span
+          aria-hidden
+          className={
+            'pointer-events-none absolute inset-y-0 left-0 w-0.5 transition-opacity ' +
+            (dragging
+              ? 'bg-accent opacity-100'
+              : 'bg-text-muted opacity-0 group-hover:opacity-60 group-focus-visible:bg-accent group-focus-visible:opacity-100')
+          }
+        />
+      </div>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {splitTaskId ? (
+          <TaskPage id={splitTaskId} state={state} inSplit />
+        ) : (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-8">
+            <EmptyState icon={ListChecks} title={t('tasks.splitEmptyTitle')}>
+              <p className="max-w-90 text-secondary text-text-secondary">
+                {t('tasks.splitEmptyBody')}
+              </p>
+              <LinkButton href={PATHS.chat} onClick={onLinkClick('chat', 'tasks')} primary>
+                {t('tasks.emptyAction')}
+              </LinkButton>
+            </EmptyState>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const route = useRoute();
   const place = route.place;
@@ -640,39 +826,11 @@ export function App() {
             )}
             {place !== 'chat' &&
               (showTasksWorkbench ? (
-                <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                  <aside
-                    aria-label={t('tasks.list')}
-                    className="qk-gutter flex h-full w-70 shrink-0 flex-col overflow-x-hidden overflow-y-auto border-r border-line bg-surface-page px-3 py-4"
-                  >
-                    <TasksPage
-                      state={needsYou}
-                      split
-                      selectedTaskId={splitTaskId}
-                      onSelectTask={(task) => navigateTo(taskPath(task.id))}
-                    />
-                  </aside>
-                  <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                    {splitTaskId ? (
-                      <TaskPage id={splitTaskId} state={needsYou} inSplit />
-                    ) : (
-                      <div className="flex min-h-0 flex-1 items-center justify-center p-8">
-                        <EmptyState icon={ListChecks} title={t('tasks.splitEmptyTitle')}>
-                          <p className="max-w-90 text-secondary text-text-secondary">
-                            {t('tasks.splitEmptyBody')}
-                          </p>
-                          <LinkButton
-                            href={PATHS.chat}
-                            onClick={onLinkClick('chat', 'tasks')}
-                            primary
-                          >
-                            {t('tasks.emptyAction')}
-                          </LinkButton>
-                        </EmptyState>
-                      </div>
-                    )}
-                  </div>
-                </div>
+                <TasksWorkbenchSplit
+                  state={needsYou}
+                  splitTaskId={splitTaskId}
+                  onSelectTask={(task) => navigateTo(taskPath(task.id))}
+                />
               ) : route.taskId ? (
                 <TaskPage id={route.taskId} state={needsYou} />
               ) : (
