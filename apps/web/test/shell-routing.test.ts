@@ -285,7 +285,7 @@ describe('desktop rail, BackLink, and search overlay', () => {
         route: routeOf('/chat', 'today'),
       }),
     );
-    assert.match(html, /max-w-\[calc\(var\(--qk-reading-width\)\+352px\)\]/);
+    assert.match(html, /max-w-\[calc\(var\(--qk-reading-width\)\+120px\)\]/);
     assert.doesNotMatch(html, /hidden desktop:block/);
     assert.match(html, new RegExp(`>${t('nav.today')}<`));
   });

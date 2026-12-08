@@ -1815,6 +1815,8 @@ export const zhCN = {
   'chat.outline.current': '目录，正在看：{title}',
   'chat.outline.close': '关闭目录',
   'chat.outline.aboutTitle': '{about} · {text}',
+  'chat.outline.position': '第 {index} / {total} 条',
+  'chat.outline.itemAria': '第 {index} / {total} 条：{title}',
   'chat.code.expandAll': '展开全部 {count} 行',
   'chat.code.collapse': '收起',
   'chat.code.scrollRegion': '{lang} 代码，可以左右滑动',

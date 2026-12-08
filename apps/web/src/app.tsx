@@ -468,7 +468,7 @@ export function Header({
         <div
           className={
             (chatWidthAligned
-              ? 'mx-auto flex min-h-14 w-full max-w-[calc(var(--qk-reading-width)+352px)] items-center justify-between gap-4 px-4 tablet:px-6'
+              ? 'mx-auto flex min-h-14 w-full max-w-[calc(var(--qk-reading-width)+120px)] items-center justify-between gap-4 px-4 tablet:px-6'
               : `mx-auto flex min-h-14 w-full max-w-(--qk-reading-width) items-center justify-between gap-4 px-4 tablet:px-8 ${widthOf(place, taskId)}`) +
             (reserveWindowControls ? ' pr-36' : '')
           }

@@ -12,6 +12,7 @@ import {
   countCodeLines,
   createWebChatScrollController,
   extractMarkdownSections,
+  extractOutlinePreview,
   holdQueueOnStop,
   INITIAL_CHAT_WINDOW,
   isScrolledAwayFromContent,
@@ -404,4 +405,50 @@ test('computeSmoothScrollStep converges monotonically and onSmoothScrollStep kee
     scrollHeight: 860,
   });
   assert.equal(afterUserUp.pinnedToBottom, false);
+});
+
+test('extractOutlinePreview strips markdown fences and formatting and truncates cleanly', () => {
+  const md = [
+    '## 补充说明',
+    '',
+    'Paseo 的 **Relay** 服务是完全开源的（`getpaseo/relay`），支持 [Docker](https://example.com)。',
+    '```bash',
+    'docker run --rm relay',
+    '```',
+    '- 支持端到端加密',
+  ].join('\n');
+
+  assert.equal(
+    extractOutlinePreview(md),
+    '补充说明 Paseo 的 Relay 服务是完全开源的（getpaseo/relay），支持 Docker。 支持端到端加密',
+  );
+  assert.equal(extractOutlinePreview('a'.repeat(40), 12), `${'a'.repeat(12)}…`);
+  assert.equal(extractOutlinePreview(''), '');
+});
+
+test('buildChatOutline populates reply preview snippet and turn timestamp for desktop hover cards', () => {
+  const now = new Date(2026, 11, 8, 11, 30).getTime();
+  const qAt = new Date(2026, 11, 8, 11, 8).toISOString();
+  const messages: ChatMessage[] = [
+    {
+      id: 10,
+      role: 'user',
+      text: '如果想自建 paseo relay，怎么搞',
+      at: qAt,
+    },
+    {
+      id: 11,
+      role: 'assistant',
+      text: 'Paseo 的 Relay 服务是完全开源的，官方也直接发布了 **Docker 镜像**。',
+      at: new Date(2026, 11, 8, 11, 8, 25).toISOString(),
+    },
+  ];
+  const grouped = groupConversation(messages, false);
+  const outline = buildChatOutline(grouped.entries, now);
+  assert.equal(outline.length, 1);
+  assert.equal(outline[0]?.at, qAt);
+  assert.equal(
+    outline[0]?.preview,
+    'Paseo 的 Relay 服务是完全开源的，官方也直接发布了 Docker 镜像。',
+  );
 });
