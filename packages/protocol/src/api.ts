@@ -2286,11 +2286,11 @@ export interface components {
              */
             auth: "oauth" | "bearer" | "none";
         };
-        /** @description Add a named local directory mount in Settings. */
+        /** @description Add a named local directory mount in Settings. Omit `mode` to auto-detect (`git-worktree` for Git repos, otherwise `read-write`). */
         NewLocalMount: {
             alias: string;
             path: string;
-            mode: components["schemas"]["LocalMountMode"];
+            mode?: components["schemas"]["LocalMountMode"];
         };
         /** @description Install or replace a Quokka-managed skill directly as the user. */
         NewSkill: {

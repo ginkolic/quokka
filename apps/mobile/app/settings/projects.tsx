@@ -1,7 +1,7 @@
 // Settings → Directories & Projects on phone (PRODUCT 3.2; DESIGN 2, 7, 10, 12, 13, 15):
 // Unified local directory list with a host directory browser sheet (no manual path typing on a
 // phone keyboard), automatic Git detection and alias suggestion, followed by multi-repo projects.
-import type { DirectoryBrowseResult, LocalMount, LocalMountMode, Project } from '@quokka/protocol';
+import type { DirectoryBrowseResult, LocalMount, Project } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { Stack } from 'expo-router';
 import {
@@ -26,7 +26,6 @@ import {
   Button,
   Card,
   OfflineBanner,
-  SegmentedControl,
   SkeletonRows,
 } from '../../src/components/ui.tsx';
 import { useQuokka } from '../../src/state/quokka.tsx';
@@ -291,22 +290,10 @@ function LocalDirectoriesCard({ mounts, projects }: { mounts: LocalMount[]; proj
   const [mountPath, setMountPath] = useState('');
   const [alias, setAlias] = useState('');
   const [aliasEdited, setAliasEdited] = useState(false);
-  const [mode, setMode] = useState<LocalMountMode>('read-only');
   const [probe, setProbe] = useState<DirectoryBrowseResult | undefined>();
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
-
-  const modeOptions = useMemo(() => {
-    const base: { value: LocalMountMode; label: string }[] = [
-      { value: 'read-only', label: t('mounts.mode.readOnly') },
-      { value: 'read-write', label: t('mounts.mode.readWrite') },
-    ];
-    if (probe?.isGitRepo || mode === 'git-worktree') {
-      return [{ value: 'git-worktree' as const, label: t('settings.dirs.typeGitTag') }, ...base];
-    }
-    return base;
-  }, [probe?.isGitRepo, mode]);
 
   const applyProbe = (res: DirectoryBrowseResult) => {
     const effective = res.isGitRepo && res.gitRoot ? res.gitRoot : res.path;
@@ -314,7 +301,6 @@ function LocalDirectoriesCard({ mounts, projects }: { mounts: LocalMount[]; proj
     setMountPath(effective);
     setError(undefined);
     if (!aliasEdited) setAlias(res.suggestedAlias ?? suggestAlias(effective));
-    if (!res.sensitive) setMode(res.isGitRepo ? 'git-worktree' : 'read-only');
   };
 
   const closeForm = () => {
@@ -322,7 +308,6 @@ function LocalDirectoriesCard({ mounts, projects }: { mounts: LocalMount[]; proj
     setMountPath('');
     setAlias('');
     setAliasEdited(false);
-    setMode('read-only');
     setProbe(undefined);
     setError(undefined);
   };
@@ -336,7 +321,6 @@ function LocalDirectoriesCard({ mounts, projects }: { mounts: LocalMount[]; proj
     const res = await client.addLocalMount({
       alias: effectiveAlias,
       path: mountPath.trim(),
-      mode,
     });
     setSaving(false);
     if (res.ok) {
@@ -348,22 +332,14 @@ function LocalDirectoriesCard({ mounts, projects }: { mounts: LocalMount[]; proj
 
   return (
     <View style={{ gap: theme.space['2'] }}>
-      <View style={{ gap: theme.space['1'], paddingHorizontal: theme.space['1'] }}>
-        <Text
-          accessibilityRole="header"
-          style={[
-            textStyle(theme, 'secondary', 'semibold'),
-            { color: theme.color['text.secondary'] },
-          ]}
-        >
-          {t('settings.dirs.title')}
-        </Text>
-        <Text
-          style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
-        >
-          {t('settings.dirs.subtitle')}
-        </Text>
-      </View>
+      <Text
+        style={[
+          textStyle(theme, 'caption', 'regular'),
+          { color: theme.color['text.muted'], paddingHorizontal: theme.space['1'] },
+        ]}
+      >
+        {t('settings.dirs.subtitle')}
+      </Text>
 
       <Card style={styles.borderlessCard}>
         {mounts.length === 0 && !formOpen ? (
@@ -424,11 +400,9 @@ function LocalDirectoriesCard({ mounts, projects }: { mounts: LocalMount[]; proj
                     >
                       {isGit
                         ? t('settings.dirs.typeGitTag')
-                        : t(
-                            mount.mode === 'read-write'
-                              ? 'mounts.mode.readWrite'
-                              : 'mounts.mode.readOnly',
-                          )}
+                        : mount.mode === 'read-only'
+                          ? t('mounts.mode.readOnly')
+                          : t('settings.dirs.typeFolderTag')}
                     </Text>
                     {belongsTo.map((projectName) => (
                       <Text
@@ -562,7 +536,20 @@ function LocalDirectoriesCard({ mounts, projects }: { mounts: LocalMount[]; proj
                   },
                 ]}
               />
-              {probe?.isGitRepo && (
+              {probe?.sensitive ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['1'] }}>
+                  <Warning size={16} color={theme.color['status.needsYou']} />
+                  <Text
+                    style={[
+                      styles.flex1,
+                      textStyle(theme, 'caption', 'regular'),
+                      { color: theme.color['status.needsYou'] },
+                    ]}
+                  >
+                    {t('settings.dirs.sensitiveBlocked')}
+                  </Text>
+                </View>
+              ) : probe?.isGitRepo ? (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['1'] }}>
                   <CheckCircle size={16} color={theme.color['status.done']} />
                   <Text
@@ -575,66 +562,54 @@ function LocalDirectoriesCard({ mounts, projects }: { mounts: LocalMount[]; proj
                     {t('settings.dirs.detectedGit')}
                   </Text>
                 </View>
-              )}
+              ) : probe ? (
+                <Text
+                  style={[
+                    textStyle(theme, 'caption', 'regular'),
+                    { color: theme.color['text.secondary'] },
+                  ]}
+                >
+                  {t('settings.dirs.detectedFolder')}
+                </Text>
+              ) : null}
             </View>
 
-            {mountPath.trim().length > 0 && (
-              <>
-                <View style={{ gap: theme.space['1'] }}>
-                  <Text
-                    style={[
-                      textStyle(theme, 'secondary', 'medium'),
-                      { color: theme.color['text.secondary'] },
-                    ]}
-                  >
-                    {t('settings.mounts.modeLabel')}
-                  </Text>
-                  <SegmentedControl
-                    surface="page"
-                    options={modeOptions}
-                    value={mode}
-                    disabled={saving}
-                    accessibilityLabel={t('settings.mounts.modeLabel')}
-                    onChange={(next) => setMode(next)}
-                  />
-                </View>
-
-                <View style={{ gap: theme.space['1'] }}>
-                  <Text
-                    style={[
-                      textStyle(theme, 'secondary', 'medium'),
-                      { color: theme.color['text.secondary'] },
-                    ]}
-                  >
-                    {t('settings.mounts.aliasLabel')}
-                  </Text>
-                  <TextInput
-                    value={alias}
-                    onChangeText={(next) => {
-                      setAlias(next);
-                      setAliasEdited(Boolean(next.trim()));
-                    }}
-                    editable={!saving}
-                    placeholder={t('settings.mounts.aliasPlaceholder')}
-                    placeholderTextColor={theme.color['text.muted']}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    style={[
-                      monoStyle(theme, 'body'),
-                      {
-                        minHeight: theme.size.touch,
-                        borderRadius: theme.radius.button,
-                        borderWidth: StyleSheet.hairlineWidth,
-                        borderColor: theme.color.line,
-                        backgroundColor: theme.color['surface.sunken'],
-                        color: theme.color['text.primary'],
-                        paddingHorizontal: theme.space['3'],
-                        paddingVertical: theme.space['2'],
-                      },
-                    ]}
-                  />
-                </View>
-              </>
+            {mountPath.trim().length > 0 && !probe?.sensitive && (
+              <View style={{ gap: theme.space['1'] }}>
+                <Text
+                  style={[
+                    textStyle(theme, 'secondary', 'medium'),
+                    { color: theme.color['text.secondary'] },
+                  ]}
+                >
+                  {t('settings.mounts.aliasLabel')}
+                </Text>
+                <TextInput
+                  value={alias}
+                  onChangeText={(next) => {
+                    setAlias(next);
+                    setAliasEdited(Boolean(next.trim()));
+                  }}
+                  editable={!saving}
+                  placeholder={t('settings.mounts.aliasPlaceholder')}
+                  placeholderTextColor={theme.color['text.muted']}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  style={[
+                    monoStyle(theme, 'body'),
+                    {
+                      minHeight: theme.size.touch,
+                      borderRadius: theme.radius.button,
+                      borderWidth: StyleSheet.hairlineWidth,
+                      borderColor: theme.color.line,
+                      backgroundColor: theme.color['surface.sunken'],
+                      color: theme.color['text.primary'],
+                      paddingHorizontal: theme.space['3'],
+                      paddingVertical: theme.space['2'],
+                    },
+                  ]}
+                />
+              </View>
             )}
 
             <Alert message={error} />

@@ -321,14 +321,16 @@ export async function browseDirectories(
   };
 }
 
-/** Validate a user-supplied mount definition and return its canonical real path. */
+/** Validate a user-supplied mount definition and return its canonical real path and resolved mode. */
 export async function validateNewMount(
-  input: { alias: string; path: string; mode: LocalMountMode },
+  input: { alias: string; path: string; mode?: LocalMountMode },
   stateRoot?: string,
 ): Promise<{ alias: string; path: string; mode: LocalMountMode }> {
   const alias = input.alias.trim();
   if (!MOUNT_ALIAS_RE.test(alias)) throw new UserError(t('mounts.badAlias'));
-  if (!MOUNT_MODES.includes(input.mode)) throw new UserError(t('api.badBody'));
+  if (input.mode !== undefined && !MOUNT_MODES.includes(input.mode)) {
+    throw new UserError(t('api.badBody'));
+  }
   const rawPath = input.path.trim();
   if (!rawPath || rawPath.includes('\0') || !isAbsolute(rawPath)) {
     throw new UserError(t('mounts.badPath'));
@@ -342,6 +344,20 @@ export async function validateNewMount(
   }
   if (isSensitiveMountPath(realPath, stateRoot)) {
     throw new UserError(t('mounts.sensitivePath'));
+  }
+  if (input.mode === undefined) {
+    if (hasGitAncestor(realPath)) {
+      try {
+        const top = await git(realPath, ['rev-parse', '--show-toplevel']);
+        const topReal = safeRealpath(top);
+        if (!isSensitiveMountPath(topReal, stateRoot)) {
+          return { alias, path: topReal, mode: 'git-worktree' };
+        }
+      } catch {
+        // Git detection failed (e.g. bare repo, dubious ownership, or missing git); fall back seamlessly to read-write.
+      }
+    }
+    return { alias, path: realPath, mode: 'read-write' };
   }
   if (input.mode === 'git-worktree') {
     try {

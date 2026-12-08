@@ -19,7 +19,14 @@ import type {
   RepositorySource,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { CheckCircle, FolderOpen, GitBranch, Plus, Warning } from '@phosphor-icons/react';
+import {
+  CaretDown,
+  CheckCircle,
+  FolderOpen,
+  GitBranch,
+  Plus,
+  Warning,
+} from '@phosphor-icons/react';
 import { useId, useMemo, useState } from 'react';
 import { DirectoryPickerDialog } from '../components/directory-picker-dialog.tsx';
 import {
@@ -47,7 +54,6 @@ const problem = (result: Result) =>
 export const PROJECT_FOLD = 4;
 const NEW_LOCAL = '__new__';
 const tagClass = 'rounded-mark bg-surface-sunken px-2 py-1 text-caption text-text-secondary';
-const headingClass = 'text-secondary font-semibold text-text-secondary';
 const labelClass = 'text-secondary font-medium text-text-secondary';
 const rowClass = 'flex flex-wrap items-start justify-between gap-3 px-4 py-4 tablet:flex-nowrap';
 
@@ -226,13 +232,12 @@ export function LocalDirectoriesSection({
   const [path, setPath] = useState('');
   const [alias, setAlias] = useState('');
   const [aliasEdited, setAliasEdited] = useState(false);
-  const [mode, setMode] = useState<LocalMountMode>('read-only');
   const [probing, setProbing] = useState(false);
   const [probe, setProbe] = useState<DirectoryBrowseResult | undefined>();
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
-  const ids = { path: useId(), alias: useId(), mode: useId() };
+  const ids = { path: useId(), alias: useId() };
 
   const applyProbeResult = (res: DirectoryBrowseResult) => {
     const effectivePath = res.isGitRepo && res.gitRoot ? res.gitRoot : res.path;
@@ -241,9 +246,6 @@ export function LocalDirectoriesSection({
     setError(undefined);
     if (!aliasEdited) {
       setAlias(res.suggestedAlias ?? suggestAliasFromPath(effectivePath));
-    }
-    if (!res.sensitive) {
-      setMode(res.isGitRepo ? 'git-worktree' : 'read-only');
     }
   };
 
@@ -271,33 +273,16 @@ export function LocalDirectoriesSection({
     setPath('');
     setAlias('');
     setAliasEdited(false);
-    setMode('read-only');
     setProbe(undefined);
     setProbing(false);
     setError(undefined);
   };
-
-  const modeOptions = useMemo(() => {
-    const base = [
-      { value: 'read-only', label: t('settings.dirs.modeReadOnly') },
-      { value: 'read-write', label: t('settings.dirs.modeReadWrite') },
-    ];
-    if (probe?.isGitRepo || mode === 'git-worktree') {
-      return [{ value: 'git-worktree', label: t('settings.dirs.modeGit') }, ...base];
-    }
-    return base;
-  }, [probe?.isGitRepo, mode]);
 
   const effectiveAlias = alias.trim() || suggestAliasFromPath(path);
   const blockedBySensitive = Boolean(probe?.sensitive);
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h3 className={headingClass}>{t('settings.dirs.title')}</h3>
-        <p className={noteClass}>{t('settings.dirs.subtitle')}</p>
-      </div>
-
       <div className={`${cardClass} flex flex-col divide-y divide-line overflow-hidden`}>
         {mounts.length === 0 && !formOpen ? (
           <p className="px-4 py-4 text-secondary text-text-secondary">{t('settings.dirs.empty')}</p>
@@ -315,11 +300,9 @@ export function LocalDirectoriesSection({
                     <span className={tagClass}>
                       {isGit
                         ? t('settings.dirs.typeGitTag')
-                        : t(
-                            mount.mode === 'read-write'
-                              ? 'mounts.mode.readWrite'
-                              : 'mounts.mode.readOnly',
-                          )}
+                        : mount.mode === 'read-only'
+                          ? t('mounts.mode.readOnly')
+                          : t('settings.dirs.typeFolderTag')}
                     </span>
                     {belongsTo.map((projectName) => (
                       <span key={projectName} className={tagClass}>
@@ -367,7 +350,6 @@ export function LocalDirectoriesSection({
               void addLocalMount({
                 alias: effectiveAlias,
                 path: path.trim(),
-                mode,
               }).then((result) => {
                 setSaving(false);
                 setError(problem(result));
@@ -443,43 +425,27 @@ export function LocalDirectoriesSection({
             </div>
 
             {path.trim() && !blockedBySensitive && (
-              <div className="grid grid-cols-1 gap-3 tablet:grid-cols-2">
-                <div className="flex flex-col gap-1">
-                  <label htmlFor={ids.mode} className={labelClass}>
-                    {t('settings.mounts.modeLabel')}
-                  </label>
-                  <SelectField
-                    id={ids.mode}
-                    value={mode}
-                    disabled={saving || probing}
-                    options={modeOptions}
-                    onValueChange={(next) => setMode(next as LocalMountMode)}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label htmlFor={ids.alias} className={labelClass}>
-                    {t('settings.mounts.aliasLabel')}
-                  </label>
-                  <input
-                    id={ids.alias}
-                    type="text"
-                    required
-                    value={alias}
-                    disabled={saving}
-                    placeholder={t('settings.mounts.aliasPlaceholder')}
-                    spellCheck={false}
-                    autoCapitalize="off"
-                    autoComplete="off"
-                    onChange={(event) => {
-                      setAlias(event.target.value);
-                      setAliasEdited(Boolean(event.target.value.trim()));
-                    }}
-                    className={`${fieldClass} font-mono`}
-                  />
-                  <span className="text-caption text-text-muted">
-                    {t('settings.dirs.aliasHint')}
-                  </span>
-                </div>
+              <div className="flex flex-col gap-1">
+                <label htmlFor={ids.alias} className={labelClass}>
+                  {t('settings.mounts.aliasLabel')}
+                </label>
+                <input
+                  id={ids.alias}
+                  type="text"
+                  required
+                  value={alias}
+                  disabled={saving}
+                  placeholder={t('settings.mounts.aliasPlaceholder')}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  onChange={(event) => {
+                    setAlias(event.target.value);
+                    setAliasEdited(Boolean(event.target.value.trim()));
+                  }}
+                  className={`${fieldClass} font-mono`}
+                />
+                <span className="text-caption text-text-muted">{t('settings.dirs.aliasHint')}</span>
               </div>
             )}
 
@@ -925,7 +891,7 @@ function ProjectCard({ project, mounts }: { project: Project; mounts: LocalMount
   );
 }
 
-/** Optional multi-repository grouping; stays quiet at the bottom when unused. */
+/** Optional multi-repository grouping; collapsed behind an advanced disclosure when unused. */
 export function ProjectsSection({
   projects,
   mounts,
@@ -933,48 +899,65 @@ export function ProjectsSection({
   projects: Project[];
   mounts: LocalMount[];
 }) {
+  const [open, setOpen] = useState(projects.length > 0);
   const [adding, setAdding] = useState(false);
 
-  if (projects.length === 0 && !adding) {
-    return (
-      <div className="flex flex-col gap-3">
-        <div className="flex flex-col gap-1">
-          <h3 className={headingClass}>{t('settings.projects.title')}</h3>
-        </div>
-        <div className={`${cardClass} flex flex-wrap items-center justify-between gap-3 px-4 py-4`}>
-          <p className="min-w-0 flex-1 text-secondary text-text-secondary">
-            {t('settings.projects.empty')}
-          </p>
-          <Button type="button" variant="secondary" onClick={() => setAdding(true)}>
-            <Plus aria-hidden size={16} />
-            <span>{t('settings.projects.add')}</span>
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-col gap-1">
-        <h3 className={headingClass}>{t('settings.projects.title')}</h3>
-        <p className={noteClass}>{t('settings.projects.subtitle')}</p>
+    <details
+      open={open || adding}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      className="group/advanced flex flex-col gap-3"
+    >
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-card border border-line bg-surface-card px-4 py-3 transition-colors hover:bg-surface-sunken/60">
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-secondary font-semibold text-text-primary">
+            {t('settings.projects.title')}
+          </span>
+          <span className="text-caption text-text-secondary">
+            {t('settings.projects.advancedHint')}
+          </span>
+        </span>
+        <CaretDown
+          aria-hidden
+          size={16}
+          className="shrink-0 text-text-muted transition-transform group-open/advanced:rotate-180 motion-reduce:transition-none"
+        />
+      </summary>
+
+      <div className="mt-3 flex flex-col gap-3">
+        {projects.length === 0 && !adding ? (
+          <div
+            className={`${cardClass} flex flex-wrap items-center justify-between gap-3 px-4 py-4`}
+          >
+            <p className="min-w-0 flex-1 text-secondary text-text-secondary">
+              {t('settings.projects.empty')}
+            </p>
+            <Button type="button" variant="secondary" onClick={() => setAdding(true)}>
+              <Plus aria-hidden size={16} />
+              <span>{t('settings.projects.add')}</span>
+            </Button>
+          </div>
+        ) : (
+          <>
+            <p className={noteClass}>{t('settings.projects.subtitle')}</p>
+            {projects.map((project) => (
+              <ProjectCard key={project.id} project={project} mounts={mounts} />
+            ))}
+            {adding ? (
+              <div className={`${cardClass} overflow-hidden`}>
+                <ProjectEditor mounts={mounts} onDone={() => setAdding(false)} />
+              </div>
+            ) : (
+              <div className="flex">
+                <Button type="button" variant="secondary" onClick={() => setAdding(true)}>
+                  <Plus aria-hidden size={16} />
+                  <span>{t('settings.projects.add')}</span>
+                </Button>
+              </div>
+            )}
+          </>
+        )}
       </div>
-      {projects.map((project) => (
-        <ProjectCard key={project.id} project={project} mounts={mounts} />
-      ))}
-      {adding ? (
-        <div className={`${cardClass} overflow-hidden`}>
-          <ProjectEditor mounts={mounts} onDone={() => setAdding(false)} />
-        </div>
-      ) : (
-        <div className="flex">
-          <Button type="button" variant="secondary" onClick={() => setAdding(true)}>
-            <Plus aria-hidden size={16} />
-            <span>{t('settings.projects.add')}</span>
-          </Button>
-        </div>
-      )}
-    </div>
+    </details>
   );
 }

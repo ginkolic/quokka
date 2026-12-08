@@ -1590,11 +1590,11 @@ model ProjectRepositoryChange {
   readonly?: boolean;
 }
 
-/** Add a named local directory mount in Settings. */
+/** Add a named local directory mount in Settings. Omit `mode` to auto-detect (`git-worktree` for Git repos, otherwise `read-write`). */
 model NewLocalMount {
   `alias`: string;
   path: string;
-  mode: LocalMountMode;
+  mode?: LocalMountMode;
 }
 
 /** One browsable subdirectory shown in the user-only Settings directory picker. */
