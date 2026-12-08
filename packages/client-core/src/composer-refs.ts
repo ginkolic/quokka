@@ -163,11 +163,11 @@ export function suggestProjectNameFromPath(
   existingNames: Iterable<string>,
   preferred?: string,
 ): string {
-  const folder = rawPath
-    .trim()
-    .replace(/[\\/]+$/, '')
-    .split(/[\\/]/)
-    .pop();
+  let trimmed = rawPath.trim();
+  while (trimmed.endsWith('/') || trimmed.endsWith('\\')) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  const folder = trimmed.split(/[\\/]/).pop();
   const base = (preferred?.trim() || folder?.trim() || 'project')
     .replace(/[\r\n\t]+/g, ' ')
     .slice(0, 40);
