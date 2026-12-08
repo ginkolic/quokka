@@ -26,6 +26,7 @@ import type {
   MemoryNode,
   MemoryView,
   NewLocalMount,
+  UpdateLocalMount,
   ProjectChange,
   TaskRepositoryChoice,
   NewSkill,
@@ -756,6 +757,14 @@ export const browseDirectories = (path?: string, options: Options = {}) => {
 /** Add a named local workspace mount in Settings. */
 export const addLocalMount = (mount: NewLocalMount, options: Options = {}) =>
   call<Settings>('/settings/mounts', { method: 'POST', body: mount }, options);
+
+/** Update a named local workspace mount's alias and/or access mode in Settings. */
+export const updateLocalMount = (alias: string, change: UpdateLocalMount, options: Options = {}) =>
+  call<Settings>(
+    `/settings/mounts/${encodeURIComponent(alias)}`,
+    { method: 'PUT', body: change },
+    options,
+  );
 
 /** Remove a named local workspace mount by alias. */
 export const removeLocalMount = (alias: string, options: Options = {}) =>
@@ -1566,6 +1575,8 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
       setCleanup(workspaceDays, opts(o)),
     browseDirectories: (path?: string, o?: CallOptions) => browseDirectories(path, opts(o)),
     addLocalMount: (mount: NewLocalMount, o?: CallOptions) => addLocalMount(mount, opts(o)),
+    updateLocalMount: (alias: string, change: UpdateLocalMount, o?: CallOptions) =>
+      updateLocalMount(alias, change, opts(o)),
     removeLocalMount: (alias: string, o?: CallOptions) => removeLocalMount(alias, opts(o)),
     addProject: (project: ProjectChange, o?: CallOptions) => addProject(project, opts(o)),
     setProject: (id: string, project: ProjectChange, o?: CallOptions) =>

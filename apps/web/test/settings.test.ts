@@ -547,8 +547,7 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.ok(workersHtml.includes(t('settings.workers.advancedTitle')));
     assert.ok(workersHtml.includes(t('settings.workers.builtinSection')));
     assert.ok(workersHtml.includes(t('settings.triage.section')));
-    // Directories & projects live in their own Settings -> Projects section now.
-    assert.equal(workersHtml.includes(t('settings.projects.add')), false);
+    // Local directories live in their own Settings -> Local directories section now.
     assert.equal(workersHtml.includes(t('settings.dirs.add')), false);
 
     const projectsHtml = renderToStaticMarkup(
@@ -569,21 +568,57 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
       }),
     );
     assert.ok(projectsHtml.includes(t('settings.nav.projects')));
-    // Unified local directories appear first, followed by collapsed optional multi-repo disclosure.
-    const dirsIdx = projectsHtml.indexOf(t('settings.dirs.add'));
-    const projectsTitleIdx = projectsHtml.indexOf(t('settings.projects.title'));
-    const projectsIdx = projectsHtml.indexOf(t('settings.projects.add'));
-    assert.ok(dirsIdx > 0, 'expected unified add-directory button');
-    assert.ok(projectsTitleIdx > dirsIdx, 'expected multi-repo disclosure below local directories');
-    assert.ok(projectsIdx > projectsTitleIdx, 'expected multi-repo add button inside disclosure');
     assert.ok(
-      projectsHtml.includes(t('settings.projects.advancedHint')),
-      'expected advanced hint on multi-repo disclosure',
+      projectsHtml.includes(t('settings.dirs.add')),
+      'expected one-step add-directory button',
     );
-    // Add forms are collapsed behind their buttons at rest (DESIGN 1.1), and no mode picker is shown.
+    assert.ok(projectsHtml.includes(t('settings.dirs.empty')), 'expected empty state copy');
+    // No separate multi-repo group UI, no upfront add form or mode picker at rest (DESIGN 1.1, 1.5).
+    assert.equal(projectsHtml.includes(t('settings.projects.title')), false);
+    assert.equal(projectsHtml.includes(t('settings.projects.add')), false);
     assert.equal(projectsHtml.includes(t('settings.mounts.pathPlaceholder')), false);
     assert.equal(projectsHtml.includes(t('settings.mounts.modeLabel')), false);
-    assert.equal(projectsHtml.includes(t('settings.projects.nameLabel')), false);
+
+    // Populated local directories show type tags and quiet Edit / Remove actions.
+    const populatedDirsHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'projects',
+        pathname: '/settings/projects',
+        search: '',
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: {
+            ...baseSettings,
+            mounts: [
+              {
+                alias: 'quokka',
+                path: '/home/me/quokka',
+                mode: 'git-worktree',
+                available: true,
+                createdAt: '2026-12-01T00:00:00Z',
+              },
+              {
+                alias: 'notes',
+                path: '/home/me/notes',
+                mode: 'read-only',
+                available: true,
+                createdAt: '2026-12-02T00:00:00Z',
+              },
+            ],
+          },
+          connection: 'live',
+        },
+      }),
+    );
+    assert.ok(populatedDirsHtml.includes(t('settings.dirs.typeGitTag')));
+    assert.ok(populatedDirsHtml.includes(t('settings.dirs.typeFolderReadOnlyTag')));
+    assert.ok(populatedDirsHtml.includes(t('settings.dirs.edit')));
+    assert.ok(populatedDirsHtml.includes(t('settings.mounts.remove')));
 
     // Unified General section renders Appearance and Workspace Cleanup together.
     const generalHtml = renderToStaticMarkup(

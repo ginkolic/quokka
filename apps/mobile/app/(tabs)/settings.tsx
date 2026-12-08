@@ -105,14 +105,7 @@ export default function SettingsScreen() {
 
   const projectsSubtitle = (() => {
     if (!settings) return undefined;
-    const projects = settings.projects ?? [];
     const dirs = (settings.mounts ?? []).length;
-    if (projects.length > 0 && dirs > 0) {
-      return t('settings.projects.summaryBoth', { projects: projects.length, dirs });
-    }
-    if (projects.length > 0) {
-      return t('settings.projects.summaryProjects', { projects: projects.length });
-    }
     if (dirs > 0) {
       return t('settings.projects.summaryDirs', { dirs });
     }

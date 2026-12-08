@@ -172,10 +172,57 @@ test('Settings mounts API validates paths, blocks sensitive host dirs, supports 
   assert.equal(autoRepo?.mode, 'git-worktree');
   assert.equal(autoRepo?.path, s2.mounts?.find((m) => m.alias === 'local-app')?.path);
 
+  // Updates mount alias and toggles ordinary folder mode (read-write <-> read-only)
+  const updateRes = await fetch(`${daemon.url}/api/settings/mounts/auto-folder`, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ alias: 'docs-ro', mode: 'read-only' }),
+  });
+  assert.equal(updateRes.status, 200);
+  const sUpdated = (await updateRes.json()) as Settings;
+  assert.equal(
+    sUpdated.mounts?.some((m) => m.alias === 'auto-folder'),
+    false,
+  );
+  const updatedFolder = sUpdated.mounts?.find((m) => m.alias === 'docs-ro');
+  assert.equal(updatedFolder?.mode, 'read-only');
+
+  // Rejects duplicate alias (409), unknown mount (404), and forcing non-git folder to git-worktree (400)
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/mounts/docs-ro`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ alias: 'local-app' }),
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/mounts/missing-one`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ mode: 'read-only' }),
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/mounts/docs-ro`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ mode: 'git-worktree' }),
+      })
+    ).status,
+    400,
+  );
+
   // Clean up auto-detected test mounts before testing delete below
   assert.equal(
     (
-      await fetch(`${daemon.url}/api/settings/mounts/auto-folder`, {
+      await fetch(`${daemon.url}/api/settings/mounts/docs-ro`, {
         method: 'DELETE',
         headers,
       })

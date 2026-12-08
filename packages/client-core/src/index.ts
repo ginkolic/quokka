@@ -67,6 +67,7 @@ export {
   setCleanup,
   browseDirectories,
   addLocalMount,
+  updateLocalMount,
   removeLocalMount,
   addProject,
   setProject,

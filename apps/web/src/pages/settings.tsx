@@ -121,7 +121,7 @@ import { AppearanceSection } from './settings-appearance.tsx';
 import { AuditTrail } from './settings-audit.tsx';
 import { DevicesSection } from './settings-devices.tsx';
 import { MemorySection } from './settings-memory.tsx';
-import { LocalDirectoriesSection, ProjectsSection } from './settings-repos.tsx';
+import { LocalDirectoriesSection } from './settings-repos.tsx';
 import { SkillsSection } from './settings-skills.tsx';
 import { UsageSection } from './settings-usage.tsx';
 
@@ -3041,14 +3041,7 @@ const SECTION_META: Record<SettingsSection, { label: () => string; icon: Phospho
 };
 
 function projectsSummary(settings: Settings): string {
-  const projects = settings.projects ?? [];
   const dirs = (settings.mounts ?? []).length;
-  if (projects.length > 0 && dirs > 0) {
-    return t('settings.projects.summaryBoth', { projects: projects.length, dirs });
-  }
-  if (projects.length > 0) {
-    return t('settings.projects.summaryProjects', { projects: projects.length });
-  }
   if (dirs > 0) {
     return t('settings.projects.summaryDirs', { dirs });
   }
@@ -3507,11 +3500,7 @@ export function SettingsPage({
               title={t('settings.nav.projects')}
               subtitle={t('settings.dirs.subtitle')}
             >
-              <LocalDirectoriesSection
-                mounts={settings.mounts ?? []}
-                projects={settings.projects ?? []}
-              />
-              <ProjectsSection projects={settings.projects ?? []} mounts={settings.mounts ?? []} />
+              <LocalDirectoriesSection mounts={settings.mounts ?? []} />
             </Section>
           ) : effectiveSection === 'approvals' ? (
             <Section

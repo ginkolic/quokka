@@ -83,6 +83,7 @@ export type CleanupSetup = Schemas['CleanupSetup'];
 export type LocalMountMode = Schemas['LocalMountMode'];
 export type LocalMount = Schemas['LocalMount'];
 export type NewLocalMount = Schemas['NewLocalMount'];
+export type UpdateLocalMount = Schemas['UpdateLocalMount'];
 export type DirectoryEntry = Schemas['DirectoryEntry'];
 export type DirectoryBrowseResult = Schemas['DirectoryBrowseResult'];
 export type RepositorySource = Schemas['RepositorySource'];
