@@ -429,6 +429,18 @@ export class MountStore {
     };
   }
 
+  update(currentAlias: string, next: { alias: string; mode: LocalMountMode }): boolean {
+    const res = this.ledger.db
+      .prepare('UPDATE local_mount SET alias = ?, mode = ? WHERE alias = ?')
+      .run(next.alias, next.mode, currentAlias);
+    if (Number(res.changes) > 0 && next.alias !== currentAlias) {
+      this.ledger.db
+        .prepare("UPDATE project_repo SET ref = ? WHERE source = 'local' AND ref = ?")
+        .run(next.alias, currentAlias);
+    }
+    return Number(res.changes) > 0;
+  }
+
   remove(alias: string): boolean {
     const res = this.ledger.db.prepare('DELETE FROM local_mount WHERE alias = ?').run(alias);
     return Number(res.changes) > 0;

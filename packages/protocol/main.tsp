@@ -1597,6 +1597,12 @@ model NewLocalMount {
   mode?: LocalMountMode;
 }
 
+/** Update a local directory mount's alias and/or access mode in Settings. */
+model UpdateLocalMount {
+  `alias`?: string;
+  mode?: LocalMountMode;
+}
+
 /** One browsable subdirectory shown in the user-only Settings directory picker. */
 model DirectoryEntry {
   name: string;
@@ -2221,6 +2227,11 @@ interface SettingsApi {
   @get @route("/fs/browse") browseDirectory(
     @query path?: string,
   ): DirectoryBrowseResult | Problem;
+  /** Update a local directory mount's alias and/or access mode. 404 when unknown; 409 when new alias is taken. */
+  @put @route("/mounts/{alias}") updateMount(
+    @path `alias`: string,
+    @body change: UpdateLocalMount,
+  ): Settings | Problem;
   /** Remove a named local directory mount by alias. 404 when unknown. */
   @delete @route("/mounts/{alias}") removeMount(@path `alias`: string): Settings | Problem;
   /** Add a project. 400 for a bad name or repository; 409 when the name is taken. */

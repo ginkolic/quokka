@@ -563,6 +563,61 @@ export class SettingsControl {
     return this.view();
   }
 
+  /** Update a named local directory mount's alias and/or access mode. */
+  async updateMount(alias: string, body: unknown): Promise<Settings> {
+    if (!MOUNT_ALIAS_RE.test(alias)) throw new SettingsError(404, t('mounts.notFound', { alias }));
+    const found = this.ledger.mounts.get(alias);
+    if (!found) throw new SettingsError(404, t('mounts.notFound', { alias }));
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new UserError(t('api.badBody'));
+    }
+    const rec = body as Record<string, unknown>;
+    const rawAlias = rec['alias'];
+    const rawMode = rec['mode'];
+    if (rawAlias === undefined && rawMode === undefined) {
+      throw new UserError(t('api.badBody'));
+    }
+    if (
+      (rawAlias !== undefined && typeof rawAlias !== 'string') ||
+      (rawMode !== undefined &&
+        (typeof rawMode !== 'string' || !MOUNT_MODES.includes(rawMode as LocalMountMode)))
+    ) {
+      throw new UserError(t('api.badBody'));
+    }
+    const nextAlias = rawAlias !== undefined ? rawAlias.trim() : found.alias;
+    if (!MOUNT_ALIAS_RE.test(nextAlias)) {
+      throw new UserError(t('mounts.badAlias'));
+    }
+    const nextMode = (rawMode as LocalMountMode | undefined) ?? found.mode;
+    if (nextAlias !== found.alias && this.ledger.mounts.get(nextAlias)) {
+      throw new SettingsError(409, t('mounts.duplicateAlias', { alias: nextAlias }));
+    }
+    if (nextMode !== found.mode && nextMode === 'git-worktree') {
+      await validateNewMount(
+        { alias: nextAlias, path: found.path, mode: 'git-worktree' },
+        dirname(this.secrets),
+      );
+    }
+    if (nextAlias === found.alias && nextMode === found.mode) {
+      return this.view();
+    }
+    const modeLabel = t(MOUNT_MODE_LABEL[nextMode]);
+    await this.record(
+      {
+        tool: 'settings.mount-update',
+        what: t('settings.op.mountUpdate', { alias: nextAlias, mode: modeLabel }),
+        where: found.path,
+        preview: `${alias} (${found.mode}) -> ${nextAlias} (${nextMode})`,
+      },
+      () =>
+        this.ledger.atomic(() => {
+          this.ledger.mounts.update(alias, { alias: nextAlias, mode: nextMode });
+          this.ledger.events.append({ type: 'settings.changed' });
+        }),
+    );
+    return this.view();
+  }
+
   /** Remove a named local directory mount by alias. */
   async removeMount(alias: string): Promise<Settings> {
     if (!MOUNT_ALIAS_RE.test(alias)) throw new SettingsError(404, t('mounts.notFound', { alias }));

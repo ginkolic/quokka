@@ -847,7 +847,8 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        /** @description Update a local directory mount's alias and/or access mode. 404 when unknown; 409 when new alias is taken. */
+        put: operations["SettingsApi_updateMount"];
         post?: never;
         /** @description Remove a named local directory mount by alias. 404 when unknown. */
         delete: operations["SettingsApi_removeMount"];
@@ -3248,6 +3249,11 @@ export interface components {
         /** @description Optional background read-only triage for incoming event-source items (off by default). */
         TriageSetup: {
             enabled: boolean;
+        };
+        /** @description Update a local directory mount's alias and/or access mode in Settings. */
+        UpdateLocalMount: {
+            alias?: string;
+            mode?: components["schemas"]["LocalMountMode"];
         };
         /** @description One time bucket in the usage trend series. */
         UsageBucket: {
@@ -6413,6 +6419,77 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["NewLocalMount"];
+            };
+        };
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Settings"];
+                };
+            };
+            /** @description The server could not understand the request due to invalid syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Access is unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server cannot find the requested resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state of the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Client error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    SettingsApi_updateMount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                alias: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateLocalMount"];
             };
         };
         responses: {

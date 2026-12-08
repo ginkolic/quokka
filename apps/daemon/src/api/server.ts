@@ -683,6 +683,8 @@ function settingsRoutes(
   if (req.method === 'POST' && path === '/settings/mounts')
     return withBody((body) => settings.addMount(body));
   const mountMatch = path.match(/^\/settings\/mounts\/([a-zA-Z0-9._-]{1,40})$/);
+  if (req.method === 'PUT' && mountMatch)
+    return withBody((body) => settings.updateMount(mountMatch[1]!, body));
   if (req.method === 'DELETE' && mountMatch)
     return answer(() => settings.removeMount(mountMatch[1]!));
   if (req.method === 'POST' && path === '/settings/projects')
