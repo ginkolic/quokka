@@ -52,22 +52,19 @@ import {
   ArrowsClockwise,
   BookOpenText,
   Brain,
-  Broom,
   CaretDown,
   CaretLeft,
   CaretRight,
-  ChartBar,
   Check,
   CheckCircle,
   ClockCounterClockwise,
-  Desktop,
   Devices,
   Folders,
   Lock,
-  PaintBrush,
   Plug,
   Plus,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkle,
   TerminalWindow,
   Warning,
@@ -92,6 +89,7 @@ import {
   OfflineBanner,
   RadioMark,
   RowLink,
+  SegmentedControl,
   SelectField,
   Switch,
   WorkingRing,
@@ -101,19 +99,18 @@ import { useAppearance } from '../lib/appearance.ts';
 import { handleSegmentedKeyDown, resolveSegmentedTabIndex } from '../lib/ui-primitives.ts';
 import {
   normalizePlace,
+  normalizeSettingsSection,
   onLinkClick,
   openedFrom,
   SETTINGS_GROUPS,
-  SETTINGS_SECTIONS,
   settingsPath,
   type Place,
+  type SettingsRecordsTab,
   type SettingsSection,
 } from '../lib/router.ts';
 import { dayAndTime } from '../lib/time.ts';
 import {
   desktopBridge,
-  isLocalDesktopDaemon,
-  useDesktopInfo,
   type DesktopInfo,
   type DesktopUpdateCheckResult,
   type DesktopUpdateProgress,
@@ -124,7 +121,7 @@ import { AppearanceSection } from './settings-appearance.tsx';
 import { AuditTrail } from './settings-audit.tsx';
 import { DevicesSection } from './settings-devices.tsx';
 import { MemorySection } from './settings-memory.tsx';
-import { LocalDirsSection, ProjectsSection } from './settings-repos.tsx';
+import { LocalDirectoriesSection, ProjectsSection } from './settings-repos.tsx';
 import { SkillsSection } from './settings-skills.tsx';
 import { UsageSection } from './settings-usage.tsx';
 
@@ -136,7 +133,17 @@ const problem = (result: Result) =>
       ? t('needsYou.actOffline')
       : (result.message ?? t('settings.failed'));
 
-function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+function Section({
+  id,
+  title,
+  subtitle,
+  children,
+}: {
+  id: string;
+  title: string;
+  subtitle?: string | undefined;
+  children: ReactNode;
+}) {
   const headingId = useId();
   return (
     <section
@@ -144,9 +151,12 @@ function Section({ id, title, children }: { id: string; title: string; children:
       aria-labelledby={headingId}
       className="flex scroll-mt-18 flex-col gap-6 desktop:scroll-mt-6"
     >
-      <h2 id={headingId} className="text-display font-semibold desktop:text-title">
-        {title}
-      </h2>
+      <div className="flex flex-col gap-1">
+        <h2 id={headingId} className="text-display font-semibold desktop:text-title">
+          {title}
+        </h2>
+        {subtitle && <p className="text-secondary text-text-secondary">{subtitle}</p>}
+      </div>
       {children}
     </section>
   );
@@ -197,258 +207,9 @@ const sameModel = (a: SavedModel, b: SavedModel) =>
 const DEFAULT_GATEWAY_THINKING: ThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high'];
 
 /**
- * Standalone subscription sign-in card shown in Settings -> Assistant (SettingsAssistant board,
- * PRODUCT 4): displays the vendor terms-risk warning before opening pi's own sign-in flow and
- * never signs in on the user's behalf.
- */
-function AssistantSubscriptionCard({ setup }: { setup: Settings['assistant'] }) {
-  const settle = useSettle();
-  const [selected, setSelected] = useState(
-    () => setup.signIn?.provider ?? setup.subscriptions[0] ?? 'anthropic',
-  );
-  const [answer, setAnswer] = useState('');
-  const [expanded, setExpanded] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | undefined>();
-  const selectId = useId();
-  const answerId = useId();
-
-  useEffect(() => {
-    if (setup.signIn?.provider) {
-      setSelected(setup.signIn.provider);
-      setExpanded(true);
-    }
-  }, [setup.signIn?.provider]);
-
-  if (setup.subscriptions.length === 0) return null;
-
-  const provider = setup.subscriptions.includes(selected) ? selected : setup.subscriptions[0]!;
-  const signIn = setup.signIn?.provider === provider ? setup.signIn : undefined;
-  const waiting = Boolean(signIn && signIn.step !== 'failed');
-  const connected = setup.signedIn.includes(provider);
-  const question = signIn?.question;
-  const qOptions = question?.options ?? [];
-  const picked = answer || qOptions[0]?.id || '';
-
-  const run = (work: Promise<Result>) => {
-    setBusy(true);
-    setError(undefined);
-    void work.then((result) => {
-      setBusy(false);
-      setError(problem(result));
-    });
-  };
-
-  const submitAnswer = () => {
-    if (!question) return;
-    const value = question.kind === 'select' ? picked : answer;
-    setAnswer('');
-    run(replySignIn(value));
-  };
-
-  const open = expanded || waiting;
-  if (!open) {
-    return (
-      <div className="flex items-center justify-between gap-3 rounded-card border border-line bg-surface-card px-4 py-3 tablet:px-6">
-        <span className="text-secondary text-text-secondary">
-          {t('settings.assistant.subSectionTitle')}
-        </span>
-        <Button type="button" variant="secondary" onClick={() => setExpanded(true)}>
-          {t('settings.assistant.useSubscription')}
-        </Button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-secondary font-semibold text-text-secondary">
-          {t('settings.assistant.subSectionTitle')}
-        </h3>
-        {!waiting && (
-          <Button type="button" variant="ghost" onClick={() => setExpanded(false)}>
-            {t('common.collapse')}
-          </Button>
-        )}
-      </div>
-      <div className={`${cardClass} flex flex-col gap-3 px-4 py-5 tablet:px-6`}>
-        <p className="text-text-primary">{t('settings.assistant.subSectionBody')}</p>
-        <div
-          role="note"
-          className="flex items-start gap-2 rounded-card bg-status-needs-you-soft px-4 py-3 text-secondary text-text-primary"
-        >
-          <Warning aria-hidden size={16} className="mt-1 shrink-0 text-status-needs-you" />
-          <span>{t('settings.assistant.subRiskWarning')}</span>
-        </div>
-
-        {setup.subscriptions.length > 1 && !waiting && (
-          <div className="flex flex-col gap-1">
-            <label htmlFor={selectId} className="text-secondary font-medium text-text-secondary">
-              {t('settings.assistant.subscription')}
-            </label>
-            <SelectField
-              id={selectId}
-              value={provider}
-              options={setup.subscriptions.map((p) => ({
-                value: p,
-                label: subscriptionName(p),
-              }))}
-              className="w-full tablet:max-w-xs"
-              onValueChange={(next) => {
-                setSelected(next);
-                setError(undefined);
-              }}
-            />
-          </div>
-        )}
-
-        {connected && !waiting && (
-          <p className="flex items-center gap-2 text-secondary text-status-done">
-            <CheckCircle aria-hidden size={16} className="shrink-0" />
-            <span>
-              {t('settings.signIn.signedIn', { name: subscriptionName(provider) })} ·{' '}
-              {t('settings.assistant.subConnected')}
-            </span>
-          </p>
-        )}
-
-        {signIn?.step === 'failed' && (
-          <div className="flex flex-col gap-1">
-            <Alert message={signIn.reason} />
-            {signIn.detail && (
-              <p
-                className={`${noteClass} max-h-48 overflow-y-auto font-mono [overflow-wrap:anywhere]`}
-              >
-                {signIn.detail}
-              </p>
-            )}
-          </div>
-        )}
-
-        {!waiting ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="secondary"
-              loading={busy}
-              loadingLabel={t('common.starting')}
-              onClick={settle.guard(() => run(startSignIn(provider)), { moves: true })}
-            >
-              {t('settings.assistant.subStartButton')}
-            </Button>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-3">
-            <div
-              role="status"
-              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-secondary text-text-secondary"
-            >
-              <span className="inline-flex min-w-0 flex-1 basis-52 items-center gap-2">
-                <WorkingRing size="sm" tone="accent" />
-                <span>{t('settings.assistant.subWaiting')}</span>
-              </span>
-              <Button
-                variant="ghost"
-                disabled={busy}
-                onClick={settle.guard(() => run(cancelSignIn()), { moves: true })}
-              >
-                {t('common.cancel')}
-              </Button>
-            </div>
-
-            {signIn?.step === 'link' && signIn.url && (
-              <div className="flex flex-col gap-2">
-                <a
-                  href={signIn.url}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className={buttonClass('secondary', 'self-start')}
-                >
-                  {t('settings.signIn.openLink')}
-                </a>
-                <p className={noteClass}>{t('settings.signIn.linkHelp')}</p>
-              </div>
-            )}
-
-            {signIn?.step === 'code' && signIn.url && (
-              <div className="flex flex-col gap-2">
-                <p className="text-secondary text-text-secondary">
-                  {t('settings.signIn.codeHelp')}
-                </p>
-                <a
-                  href={signIn.url}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="font-mono break-all text-accent underline"
-                >
-                  {signIn.url}
-                </a>
-                {signIn.code && (
-                  <span className="self-start rounded-mark bg-surface-sunken px-3 py-2 font-mono text-title font-semibold">
-                    {signIn.code}
-                  </span>
-                )}
-              </div>
-            )}
-
-            {question && (
-              <div className="flex flex-col gap-2">
-                <label htmlFor={answerId} className="text-secondary font-medium">
-                  {question.kind === 'code'
-                    ? t('settings.signIn.answerCode')
-                    : question.kind === 'select'
-                      ? t('settings.signIn.answerSelect')
-                      : t('settings.signIn.answerText')}
-                </label>
-                {question.kind === 'select' ? (
-                  <SelectField
-                    id={answerId}
-                    value={picked}
-                    options={qOptions.map((o) => ({ value: o.id, label: o.label }))}
-                    onValueChange={setAnswer}
-                  />
-                ) : (
-                  <input
-                    id={answerId}
-                    type={question.kind === 'secret' ? 'password' : 'text'}
-                    value={answer}
-                    placeholder={question.placeholder}
-                    spellCheck={false}
-                    autoCapitalize="off"
-                    autoComplete="off"
-                    onChange={(event) => setAnswer(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'Enter') return;
-                      event.preventDefault();
-                      submitAnswer();
-                    }}
-                    className={`${fieldClass} font-mono`}
-                  />
-                )}
-                <p className={noteClass}>
-                  {t('settings.signIn.vendorSays', { message: question.message })}
-                </p>
-                <Button
-                  variant="secondary"
-                  disabled={busy}
-                  className="self-start"
-                  onClick={submitAnswer}
-                >
-                  {t('settings.signIn.submit')}
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-        <Alert message={error} />
-      </div>
-    </div>
-  );
-}
-
-/**
  * The main assistant's model. Once set it rests as one line with the current choice, followed by
- * saved models and the subscription sign-in block (SettingsAssistant board, DESIGN 1.1).
+ * saved models; subscription sign-in lives inside the unified model form rather than duplicating a
+ * second entry point at the bottom (DESIGN 1.1, 2).
  */
 function AssistantSetup({
   setup,
@@ -459,9 +220,10 @@ function AssistantSetup({
   initialAuth?: Auth | undefined;
 }) {
   const configured = Boolean(setup.provider && setup.model);
-  const [editing, setEditing] = useState(!configured);
+  const activeSignIn = Boolean(setup.signIn && setup.signIn.step !== 'failed');
+  const [editing, setEditing] = useState(!configured || activeSignIn);
   const [saved, setSaved] = useState(false);
-  if (editing || !configured)
+  if (editing || !configured || activeSignIn)
     return (
       <div className="flex flex-col gap-4">
         <AssistantForm
@@ -471,7 +233,7 @@ function AssistantSetup({
             setEditing(false);
             setSaved(true);
           }}
-          onCancel={configured ? () => setEditing(false) : undefined}
+          onCancel={configured && !activeSignIn ? () => setEditing(false) : undefined}
         />
         <p className="text-secondary text-text-secondary">
           {t('settings.assistant.autoApprovalNote')}
@@ -542,8 +304,6 @@ function AssistantSetup({
       <p className="text-secondary text-text-secondary">
         {t('settings.assistant.autoApprovalNote')}
       </p>
-
-      <AssistantSubscriptionCard setup={setup} />
     </div>
   );
 }
@@ -1343,7 +1103,17 @@ export function ApprovalModes({ approvals }: { approvals: Settings['approvals'] 
         <h3 id={modeHeadingId} className="text-secondary font-semibold text-text-secondary">
           {t('settings.approvals.title')}
         </h3>
-        <p className={noteClass}>{t('settings.approvals.scopeNote')}</p>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+          <p className={noteClass}>{t('settings.approvals.scopeNote')}</p>
+          <a
+            href={settingsPath('workers')}
+            onClick={onLinkClick(settingsPath('workers'))}
+            className={buttonClass('link', 'min-h-11 px-0')}
+          >
+            <span>{t('settings.approvals.workersLink')}</span>
+            <CaretRight aria-hidden size={16} className="shrink-0" />
+          </a>
+        </div>
         <div role="radiogroup" aria-labelledby={modeHeadingId} className="flex flex-col gap-2">
           {options.map(({ mode, title, body, subBody, unavailable: reason, detail }, index) => {
             const unavailable = reason !== undefined;
@@ -1433,8 +1203,8 @@ export function ApprovalModes({ approvals }: { approvals: Settings['approvals'] 
       <ConfirmFloorCard />
 
       <a
-        href="/settings?section=audit&range=today"
-        onClick={onLinkClick('/settings?section=audit&range=today')}
+        href="/settings/records?range=today"
+        onClick={onLinkClick('/settings/records?range=today')}
         className={buttonClass('link', 'min-h-11 self-start')}
       >
         <span>{t('settings.approvals.seeTodayAudit')}</span>
@@ -1818,9 +1588,11 @@ function WorkerConfigPanel({ runtime }: { runtime: WorkerChoice }) {
 /** Which agent new tasks go to; one the assistant names for a task still wins. */
 function WorkerChoices({
   workers,
+  triage,
   sandboxDetail,
 }: {
   workers: Settings['workers'];
+  triage: TriageSetup;
   sandboxDetail?: string | undefined;
 }) {
   const [error, setError] = useState<string | undefined>();
@@ -1840,82 +1612,10 @@ function WorkerChoices({
       }
     : undefined;
   const builtinOpen = expanded === 'builtin' && builtinChoice !== undefined;
+  const autoOpenAdvanced = Boolean((builtin && !builtin.sandboxAvailable) || triage.enabled);
+
   return (
     <div className="flex flex-col gap-6">
-      {builtin && builtinChoice && (
-        <div className="flex flex-col gap-3">
-          <h3 className="text-secondary font-semibold text-text-secondary">
-            {t('settings.workers.builtinSection')}
-          </h3>
-          <div className={`${cardClass} flex flex-col overflow-hidden`}>
-            <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-4 tablet:flex-nowrap">
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-text-primary">
-                    {t('settings.workers.builtinTitle')}
-                  </span>
-                  {builtin.sandboxAvailable && (
-                    <span className="inline-flex items-center gap-1 text-secondary text-status-done">
-                      <Check aria-hidden size={16} className="shrink-0" />
-                      {t('settings.workers.builtinSandboxReady')}
-                    </span>
-                  )}
-                </div>
-                {!builtin.sandboxAvailable && (
-                  <div className="flex flex-col gap-1">
-                    <span className="flex items-start gap-1 text-secondary break-words text-status-needs-you">
-                      <Warning aria-hidden size={16} className="mt-1 shrink-0" />
-                      <span className="min-w-0">
-                        {t('settings.workers.builtinSandboxOff', {
-                          reason: builtin.sandboxReason ?? '',
-                        })}
-                      </span>
-                    </span>
-                    {sandboxDetail && (
-                      <details className="group/detail">
-                        <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 text-caption text-text-secondary hover:text-text-primary">
-                          {t('settings.mode.detail')}
-                          <CaretDown
-                            aria-hidden
-                            size={16}
-                            className="transition-transform group-open/detail:rotate-180 motion-reduce:transition-none"
-                          />
-                        </summary>
-                        <p className="max-h-48 overflow-y-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption [overflow-wrap:anywhere] text-text-secondary">
-                          {sandboxDetail}
-                        </p>
-                      </details>
-                    )}
-                  </div>
-                )}
-                <span className={noteClass}>{t('settings.workers.builtinSubtitle')}</span>
-                <span className="font-mono text-caption break-words text-text-muted">
-                  {builtin.toolchains.length > 0
-                    ? t('settings.workers.builtinToolchains', {
-                        tools: builtin.toolchains.join(', '),
-                      })
-                    : t('settings.workers.builtinNoToolchains')}
-                </span>
-                <span className="font-mono text-caption break-words text-text-muted">
-                  {builtin.model || builtin.thinking
-                    ? workerConfigSummary(builtinChoice)
-                    : t('settings.workers.builtinFollowAssistant')}
-                </span>
-              </div>
-              <div className="flex shrink-0 items-center">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => setExpanded(builtinOpen ? undefined : 'builtin')}
-                >
-                  {t(builtinOpen ? 'settings.workers.collapse' : 'settings.workers.configure')}
-                </Button>
-              </div>
-            </div>
-            {builtinOpen && <WorkerConfigPanel runtime={builtinChoice} />}
-          </div>
-        </div>
-      )}
       <div className="flex flex-col gap-3">
         <h3 className="text-secondary font-semibold text-text-secondary">
           {t('settings.workers.externalSection')}
@@ -2100,6 +1800,101 @@ function WorkerChoices({
           <span>{t('settings.workers.cliNote')}</span>
         </div>
       </div>
+
+      <details open={autoOpenAdvanced} className="group/advanced flex flex-col gap-3">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-card border border-line bg-surface-card px-4 py-3 transition-colors hover:bg-surface-sunken/60">
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-secondary font-semibold text-text-primary">
+              {t('settings.workers.advancedTitle')}
+            </span>
+            <span className="text-caption text-text-secondary">
+              {t('settings.workers.advancedHint')}
+            </span>
+          </span>
+          <CaretDown
+            aria-hidden
+            size={16}
+            className="shrink-0 text-text-muted transition-transform group-open/advanced:rotate-180 motion-reduce:transition-none"
+          />
+        </summary>
+        <div className="mt-3 flex flex-col gap-6">
+          {builtin && builtinChoice && (
+            <div className="flex flex-col gap-3">
+              <h3 className="text-secondary font-semibold text-text-secondary">
+                {t('settings.workers.builtinSection')}
+              </h3>
+              <div className={`${cardClass} flex flex-col overflow-hidden`}>
+                <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-4 tablet:flex-nowrap">
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-text-primary">
+                        {t('settings.workers.builtinTitle')}
+                      </span>
+                      {builtin.sandboxAvailable && (
+                        <span className="inline-flex items-center gap-1 text-secondary text-status-done">
+                          <Check aria-hidden size={16} className="shrink-0" />
+                          {t('settings.workers.builtinSandboxReady')}
+                        </span>
+                      )}
+                    </div>
+                    {!builtin.sandboxAvailable && (
+                      <div className="flex flex-col gap-1">
+                        <span className="flex items-start gap-1 text-secondary break-words text-status-needs-you">
+                          <Warning aria-hidden size={16} className="mt-1 shrink-0" />
+                          <span className="min-w-0">
+                            {t('settings.workers.builtinSandboxOff', {
+                              reason: builtin.sandboxReason ?? '',
+                            })}
+                          </span>
+                        </span>
+                        {sandboxDetail && (
+                          <details className="group/detail">
+                            <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 text-caption text-text-secondary hover:text-text-primary">
+                              {t('settings.mode.detail')}
+                              <CaretDown
+                                aria-hidden
+                                size={16}
+                                className="transition-transform group-open/detail:rotate-180 motion-reduce:transition-none"
+                              />
+                            </summary>
+                            <p className="max-h-48 overflow-y-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption [overflow-wrap:anywhere] text-text-secondary">
+                              {sandboxDetail}
+                            </p>
+                          </details>
+                        )}
+                      </div>
+                    )}
+                    <span className={noteClass}>{t('settings.workers.builtinSubtitle')}</span>
+                    <span className="font-mono text-caption break-words text-text-muted">
+                      {builtin.toolchains.length > 0
+                        ? t('settings.workers.builtinToolchains', {
+                            tools: builtin.toolchains.join(', '),
+                          })
+                        : t('settings.workers.builtinNoToolchains')}
+                    </span>
+                    <span className="font-mono text-caption break-words text-text-muted">
+                      {builtin.model || builtin.thinking
+                        ? workerConfigSummary(builtinChoice)
+                        : t('settings.workers.builtinFollowAssistant')}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => setExpanded(builtinOpen ? undefined : 'builtin')}
+                    >
+                      {t(builtinOpen ? 'settings.workers.collapse' : 'settings.workers.configure')}
+                    </Button>
+                  </div>
+                </div>
+                {builtinOpen && <WorkerConfigPanel runtime={builtinChoice} />}
+              </div>
+            </div>
+          )}
+          <TriageSection triage={triage} />
+        </div>
+      </details>
     </div>
   );
 }
@@ -3236,26 +3031,18 @@ const SECTION_META: Record<SettingsSection, { label: () => string; icon: Phospho
   assistant: { label: () => t('settings.assistant.title'), icon: Sparkle },
   workers: { label: () => t('settings.nav.workers'), icon: TerminalWindow },
   projects: { label: () => t('settings.nav.projects'), icon: Folders },
+  approvals: { label: () => t('settings.nav.approvals'), icon: ShieldCheck },
   plugins: { label: () => t('settings.plugins.title'), icon: Plug },
   skills: { label: () => t('settings.skills.title'), icon: BookOpenText },
   memory: { label: () => t('settings.memory.title'), icon: Brain },
-  approvals: { label: () => t('settings.nav.approvals'), icon: ShieldCheck },
-  audit: { label: () => t('settings.audit.title'), icon: ClockCounterClockwise },
-  usage: { label: () => t('settings.usage.title'), icon: ChartBar },
+  general: { label: () => t('settings.nav.general'), icon: SlidersHorizontal },
   devices: { label: () => t('settings.devices.title'), icon: Devices },
-  appearance: { label: () => t('settings.appearance.title'), icon: PaintBrush },
-  cleanup: { label: () => t('settings.cleanup.title'), icon: Broom },
-  desktop: { label: () => t('desktop.settings.title'), icon: Desktop },
+  records: { label: () => t('settings.nav.records'), icon: ClockCounterClockwise },
 };
 
 function projectsSummary(settings: Settings): string {
   const projects = settings.projects ?? [];
-  const inProject = new Set(
-    projects.flatMap((p) => p.repositories.filter((r) => r.source === 'local').map((r) => r.ref)),
-  );
-  const dirs = (settings.mounts ?? []).filter(
-    (m) => m.mode !== 'git-worktree' || !inProject.has(m.alias),
-  ).length;
+  const dirs = (settings.mounts ?? []).length;
   if (projects.length > 0 && dirs > 0) {
     return t('settings.projects.summaryBoth', { projects: projects.length, dirs });
   }
@@ -3268,21 +3055,13 @@ function projectsSummary(settings: Settings): string {
   return t('settings.projects.summaryEmpty');
 }
 
-function visibleSettingsGroups(hasDesktop: boolean) {
-  return SETTINGS_GROUPS.map((group) => ({
-    ...group,
-    sections: hasDesktop
-      ? group.sections
-      : group.sections.filter((section) => section !== 'desktop'),
-  })).filter((group) => group.sections.length > 0);
-}
-
 export interface ResolvedSettingsLocation {
   section: SettingsSection;
   explicitSection: boolean;
   from: Place | undefined;
   initialAuditRange: 'all' | 'today';
   initialAuditFilter: AuditFilter;
+  initialRecordsTab: SettingsRecordsTab;
   /** How to connect the model when the form first opens, from `?auth=` (Today's no-model card). */
   initialAuth: Auth | undefined;
 }
@@ -3298,7 +3077,7 @@ const VALID_AUDIT_FILTERS = new Set<AuditFilter>([
 
 /**
  * Resolve the active Settings section and origin from route props, URL query parameters
- * (including `/settings?section=audit` from Today's allowed-steps link), and browser history state.
+ * (including legacy `/settings?section=audit` from Today's allowed-steps link), and browser history state.
  */
 export function resolveSettingsLocation(params: {
   propSection: SettingsSection;
@@ -3311,17 +3090,23 @@ export function resolveSettingsLocation(params: {
   const rawPathSection = params.pathname.startsWith('/settings/')
     ? params.pathname.slice('/settings/'.length).replace(/^\/+|\/+$/g, '')
     : '';
-  const pathHasSection = SETTINGS_SECTIONS.includes(rawPathSection as SettingsSection);
+  const pathNormalized = normalizeSettingsSection(rawPathSection);
   const rawQuerySection = qs.get('section') ?? '';
-  const queryHasSection = SETTINGS_SECTIONS.includes(rawQuerySection as SettingsSection);
+  const queryNormalized = normalizeSettingsSection(rawQuerySection);
 
-  const section: SettingsSection = pathHasSection
-    ? (rawPathSection as SettingsSection)
-    : queryHasSection
-      ? (rawQuerySection as SettingsSection)
+  const section: SettingsSection = pathNormalized
+    ? pathNormalized.section
+    : queryNormalized
+      ? queryNormalized.section
       : params.propSection;
 
-  const explicitSection = pathHasSection || queryHasSection;
+  const rawTab = qs.get('tab');
+  const initialRecordsTab: SettingsRecordsTab =
+    rawTab === 'usage' || rawTab === 'audit'
+      ? rawTab
+      : (pathNormalized?.recordsTab ?? queryNormalized?.recordsTab ?? 'audit');
+
+  const explicitSection = Boolean(pathNormalized || queryNormalized);
   const queryFrom = normalizePlace(qs.get('from'));
   const from = params.propFrom ?? queryFrom ?? params.historyFrom;
   const rawRange = qs.get('range');
@@ -3336,7 +3121,64 @@ export function resolveSettingsLocation(params: {
   const initialAuth: Auth | undefined =
     rawAuth === 'key' || rawAuth === 'subscription' || rawAuth === 'gateway' ? rawAuth : undefined;
 
-  return { section, explicitSection, from, initialAuditRange, initialAuditFilter, initialAuth };
+  return {
+    section,
+    explicitSection,
+    from,
+    initialAuditRange,
+    initialAuditFilter,
+    initialRecordsTab,
+    initialAuth,
+  };
+}
+
+/** Unified Records & Usage view: read-only audit trail and token consumption behind one SegmentedControl. */
+function RecordsSection({
+  settings,
+  approvals,
+  initialTab,
+  initialAuditRange,
+  initialAuditFilter,
+}: {
+  settings: Settings | undefined;
+  approvals: NeedsYouState['approvals'];
+  initialTab: SettingsRecordsTab;
+  initialAuditRange: 'all' | 'today';
+  initialAuditFilter: AuditFilter;
+}) {
+  const [tab, setTab] = useState<SettingsRecordsTab>(initialTab);
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+  const options = useMemo(
+    () => [
+      { value: 'audit' as const, label: t('settings.audit.title') },
+      { value: 'usage' as const, label: t('settings.usage.title') },
+    ],
+    [],
+  );
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex">
+        <SegmentedControl
+          aria-label={t('settings.records.tabLabel')}
+          value={tab}
+          options={options}
+          onChange={setTab}
+        />
+      </div>
+      {tab === 'audit' ? (
+        <AuditTrail
+          settings={settings}
+          approvals={approvals}
+          initialRange={initialAuditRange}
+          initialFilter={initialAuditFilter}
+        />
+      ) : (
+        <UsageSection />
+      )}
+    </div>
+  );
 }
 
 /**
@@ -3344,16 +3186,7 @@ export function resolveSettingsLocation(params: {
  * grouped vertical list with 44px rows and Phosphor icons; tablet shows a sticky horizontal strip
  * with group hairlines; phone uses PhoneSettingsList at `/settings`.
  */
-function SectionNav({
-  active,
-  hasDesktop,
-  onSelect,
-}: {
-  active: SettingsSection;
-  hasDesktop: boolean;
-  onSelect: () => void;
-}) {
-  const groups = useMemo(() => visibleSettingsGroups(hasDesktop), [hasDesktop]);
+function SectionNav({ active, onSelect }: { active: SettingsSection; onSelect: () => void }) {
   const stripRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -3388,7 +3221,7 @@ function SectionNav({
         ref={stripRef}
         className="pa-no-scrollbar flex items-center gap-1 overflow-x-auto px-4 py-2 tablet:px-8 desktop:max-h-[calc(100dvh-136px)] desktop:flex-col desktop:items-stretch desktop:gap-4 desktop:overflow-y-auto desktop:p-0 desktop:pb-6"
       >
-        {groups.map((group, groupIndex) => (
+        {SETTINGS_GROUPS.map((group, groupIndex) => (
           <div
             key={group.id}
             role="group"
@@ -3438,15 +3271,8 @@ function SectionNav({
 }
 
 /** Phone-width grouped settings directory matching the PhoneSettings board (RowLink cards). */
-function PhoneSettingsList({
-  settings,
-  hasDesktop,
-}: {
-  settings: Settings | undefined;
-  hasDesktop: boolean;
-}) {
+function PhoneSettingsList({ settings }: { settings: Settings | undefined }) {
   const appearance = useAppearance();
-  const groups = useMemo(() => visibleSettingsGroups(hasDesktop), [hasDesktop]);
   const readyWorkers = (settings?.workers.runtimes ?? [])
     .filter((r) => r.unavailable === undefined)
     .map((r) => r.name);
@@ -3473,30 +3299,26 @@ function PhoneSettingsList({
         ? t('settings.workers.readySummary', { names: readyWorkers.join('、') })
         : settings?.workers.runtime,
     projects: settings ? projectsSummary(settings) : undefined,
+    approvals: settings ? t(`settings.mode.${settings.approvals.mode}`) : undefined,
     plugins: settings
       ? t('settings.plugins.enabledCount', {
           count: settings.plugins.filter((p) => p.on).length,
         })
       : undefined,
-    approvals: settings ? t(`settings.mode.${settings.approvals.mode}`) : undefined,
-    devices: settings
-      ? t('settings.devices.summary', { count: settings.devices.devices.length })
-      : undefined,
-    appearance: t('settings.appearance.summary', {
+    general: t('settings.appearance.summary', {
       theme: t(`settings.appearance.theme.${appearance.theme}`),
       fontSize: t(`settings.appearance.fontSize.${appearance.fontSize}`),
     }),
-    cleanup: settings
-      ? settings.cleanup.workspaceDays
-        ? t('settings.cleanup.summaryDays', { days: settings.cleanup.workspaceDays })
-        : t('settings.cleanup.summaryOff')
+    devices: settings
+      ? t('settings.devices.summary', { count: settings.devices.devices.length })
       : undefined,
+    records: t('settings.records.summary'),
   };
 
   return (
     <div className="flex flex-col gap-4 tablet:hidden">
       <h1 className="px-1 text-display font-semibold text-text-primary">{t('nav.settings')}</h1>
-      {groups.map((group) => (
+      {SETTINGS_GROUPS.map((group) => (
         <section key={group.id} className="flex flex-col gap-2">
           <h2 className="px-1 text-caption font-medium text-text-muted">{t(group.labelKey)}</h2>
           <div className={`${cardClass} divide-y divide-line overflow-hidden`}>
@@ -3553,15 +3375,21 @@ export function SettingsPage({
     propFrom: from,
   });
 
-  const effectiveSection: SettingsSection =
-    resolved.section === 'desktop' && !hasDesktop ? 'assistant' : resolved.section;
+  const effectiveSection: SettingsSection = resolved.section;
   const showFromTodayBack =
-    effectiveSection === 'audit' && resolved.from === 'today' && !navSwitched;
+    effectiveSection === 'records' && resolved.from === 'today' && !navSwitched;
   const showPhoneList = !resolved.explicitSection && !showFromTodayBack;
 
   if (connection === 'signedOut') return <SignedOut />;
 
   const askRules = settings?.askRules ?? [];
+  const keptWorkspaces = state.tasks.filter(
+    (task) =>
+      (task.status === 'done' || task.status === 'failed' || task.status === 'stopped') &&
+      (task.workspaceState === 'active' ||
+        task.workspaceState === 'kept-unpushed' ||
+        task.workspaceState === 'kept-dirty'),
+  ).length;
 
   return (
     <div className="flex flex-col gap-4">
@@ -3578,7 +3406,7 @@ export function SettingsPage({
         </a>
       )}
 
-      {showPhoneList && <PhoneSettingsList settings={settings} hasDesktop={hasDesktop} />}
+      {showPhoneList && <PhoneSettingsList settings={settings} />}
 
       <div
         className={
@@ -3586,41 +3414,67 @@ export function SettingsPage({
           'flex-col gap-6 desktop:grid desktop:grid-cols-[188px_minmax(0,1fr)] desktop:items-start desktop:gap-10'
         }
       >
-        <SectionNav
-          active={effectiveSection}
-          hasDesktop={hasDesktop}
-          onSelect={() => setNavSwitched(true)}
-        />
+        <SectionNav active={effectiveSection} onSelect={() => setNavSwitched(true)} />
         <div className="flex min-w-0 flex-col gap-6">
           {connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
-          {effectiveSection === 'appearance' ? (
-            <Section id="settings-appearance" title={t('settings.appearance.title')}>
-              <AppearanceSection />
-            </Section>
-          ) : effectiveSection === 'desktop' ? (
-            <Section id="settings-desktop" title={t('desktop.settings.title')}>
-              <DesktopAppSection />
+          {effectiveSection === 'general' ? (
+            <Section
+              id="settings-general"
+              title={t('settings.nav.general')}
+              subtitle={t('settings.general.subtitle')}
+            >
+              <div className="flex flex-col gap-3">
+                <h3 className="text-secondary font-semibold text-text-secondary">
+                  {t('settings.appearance.title')}
+                </h3>
+                <AppearanceSection />
+              </div>
+              {settings && (
+                <div className="flex flex-col gap-3">
+                  <h3 className="text-secondary font-semibold text-text-secondary">
+                    {t('settings.cleanup.title')}
+                  </h3>
+                  <Cleanup cleanup={settings.cleanup} keptWorkspaces={keptWorkspaces} />
+                </div>
+              )}
+              {hasDesktop && (
+                <div className="flex flex-col gap-3">
+                  <h3 className="text-secondary font-semibold text-text-secondary">
+                    {t('desktop.settings.title')}
+                  </h3>
+                  <DesktopAppSection />
+                </div>
+              )}
             </Section>
           ) : effectiveSection === 'memory' ? (
-            <Section id="settings-memory" title={t('settings.memory.title')}>
+            <Section
+              id="settings-memory"
+              title={t('settings.memory.title')}
+              subtitle={t('settings.memory.subtitle')}
+            >
               <MemorySection now={now} settings={settings} />
             </Section>
           ) : effectiveSection === 'skills' ? (
-            <Section id="settings-skills" title={t('settings.skills.title')}>
+            <Section
+              id="settings-skills"
+              title={t('settings.skills.title')}
+              subtitle={t('settings.skills.subtitle')}
+            >
               <SkillsSection now={now} settings={settings} />
             </Section>
-          ) : effectiveSection === 'audit' ? (
-            <Section id="settings-audit" title={t('settings.audit.title')}>
-              <AuditTrail
+          ) : effectiveSection === 'records' ? (
+            <Section
+              id="settings-records"
+              title={t('settings.nav.records')}
+              subtitle={t('settings.records.subtitle')}
+            >
+              <RecordsSection
                 settings={settings}
                 approvals={state.approvals}
-                initialRange={resolved.initialAuditRange}
-                initialFilter={resolved.initialAuditFilter}
+                initialTab={resolved.initialRecordsTab}
+                initialAuditRange={resolved.initialAuditRange}
+                initialAuditFilter={resolved.initialAuditFilter}
               />
-            </Section>
-          ) : effectiveSection === 'usage' ? (
-            <Section id="settings-usage" title={t('settings.usage.title')}>
-              <UsageSection />
             </Section>
           ) : settings === undefined ? (
             <div aria-busy className={`${cardClass} overflow-hidden`}>
@@ -3628,33 +3482,43 @@ export function SettingsPage({
               <SkeletonRows />
             </div>
           ) : effectiveSection === 'assistant' ? (
-            <Section id="settings-assistant" title={t('settings.assistant.title')}>
+            <Section
+              id="settings-assistant"
+              title={t('settings.assistant.title')}
+              subtitle={t('settings.assistant.subtitle')}
+            >
               <AssistantSetup setup={settings.assistant} initialAuth={resolved.initialAuth} />
             </Section>
           ) : effectiveSection === 'workers' ? (
-            <Section id="settings-workers" title={t('settings.workers.title')}>
+            <Section
+              id="settings-workers"
+              title={t('settings.workers.title')}
+              subtitle={t('settings.workers.subtitle')}
+            >
               <WorkerChoices
                 workers={settings.workers}
+                triage={settings.triage ?? { enabled: false }}
                 sandboxDetail={settings.approvals.fullAccessDetail}
               />
-              <TriageSection triage={settings.triage ?? { enabled: false }} />
             </Section>
           ) : effectiveSection === 'projects' ? (
-            <Section id="settings-projects" title={t('settings.nav.projects')}>
+            <Section
+              id="settings-projects"
+              title={t('settings.nav.projects')}
+              subtitle={t('settings.dirs.subtitle')}
+            >
+              <LocalDirectoriesSection
+                mounts={settings.mounts ?? []}
+                projects={settings.projects ?? []}
+              />
               <ProjectsSection projects={settings.projects ?? []} mounts={settings.mounts ?? []} />
-              <LocalDirsSection
-                kind="repos"
-                mounts={settings.mounts ?? []}
-                projects={settings.projects ?? []}
-              />
-              <LocalDirsSection
-                kind="folders"
-                mounts={settings.mounts ?? []}
-                projects={settings.projects ?? []}
-              />
             </Section>
           ) : effectiveSection === 'approvals' ? (
-            <Section id="settings-approvals" title={t('settings.nav.approvals')}>
+            <Section
+              id="settings-approvals"
+              title={t('settings.nav.approvals')}
+              subtitle={t('settings.approvals.subtitle')}
+            >
               <ApprovalModes approvals={settings.approvals} />
               <div className="flex flex-col gap-3">
                 <h3 className="text-secondary font-semibold text-text-secondary">
@@ -3691,28 +3555,19 @@ export function SettingsPage({
               )}
             </Section>
           ) : effectiveSection === 'plugins' ? (
-            <Section id="settings-plugins" title={t('settings.plugins.title')}>
+            <Section
+              id="settings-plugins"
+              title={t('settings.plugins.title')}
+              subtitle={t('settings.plugins.subtitle')}
+            >
               <PluginsList plugins={settings.plugins} />
             </Section>
-          ) : effectiveSection === 'cleanup' ? (
-            <Section id="settings-cleanup" title={t('settings.cleanup.title')}>
-              <Cleanup
-                cleanup={settings.cleanup}
-                keptWorkspaces={
-                  state.tasks.filter(
-                    (task) =>
-                      (task.status === 'done' ||
-                        task.status === 'failed' ||
-                        task.status === 'stopped') &&
-                      (task.workspaceState === 'active' ||
-                        task.workspaceState === 'kept-unpushed' ||
-                        task.workspaceState === 'kept-dirty'),
-                  ).length
-                }
-              />
-            </Section>
           ) : (
-            <Section id="settings-devices" title={t('settings.devices.title')}>
+            <Section
+              id="settings-devices"
+              title={t('settings.devices.title')}
+              subtitle={t('settings.devices.subtitle')}
+            >
               <DevicesSection setup={settings.devices} />
             </Section>
           )}

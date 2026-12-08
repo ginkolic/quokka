@@ -1,15 +1,28 @@
-// Settings → Projects: projects, unassigned local repositories, and local folders (PRODUCT 3.2;
-// DESIGN 2, 7, 10, 12, 13, 15).
-import type { LocalMount, LocalMountMode, Project } from '@quokka/protocol';
+// Settings → Directories & Projects on phone (PRODUCT 3.2; DESIGN 2, 7, 10, 12, 13, 15):
+// Unified local directory list with a host directory browser sheet (no manual path typing on a
+// phone keyboard), automatic Git detection and alias suggestion, followed by multi-repo projects.
+import type { DirectoryBrowseResult, LocalMount, LocalMountMode, Project } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { Stack } from 'expo-router';
-import { Plus, Warning } from 'phosphor-react-native';
-import { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ArrowUp,
+  CaretRight,
+  CheckCircle,
+  Folder,
+  FolderOpen,
+  GitBranch,
+  HardDrives,
+  House,
+  Plus,
+  Warning,
+} from 'phosphor-react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProjectsCard } from '../../src/components/settings-projects.tsx';
 import {
   Alert,
+  BottomSheet,
   Button,
   Card,
   OfflineBanner,
@@ -21,80 +34,307 @@ import { monoStyle, textStyle, useTheme } from '../../src/theme/index.tsx';
 
 const isLocalRepo = (m: LocalMount) => m.mode === 'git-worktree';
 
-function LocalDirsCard({
-  kind,
-  mounts,
-  projects,
+function suggestAlias(rawPath: string): string {
+  const base = rawPath
+    .trim()
+    .replace(/[\\/]+$/, '')
+    .split(/[\\/]/)
+    .pop();
+  if (!base) return '';
+  return base
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[^a-z0-9]+/, '')
+    .replace(/-+$/, '')
+    .slice(0, 40);
+}
+
+function DirectoryPickerSheet({
+  open,
+  initialPath,
+  onClose,
+  onSelect,
 }: {
-  kind: 'repos' | 'folders';
-  mounts: LocalMount[];
-  projects: Project[];
+  open: boolean;
+  initialPath?: string;
+  onClose: () => void;
+  onSelect: (res: DirectoryBrowseResult) => void;
 }) {
   const theme = useTheme();
   const { client } = useQuokka();
-  const inProject = useMemo(
-    () =>
-      new Set(
-        projects.flatMap((p) =>
-          p.repositories.filter((r) => r.source === 'local').map((r) => r.ref),
-        ),
-      ),
-    [projects],
+  const [data, setData] = useState<DirectoryBrowseResult | undefined>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+
+  const load = useCallback(
+    async (target?: string) => {
+      if (!client) return;
+      setLoading(true);
+      setError(undefined);
+      const res = await client.browseDirectories(target);
+      setLoading(false);
+      if (res.ok) {
+        setData(res.value);
+      } else {
+        setError(
+          res.status === 0 ? t('needsYou.actOffline') : (res.message ?? t('settings.failed')),
+        );
+      }
+    },
+    [client],
   );
-  const shown =
-    kind === 'repos'
-      ? mounts.filter((m) => isLocalRepo(m) && !inProject.has(m.alias))
-      : mounts.filter((m) => !isLocalRepo(m));
+
+  useEffect(() => {
+    if (!open) return;
+    void load(initialPath?.trim() ? initialPath.trim() : undefined);
+  }, [open, initialPath, load]);
+
+  const showDrives = Boolean(
+    data && (data.path === '' || data.parent === '' || /^[a-zA-Z]:[\\/]/.test(data.path)),
+  );
+  const canSelect = Boolean(data && data.path && !data.sensitive && !loading);
+
+  return (
+    <BottomSheet
+      open={open}
+      onClose={onClose}
+      title={t('settings.dirPicker.title')}
+      scrollable
+      footer={
+        <View style={{ gap: theme.space['2'] }}>
+          {data?.sensitive ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['2'] }}>
+              <Warning size={16} color={theme.color['status.needsYou']} />
+              <Text
+                style={[
+                  styles.flex1,
+                  textStyle(theme, 'caption', 'regular'),
+                  { color: theme.color['text.secondary'] },
+                ]}
+              >
+                {t('settings.dirPicker.cannotSelectRoot')}
+              </Text>
+            </View>
+          ) : data?.path ? (
+            <Text
+              numberOfLines={2}
+              ellipsizeMode="middle"
+              style={[monoStyle(theme, 'caption'), { color: theme.color['text.secondary'] }]}
+            >
+              {data.path}
+            </Text>
+          ) : null}
+          <Button
+            variant="primary"
+            disabled={!canSelect}
+            onPress={() => {
+              if (!data || !canSelect) return;
+              onSelect(data);
+              onClose();
+            }}
+          >
+            {t('settings.dirPicker.selectCurrent')}
+          </Button>
+        </View>
+      }
+    >
+      <View style={{ gap: theme.space['3'] }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space['2'] }}>
+          <Button
+            variant="ghost"
+            disabled={loading || data?.parent === undefined}
+            onPress={() => {
+              if (data?.parent !== undefined) void load(data.parent);
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['1'] }}>
+              <ArrowUp size={16} color={theme.color['text.primary']} />
+              <Text
+                style={[
+                  textStyle(theme, 'secondary', 'medium'),
+                  { color: theme.color['text.primary'] },
+                ]}
+              >
+                {t('settings.dirPicker.up')}
+              </Text>
+            </View>
+          </Button>
+          <Button
+            variant="ghost"
+            disabled={loading || !data?.home || data.path === data.home}
+            onPress={() => {
+              if (data?.home) void load(data.home);
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['1'] }}>
+              <House size={16} color={theme.color['text.primary']} />
+              <Text
+                style={[
+                  textStyle(theme, 'secondary', 'medium'),
+                  { color: theme.color['text.primary'] },
+                ]}
+              >
+                {t('settings.dirPicker.home')}
+              </Text>
+            </View>
+          </Button>
+          {showDrives && (
+            <Button
+              variant="ghost"
+              disabled={loading || data?.path === ''}
+              onPress={() => void load('')}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['1'] }}>
+                <HardDrives size={16} color={theme.color['text.primary']} />
+                <Text
+                  style={[
+                    textStyle(theme, 'secondary', 'medium'),
+                    { color: theme.color['text.primary'] },
+                  ]}
+                >
+                  {t('settings.dirPicker.drives')}
+                </Text>
+              </View>
+            </Button>
+          )}
+        </View>
+
+        <Alert message={error} />
+
+        {loading && !data ? (
+          <SkeletonRows count={4} />
+        ) : (data?.entries.length ?? 0) === 0 ? (
+          <Text
+            style={[
+              textStyle(theme, 'secondary', 'regular'),
+              { color: theme.color['text.secondary'], paddingVertical: theme.space['3'] },
+            ]}
+          >
+            {t('settings.dirPicker.empty')}
+          </Text>
+        ) : (
+          <View>
+            {(data?.entries ?? []).map((entry, idx) => (
+              <Pressable
+                key={entry.path}
+                disabled={loading}
+                onPress={() => void load(entry.path)}
+                style={{
+                  minHeight: theme.size.touch,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: theme.space['3'],
+                  paddingVertical: theme.space['2'],
+                  borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
+                  borderTopColor: theme.color.line,
+                }}
+              >
+                {entry.isGitRepo ? (
+                  <GitBranch size={20} color={theme.color.accent} />
+                ) : (
+                  <Folder size={20} color={theme.color['text.secondary']} />
+                )}
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.flex1,
+                    monoStyle(theme, 'body'),
+                    { color: theme.color['text.primary'] },
+                  ]}
+                >
+                  {entry.name}
+                </Text>
+                {entry.isGitRepo && (
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'regular'),
+                      {
+                        color: theme.color['text.secondary'],
+                        backgroundColor: theme.color['surface.sunken'],
+                        borderRadius: theme.radius.mark,
+                        paddingHorizontal: theme.space['2'],
+                        paddingVertical: theme.space['1'],
+                      },
+                    ]}
+                  >
+                    {t('settings.dirPicker.gitTag')}
+                  </Text>
+                )}
+                <CaretRight size={16} color={theme.color['text.muted']} />
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </View>
+    </BottomSheet>
+  );
+}
+
+function LocalDirectoriesCard({ mounts, projects }: { mounts: LocalMount[]; projects: Project[] }) {
+  const theme = useTheme();
+  const { client } = useQuokka();
+  const projectNamesByAlias = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const p of projects) {
+      for (const r of p.repositories) {
+        if (r.source !== 'local') continue;
+        const list = map.get(r.ref) ?? [];
+        list.push(p.name);
+        map.set(r.ref, list);
+      }
+    }
+    return map;
+  }, [projects]);
 
   const [formOpen, setFormOpen] = useState(false);
-  const [alias, setAlias] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [mountPath, setMountPath] = useState('');
-  const [mode, setMode] = useState<LocalMountMode>(kind === 'repos' ? 'git-worktree' : 'read-only');
+  const [alias, setAlias] = useState('');
+  const [aliasEdited, setAliasEdited] = useState(false);
+  const [mode, setMode] = useState<LocalMountMode>('read-only');
+  const [probe, setProbe] = useState<DirectoryBrowseResult | undefined>();
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
 
-  const copy =
-    kind === 'repos'
-      ? {
-          title: t('settings.localRepos.title'),
-          subtitle: t('settings.localRepos.subtitle'),
-          empty: t('settings.localRepos.empty'),
-          add: t('settings.localRepos.add'),
-          aliasPlaceholder: t('settings.localRepos.aliasPlaceholder'),
-          pathPlaceholder: t('settings.localRepos.pathPlaceholder'),
-        }
-      : {
-          title: t('settings.folders.title'),
-          subtitle: t('settings.mounts.subtitle'),
-          empty: t('settings.folders.empty'),
-          add: t('settings.folders.add'),
-          aliasPlaceholder: t('settings.mounts.aliasPlaceholder'),
-          pathPlaceholder: t('settings.mounts.pathPlaceholder'),
-        };
+  const modeOptions = useMemo(() => {
+    const base: { value: LocalMountMode; label: string }[] = [
+      { value: 'read-only', label: t('mounts.mode.readOnly') },
+      { value: 'read-write', label: t('mounts.mode.readWrite') },
+    ];
+    if (probe?.isGitRepo || mode === 'git-worktree') {
+      return [{ value: 'git-worktree' as const, label: t('settings.dirs.typeGitTag') }, ...base];
+    }
+    return base;
+  }, [probe?.isGitRepo, mode]);
 
-  const folderModeOptions = useMemo(
-    () => [
-      { value: 'read-only' as const, label: t('mounts.mode.readOnly') },
-      { value: 'read-write' as const, label: t('mounts.mode.readWrite') },
-    ],
-    [],
-  );
+  const applyProbe = (res: DirectoryBrowseResult) => {
+    const effective = res.isGitRepo && res.gitRoot ? res.gitRoot : res.path;
+    setProbe(res);
+    setMountPath(effective);
+    setError(undefined);
+    if (!aliasEdited) setAlias(res.suggestedAlias ?? suggestAlias(effective));
+    if (!res.sensitive) setMode(res.isGitRepo ? 'git-worktree' : 'read-only');
+  };
 
   const closeForm = () => {
     setFormOpen(false);
-    setAlias('');
     setMountPath('');
-    setMode(kind === 'repos' ? 'git-worktree' : 'read-only');
+    setAlias('');
+    setAliasEdited(false);
+    setMode('read-only');
+    setProbe(undefined);
     setError(undefined);
   };
 
+  const effectiveAlias = alias.trim() || suggestAlias(mountPath);
+
   const onAdd = async () => {
-    if (!client || saving || !alias.trim() || !mountPath.trim()) return;
+    if (!client || saving || !effectiveAlias || !mountPath.trim() || probe?.sensitive) return;
     setSaving(true);
     setError(undefined);
     const res = await client.addLocalMount({
-      alias: alias.trim(),
+      alias: effectiveAlias,
       path: mountPath.trim(),
       mode,
     });
@@ -116,16 +356,17 @@ function LocalDirsCard({
             { color: theme.color['text.secondary'] },
           ]}
         >
-          {copy.title}
+          {t('settings.dirs.title')}
         </Text>
         <Text
           style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
         >
-          {copy.subtitle}
+          {t('settings.dirs.subtitle')}
         </Text>
       </View>
+
       <Card style={styles.borderlessCard}>
-        {shown.length === 0 ? (
+        {mounts.length === 0 && !formOpen ? (
           <View style={{ paddingHorizontal: theme.space['4'], paddingVertical: theme.space['3'] }}>
             <Text
               style={[
@@ -133,11 +374,13 @@ function LocalDirsCard({
                 { color: theme.color['text.secondary'] },
               ]}
             >
-              {copy.empty}
+              {t('settings.dirs.empty')}
             </Text>
           </View>
         ) : (
-          shown.map((mount, idx) => {
+          mounts.map((mount, idx) => {
+            const belongsTo = projectNamesByAlias.get(mount.alias) ?? [];
+            const isGit = isLocalRepo(mount);
             const isRemoving = removing === mount.alias;
             return (
               <View
@@ -167,29 +410,43 @@ function LocalDirsCard({
                     >
                       {mount.alias}
                     </Text>
-                    {kind === 'folders' && (
-                      <View
-                        style={{
+                    <Text
+                      style={[
+                        textStyle(theme, 'caption', 'regular'),
+                        {
+                          color: theme.color['text.secondary'],
                           backgroundColor: theme.color['surface.sunken'],
                           borderRadius: theme.radius.mark,
                           paddingHorizontal: theme.space['2'],
                           paddingVertical: theme.space['1'],
-                        }}
-                      >
-                        <Text
-                          style={[
-                            textStyle(theme, 'caption', 'regular'),
-                            { color: theme.color['text.secondary'] },
-                          ]}
-                        >
-                          {t(
+                        },
+                      ]}
+                    >
+                      {isGit
+                        ? t('settings.dirs.typeGitTag')
+                        : t(
                             mount.mode === 'read-write'
                               ? 'mounts.mode.readWrite'
                               : 'mounts.mode.readOnly',
                           )}
-                        </Text>
-                      </View>
-                    )}
+                    </Text>
+                    {belongsTo.map((projectName) => (
+                      <Text
+                        key={projectName}
+                        style={[
+                          textStyle(theme, 'caption', 'regular'),
+                          {
+                            color: theme.color['text.secondary'],
+                            backgroundColor: theme.color['surface.sunken'],
+                            borderRadius: theme.radius.mark,
+                            paddingHorizontal: theme.space['2'],
+                            paddingVertical: theme.space['1'],
+                          },
+                        ]}
+                      >
+                        {t('settings.dirs.inProjectTag', { name: projectName })}
+                      </Text>
+                    ))}
                     {!mount.available && (
                       <View
                         style={{
@@ -221,20 +478,19 @@ function LocalDirsCard({
                 <Button
                   variant="ghost"
                   disabled={!client || isRemoving || saving}
-                  onPress={() => {
-                    if (!client || isRemoving) return;
+                  onPress={async () => {
+                    if (!client) return;
                     setRemoving(mount.alias);
                     setError(undefined);
-                    void client.removeLocalMount(mount.alias).then((res) => {
-                      setRemoving(undefined);
-                      if (!res.ok) {
-                        setError(
-                          res.status === 0
-                            ? t('needsYou.actOffline')
-                            : (res.message ?? t('settings.failed')),
-                        );
-                      }
-                    });
+                    const res = await client.removeLocalMount(mount.alias);
+                    setRemoving(undefined);
+                    if (!res.ok) {
+                      setError(
+                        res.status === 0
+                          ? t('needsYou.actOffline')
+                          : (res.message ?? t('settings.failed')),
+                      );
+                    }
                   }}
                 >
                   {t('settings.mounts.remove')}
@@ -249,41 +505,26 @@ function LocalDirsCard({
             style={{
               padding: theme.space['4'],
               gap: theme.space['3'],
-              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopWidth: mounts.length > 0 ? StyleSheet.hairlineWidth : 0,
               borderTopColor: theme.color.line,
             }}
           >
-            <View style={{ gap: theme.space['1'] }}>
-              <Text
-                style={[
-                  textStyle(theme, 'secondary', 'medium'),
-                  { color: theme.color['text.secondary'] },
-                ]}
-              >
-                {t('settings.mounts.aliasLabel')}
-              </Text>
-              <TextInput
-                value={alias}
-                onChangeText={setAlias}
-                editable={!saving}
-                placeholder={copy.aliasPlaceholder}
-                placeholderTextColor={theme.color['text.muted']}
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={[
-                  monoStyle(theme, 'body'),
-                  {
-                    minHeight: theme.size.touch,
-                    borderRadius: theme.radius.button,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: theme.color.line,
-                    backgroundColor: theme.color['surface.sunken'],
-                    color: theme.color['text.primary'],
-                    paddingHorizontal: theme.space['3'],
-                    paddingVertical: theme.space['2'],
-                  },
-                ]}
-              />
+            <View style={{ alignSelf: 'flex-start' }}>
+              <Button variant="secondary" disabled={saving} onPress={() => setPickerOpen(true)}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['2'] }}>
+                  <FolderOpen size={16} color={theme.color['text.primary']} />
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'medium'),
+                      { color: theme.color['text.primary'] },
+                    ]}
+                  >
+                    {mountPath.trim()
+                      ? t('settings.dirs.changeFolder')
+                      : t('settings.dirs.browseFolder')}
+                  </Text>
+                </View>
+              </Button>
             </View>
 
             <View style={{ gap: theme.space['1'] }}>
@@ -297,9 +538,13 @@ function LocalDirsCard({
               </Text>
               <TextInput
                 value={mountPath}
-                onChangeText={setMountPath}
+                onChangeText={(next) => {
+                  setMountPath(next);
+                  setProbe(undefined);
+                  if (!aliasEdited) setAlias(suggestAlias(next));
+                }}
                 editable={!saving}
-                placeholder={copy.pathPlaceholder}
+                placeholder={t('settings.mounts.pathPlaceholder')}
                 placeholderTextColor={theme.color['text.muted']}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -317,27 +562,79 @@ function LocalDirsCard({
                   },
                 ]}
               />
+              {probe?.isGitRepo && (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['1'] }}>
+                  <CheckCircle size={16} color={theme.color['status.done']} />
+                  <Text
+                    style={[
+                      styles.flex1,
+                      textStyle(theme, 'caption', 'regular'),
+                      { color: theme.color['status.done'] },
+                    ]}
+                  >
+                    {t('settings.dirs.detectedGit')}
+                  </Text>
+                </View>
+              )}
             </View>
 
-            {kind === 'folders' && (
-              <View style={{ gap: theme.space['1'] }}>
-                <Text
-                  style={[
-                    textStyle(theme, 'secondary', 'medium'),
-                    { color: theme.color['text.secondary'] },
-                  ]}
-                >
-                  {t('settings.mounts.modeLabel')}
-                </Text>
-                <SegmentedControl
-                  surface="page"
-                  options={folderModeOptions}
-                  value={mode === 'read-write' ? 'read-write' : 'read-only'}
-                  disabled={saving}
-                  accessibilityLabel={t('settings.mounts.modeLabel')}
-                  onChange={(next) => setMode(next)}
-                />
-              </View>
+            {mountPath.trim().length > 0 && (
+              <>
+                <View style={{ gap: theme.space['1'] }}>
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'medium'),
+                      { color: theme.color['text.secondary'] },
+                    ]}
+                  >
+                    {t('settings.mounts.modeLabel')}
+                  </Text>
+                  <SegmentedControl
+                    surface="page"
+                    options={modeOptions}
+                    value={mode}
+                    disabled={saving}
+                    accessibilityLabel={t('settings.mounts.modeLabel')}
+                    onChange={(next) => setMode(next)}
+                  />
+                </View>
+
+                <View style={{ gap: theme.space['1'] }}>
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'medium'),
+                      { color: theme.color['text.secondary'] },
+                    ]}
+                  >
+                    {t('settings.mounts.aliasLabel')}
+                  </Text>
+                  <TextInput
+                    value={alias}
+                    onChangeText={(next) => {
+                      setAlias(next);
+                      setAliasEdited(Boolean(next.trim()));
+                    }}
+                    editable={!saving}
+                    placeholder={t('settings.mounts.aliasPlaceholder')}
+                    placeholderTextColor={theme.color['text.muted']}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={[
+                      monoStyle(theme, 'body'),
+                      {
+                        minHeight: theme.size.touch,
+                        borderRadius: theme.radius.button,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: theme.color.line,
+                        backgroundColor: theme.color['surface.sunken'],
+                        color: theme.color['text.primary'],
+                        paddingHorizontal: theme.space['3'],
+                        paddingVertical: theme.space['2'],
+                      },
+                    ]}
+                  />
+                </View>
+              </>
             )}
 
             <Alert message={error} />
@@ -345,10 +642,10 @@ function LocalDirsCard({
             <View style={{ flexDirection: 'row', gap: theme.space['2'] }}>
               <Button
                 variant="primary"
-                disabled={!client || saving || !alias.trim() || !mountPath.trim()}
+                disabled={!client || saving || !effectiveAlias || !mountPath.trim()}
                 onPress={() => void onAdd()}
               >
-                {copy.add}
+                {t('settings.mounts.add')}
               </Button>
               <Button variant="ghost" disabled={saving} onPress={closeForm}>
                 {t('common.cancel')}
@@ -357,6 +654,7 @@ function LocalDirsCard({
           </View>
         )}
       </Card>
+
       {!formOpen && (
         <>
           <Alert message={error} />
@@ -376,13 +674,20 @@ function LocalDirsCard({
                     { color: theme.color['text.primary'] },
                   ]}
                 >
-                  {copy.add}
+                  {t('settings.dirs.add')}
                 </Text>
               </View>
             </Button>
           </View>
         </>
       )}
+
+      <DirectoryPickerSheet
+        open={pickerOpen}
+        initialPath={mountPath}
+        onClose={() => setPickerOpen(false)}
+        onSelect={applyProbe}
+      />
     </View>
   );
 }
@@ -429,9 +734,8 @@ export default function ProjectsSettingsScreen() {
           <SkeletonRows count={3} />
         ) : (
           <>
+            <LocalDirectoriesCard mounts={mounts} projects={projects} />
             <ProjectsCard projects={projects} mounts={mounts} />
-            <LocalDirsCard kind="repos" mounts={mounts} projects={projects} />
-            <LocalDirsCard kind="folders" mounts={mounts} projects={projects} />
           </>
         )}
       </ScrollView>

@@ -3,10 +3,16 @@
 import { ended, groupTasks, routinePreview, taskLine, taskRowTime } from '@quokka/client-core';
 import type { ChatMessage, Routine, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { PATHS, routineReportPath, taskPath } from './router.ts';
+import {
+  PATHS,
+  routineReportPath,
+  settingsPath,
+  taskPath,
+  type SettingsSection,
+} from './router.ts';
 import { dayAndTime, relativeTime } from './time.ts';
 
-export type SearchGroupKind = 'tasks' | 'chat' | 'reports' | 'routines';
+export type SearchGroupKind = 'tasks' | 'chat' | 'reports' | 'routines' | 'settings';
 
 export interface SearchItem {
   id: string;
@@ -179,10 +185,89 @@ function buildRoutineItems(routines: readonly Routine[], now: number): SearchIte
     });
 }
 
+function buildSettingsItems(): SearchItem[] {
+  const defs: {
+    section: SettingsSection;
+    title: string;
+    detail: string;
+    keywords: string;
+  }[] = [
+    {
+      section: 'assistant',
+      title: t('settings.assistant.title'),
+      detail: t('command.setting.assistant'),
+      keywords: 'assistant model api key gateway ollama subscription',
+    },
+    {
+      section: 'workers',
+      title: t('settings.nav.workers'),
+      detail: t('command.setting.workers'),
+      keywords: 'worker cli agy codex pi sandbox triage',
+    },
+    {
+      section: 'projects',
+      title: t('settings.nav.projects'),
+      detail: t('command.setting.projects'),
+      keywords: 'project folder directory repo git mount',
+    },
+    {
+      section: 'approvals',
+      title: t('settings.nav.approvals'),
+      detail: t('command.setting.approvals'),
+      keywords: 'approval security permission auto ask full grant',
+    },
+    {
+      section: 'plugins',
+      title: t('settings.plugins.title'),
+      detail: t('command.setting.plugins'),
+      keywords: 'plugin github feishu mcp web search',
+    },
+    {
+      section: 'skills',
+      title: t('settings.skills.title'),
+      detail: t('command.setting.skills'),
+      keywords: 'skill skill.md import',
+    },
+    {
+      section: 'memory',
+      title: t('settings.memory.title'),
+      detail: t('command.setting.memory'),
+      keywords: 'memory dream profile',
+    },
+    {
+      section: 'general',
+      title: t('settings.nav.general'),
+      detail: t('command.setting.general'),
+      keywords: 'general appearance theme dark light font width cleanup desktop autostart update',
+    },
+    {
+      section: 'devices',
+      title: t('settings.devices.title'),
+      detail: t('command.setting.devices'),
+      keywords: 'device pair phone remote ssh cloudflare',
+    },
+    {
+      section: 'records',
+      title: t('settings.nav.records'),
+      detail: t('command.setting.records'),
+      keywords: 'audit usage token history undo',
+    },
+  ];
+  return defs.map((def) => ({
+    id: `settings:${def.section}`,
+    kind: 'settings',
+    title: def.title,
+    detail: def.detail,
+    when: '',
+    targetPath: settingsPath(def.section),
+    searchText: `${def.title} ${def.detail} ${def.keywords}`,
+  }));
+}
+
 /**
- * Build the 4 search groups (tasks, chat, reports, routines):
- * - Empty query: latest 1 item of each non-empty category, prefixed with "最近的…".
- * - Non-empty query: case-insensitive filter across each category.
+ * Build the search groups (tasks, chat, reports, routines, and settings when typing):
+ * - Empty query: latest 1 item of each non-empty activity category, prefixed with "最近的…".
+ * - Non-empty query: case-insensitive filter across each category plus quick Settings navigation.
  */
 export function buildSearchGroups(params: {
   tasks: readonly Task[];
@@ -199,6 +284,7 @@ export function buildSearchGroups(params: {
     recentLabel: string;
     matchLabel: string;
     items: SearchItem[];
+    queryOnly?: boolean;
   }[] = [
     {
       kind: 'tasks',
@@ -224,6 +310,13 @@ export function buildSearchGroups(params: {
       matchLabel: t('command.routines'),
       items: buildRoutineItems(routines, now),
     },
+    {
+      kind: 'settings',
+      recentLabel: t('command.settings'),
+      matchLabel: t('command.settings'),
+      items: wanted ? buildSettingsItems() : [],
+      queryOnly: true,
+    },
   ];
 
   return buckets
@@ -234,7 +327,9 @@ export function buildSearchGroups(params: {
         ? bucket.items
             .filter((item) => item.searchText.toLowerCase().includes(wanted))
             .slice(0, MAX_RESULTS_PER_GROUP)
-        : bucket.items.slice(0, 1),
+        : bucket.queryOnly
+          ? []
+          : bucket.items.slice(0, 1),
     }))
     .filter((group) => group.items.length > 0);
 }

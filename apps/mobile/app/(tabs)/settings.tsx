@@ -6,15 +6,14 @@ import {
   ArrowsClockwise,
   BookOpenText,
   Brain,
-  Broom,
   ChartBar,
   ClockCounterClockwise,
   Devices,
   Folders,
-  PaintBrush,
   Plug,
   ShieldCheck,
   SignOut,
+  SlidersHorizontal,
   Sparkle,
   TerminalWindow,
   type Icon as PhosphorIcon,
@@ -41,15 +40,14 @@ type SettingsRoute =
   | '/settings/assistant'
   | '/settings/workers'
   | '/settings/projects'
+  | '/settings/approvals'
   | '/settings/plugins'
   | '/settings/skills'
   | '/settings/memory'
-  | '/settings/approvals'
-  | '/settings/audit'
-  | '/settings/usage'
+  | '/settings/general'
   | '/settings/devices'
-  | '/settings/appearance'
-  | '/settings/cleanup';
+  | '/settings/audit'
+  | '/settings/usage';
 
 interface SettingsRowDef {
   route: SettingsRoute;
@@ -108,12 +106,7 @@ export default function SettingsScreen() {
   const projectsSubtitle = (() => {
     if (!settings) return undefined;
     const projects = settings.projects ?? [];
-    const inProject = new Set(
-      projects.flatMap((p) => p.repositories.filter((r) => r.source === 'local').map((r) => r.ref)),
-    );
-    const dirs = (settings.mounts ?? []).filter(
-      (m) => m.mode !== 'git-worktree' || !inProject.has(m.alias),
-    ).length;
+    const dirs = (settings.mounts ?? []).length;
     if (projects.length > 0 && dirs > 0) {
       return t('settings.projects.summaryBoth', { projects: projects.length, dirs });
     }
@@ -153,6 +146,12 @@ export default function SettingsScreen() {
           icon: Folders,
           ...(projectsSubtitle ? { subtitle: projectsSubtitle } : {}),
         },
+        {
+          route: '/settings/approvals',
+          title: t('settings.nav.approvals'),
+          icon: ShieldCheck,
+          ...(settings ? { subtitle: t(`settings.mode.${settings.approvals.mode}`) } : {}),
+        },
       ],
     },
     {
@@ -184,31 +183,18 @@ export default function SettingsScreen() {
       ],
     },
     {
-      id: 'safety',
-      labelKey: 'settings.group.safety',
-      rows: [
-        {
-          route: '/settings/approvals',
-          title: t('settings.nav.approvals'),
-          icon: ShieldCheck,
-          ...(settings ? { subtitle: t(`settings.mode.${settings.approvals.mode}`) } : {}),
-        },
-        {
-          route: '/settings/audit',
-          title: t('settings.audit.title'),
-          icon: ClockCounterClockwise,
-        },
-        {
-          route: '/settings/usage',
-          title: t('settings.usage.title'),
-          icon: ChartBar,
-        },
-      ],
-    },
-    {
       id: 'system',
       labelKey: 'settings.group.system',
       rows: [
+        {
+          route: '/settings/general',
+          title: t('settings.nav.general'),
+          icon: SlidersHorizontal,
+          subtitle: t('settings.appearance.summary', {
+            theme: t(`settings.appearance.theme.${appearance.theme}`),
+            fontSize: t(`settings.appearance.fontSize.${appearance.fontSize}`),
+          }),
+        },
         {
           route: '/settings/devices',
           title: t('settings.devices.title'),
@@ -220,25 +206,14 @@ export default function SettingsScreen() {
             : {}),
         },
         {
-          route: '/settings/appearance',
-          title: t('settings.appearance.title'),
-          icon: PaintBrush,
-          subtitle: t('settings.appearance.summary', {
-            theme: t(`settings.appearance.theme.${appearance.theme}`),
-            fontSize: t(`settings.appearance.fontSize.${appearance.fontSize}`),
-          }),
+          route: '/settings/audit',
+          title: t('settings.audit.title'),
+          icon: ClockCounterClockwise,
         },
         {
-          route: '/settings/cleanup',
-          title: t('settings.cleanup.title'),
-          icon: Broom,
-          ...(settings
-            ? {
-                subtitle: settings.cleanup.workspaceDays
-                  ? t('settings.cleanup.summaryDays', { days: settings.cleanup.workspaceDays })
-                  : t('settings.cleanup.summaryOff'),
-              }
-            : {}),
+          route: '/settings/usage',
+          title: t('settings.usage.title'),
+          icon: ChartBar,
         },
       ],
     },

@@ -43,6 +43,7 @@ import {
   type DesktopConnectionMode,
   type DesktopInfo,
   type PairRemoteResult,
+  type PickDirectoryResult,
   type ThemeSource,
 } from './daemon-protocol.ts';
 import { findDeepLinkArg, parseDeepLink } from './deep-link.ts';
@@ -903,6 +904,40 @@ if (!gotLock) {
     assertAuthorizedSender(event.senderFrame?.url);
     await switchConnectionToLocal();
   });
+
+  ipcMain.handle(
+    'desktop:pick-directory',
+    async (event, rawOptions: unknown): Promise<PickDirectoryResult> => {
+      assertAuthorizedSender(event.senderFrame?.url);
+      if (
+        !activeConnection ||
+        (activeConnection.mode !== 'managed' && activeConnection.mode !== 'attached')
+      ) {
+        return { canceled: true };
+      }
+      const opts =
+        rawOptions && typeof rawOptions === 'object'
+          ? (rawOptions as { title?: unknown; defaultPath?: unknown })
+          : {};
+      const dialogOptions: Electron.OpenDialogOptions = {
+        properties: ['openDirectory'],
+        ...(typeof opts.title === 'string' && opts.title.trim()
+          ? { title: opts.title.trim().slice(0, 120) }
+          : {}),
+        ...(typeof opts.defaultPath === 'string' &&
+        opts.defaultPath.trim() &&
+        existsSync(opts.defaultPath.trim())
+          ? { defaultPath: opts.defaultPath.trim() }
+          : {}),
+      };
+      const result =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showOpenDialog(mainWindow, dialogOptions)
+          : await dialog.showOpenDialog(dialogOptions);
+      if (result.canceled || result.filePaths.length === 0) return { canceled: true };
+      return { canceled: false, path: result.filePaths[0]! };
+    },
+  );
 
   let smokeAppearance: DesktopAppearance = { ...DEFAULT_DESKTOP_APPEARANCE };
   let smokeAppearancePersisted = false;

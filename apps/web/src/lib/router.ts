@@ -8,47 +8,67 @@ export type SettingsSection =
   | 'assistant'
   | 'workers'
   | 'projects'
+  | 'approvals'
   | 'plugins'
   | 'skills'
   | 'memory'
-  | 'approvals'
-  | 'audit'
-  | 'usage'
+  | 'general'
   | 'devices'
-  | 'appearance'
-  | 'cleanup'
-  | 'desktop';
+  | 'records';
 
-export type SettingsGroupId = 'core' | 'extensions' | 'safety' | 'system';
+export type LegacySettingsSection = 'appearance' | 'cleanup' | 'desktop' | 'audit' | 'usage';
+export type SettingsRecordsTab = 'audit' | 'usage';
+
+export type SettingsGroupId = 'core' | 'extensions' | 'system';
 
 export interface SettingsGroup {
   id: SettingsGroupId;
-  labelKey:
-    | 'settings.group.core'
-    | 'settings.group.extensions'
-    | 'settings.group.safety'
-    | 'settings.group.system';
+  labelKey: 'settings.group.core' | 'settings.group.extensions' | 'settings.group.system';
   sections: readonly SettingsSection[];
 }
 
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
-  { id: 'core', labelKey: 'settings.group.core', sections: ['assistant', 'workers', 'projects'] },
+  {
+    id: 'core',
+    labelKey: 'settings.group.core',
+    sections: ['assistant', 'workers', 'projects', 'approvals'],
+  },
   {
     id: 'extensions',
     labelKey: 'settings.group.extensions',
     sections: ['plugins', 'skills', 'memory'],
   },
-  { id: 'safety', labelKey: 'settings.group.safety', sections: ['approvals', 'audit', 'usage'] },
   {
     id: 'system',
     labelKey: 'settings.group.system',
-    sections: ['devices', 'appearance', 'cleanup', 'desktop'],
+    sections: ['general', 'devices', 'records'],
   },
 ];
 
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = SETTINGS_GROUPS.flatMap(
   (group) => group.sections,
 );
+
+/** Map canonical or legacy section slugs to their active SettingsSection (and Records tab). */
+export function normalizeSettingsSection(
+  raw: string,
+): { section: SettingsSection; recordsTab?: SettingsRecordsTab } | undefined {
+  if (SETTINGS_SECTIONS.includes(raw as SettingsSection)) {
+    return { section: raw as SettingsSection };
+  }
+  switch (raw) {
+    case 'appearance':
+    case 'cleanup':
+    case 'desktop':
+      return { section: 'general' };
+    case 'audit':
+      return { section: 'records', recordsTab: 'audit' };
+    case 'usage':
+      return { section: 'records', recordsTab: 'usage' };
+    default:
+      return undefined;
+  }
+}
 
 export const PATHS: Record<Place, string> = {
   today: '/today',
@@ -82,7 +102,14 @@ export interface Route {
 export const taskPath = (id: string) => `/tasks/${encodeURIComponent(id)}`;
 export const routineReportPath = (id: string, runId = 'latest') =>
   `/routines/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`;
-export const settingsPath = (section: SettingsSection) => `/settings/${section}`;
+export const settingsPath = (section: SettingsSection | LegacySettingsSection) => {
+  if (section === 'audit') return '/settings/records';
+  if (section === 'usage') return '/settings/records?tab=usage';
+  if (section === 'appearance' || section === 'cleanup' || section === 'desktop') {
+    return '/settings/general';
+  }
+  return `/settings/${section}`;
+};
 
 /** Normalize current or legacy place names stored in history state or links. */
 export function normalizePlace(value: unknown): Place | undefined {
@@ -144,9 +171,8 @@ export function routeOf(pathname: string, from?: Place): Route {
   }
   if (pathname === '/settings' || pathname.startsWith('/settings/')) {
     const raw = pathname.slice('/settings'.length).replace(/^\/+|\/+$/g, '');
-    const section = SETTINGS_SECTIONS.includes(raw as SettingsSection)
-      ? (raw as SettingsSection)
-      : 'assistant';
+    const normalized = normalizeSettingsSection(raw);
+    const section: SettingsSection = normalized ? normalized.section : 'assistant';
     return { place: 'settings', settingsSection: section, ...origin };
   }
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;

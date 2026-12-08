@@ -51,6 +51,8 @@ export type DesktopPairRemoteResult =
   | { ok: true; origin: string; deviceName: string }
   | { ok: false; status: 'denied' | 'expired' | 'cancelled' | 'error'; message?: string };
 
+export type DesktopPickDirectoryResult = { canceled: true } | { canceled: false; path: string };
+
 export interface DesktopConnectSshInput {
   host: string;
   sshPort?: number;
@@ -97,6 +99,10 @@ export interface DesktopBridge {
   connectSsh(input: DesktopConnectSshInput): Promise<DesktopConnectSshResult>;
   cancelSshConnect(): Promise<void>;
   switchToLocal(): Promise<void>;
+  pickDirectory?: (options?: {
+    title?: string;
+    defaultPath?: string;
+  }) => Promise<DesktopPickDirectoryResult>;
   setOverlayActive?: (active: boolean) => void;
 }
 

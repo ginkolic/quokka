@@ -74,7 +74,16 @@ describe('web routing and redirects', () => {
       place: 'settings',
       settingsSection: 'projects',
     });
-    assert.deepEqual(routeOf('/settings/audit'), { place: 'settings', settingsSection: 'audit' });
+    assert.deepEqual(routeOf('/settings/general'), {
+      place: 'settings',
+      settingsSection: 'general',
+    });
+    assert.deepEqual(routeOf('/settings/appearance'), {
+      place: 'settings',
+      settingsSection: 'general',
+    });
+    assert.deepEqual(routeOf('/settings/audit'), { place: 'settings', settingsSection: 'records' });
+    assert.deepEqual(routeOf('/settings/usage'), { place: 'settings', settingsSection: 'records' });
     assert.equal(placeOf('/unknown-path'), 'today');
     assert.equal(PATHS.today, '/today');
     assert.equal(PATHS.chat, '/chat');
@@ -403,6 +412,11 @@ describe('desktop rail, BackLink, and search overlay', () => {
     );
     assert.equal(filtered[0]?.items[0]?.targetPath, '/tasks/t1');
     assert.equal(filtered[1]?.items[0]?.targetPath, '/chat');
+
+    const settingsMatch = buildSearchGroups({ tasks, routines, messages, query: '深色', now });
+    assert.equal(settingsMatch.length, 1);
+    assert.equal(settingsMatch[0]?.kind, 'settings');
+    assert.equal(settingsMatch[0]?.items[0]?.targetPath, '/settings/general');
 
     const noMatch = buildSearchGroups({ tasks, routines, messages, query: '不存在的内容xyz', now });
     assert.deepEqual(noMatch, []);

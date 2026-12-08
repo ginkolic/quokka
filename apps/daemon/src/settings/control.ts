@@ -14,6 +14,7 @@ import type {
   AuditTaskGroup,
   AuditUndoResult,
   DetectedAgent,
+  DirectoryBrowseResult,
   LocalMountMode,
   ModelChoice,
   Settings,
@@ -47,7 +48,13 @@ import {
 import { SubscriptionSignIn } from '../assistant/signin.ts';
 import { TRIAGE_ENABLED_KEY } from '../needs-you/triage.ts';
 import type { AuditRow, Ledger } from '../platform/ledger.ts';
-import { MAX_MOUNTS, MOUNT_ALIAS_RE, MOUNT_MODES, validateNewMount } from '../platform/mounts.ts';
+import {
+  browseDirectories,
+  MAX_MOUNTS,
+  MOUNT_ALIAS_RE,
+  MOUNT_MODES,
+  validateNewMount,
+} from '../platform/mounts.ts';
 import { validateProject } from '../platform/projects.ts';
 import { getCachedSandboxToolchain } from '../sandbox/toolchain.ts';
 import { BUILTIN_RUNTIME_NAME } from '../tasks/builtin-worker.ts';
@@ -501,6 +508,11 @@ export class SettingsControl {
         }),
     );
     return this.view();
+  }
+
+  /** Browse immediate non-sensitive subdirectories for the user-only Settings folder picker. */
+  async browseDirectory(rawPath: string | null): Promise<DirectoryBrowseResult> {
+    return browseDirectories(rawPath, dirname(this.secrets));
   }
 
   /** Add a named local directory mount (user-only in Settings, recorded in audit trail). */

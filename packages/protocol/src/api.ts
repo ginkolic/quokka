@@ -770,6 +770,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/fs/browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Browse immediate non-sensitive subdirectories on the host for the Settings folder picker (user-only). */
+        get: operations["SettingsApi_browseDirectory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/grants/{id}": {
         parameters: {
             query?: never;
@@ -1967,6 +1984,35 @@ export interface components {
             thisDevice?: string;
             pairing?: components["schemas"]["Pairing"];
             connections: components["schemas"]["Connector"][];
+        };
+        /**
+         * @description Result of browsing one directory on the host machine from Settings.
+         *     Only lists immediate visible non-sensitive subdirectories (never files, never recursive disk scans,
+         *     and never exposed to the main assistant).
+         */
+        DirectoryBrowseResult: {
+            /** @description Resolved current directory path, or empty string when listing Windows drive roots. */
+            path: string;
+            /** @description Parent directory path, or empty string to step up to Windows drive roots; omitted at top root. */
+            parent?: string;
+            /** @description User home directory path for quick navigation. */
+            home: string;
+            /** @description True when the current directory is inside a git repository. */
+            isGitRepo: boolean;
+            /** @description Resolved git repository root when `isGitRepo` is true. */
+            gitRoot?: string;
+            /** @description Suggested mount alias derived from the folder name (or git root name). */
+            suggestedAlias?: string;
+            /** @description True when this path itself is sensitive and cannot be mounted directly (browsing children is still allowed). */
+            sensitive: boolean;
+            entries: components["schemas"]["DirectoryEntry"][];
+        };
+        /** @description One browsable subdirectory shown in the user-only Settings directory picker. */
+        DirectoryEntry: {
+            name: string;
+            path: string;
+            /** @description True when this directory contains a `.git` entry. */
+            isGitRepo: boolean;
         };
         /** @description One background or manual Dreaming consolidation run. */
         DreamRun: {
@@ -6036,6 +6082,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Settings"];
+                };
+            };
+            /** @description The server could not understand the request due to invalid syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Access is unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server cannot find the requested resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state of the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Client error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    SettingsApi_browseDirectory: {
+        parameters: {
+            query?: {
+                path?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryBrowseResult"];
                 };
             };
             /** @description The server could not understand the request due to invalid syntax. */

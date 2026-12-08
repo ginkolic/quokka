@@ -678,6 +678,8 @@ function settingsRoutes(
   }
   if (req.method === 'PUT' && path === '/settings/cleanup')
     return withBody((body) => settings.setCleanup(body));
+  if (req.method === 'GET' && path === '/settings/fs/browse')
+    return answer(() => settings.browseDirectory(query.get('path')));
   if (req.method === 'POST' && path === '/settings/mounts')
     return withBody((body) => settings.addMount(body));
   const mountMatch = path.match(/^\/settings\/mounts\/([a-zA-Z0-9._-]{1,40})$/);

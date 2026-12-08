@@ -20,6 +20,7 @@ import type {
   ConnectorName,
   DeviceKind,
   DevicesSetup,
+  DirectoryBrowseResult,
   DreamRun,
   MemoryChange,
   MemoryNode,
@@ -745,6 +746,12 @@ export const setCleanup = (workspaceDays: number | undefined, options: Options =
     { method: 'PUT', body: workspaceDays === undefined ? {} : { workspaceDays } },
     options,
   );
+
+/** Browse immediate non-sensitive subdirectories on the host for the Settings folder picker. */
+export const browseDirectories = (path?: string, options: Options = {}) => {
+  const qs = path === undefined ? '' : `?path=${encodeURIComponent(path)}`;
+  return call<DirectoryBrowseResult>(`/settings/fs/browse${qs}`, { method: 'GET' }, options);
+};
 
 /** Add a named local workspace mount in Settings. */
 export const addLocalMount = (mount: NewLocalMount, options: Options = {}) =>
@@ -1557,6 +1564,7 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
     setApprovalMode: (mode: ApprovalMode, o?: CallOptions) => setApprovalMode(mode, opts(o)),
     setCleanup: (workspaceDays: number | undefined, o?: CallOptions) =>
       setCleanup(workspaceDays, opts(o)),
+    browseDirectories: (path?: string, o?: CallOptions) => browseDirectories(path, opts(o)),
     addLocalMount: (mount: NewLocalMount, o?: CallOptions) => addLocalMount(mount, opts(o)),
     removeLocalMount: (alias: string, o?: CallOptions) => removeLocalMount(alias, opts(o)),
     addProject: (project: ProjectChange, o?: CallOptions) => addProject(project, opts(o)),

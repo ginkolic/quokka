@@ -65,6 +65,7 @@ export {
   addCustomMcpPlugin,
   removePlugin,
   setCleanup,
+  browseDirectories,
   addLocalMount,
   removeLocalMount,
   addProject,

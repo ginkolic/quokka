@@ -1597,6 +1597,37 @@ model NewLocalMount {
   mode: LocalMountMode;
 }
 
+/** One browsable subdirectory shown in the user-only Settings directory picker. */
+model DirectoryEntry {
+  name: string;
+  path: string;
+  /** True when this directory contains a `.git` entry. */
+  isGitRepo: boolean;
+}
+
+/**
+ * Result of browsing one directory on the host machine from Settings.
+ * Only lists immediate visible non-sensitive subdirectories (never files, never recursive disk scans,
+ * and never exposed to the main assistant).
+ */
+model DirectoryBrowseResult {
+  /** Resolved current directory path, or empty string when listing Windows drive roots. */
+  path: string;
+  /** Parent directory path, or empty string to step up to Windows drive roots; omitted at top root. */
+  parent?: string;
+  /** User home directory path for quick navigation. */
+  home: string;
+  /** True when the current directory is inside a git repository. */
+  isGitRepo: boolean;
+  /** Resolved git repository root when `isGitRepo` is true. */
+  gitRoot?: string;
+  /** Suggested mount alias derived from the folder name (or git root name). */
+  suggestedAlias?: string;
+  /** True when this path itself is sensitive and cannot be mounted directly (browsing children is still allowed). */
+  sensitive: boolean;
+  entries: DirectoryEntry[];
+}
+
 /** Optional background read-only triage for incoming event-source items (off by default). */
 model TriageSetup {
   enabled: boolean;
@@ -2186,6 +2217,10 @@ interface SettingsApi {
   @put @route("/cleanup") setCleanup(@body change: CleanupChange): Settings | Problem;
   /** Add a named local directory mount. 400 for invalid alias/path or sensitive host directory; 409 for duplicate alias. */
   @post @route("/mounts") addMount(@body mount: NewLocalMount): Settings | Problem;
+  /** Browse immediate non-sensitive subdirectories on the host for the Settings folder picker (user-only). */
+  @get @route("/fs/browse") browseDirectory(
+    @query path?: string,
+  ): DirectoryBrowseResult | Problem;
   /** Remove a named local directory mount by alias. 404 when unknown. */
   @delete @route("/mounts/{alias}") removeMount(@path `alias`: string): Settings | Problem;
   /** Add a project. 400 for a bad name or repository; 409 when the name is taken. */
