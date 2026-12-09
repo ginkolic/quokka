@@ -300,7 +300,7 @@ describe('desktop rail, BackLink, and search overlay', () => {
     assert.doesNotMatch(panelHtml, /desktop:max-w-\[calc\(var\(--qk-reading-width\)\+160px\)\]/);
   });
 
-  test('ConversationLiveIndicator renders eating-leaf brand mark and ChatActivityGroup keeps failures only', () => {
+  test('ConversationLiveIndicator renders eating-leaf brand mark and ChatActivityGroup hides all tool steps', () => {
     const liveHtml = renderToStaticMarkup(
       createElement(activityMod.ConversationLiveIndicator, {
         phase: {
@@ -329,7 +329,7 @@ describe('desktop rail, BackLink, and search overlay', () => {
     );
     assert.equal(settledDone, '');
 
-    // Failed tool steps remain visible as calm failure notices.
+    // Failed tool steps also stay hidden from settled conversation replies.
     const failedLabel = '查看 ginkolic/quokka 的 CI 运行 #47128195883';
     const settledFailed = renderToStaticMarkup(
       createElement(activityMod.ChatActivityGroup, {
@@ -339,12 +339,7 @@ describe('desktop rail, BackLink, and search overlay', () => {
         ],
       }),
     );
-    assert.match(
-      settledFailed,
-      new RegExp(t('assistant.activity.failedSingle', { label: failedLabel })),
-    );
-    assert.match(settledFailed, /HTTP 502/);
-    assert.doesNotMatch(settledFailed, /查看了任务列表/);
+    assert.equal(settledFailed, '');
   });
 
   test('search overlay shows latest 1 per category when empty, filters when typing, and never fabricates data', () => {

@@ -457,7 +457,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.ok(failedHtml.includes(t('task.p4.retry')));
     assert.ok(failedHtml.includes(t('task.p4.tryOtherWorker', { runtime: 'pi' })));
     assert.ok(failedHtml.includes(t('task.p4.viewRawLog')));
-    assert.ok(failedHtml.includes(t('assistant.activity.failedSingle', { label: '安装依赖' })));
+    assert.ok(!failedHtml.includes(t('assistant.activity.failedSingle', { label: '安装依赖' })));
     assert.ok(failedHtml.includes(t('task.session.stepsCountFailed', { count: 2, failed: 1 })));
     assert.ok(!failedHtml.includes('列出可升级包'));
 

@@ -69,7 +69,7 @@ describe('Single-session task UI', () => {
     assert.equal(rTask.taskId, 'abc-123');
   });
 
-  test('TaskPage mirrors Conversation tools/loading: hides routine steps & thoughts in stream, exposes Execution Steps in Task Info, and surfaces failed steps inline', () => {
+  test('TaskPage mirrors Conversation tools/loading: hides all tool steps & thoughts in stream and exposes Execution Steps in Task Info', () => {
     const task = makeTask('t-single', {
       status: 'waiting',
       turnCount: 1,
@@ -208,7 +208,8 @@ describe('Single-session task UI', () => {
     assert.ok(visible.includes(t('task.session.stepsLabel')));
     assert.ok(visible.includes(t('task.session.stepsCount', { count: 3 })));
 
-    // Running task renders QuokkaEatingMark + calm phase label (no flat tool group).
+    // Running task renders QuokkaEatingMark + calm phase label (no inline tool groups, even when
+    // exploratory tool steps failed).
     const runningTask = makeTask('t-live', {
       status: 'running',
       startedAt: '2026-12-07T07:55:00.000Z',
@@ -219,6 +220,17 @@ describe('Single-session task UI', () => {
         state: makeState({ tasks: [runningTask] }),
         initialTurns: [{ num: 1, at: runningTask.createdAt, prompt: runningTask.goal }],
         initialSteps: [
+          {
+            id: 9,
+            taskId: runningTask.id,
+            at: '2026-12-07T08:00:05.000Z',
+            kind: 'tool',
+            category: 'web',
+            title: '运行 · MCP Tool web_fetch',
+            status: 'failed',
+            detail: '没能读取 example.invalid (HTTP 404)',
+            turn: 1,
+          },
           {
             id: 10,
             taskId: runningTask.id,
@@ -238,6 +250,12 @@ describe('Single-session task UI', () => {
       'running read step maps to calm searching phase label',
     );
     assert.equal(runningHtml.includes('读取 · src/parser.ts'), false);
+    assert.equal(runningHtml.includes('MCP Tool web_fetch'), false);
+    assert.equal(runningHtml.includes('HTTP 404'), false);
+    assert.ok(
+      runningHtml.includes(t('task.session.stepsCountFailed', { count: 2, failed: 1 })),
+      'failed step count stays inspectable via Task Info Execution Steps row',
+    );
 
     // Composer does not include model/thinking picker or mandate footer.
     assert.equal(html.includes(t('task.session.modelPickerAria')), false);

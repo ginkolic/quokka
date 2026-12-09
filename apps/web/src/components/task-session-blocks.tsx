@@ -1,12 +1,11 @@
 // Single-session task timeline blocks (DESIGN 4, 8, 9, 11, 14):
 // Unified user turn bubbles (Turn 1 = Turn 2+), bubble-free streaming and settled prose,
-// conversation-aligned failed-only inline tool notices (matching ChatActivityGroup), and a
+// calm streams that keep all tool calls (routine and failed) out of the main timeline, and a
 // reusable step list for the secondary TaskInfo inspector dialog.
 import { Dialog } from '@base-ui/react/dialog';
 import {
   attachmentUrl,
   cleanStepTitle,
-  compactStepTitle,
   inferTaskStepCategory,
   type TaskSessionBlock,
 } from '@quokka/client-core';
@@ -229,170 +228,6 @@ function StepOutputBlock({ output, failed }: { output: string; failed: boolean }
 }
 
 /**
- * Quiet, borderless failure notice for tool steps in the main task stream, matching Conversation's
- * `ChatActivityGroup` (DESIGN 1, 4, 8): routine running or completed tool calls are omitted from
- * the main timeline and remain inspectable via the inspector's Execution Steps dialog; only failed
- * tool steps surface inline so errors are never silently swallowed.
- */
-export function TaskToolGroupBlock({
-  steps,
-  liveOutputs,
-  compact = false,
-}: {
-  steps: readonly TaskStep[];
-  running?: boolean;
-  failedCount?: number;
-  liveOutputs?: Readonly<Record<number, string>> | undefined;
-  compact?: boolean;
-}) {
-  const failedSteps = steps.filter((step) => step.status === 'failed');
-  const isSingle = failedSteps.length === 1;
-  const singleStep = isSingle ? failedSteps[0]! : undefined;
-  const singleOutput = singleStep ? (liveOutputs?.[singleStep.id] ?? singleStep.detail) : undefined;
-
-  const [open, setOpen] = useState(() => Boolean(singleStep && singleOutput?.trim()));
-  const [openStepIds, setOpenStepIds] = useState<Record<number, boolean>>({});
-
-  if (failedSteps.length === 0) return null;
-
-  const labelOf = (step: TaskStep) =>
-    compact ? compactStepTitle(step.title) : cleanStepTitle(step.title);
-
-  if (singleStep) {
-    const cleanTitle = cleanStepTitle(singleStep.title);
-    const label = labelOf(singleStep);
-    const hasOutput = Boolean(singleOutput?.trim());
-    const headline = t('assistant.activity.failedSingle', { label });
-
-    return (
-      <div className="flex min-w-0 flex-col gap-1">
-        {hasOutput ? (
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-label={
-              open ? t('assistant.activity.hideSteps') : t('assistant.activity.showSteps')
-            }
-            onClick={() => setOpen((v) => !v)}
-            className="inline-flex min-h-11 max-w-full cursor-pointer items-center gap-2 self-start rounded-row px-1 text-left text-secondary text-status-failed transition-colors hover:text-text-secondary"
-            title={cleanTitle}
-          >
-            <XCircle aria-hidden size={16} className="shrink-0 text-status-failed" />
-            <span className="min-w-0 truncate">{headline}</span>
-            {singleStep.outsideWorkspace && <OutsideWorkspaceTag />}
-            <CaretDown
-              aria-hidden
-              size={16}
-              className={
-                'shrink-0 transition-transform motion-reduce:transition-none ' +
-                (open ? 'rotate-180' : '')
-              }
-            />
-          </button>
-        ) : (
-          <div
-            className="inline-flex min-h-11 max-w-full items-center gap-2 px-1 text-secondary text-status-failed"
-            title={cleanTitle}
-          >
-            <XCircle aria-hidden size={16} className="shrink-0 text-status-failed" />
-            <span className="min-w-0 truncate">{headline}</span>
-            {singleStep.outsideWorkspace && <OutsideWorkspaceTag />}
-          </div>
-        )}
-        {hasOutput && open && <StepOutputBlock output={singleOutput!} failed />}
-      </div>
-    );
-  }
-
-  const latestFailed = failedSteps.at(-1)!;
-  const headerText = t('assistant.activity.failedSummary', {
-    total: failedSteps.length,
-    failed: failedSteps.length,
-    label: labelOf(latestFailed),
-  });
-
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label={open ? t('assistant.activity.hideSteps') : t('assistant.activity.showSteps')}
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex min-h-11 max-w-full cursor-pointer items-center gap-2 self-start rounded-row px-1 text-left text-secondary text-status-failed transition-colors hover:text-text-secondary"
-      >
-        <XCircle aria-hidden size={16} className="shrink-0 text-status-failed" />
-        <span className="min-w-0 truncate">{headerText}</span>
-        <CaretDown
-          aria-hidden
-          size={16}
-          className={
-            'shrink-0 transition-transform motion-reduce:transition-none ' +
-            (open ? 'rotate-180' : '')
-          }
-        />
-      </button>
-      {open && (
-        <ul className="mb-1 ml-2 flex min-w-0 flex-col gap-1 border-l border-line pl-4">
-          {failedSteps.map((step) => {
-            const cleanTitle = cleanStepTitle(step.title);
-            const label = labelOf(step);
-            const output = liveOutputs?.[step.id] ?? step.detail;
-            const hasOutput = Boolean(output?.trim());
-            const detailOpen = openStepIds[step.id] ?? hasOutput;
-
-            return (
-              <li key={step.id} className="flex min-w-0 flex-col">
-                <div className="flex min-h-8 min-w-0 items-center gap-2 text-secondary">
-                  {hasOutput ? (
-                    <button
-                      type="button"
-                      aria-expanded={detailOpen}
-                      onClick={() =>
-                        setOpenStepIds((prev) => ({ ...prev, [step.id]: !detailOpen }))
-                      }
-                      className="inline-flex min-h-11 min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-row py-1 text-left transition-colors hover:text-text-primary"
-                      title={cleanTitle}
-                    >
-                      <XCircle aria-hidden size={16} className="shrink-0 text-status-failed" />
-                      <span
-                        className={
-                          'min-w-0 text-status-failed ' + (detailOpen ? 'break-words' : 'truncate')
-                        }
-                      >
-                        {label}
-                      </span>
-                      {step.outsideWorkspace && <OutsideWorkspaceTag />}
-                      <CaretDown
-                        aria-hidden
-                        size={14}
-                        className={
-                          'shrink-0 text-text-muted transition-transform motion-reduce:transition-none ' +
-                          (detailOpen ? 'rotate-180' : '')
-                        }
-                      />
-                    </button>
-                  ) : (
-                    <div
-                      className="inline-flex min-h-8 min-w-0 max-w-full items-center gap-2 py-1"
-                      title={cleanTitle}
-                    >
-                      <XCircle aria-hidden size={16} className="shrink-0 text-status-failed" />
-                      <span className="min-w-0 truncate text-status-failed">{label}</span>
-                      {step.outsideWorkspace && <OutsideWorkspaceTag />}
-                    </div>
-                  )}
-                </div>
-                {hasOutput && detailOpen && <StepOutputBlock output={output!} failed />}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-/**
  * Full execution step list rendered on demand inside the right-rail Execution Steps inspector
  * dialog (DESIGN 4, 14): keeps the main stream calm while preserving diagnostic auditability.
  */
@@ -581,7 +416,6 @@ export function TaskStepsInfoRow({
 export function TaskSessionBlockItem({
   block,
   isTurnConclusion,
-  compact = false,
   onStreamAdvance,
 }: {
   block: TaskSessionBlock;
@@ -591,6 +425,9 @@ export function TaskSessionBlockItem({
 }) {
   switch (block.kind) {
     case 'thought':
+    case 'tool-group':
+      // Thoughts and all tool calls (routine and failed) stay out of the main timeline (DESIGN 4);
+      // full per-turn step history and error outputs live in TaskStepsInfoRow.
       return null;
     case 'text':
       return (
@@ -599,16 +436,6 @@ export function TaskSessionBlockItem({
           streaming={Boolean(block.streaming)}
           isTurnConclusion={isTurnConclusion}
           onStreamAdvance={onStreamAdvance}
-        />
-      );
-    case 'tool-group':
-      return (
-        <TaskToolGroupBlock
-          steps={block.steps}
-          running={block.running}
-          failedCount={block.failedCount}
-          liveOutputs={block.liveOutputs}
-          compact={compact}
         />
       );
   }
