@@ -1,12 +1,16 @@
-// Desktop release checker and Windows one-click NSIS updater (zero hosted backend; fetches
-// signed-free GitHub Releases rolling/stable manifests, verifies SHA-256 before launching NSIS).
+// Desktop release checker and zero-backend one-click updater (Windows NSIS & macOS .zip/.dmg;
+// fetches GitHub Releases rolling/stable manifests and verifies SHA-256 before installing).
 import { execFile, spawn, type SpawnOptions } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  accessSync,
+  constants as fsConstants,
   createReadStream,
   createWriteStream,
   existsSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -14,7 +18,7 @@ import {
   statSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, posix } from 'node:path';
 import type { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { t } from '@quokka/strings';
@@ -44,11 +48,12 @@ const VALID_ARTIFACT_KINDS = new Set<DesktopUpdateArtifactKind>([
   'nsis',
   'portable',
   'dmg',
+  'zip',
   'appimage',
   'deb',
 ]);
 
-export type DesktopUpdateArtifactKind = 'nsis' | 'portable' | 'dmg' | 'appimage' | 'deb';
+export type DesktopUpdateArtifactKind = 'nsis' | 'portable' | 'dmg' | 'zip' | 'appimage' | 'deb';
 
 export interface DesktopBuildInfo {
   version: string;
@@ -223,6 +228,8 @@ export interface CheckLatestReleaseOptions {
   arch?: string;
   isPackaged?: boolean;
   isPortable?: boolean;
+  execPath?: string;
+  canUpdateMacApp?: boolean;
   manifestUrl?: string;
   stableManifestUrl?: string;
   apiUrl?: string;
@@ -240,6 +247,7 @@ interface ManifestArtifactEntry {
   version?: unknown;
   commit?: unknown;
   builtAt?: unknown;
+  zip?: unknown;
 }
 
 interface ParsedCandidate {
@@ -299,18 +307,65 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+/** Resolve `<dir>/Quokka.app` from a packaged macOS `execPath`, rejecting App Translocation. */
+export function resolveMacAppBundlePath(execPath: string): string | undefined {
+  if (!execPath || !execPath.startsWith('/')) return undefined;
+  const normalized = posix.normalize(execPath);
+  if (normalized.includes('/AppTranslocation/')) return undefined;
+  const macosDir = posix.dirname(normalized);
+  if (posix.basename(macosDir) !== 'MacOS') return undefined;
+  const contentsDir = posix.dirname(macosDir);
+  if (posix.basename(contentsDir) !== 'Contents') return undefined;
+  const appBundle = posix.dirname(contentsDir);
+  const appName = posix.basename(appBundle);
+  if (!appName.toLowerCase().endsWith('.app') || appName.length <= 4) return undefined;
+  if (appBundle === '/' || appBundle === '.') return undefined;
+  return appBundle;
+}
+
+function defaultCanUpdateMacAppBundle(appBundle: string, parentDir: string): boolean {
+  try {
+    const stat = lstatSync(appBundle);
+    if (!stat.isDirectory()) return false;
+    accessSync(appBundle, fsConstants.W_OK);
+    accessSync(parentDir, fsConstants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isMacAppBundleUpdatable(
+  execPath: string,
+  canWrite?: (targetPath: string) => boolean,
+): boolean {
+  const appBundle = resolveMacAppBundlePath(execPath);
+  if (!appBundle) return false;
+  const parentDir = posix.dirname(appBundle);
+  if (canWrite) {
+    return canWrite(appBundle) && canWrite(parentDir);
+  }
+  return defaultCanUpdateMacAppBundle(appBundle, parentDir);
+}
+
 export function canAutoInstallUpdate(input: {
   platform: NodeJS.Platform;
   artifact?: DesktopUpdateArtifact | undefined;
   isPackaged: boolean;
   isPortable: boolean;
+  execPath?: string | undefined;
+  canUpdateMacApp?: boolean | undefined;
 }): boolean {
-  return (
-    input.platform === 'win32' &&
-    input.artifact?.kind === 'nsis' &&
-    input.isPackaged &&
-    !input.isPortable
-  );
+  if (!input.isPackaged || !input.artifact) return false;
+  if (input.platform === 'win32') {
+    return input.artifact.kind === 'nsis' && !input.isPortable;
+  }
+  if (input.platform === 'darwin') {
+    if (input.artifact.kind !== 'zip' && input.artifact.kind !== 'dmg') return false;
+    if (input.canUpdateMacApp !== undefined) return input.canUpdateMacApp;
+    return input.execPath ? isMacAppBundleUpdatable(input.execPath) : false;
+  }
+  return false;
 }
 
 export function validateUpdateArtifact(
@@ -330,6 +385,8 @@ export function validateUpdateArtifact(
   const filename = entry.filename.trim();
   if (!SAFE_FILENAME_RE.test(filename) || filename.includes('..')) return undefined;
   if (kind === 'nsis' && !filename.toLowerCase().endsWith('.exe')) return undefined;
+  if (kind === 'zip' && !filename.toLowerCase().endsWith('.zip')) return undefined;
+  if (kind === 'dmg' && !filename.toLowerCase().endsWith('.dmg')) return undefined;
 
   if (typeof entry.url !== 'string') return undefined;
   const url = entry.url.trim();
@@ -373,7 +430,17 @@ function parseManifestCandidate(
       ? (record['artifacts'] as Record<string, unknown>)
       : undefined;
   const rawEntry = artifactsRaw?.[platformKey] as ManifestArtifactEntry | undefined;
-  const artifact = rawEntry ? validateUpdateArtifact(rawEntry, allowedDownloadPrefix) : undefined;
+  const primaryArtifact = rawEntry
+    ? validateUpdateArtifact(rawEntry, allowedDownloadPrefix)
+    : undefined;
+  const nestedZip =
+    rawEntry?.zip && typeof rawEntry.zip === 'object'
+      ? validateUpdateArtifact(
+          { kind: 'zip', ...(rawEntry.zip as Record<string, unknown>) },
+          allowedDownloadPrefix,
+        )
+      : undefined;
+  const artifact = platformKey.startsWith('darwin-') && nestedZip ? nestedZip : primaryArtifact;
 
   // Rolling builds may only package a subset of platforms (e.g. Windows-only on main pushes).
   // Do not advertise a rolling update to platforms that have no matching artifact in the manifest.
@@ -613,6 +680,8 @@ export async function checkLatestRelease(
         artifact: best.artifact,
         isPackaged,
         isPortable,
+        execPath: options.execPath,
+        canUpdateMacApp: options.canUpdateMacApp,
       });
       return {
         status: 'available',
@@ -919,5 +988,212 @@ export function launchWindowsNsisInstaller(
     stdio: 'ignore',
     windowsHide: false,
   });
+  child.unref();
+}
+
+export const MAC_APP_UPDATER_SCRIPT = [
+  'PATH="/usr/bin:/bin:/usr/sbin:/sbin"',
+  'PID="$1"',
+  'TARGET="$2"',
+  'STAGED="$3"',
+  'STAGING_ROOT="$4"',
+  'OPEN_CMD="$5"',
+  'BACKUP="${TARGET}.quokka-backup-$$"',
+  '',
+  'i=0',
+  'while kill -0 "$PID" 2>/dev/null; do',
+  '  i=$((i + 1))',
+  '  if [ "$i" -ge 150 ]; then',
+  '    rm -rf "$STAGING_ROOT" 2>/dev/null || true',
+  '    exit 1',
+  '  fi',
+  '  sleep 0.2',
+  'done',
+  '',
+  'if ! mv "$TARGET" "$BACKUP"; then',
+  '  rm -rf "$STAGING_ROOT" 2>/dev/null || true',
+  '  exit 1',
+  'fi',
+  '',
+  'if mv "$STAGED" "$TARGET"; then',
+  '  rm -rf "$BACKUP" 2>/dev/null || true',
+  '  rm -rf "$STAGING_ROOT" 2>/dev/null || true',
+  '  xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true',
+  '  touch "$TARGET" 2>/dev/null || true',
+  '  "$OPEN_CMD" "$TARGET" >/dev/null 2>&1 || true',
+  '  exit 0',
+  'else',
+  '  rm -rf "$TARGET" 2>/dev/null || true',
+  '  mv "$BACKUP" "$TARGET" 2>/dev/null || true',
+  '  rm -rf "$STAGING_ROOT" 2>/dev/null || true',
+  '  exit 1',
+  'fi',
+].join('\n');
+
+export function findValidMacAppBundle(dir: string, preferredName?: string): string | undefined {
+  if (!existsSync(dir)) return undefined;
+  const candidates: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.name.toLowerCase().endsWith('.app') || entry.name.length <= 4) continue;
+    const full = join(dir, entry.name);
+    try {
+      if (!lstatSync(full).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    candidates.push(full);
+  }
+  if (candidates.length === 0) return undefined;
+
+  let chosen: string | undefined;
+  if (preferredName) {
+    const preferredLower = preferredName.toLowerCase();
+    chosen = candidates.find((c) => basename(c).toLowerCase() === preferredLower);
+  }
+  if (!chosen && candidates.length === 1) {
+    chosen = candidates[0];
+  }
+  if (!chosen) return undefined;
+
+  try {
+    const plistPath = join(chosen, 'Contents', 'Info.plist');
+    const macosDir = join(chosen, 'Contents', 'MacOS');
+    if (!lstatSync(plistPath).isFile() || !lstatSync(macosDir).isDirectory()) return undefined;
+    const hasExecutable = readdirSync(macosDir).some((name) => {
+      try {
+        return lstatSync(join(macosDir, name)).isFile();
+      } catch {
+        return false;
+      }
+    });
+    return hasExecutable ? chosen : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface StageMacAppUpdateOptions {
+  stagingBaseDir?: string;
+  execFileFn?: (file: string, args: readonly string[]) => Promise<void>;
+}
+
+export interface StagedMacAppUpdate {
+  stagedAppPath: string;
+  stagingRoot: string;
+}
+
+async function defaultMacExecFile(file: string, args: readonly string[]): Promise<void> {
+  await execFileAsync(file, [...args], {
+    timeout: 120_000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+}
+
+export async function stageMacAppUpdate(
+  installerPath: string,
+  targetAppPath: string,
+  options: StageMacAppUpdateOptions = {},
+): Promise<StagedMacAppUpdate> {
+  const lower = installerPath.toLowerCase();
+  const isZip = lower.endsWith('.zip');
+  const isDmg = lower.endsWith('.dmg');
+  if ((!isZip && !isDmg) || !existsSync(installerPath)) {
+    throw new Error(t('desktop.settings.updateLaunchFailed'));
+  }
+
+  const execFn = options.execFileFn ?? defaultMacExecFile;
+  const stagingBase = options.stagingBaseDir ?? join(tmpdir(), 'quokka-updates-staging');
+  mkdirSync(stagingBase, { recursive: true });
+  const stagingRoot = mkdtempSync(join(stagingBase, 'mac-'));
+  const extractDir = join(stagingRoot, 'extracted');
+  mkdirSync(extractDir, { recursive: true });
+
+  try {
+    const preferredName = basename(targetAppPath);
+    if (isZip) {
+      await execFn('/usr/bin/ditto', ['-x', '-k', installerPath, extractDir]);
+    } else {
+      const mountDir = join(stagingRoot, 'mount');
+      mkdirSync(mountDir, { recursive: true });
+      let mounted = false;
+      try {
+        await execFn('/usr/bin/hdiutil', [
+          'attach',
+          '-nobrowse',
+          '-readonly',
+          '-noverify',
+          '-noautoopen',
+          '-mountpoint',
+          mountDir,
+          installerPath,
+        ]);
+        mounted = true;
+        const mountedApp = findValidMacAppBundle(mountDir, preferredName);
+        if (!mountedApp) {
+          throw new Error(t('desktop.settings.updateLaunchFailed'));
+        }
+        await execFn('/usr/bin/ditto', [mountedApp, join(extractDir, basename(mountedApp))]);
+      } finally {
+        if (mounted) {
+          await execFn('/usr/bin/hdiutil', ['detach', mountDir, '-force']).catch(() => {});
+        }
+      }
+    }
+
+    const stagedAppPath = findValidMacAppBundle(extractDir, preferredName);
+    if (!stagedAppPath) {
+      throw new Error(t('desktop.settings.updateLaunchFailed'));
+    }
+
+    await execFn('/usr/bin/xattr', ['-dr', 'com.apple.quarantine', stagedAppPath]).catch(() => {});
+    return { stagedAppPath, stagingRoot };
+  } catch {
+    rmSync(stagingRoot, { recursive: true, force: true });
+    throw new Error(t('desktop.settings.updateLaunchFailed'));
+  }
+}
+
+export interface LaunchMacAppUpdaterOptions {
+  pid: number;
+  targetAppPath: string;
+  stagedAppPath: string;
+  stagingRoot: string;
+  openCommand?: string;
+}
+
+export function launchMacAppUpdater(
+  options: LaunchMacAppUpdaterOptions,
+  spawnFn: SpawnInstallerLike = (cmd, args, opts) => spawn(cmd, [...args], opts),
+): void {
+  const { pid, targetAppPath, stagedAppPath, stagingRoot } = options;
+  if (
+    !Number.isSafeInteger(pid) ||
+    pid <= 0 ||
+    !targetAppPath.toLowerCase().endsWith('.app') ||
+    !stagedAppPath.toLowerCase().endsWith('.app') ||
+    !existsSync(targetAppPath) ||
+    !existsSync(stagedAppPath) ||
+    !existsSync(stagingRoot)
+  ) {
+    throw new Error(t('desktop.settings.updateLaunchFailed'));
+  }
+  const openCmd = options.openCommand ?? '/usr/bin/open';
+  const child = spawnFn(
+    '/bin/sh',
+    [
+      '-c',
+      MAC_APP_UPDATER_SCRIPT,
+      'quokka-mac-updater',
+      String(pid),
+      targetAppPath,
+      stagedAppPath,
+      stagingRoot,
+      openCmd,
+    ],
+    {
+      detached: true,
+      stdio: 'ignore',
+    },
+  );
   child.unref();
 }

@@ -60,6 +60,8 @@ export function classifyInstallerFile(fileName) {
     const isArm64 = lower.includes('arm64');
     return {
       releaseName: isArm64 ? 'quokka-desktop-mac-arm64.zip' : 'quokka-desktop-mac-x64.zip',
+      platformKey: isArm64 ? 'darwin-arm64' : 'darwin-x64',
+      kind: 'zip',
     };
   }
   if (lower.endsWith('.appimage')) {
@@ -137,6 +139,7 @@ export function buildReleaseManifest(options) {
   const downloadBase = `https://github.com/${repo}/releases/download/${tag}`;
   const releaseUrl = `https://github.com/${repo}/releases/tag/${tag}`;
   const artifacts = { ...preservedArtifacts };
+  const stagedByPlatform = new Map();
   const copiedAssets = [];
 
   for (const file of files) {
@@ -149,7 +152,7 @@ export function buildReleaseManifest(options) {
     copiedAssets.push(classified.releaseName);
 
     if (classified.platformKey && classified.kind) {
-      artifacts[classified.platformKey] = {
+      const entry = {
         kind: classified.kind,
         filename: classified.releaseName,
         url: `${downloadBase}/${classified.releaseName}`,
@@ -159,6 +162,33 @@ export function buildReleaseManifest(options) {
         ...(resolvedCommit ? { commit: resolvedCommit } : {}),
         builtAt,
       };
+      const slot = stagedByPlatform.get(classified.platformKey) ?? {};
+      if (classified.kind === 'zip') {
+        slot.zip = entry;
+      } else {
+        slot.primary = entry;
+      }
+      stagedByPlatform.set(classified.platformKey, slot);
+    }
+  }
+
+  for (const [platformKey, slot] of stagedByPlatform) {
+    if (slot.primary && slot.zip) {
+      // Keep `kind: 'dmg'` as the top-level entry for backwards compatibility with older clients,
+      // while attaching the verified `.zip` archive for zero-mount macOS in-app updates.
+      artifacts[platformKey] = {
+        ...slot.primary,
+        zip: {
+          filename: slot.zip.filename,
+          url: slot.zip.url,
+          sha256: slot.zip.sha256,
+          size: slot.zip.size,
+        },
+      };
+    } else if (slot.primary) {
+      artifacts[platformKey] = slot.primary;
+    } else if (slot.zip) {
+      artifacts[platformKey] = slot.zip;
     }
   }
 

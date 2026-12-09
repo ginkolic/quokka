@@ -1,6 +1,6 @@
 # @quokka/desktop
 
-Electron shell for macOS, Windows and Linux. Runs `@quokka/daemon` inside an Electron `utilityProcess` on Electron's bundled Node 24 runtime (`node:sqlite` included, with `RunAsNode` fuse disabled), loads the built `@quokka/web` app with automatic `HttpOnly` session sign-in, supports connecting to remote Quokka servers by pairing (`DeviceKind.desktop`, credentials encrypted via OS `safeStorage`) or over the user's own OpenSSH tunnel (`src/ssh-*.ts`), and adds tray, Calm native notifications, `quokka://` deep links, launch at login, and GitHub Releases rolling/stable version checks with SHA-256 verified Windows NSIS one-click updates.
+Electron shell for macOS, Windows and Linux. Runs `@quokka/daemon` inside an Electron `utilityProcess` on Electron's bundled Node 24 runtime (`node:sqlite` included, with `RunAsNode` fuse disabled), loads the built `@quokka/web` app with automatic `HttpOnly` session sign-in, supports connecting to remote Quokka servers by pairing (`DeviceKind.desktop`, credentials encrypted via OS `safeStorage`) or over the user's own OpenSSH tunnel (`src/ssh-*.ts`), and adds tray, Calm native notifications, `quokka://` deep links, launch at login, and GitHub Releases rolling/stable version checks with SHA-256 verified Windows NSIS and macOS `.zip`/`.dmg` one-click updates.
 
 ## Commands
 

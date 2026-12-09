@@ -6,9 +6,10 @@ on:
       platforms:
         description: Target platforms to package
         required: true
-        default: windows
+        default: macos
         type: choice
         options:
+          - macos
           - windows
           - all
       publish:
@@ -42,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.ref_type == 'tag' || inputs.platforms == 'all') && '[{"name":"windows","runs-on":"windows-latest","pack":"pack:win","smoke":true},{"name":"macos","runs-on":"macos-latest","pack":"pack:mac","smoke":false},{"name":"linux","runs-on":"ubuntu-latest","pack":"pack:linux","smoke":true}]' || '[{"name":"windows","runs-on":"windows-latest","pack":"pack:win:rolling","smoke":true}]') }}
+        include: ${{ fromJSON((github.ref_type == 'tag' || inputs.platforms == 'all') && '[{"name":"windows","runs-on":"windows-latest","pack":"pack:win","smoke":true},{"name":"macos","runs-on":"macos-latest","pack":"pack:mac","smoke":false},{"name":"linux","runs-on":"ubuntu-latest","pack":"pack:linux","smoke":true}]' || (inputs.platforms == 'windows' && '[{"name":"windows","runs-on":"windows-latest","pack":"pack:win:rolling","smoke":true}]' || '[{"name":"macos","runs-on":"macos-latest","pack":"pack:mac","smoke":false}]')) }}
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 30
     steps:
