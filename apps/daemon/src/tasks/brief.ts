@@ -315,16 +315,32 @@ export function renderTaskBrief(
         );
       }
     } else if (brief.workspace.kind === 'repos') {
+      const hasGit = brief.workspace.repos.some((r) => !r.localFolder);
+      const hasPlain = brief.workspace.repos.some((r) => r.localFolder);
+      const intro =
+        hasGit && hasPlain
+          ? 'You are working in a folder that groups multiple project folders (isolated git worktrees and linked local folders; see AGENTS.md in this folder):'
+          : hasPlain
+            ? 'You are working in a folder that groups multiple linked local project folders (see AGENTS.md in this folder):'
+            : 'You are working in a folder that holds one git worktree per repository (see AGENTS.md in this folder):';
       ruleLines.push(
-        'You are working in a folder that holds one git worktree per repository (see AGENTS.md in this folder):',
+        intro,
         ...brief.workspace.repos.map((r) =>
-          r.access === 'write'
-            ? `- ${r.dir}/: ${r.name}, on the branch ${r.branch}. You may change it.`
-            : `- ${r.dir}/: ${r.name}, read-only copy. Do not edit it and do not commit in it.`,
+          r.localFolder
+            ? r.access === 'write'
+              ? `- ${r.dir}/: ${r.name}, local folder (in-place writable; not a git repository). You may change files directly.`
+              : `- ${r.dir}/: ${r.name}, local folder (read-only reference). Do not edit or create files in it.`
+            : r.access === 'write'
+              ? `- ${r.dir}/: ${r.name}, on the branch ${r.branch}. You may change it.`
+              : `- ${r.dir}/: ${r.name}, read-only copy. Do not edit it and do not commit in it.`,
         ),
-        "Read each repository's own AGENTS.md (or similar) before you change it. Work only inside this folder.",
-        'When you are done, commit in each repository you changed, on its branch, with a clear message.',
-        'Do not push and do not open pull requests: the user reviews the commits and approves the push.',
+        "Read each folder's own AGENTS.md (or similar) before you change it. Work only inside this folder.",
+        ...(hasGit
+          ? [
+              'When you are done, commit in each git repository you changed, on its branch, with a clear message.',
+              'Do not push and do not open pull requests: the user reviews the commits and approves the push.',
+            ]
+          : []),
         'End with a short summary of what you did and why, starting with a concise one-line conclusion (e.g. "结论：...").',
       );
     } else {

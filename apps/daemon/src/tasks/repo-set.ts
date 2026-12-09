@@ -20,6 +20,8 @@ export interface RepoSet {
   repos: NonNullable<TaskInput['repos']>;
   /** True when at least one writable local member is an in-place folder without git-worktree isolation. */
   hasInPlaceWrite?: boolean;
+  /** True when at least one writable member is a git repository (provider or local git-worktree). */
+  hasGitWrite?: boolean;
 }
 
 /** The repositories for `project` and/or `repositories`; undefined when neither was given. */
@@ -71,11 +73,13 @@ export function resolveRepoSet(
   }
 
   let hasInPlaceWrite = false;
+  let hasGitWrite = false;
   const repos = picked.map((r): NonNullable<TaskInput['repos']>[number] => {
     let access: 'write' | 'readonly' = r.readonly ? 'readonly' : 'write';
     if (r.source === 'provider') {
       if (!REPOSITORY.test(r.ref) || r.ref.includes('..'))
         throw new UserError(t('task.repos.unknown', { repo: r.ref }));
+      if (access === 'write') hasGitWrite = true;
       return { name: r.ref, source: 'provider', access };
     }
     const mount = ledger.mounts.get(r.ref);
@@ -89,8 +93,9 @@ export function resolveRepoSet(
     if (mount.mode === 'read-only' && !r.readonly && !projectName) {
       access = 'readonly';
     }
-    if (access === 'write' && mount.mode !== 'git-worktree') {
-      hasInPlaceWrite = true;
+    if (access === 'write') {
+      if (mount.mode === 'git-worktree') hasGitWrite = true;
+      else hasInPlaceWrite = true;
     }
     return { name: mount.alias, source: 'local', access, repository: mount.path };
   });
@@ -100,5 +105,6 @@ export function resolveRepoSet(
     ...(name ? { project: name } : {}),
     repos,
     ...(hasInPlaceWrite ? { hasInPlaceWrite: true } : {}),
+    ...(hasGitWrite ? { hasGitWrite: true } : {}),
   };
 }

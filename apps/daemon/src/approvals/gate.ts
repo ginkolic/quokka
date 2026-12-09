@@ -25,7 +25,9 @@ import type {
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
+  parseHandoffMeta,
   toTaskProposal,
+  type TaskProposalHandoffMeta,
   type TaskProposalInput,
   type TaskProposalRow,
 } from '../assistant/proposal.ts';
@@ -863,13 +865,19 @@ export class ApprovalGate {
         );
       const row = this.row(id)!;
       if (op.proposal) {
+        const handoffMeta: TaskProposalHandoffMeta = {
+          ...(op.proposal.handoffMeta ?? {}),
+          ...(op.proposal.inPlaceWrite ? { inPlaceWrite: true } : {}),
+        };
+        const hasHandoffMeta = Object.keys(handoffMeta).length > 0;
         this.ledger.db
           .prepare(
             `INSERT INTO task_proposal
                (approval_id, message_id, title, runtime, model, thinking, repository, branch,
-                mandate, where_label, summary, goal, will_ask, context_items, project, repositories,
+                mandate, where_label, summary, goal, context, will_ask, context_items,
+                handoff_meta, project, repositories,
                 state, task_id, feedback, settled_at, reason_code, reason, approval_mode)
-             VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NULL, NULL, NULL, ?, ?, ?)`,
+             VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NULL, NULL, NULL, ?, ?, ?)`,
           )
           .run(
             id,
@@ -883,10 +891,12 @@ export class ApprovalGate {
             op.proposal.where,
             op.proposal.summary,
             op.proposal.goal,
+            op.proposal.context ?? null,
             JSON.stringify(op.proposal.willAsk),
             op.proposal.contextItems && op.proposal.contextItems.length > 0
               ? JSON.stringify(op.proposal.contextItems)
               : null,
+            hasHandoffMeta ? JSON.stringify(handoffMeta) : null,
             op.proposal.project ?? null,
             op.proposal.repositories && op.proposal.repositories.length > 0
               ? JSON.stringify(op.proposal.repositories)
@@ -1202,6 +1212,11 @@ export class ApprovalGate {
   private proposal(approvalId: string): TaskProposal | undefined {
     const found = this.proposalRow(approvalId);
     return found ? toTaskProposal(found) : undefined;
+  }
+
+  /** Internal handoff metadata persisted for a task proposal (used by "改一下" revision prompts). */
+  proposalHandoffMeta(approvalId: string): TaskProposalHandoffMeta {
+    return parseHandoffMeta(this.proposalRow(approvalId)?.handoff_meta);
   }
 
   private expire(id: string): void {

@@ -284,7 +284,6 @@ test('branchless repo task starts detached with no branch, then lazily attaches 
       [
         fauxToolCall('start_task', {
           title: '调研 Quokka 架构',
-          summary: '梳理工具边界',
           goal: '查看 tools.ts 与 gate.ts，直接输出分析结论。',
           repository: 'ginkolic/quokka',
           runtime: 'agy',

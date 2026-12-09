@@ -15,7 +15,7 @@ import {
 } from '@quokka/client-core';
 import type { Approval, Task, TaskProposal } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { ArrowBendUpLeft, CaretDown, CaretRight, ListChecks } from '@phosphor-icons/react';
+import { ArrowBendUpLeft, CaretDown, CaretRight, ListChecks, Warning } from '@phosphor-icons/react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { taskPath } from '../lib/router.ts';
 import { useShell } from '../lib/shell-context.ts';
@@ -29,6 +29,7 @@ import {
   HANDOFF_FEEDBACK_MAX,
   HANDOFF_GOAL_MAX,
   hasDistinctProposalGoal,
+  hasProposalContextPreview,
   resolveLiveProposal,
   submitProposalDecision,
   type HandoffDecisionPayload,
@@ -82,6 +83,7 @@ export function TaskHandoffCard({
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [showGoal, setShowGoal] = useState(false);
+  const [showContext, setShowContext] = useState(false);
   const [showWhy, setShowWhy] = useState(false);
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(persisted.goal);
@@ -92,6 +94,7 @@ export function TaskHandoffCard({
   const reviseInputId = useId();
   const reviseHintId = useId();
   const goalInputId = useId();
+  const contextDetailId = useId();
   const whyDetailId = useId();
   const reviseFieldRef = useRef<HTMLTextAreaElement>(null);
   const goalFieldRef = useRef<HTMLTextAreaElement>(null);
@@ -292,6 +295,7 @@ export function TaskHandoffCard({
 
   const workerText = formatHandoffWorker(proposal);
   const contextText = formatHandoffContext(proposal);
+  const hasContextPreview = hasProposalContextPreview(proposal);
   const willAskText = formatHandoffWillAsk(proposal);
   const whyAsk = formatHandoffWhyAsk(proposal);
   const whatText = proposal.summary || proposal.goal;
@@ -347,24 +351,51 @@ export function TaskHandoffCard({
             <dt className="w-18 shrink-0 text-text-muted">{t('handoff.field.where')}</dt>
             <dd className="min-w-0 flex-1 basis-50 [overflow-wrap:anywhere] text-text-primary">
               {proposal.repositories?.length ? (
-                <HandoffRepos
-                  proposal={proposal}
-                  edits={repoEdits}
-                  onChange={setRepoEdits}
-                  disabled={busy || offline}
-                />
+                <div className="flex flex-col gap-1.5">
+                  <HandoffRepos
+                    proposal={proposal}
+                    edits={repoEdits}
+                    onChange={setRepoEdits}
+                    disabled={busy || offline}
+                  />
+                  {proposal.inPlaceWrite && (
+                    <span className="inline-flex items-center gap-1.5 text-caption font-medium text-status-needs-you">
+                      <Warning aria-hidden size={16} className="shrink-0" />
+                      <span>{t('handoff.inPlaceWrite')}</span>
+                    </span>
+                  )}
+                </div>
               ) : proposal.repository ? (
                 <>
                   <span className="font-mono">{proposal.repository}</span>
-                  {proposal.branch && (
+                  {' · '}
+                  {proposal.branch ? (
                     <>
-                      {' · '}
                       {t('handoff.newBranch')} <span className="font-mono">{proposal.branch}</span>
                     </>
+                  ) : (
+                    <span className="text-text-secondary">{t('handoff.detachedCopy')}</span>
                   )}
                 </>
               ) : (
-                proposal.where
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span>
+                    {proposal.where}
+                    {proposal.branch && (
+                      <>
+                        {' · '}
+                        {t('handoff.newBranch')}{' '}
+                        <span className="font-mono">{proposal.branch}</span>
+                      </>
+                    )}
+                  </span>
+                  {proposal.inPlaceWrite && (
+                    <span className="inline-flex items-center gap-1 text-caption font-medium text-status-needs-you">
+                      <Warning aria-hidden size={16} className="shrink-0" />
+                      <span>{t('handoff.inPlaceWrite')}</span>
+                    </span>
+                  )}
+                </div>
               )}
             </dd>
           </div>
@@ -423,19 +454,20 @@ export function TaskHandoffCard({
                 </div>
               ) : (
                 <div className="flex flex-col items-start gap-1">
-                  <CollapsibleText
-                    text={whatText}
-                    maxChars={220}
-                    maxLines={4}
-                    clampClass="line-clamp-4"
-                    textClassName="whitespace-pre-wrap text-text-primary"
-                  />
-                  {hasDistinctGoal && showGoal && (
-                    <div className="mt-1 w-full rounded-row bg-surface-sunken px-3 py-2 text-text-primary">
+                  {hasDistinctGoal && showGoal ? (
+                    <div className="w-full rounded-row bg-surface-sunken px-3 py-2 text-text-primary">
                       <RichText nested compact surface="sunken">
                         {proposal.goal}
                       </RichText>
                     </div>
+                  ) : (
+                    <CollapsibleText
+                      text={whatText}
+                      maxChars={220}
+                      maxLines={4}
+                      clampClass="line-clamp-4"
+                      textClassName="whitespace-pre-wrap text-text-primary"
+                    />
                   )}
                   <div className="flex flex-wrap items-center gap-x-1">
                     {hasDistinctGoal && (
@@ -472,11 +504,48 @@ export function TaskHandoffCard({
               )}
             </dd>
           </div>
-          {contextText && (
-            <div className="flex flex-wrap gap-x-3">
+          {(contextText || hasContextPreview) && (
+            <div className="flex flex-wrap items-start gap-x-3">
               <dt className="w-18 shrink-0 text-text-muted">{t('handoff.field.context')}</dt>
               <dd className="min-w-0 flex-1 basis-50 [overflow-wrap:anywhere] text-text-secondary">
-                {contextText}
+                <div className="flex flex-col items-start gap-1">
+                  {contextText && <span>{contextText}</span>}
+                  {hasContextPreview && (
+                    <>
+                      <button
+                        type="button"
+                        aria-expanded={showContext}
+                        aria-controls={contextDetailId}
+                        disabled={busy}
+                        onClick={() => setShowContext((open) => !open)}
+                        className="inline-flex min-h-11 max-w-full cursor-pointer items-center gap-1.5 rounded-row py-1 text-left text-caption text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                      >
+                        <span>
+                          {t(showContext ? 'handoff.hideContext' : 'handoff.showContext')}
+                        </span>
+                        <CaretDown
+                          aria-hidden
+                          size={14}
+                          className={
+                            'shrink-0 text-text-muted transition-transform motion-reduce:transition-none ' +
+                            (showContext ? 'rotate-180' : '')
+                          }
+                        />
+                      </button>
+                      {showContext && (
+                        <div
+                          id={contextDetailId}
+                          className="flex w-full flex-col gap-1.5 rounded-row bg-surface-sunken px-3 py-2 text-secondary text-text-secondary"
+                        >
+                          <p className="text-caption text-text-muted">{t('handoff.contextNote')}</p>
+                          <p className="max-h-60 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-text-primary">
+                            {proposal.context}
+                          </p>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
               </dd>
             </div>
           )}

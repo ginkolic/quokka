@@ -3059,13 +3059,17 @@ export interface components {
             repositories?: components["schemas"]["TaskRepository"][];
             /** @description Execution scope boundary for this proposed task (`readonly-inspect` or `workspace-write`). */
             mandate?: components["schemas"]["TaskMandate"];
-            /** @description Display location: repository slug or "只读资料" for non-repository research tasks. */
+            /** @description Display location: repository slug, local project/directory label, or standalone workspace. */
             where: string;
+            /** @description True when edits happen directly inside an in-place host directory with no git branch isolation. */
+            inPlaceWrite?: boolean;
             /** @description One-sentence summary of what the worker will do ("要做什么"). */
             summary: string;
             /** @description Full goal handed to the worker if started. */
             goal: string;
-            /** @description Actions expected to ask the user first ("会先问你"), merged from assistant input and daemon rules. */
+            /** @description Optional read-only reference context or recent conversation excerpt preview attached to this task (never folded into approval intent). */
+            context?: string;
+            /** @description Actions expected to ask the user first ("会先问你"), derived from daemon permission rules. */
             willAsk: string[];
             /** @description Compact labels of context attached to this task ("带入"), such as memory, attachments, referenced tasks, or skills. */
             contextItems?: string[];

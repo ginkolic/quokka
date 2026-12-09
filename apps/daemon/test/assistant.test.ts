@@ -738,8 +738,8 @@ test('assistant can delegate a standalone research task without a repository or 
   await idle();
   const card = await until(() => running.gate.list()[0], 'the card');
   assert.equal(card.what, '开始任务「调研方案 X」');
-  assert.equal(card.where, '只读资料');
-  assert.equal(card.proposal?.where, '只读资料');
+  assert.equal(card.where, '独立工作区');
+  assert.equal(card.proposal?.where, '独立工作区');
 
   running.gate.decide(card.id, 'once');
   const task = await until(() => running.ledger.tasks.list()[0], 'the started task');
