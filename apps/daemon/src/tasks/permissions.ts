@@ -289,7 +289,7 @@ export function autonomousAudit(
     rawInput?: unknown;
     locations?: { path: string }[] | null;
   },
-  ctx: WorkerContext,
+  ctx: WorkerContext & { sandboxed?: boolean },
   outcome: 'done' | 'failed',
   output?: string,
 ): AutonomousAudit {
@@ -315,7 +315,8 @@ export function autonomousAudit(
     },
     ctx,
   );
-  const sandboxed = call.kind === 'execute' && !bypassesSandbox(call.rawInput);
+  const sandboxed =
+    ctx.sandboxed !== false && call.kind === 'execute' && !bypassesSandbox(call.rawInput);
   const effect: EffectKind = sandboxed ? 'local-write' : op.effect;
   // agy reports a command that exited non-zero as a completed tool call; it still failed.
   const exit = /Command exited with code (-?\d+)/.exec(output ?? '');

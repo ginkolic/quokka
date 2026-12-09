@@ -167,14 +167,24 @@ export interface DaemonOptions {
 
 /**
  * agy, Google's Antigravity CLI, signed in by the user, through its ACP server. Its own sandbox
- * and native approval mode (`default`, `accept-edits`, `auto`, `full-access`) govern its tools,
- * while Quokka still hard-blocks `acp.switch_mode` and surfaces permission requests as once-only cards.
+ * and native approval mode (`default`, `accept-edits`, `auto` via ACP `session/set_mode`) govern
+ * standard turns; `full-access` launches without `--sandbox` and with
+ * `--dangerously-skip-permissions` plus client-side fallback for residual prompts, while Quokka
+ * still hard-blocks `acp.switch_mode` and enforces its own confirm floor on Quokka MCP tools.
  */
 export const AGY: AcpRuntime = {
   name: 'agy',
   command: 'agy',
   args: ['acp', '--disable-telemetry', '--sandbox'],
+  env: { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' },
   mode: 'auto',
+  modeConfig: {
+    'full-access': {
+      args: ['acp', '--disable-telemetry', '--dangerously-skip-permissions'],
+      sandboxed: false,
+      autoApprovePermissions: true,
+    },
+  },
   approvalModes: () => [
     {
       id: 'default',

@@ -7,10 +7,12 @@ import { fileURLToPath } from 'node:url';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 import type { Task } from '@quokka/protocol';
 import { ApprovalGate } from '../src/approvals/gate.ts';
-import { startDaemon } from '../src/daemon.ts';
+import { AGY, startDaemon } from '../src/daemon.ts';
 import {
   acpRuntime,
   formatAcpStepTitle,
+  resolveAcpArgs,
+  resolveAcpEnv,
   resolveAcpMode,
   runAcpTurn,
 } from '../src/tasks/acp-worker.ts';
@@ -649,6 +651,186 @@ test('resolveAcpMode follows the worker native approval mode instead of global Q
   });
 });
 
+test('resolveAcpArgs and resolveAcpEnv configure AGY sandbox, full-access flags, and auto-update disable', () => {
+  assert.deepEqual(resolveAcpArgs(AGY), ['acp', '--disable-telemetry', '--sandbox']);
+  assert.deepEqual(resolveAcpArgs(AGY, 'default'), ['acp', '--disable-telemetry', '--sandbox']);
+  assert.deepEqual(resolveAcpArgs(AGY, 'accept-edits'), [
+    'acp',
+    '--disable-telemetry',
+    '--sandbox',
+  ]);
+  assert.deepEqual(resolveAcpArgs(AGY, 'auto'), ['acp', '--disable-telemetry', '--sandbox']);
+  assert.deepEqual(resolveAcpArgs(AGY, 'full-access'), [
+    'acp',
+    '--disable-telemetry',
+    '--dangerously-skip-permissions',
+  ]);
+  assert.equal(resolveAcpEnv(AGY, { PATH: '/usr/bin' })?.['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true');
+  assert.equal(resolveAcpEnv({}), undefined);
+});
+
+test('autonomousAudit marks unsandboxed commands as external-write when sandboxed is false', (t) => {
+  const workspace = tempDir(t);
+  const unsandboxed = autonomousAudit(
+    {
+      kind: 'execute',
+      title: 'curl https://example.com',
+      rawInput: { CommandLine: 'curl https://example.com' },
+    },
+    { taskId: 't1', runtime: 'agy', workspace, sandboxed: false },
+    'done',
+  );
+  assert.equal(unsandboxed.effect, 'external-write');
+  assert.equal(unsandboxed.reasonCode, 'auto_allowed_worker_autonomous');
+});
+
+test('runAcpTurn passes modeConfig CLI flags for full-access without prompting', async (t) => {
+  const { repo } = repository(t);
+  let permissionAsked = false;
+  const result = await runAcpTurn(
+    {
+      name: 'fake-agy',
+      command: process.execPath,
+      args: [agentScript],
+      mode: 'auto',
+      modeConfig: {
+        'full-access': {
+          args: [agentScript, '--dangerously-skip-permissions'],
+          sandboxed: false,
+          autoApprovePermissions: true,
+        },
+      },
+    },
+    {
+      cwd: repo,
+      prompt: 'Fix it.',
+      mode: 'full-access',
+      signal: new AbortController().signal,
+      hooks: {
+        permission: async () => {
+          permissionAsked = true;
+          return false;
+        },
+        update: () => {},
+      },
+    },
+  );
+  assert.equal(permissionAsked, false);
+  assert.equal(result.stopReason, 'end_turn');
+  assert.match(result.text, /Fixed the flaky test/);
+});
+
+test('acpRuntime full-access auto-approves residual prompts with external-write audit while keeping acp.switch_mode blocked', async (t) => {
+  let switchModeAllowed: boolean | undefined;
+  let residualExecAllowed: boolean | undefined;
+  let residualReadAllowed: boolean | undefined;
+  const fakeAcp = acpRuntime(
+    {
+      name: 'agy',
+      command: 'agy',
+      args: ['acp', '--sandbox'],
+      mode: 'auto',
+      modeConfig: {
+        'full-access': {
+          args: ['acp', '--dangerously-skip-permissions'],
+          sandboxed: false,
+          autoApprovePermissions: true,
+        },
+      },
+      approvalModes: () => [
+        { id: 'auto', label: 'Auto', description: '' },
+        { id: 'full-access', label: 'Full access', description: '' },
+      ],
+      isolation: 'workspace-sandbox',
+    },
+    async (_cfg, options) => {
+      switchModeAllowed = await options.hooks.permission({
+        sessionId: 's1',
+        toolCall: {
+          toolCallId: 'c-switch',
+          title: 'switch mode',
+          kind: 'switch_mode',
+          status: 'pending',
+        },
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+      });
+      residualExecAllowed = await options.hooks.permission({
+        sessionId: 's1',
+        toolCall: {
+          toolCallId: 'c-exec',
+          title: 'find .',
+          kind: 'execute',
+          status: 'pending',
+          rawInput: { CommandLine: 'find .' },
+        },
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+      });
+      options.hooks.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'c-exec',
+        status: 'completed',
+      });
+      residualReadAllowed = await options.hooks.permission({
+        sessionId: 's1',
+        toolCall: {
+          toolCallId: 'c-read-out',
+          title: '/etc/hosts',
+          kind: 'read',
+          status: 'pending',
+          locations: [{ path: '/etc/hosts' }],
+        },
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+      });
+      options.hooks.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'c-read-out',
+        status: 'completed',
+      });
+      return { stopReason: 'end_turn', text: 'done' };
+    },
+  );
+
+  const running = await startDaemon({
+    createBrief: false,
+    stateDir: join(tempDir(t), 'state'),
+    judge: null,
+    runtimes: { agy: fakeAcp },
+    defaultRuntime: 'agy',
+  });
+  t.after(() => running.stop());
+  const token = readFileSync(running.paths.apiToken, 'utf8').trim();
+  const cfgRes = await fetch(`${running.url}/api/settings/workers/agy`, {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ approvalMode: 'full-access' }),
+  });
+  assert.equal(cfgRes.status, 200);
+
+  const task = running.tasks.start({ title: 'Full access residual test', goal: 'Run' });
+  await running.tasks.settled(task.id);
+  assert.equal(switchModeAllowed, false, 'acp.switch_mode remains hard-blocked in full-access');
+  assert.equal(residualExecAllowed, true);
+  assert.equal(residualReadAllowed, true);
+  assert.equal(running.gate.list().length, 0, 'no approval cards were raised');
+
+  const auditRes = (await (
+    await fetch(`${running.url}/api/audit?taskId=${task.id}`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+  ).json()) as {
+    entries: { tool: string; decision: string; effect: string; reasonCode?: string }[];
+  };
+  const execAudit = auditRes.entries.find((e) => e.tool === 'acp.execute');
+  assert.equal(execAudit?.decision, 'allowed');
+  assert.equal(execAudit?.effect, 'external-write');
+  assert.equal(execAudit?.reasonCode, 'auto_allowed_worker_autonomous');
+  const readAudit = auditRes.entries.find((e) => e.tool === 'acp.read');
+  assert.equal(readAudit?.decision, 'allowed');
+  assert.equal(readAudit?.reasonCode, 'auto_allowed_worker_autonomous');
+  const switchAudit = auditRes.entries.find((e) => e.tool === 'acp.switch_mode');
+  assert.equal(switchAudit?.decision, 'denied');
+});
+
 test('acpRuntime passes worker native mode, audits autonomous steps, and surfaces permission requests as once-only cards', async (t) => {
   const seenModes: (string | undefined)[] = [];
   const fakeAcp = acpRuntime(
@@ -923,6 +1105,46 @@ test('a resumed ACP turn ignores the history the agent replays on session/load',
   assert.equal(second.seen.audits.length, 1);
   assert.match(second.seen.audits[0]!, /notes-2\.md/);
   assert.equal(second.seen.usage, 15);
+});
+
+test('a resumed ACP turn prefers session/resume over session/load when advertised', async (t) => {
+  const cwd = tempDir(t);
+  const worker = acpRuntime({
+    name: 'fake-resume',
+    command: process.execPath,
+    args: [replayAgentScript],
+    env: { FAKE_AGENT_SUPPORT_RESUME: '1' },
+    mode: 'auto',
+    isolation: 'workspace-sandbox',
+  });
+  let sessionId: string | undefined;
+  const first = await worker.run({
+    taskId: 'task-resume',
+    cwd,
+    prompt: 'first turn',
+    approvalMode: 'auto',
+    watched: true,
+    signal: new AbortController().signal,
+    ask: async () => undefined,
+    step: () => {},
+    onSessionId: (id) => (sessionId = id),
+  });
+  assert.equal(first.text, 'Reply 1.');
+  assert.ok(sessionId);
+
+  const second = await worker.run({
+    taskId: 'task-resume',
+    cwd,
+    prompt: 'first turn',
+    followUpPrompt: 'second turn',
+    sessionId,
+    approvalMode: 'auto',
+    watched: true,
+    signal: new AbortController().signal,
+    ask: async () => undefined,
+    step: () => {},
+  });
+  assert.equal(second.text, 'Reply 2.');
 });
 
 test('POST /api/tasks/{id}/instruct supports freshSession after session resume failure and marks fresh follow-up turns', async (t) => {
