@@ -21,7 +21,7 @@ import {
   utilityProcess,
   type MenuItemConstructorOptions,
 } from 'electron';
-import { createWriteStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,9 +71,13 @@ import { DesktopTray } from './tray.ts';
 import {
   checkLatestRelease,
   downloadDesktopUpdate,
+  isMacAppBundleUpdatable,
+  launchMacAppUpdater,
   launchWindowsNsisInstaller,
   readAssetWithGh,
   readDesktopBuildInfo,
+  resolveMacAppBundlePath,
+  stageMacAppUpdate,
   streamDownloadWithGh,
   type DesktopBuildInfo,
   type DesktopUpdateInstallResult,
@@ -686,6 +690,7 @@ if (!gotLock) {
       arch: process.arch,
       isPackaged: app.isPackaged,
       isPortable: Boolean(process.env['PORTABLE_EXECUTABLE_FILE']),
+      execPath: process.execPath,
       fetch: (url, init) => net.fetch(url, init) as Promise<FetchResponseLike>,
       ghReadAsset: readAssetWithGh,
     });
@@ -715,7 +720,29 @@ if (!gotLock) {
         onProgress: (progress) => sendUpdateProgress(progress),
       });
       sendUpdateProgress({ phase: 'launching' });
-      launchWindowsNsisInstaller(installerPath);
+      if (process.platform === 'darwin') {
+        const targetAppPath = resolveMacAppBundlePath(process.execPath);
+        if (!targetAppPath || !isMacAppBundleUpdatable(process.execPath)) {
+          throw new Error(t('desktop.settings.updateLaunchFailed'));
+        }
+        const { stagedAppPath, stagingRoot } = await stageMacAppUpdate(
+          installerPath,
+          targetAppPath,
+          { stagingBaseDir: join(app.getPath('temp'), 'quokka-updates-staging') },
+        );
+        if (abort.signal.aborted) {
+          rmSync(stagingRoot, { recursive: true, force: true });
+          throw new Error(t('desktop.settings.updateDownloadFailed'));
+        }
+        launchMacAppUpdater({
+          pid: process.pid,
+          targetAppPath,
+          stagedAppPath,
+          stagingRoot,
+        });
+      } else {
+        launchWindowsNsisInstaller(installerPath);
+      }
       setTimeout(() => {
         quitting = true;
         app.quit();
