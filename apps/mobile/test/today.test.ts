@@ -47,9 +47,12 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
 
   test('phone home composer Send button is protected by settle guard after returning from Decision', () => {
     const indexSrc = read('app/(tabs)/index.tsx');
+    const composerSrc = read('src/components/assistant-composer.tsx');
     assert.match(indexSrc, /useSettle\(\)/);
-    assert.match(indexSrc, /isMobileDecisionSettling\(\)/);
-    assert.match(indexSrc, /onFillComposer=\{setDraft\}/);
+    assert.match(indexSrc, /isSettlingExtra=\{isMobileDecisionSettling\}/);
+    assert.match(indexSrc, /onFillComposer=\{handleFillComposer\}/);
+    assert.match(indexSrc, /<AssistantComposer\b/);
+    assert.match(composerSrc, /settle\.settling\(\)\s*\|\|\s*isSettlingExtra\?\.\(\)/);
   });
 
   test('phone Needs you screen uses seamless grouped header, tap detail sheet, left-swipe undo, and group cleanup without NavOrb', () => {
@@ -285,21 +288,27 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     assert.doesNotMatch(todayPane, /undoAuditEntry|askNextTimeAuditEntry/);
   });
 
-  test('mobile Home and Chat composers share image attachment flow with offline retention and double-submit guard', () => {
+  test('mobile Home and Chat share the same AssistantComposer with attachments, @ projects, / skills, offline retention, and double-submit guard', () => {
     const indexSrc = read('app/(tabs)/index.tsx');
-    assert.match(indexSrc, /useMobileImageDraft/);
-    assert.match(indexSrc, /ComposerAttachmentStrip/);
-    assert.match(indexSrc, /ComposerAttachmentModals/);
-    assert.match(indexSrc, /sendingRef\.current/);
+    assert.match(indexSrc, /<AssistantComposer\b/);
+    assert.match(indexSrc, /toNewChatMessageRefs/);
     assert.match(indexSrc, /attachmentIds/);
-    assert.match(indexSrc, /mobile\.image\.offlineDraftKept/);
+    assert.match(indexSrc, /setAssistantPrefill\(text,\s*undefined,\s*readyDrafts,\s*refs\)/);
 
     const chatSrc = read('src/components/assistant-pane.tsx');
-    assert.match(chatSrc, /useMobileImageDraft/);
-    assert.match(chatSrc, /ComposerAttachmentStrip/);
-    assert.match(chatSrc, /ComposerAttachmentModals/);
-    assert.match(chatSrc, /sendingRef\.current/);
-    assert.match(chatSrc, /mobile\.image\.offlineDraftKept/);
+    assert.match(chatSrc, /<AssistantComposer\b/);
+    assert.match(chatSrc, /allowOfflineQueue/);
+
+    const composerSrc = read('src/components/assistant-composer.tsx');
+    assert.match(composerSrc, /useMobileImageDraft/);
+    assert.match(composerSrc, /ComposerAttachmentStrip/);
+    assert.match(composerSrc, /ComposerAttachmentModals/);
+    assert.match(composerSrc, /sendingRef\.current/);
+    assert.match(composerSrc, /mobile\.image\.offlineDraftKept/);
+    assert.match(composerSrc, /detectComposerTrigger/);
+    assert.match(composerSrc, /chat\.composer\.plusAria/);
+    assert.match(composerSrc, /chat\.composer\.menuProject/);
+    assert.match(composerSrc, /chat\.composer\.menuSkill/);
 
     const helperSrc = read('src/components/composer-attachments.tsx');
     assert.match(helperSrc, /expo-image-manipulator/);
@@ -345,13 +354,14 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
 
   test('Mobile chat composer unifies send/stop into one in-place button with optimistic stop and accessible labels', () => {
     const chatSrc = read('src/components/assistant-pane.tsx');
-    assert.match(chatSrc, /\bresolveComposerAction\b/);
+    const composerSrc = read('src/components/assistant-composer.tsx');
+    assert.match(composerSrc, /\bresolveComposerAction\b/);
     assert.match(chatSrc, /\brequestStopReply\b/);
-    assert.match(chatSrc, /\bPaperPlaneTilt\b/);
-    assert.match(chatSrc, /<Stop\b[^>]*weight="fill"/);
+    assert.match(composerSrc, /\bPaperPlaneTilt\b/);
+    assert.match(composerSrc, /<Stop\b[^>]*weight="fill"/);
     assert.match(chatSrc, /setStopRequested\(true\)/);
-    assert.match(chatSrc, /accessibilityLabel=\{[\s\S]*composerAction\.label/);
-    assert.match(chatSrc, /accessibilityState=\{\{[\s\S]*disabled:\s*composerAction\.disabled/);
+    assert.match(composerSrc, /accessibilityLabel=\{[\s\S]*composerAction\.label/);
+    assert.match(composerSrc, /accessibilityState=\{\{[\s\S]*disabled:\s*composerAction\.disabled/);
     assert.doesNotMatch(
       chatSrc,
       /t\(stopping \? 'assistant\.stopping' : 'assistant\.stop'\)/,

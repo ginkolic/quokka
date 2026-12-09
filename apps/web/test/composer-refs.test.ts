@@ -9,6 +9,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { loadWebModule } from './ssr-loader.ts';
 
 type ChatModule = typeof import('../src/pages/chat.tsx');
+type TodayModule = typeof import('../src/pages/today.tsx');
+type TasksModule = typeof import('../src/pages/tasks.tsx');
+type ComposerModule = typeof import('../src/components/composer.tsx');
 
 function makeState(messages: ChatMessage[]): NeedsYouState {
   return {
@@ -70,9 +73,15 @@ function makeState(messages: ChatMessage[]): NeedsYouState {
 
 describe('Web composer references (+ menu and message RefsLine)', () => {
   let chatMod: ChatModule;
+  let todayMod: TodayModule;
+  let tasksMod: TasksModule;
+  let composerMod: ComposerModule;
 
   before(async () => {
     chatMod = await loadWebModule<ChatModule>('/src/pages/chat.tsx');
+    todayMod = await loadWebModule<TodayModule>('/src/pages/today.tsx');
+    tasksMod = await loadWebModule<TasksModule>('/src/pages/tasks.tsx');
+    composerMod = await loadWebModule<ComposerModule>('/src/components/composer.tsx');
   });
 
   test('Composer renders the unified + trigger button with accessible label', () => {
@@ -151,5 +160,63 @@ describe('Web composer references (+ menu and message RefsLine)', () => {
     assert.ok(html.includes(t('chat.refs.projectLine', { name: '电商前后端' })));
     assert.ok(html.includes(t('chat.refs.skillLine', { name: 'code-review' })));
     assert.match(html, /帮我查一下登录接口的报错/);
+  });
+
+  test('TodayPage and TasksPage share the same Composer with unified + trigger and multiline textarea', () => {
+    const state = makeState([]);
+    const todayQuietHtml = renderToStaticMarkup(
+      createElement(todayMod.TodayPage, {
+        state,
+        modeOverride: 'quiet',
+        nowOverride: Date.parse('2026-12-08T10:00:00.000Z'),
+      }),
+    );
+    assert.ok(todayQuietHtml.includes(t('chat.composer.plusAria')));
+    assert.ok(todayQuietHtml.includes('data-composer-action="send"'));
+    assert.match(todayQuietHtml, /<textarea\b/);
+
+    const todayFirstDayHtml = renderToStaticMarkup(
+      createElement(todayMod.TodayPage, {
+        state,
+        modeOverride: 'first-day',
+        nowOverride: Date.parse('2026-12-08T10:00:00.000Z'),
+      }),
+    );
+    assert.ok(todayFirstDayHtml.includes(t('chat.composer.plusAria')));
+    assert.ok(todayFirstDayHtml.includes(t('today.firstDayPlaceholder')));
+    assert.match(todayFirstDayHtml, /<textarea\b/);
+
+    const tasksHtml = renderToStaticMarkup(createElement(tasksMod.TasksPage, { state }));
+    assert.ok(tasksHtml.includes(t('chat.composer.plusAria')));
+    assert.ok(tasksHtml.includes(t('tasks.p4.composerPlaceholder')));
+    assert.match(tasksHtml, /<textarea\b/);
+  });
+
+  test('setAssistantPrefill preserves text, refs, and uploaded attachments across navigation', () => {
+    composerMod.setAssistantPrefill('继续排查', undefined, {
+      refs: {
+        project: { kind: 'project', id: 'p1', name: '电商前后端' },
+        skills: [{ id: 'code-review', name: 'code-review' }],
+      },
+      attachments: [
+        {
+          attachment: {
+            id: 'att-1',
+            mimeType: 'text/plain',
+            bytes: 128,
+            filename: 'error.log',
+            kind: 'file',
+          },
+          kind: 'file',
+          filename: 'error.log',
+        },
+      ],
+    });
+    const taken = composerMod.takeAssistantPrefill();
+    assert.equal(taken?.text, '继续排查');
+    assert.equal(taken?.refs?.project?.name, '电商前后端');
+    assert.equal(taken?.refs?.skills?.[0]?.id, 'code-review');
+    assert.equal(taken?.attachments?.[0]?.attachment.id, 'att-1');
+    assert.equal(composerMod.takeAssistantPrefill(), undefined);
   });
 });

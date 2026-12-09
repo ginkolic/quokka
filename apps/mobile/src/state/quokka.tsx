@@ -7,6 +7,7 @@ import {
   createTaskDraftStore,
   EMPTY_DRAFT,
   EMPTY_TASK_DRAFTS,
+  hasChatRefs,
   type Connection,
   type DraftSnapshot,
   type DraftStore,
@@ -16,7 +17,7 @@ import {
   type TaskDraftStore,
   type WatcherHandle,
 } from '@quokka/client-core';
-import type { Approval, ChatAbout } from '@quokka/protocol';
+import type { Approval, ChatAbout, ChatRefs } from '@quokka/protocol';
 import {
   createContext,
   useCallback,
@@ -45,6 +46,7 @@ export interface AssistantPrefill {
   text: string;
   about?: ChatAbout;
   images?: DraftImageAttachment[];
+  refs?: ChatRefs;
 }
 
 const EMPTY_STATE: NeedsYouState = {
@@ -71,7 +73,12 @@ interface QuokkaContextValue {
   setSession: (next: MobileSession) => Promise<void>;
   signOut: (fromRevoke?: boolean) => Promise<void>;
   prefill: AssistantPrefill | undefined;
-  setAssistantPrefill: (text: string, about?: ChatAbout, images?: DraftImageAttachment[]) => void;
+  setAssistantPrefill: (
+    text: string,
+    about?: ChatAbout,
+    images?: DraftImageAttachment[],
+    refs?: ChatRefs,
+  ) => void;
   consumeAssistantPrefill: () => AssistantPrefill | undefined;
   updateStatus: UpdateCheckStatus | 'checking' | 'downloading' | 'reloading' | 'idle';
   checkForUpdate: () => Promise<UpdateCheckStatus>;
@@ -241,11 +248,12 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setAssistantPrefill = useCallback(
-    (text: string, about?: ChatAbout, images?: DraftImageAttachment[]) => {
+    (text: string, about?: ChatAbout, images?: DraftImageAttachment[], refs?: ChatRefs) => {
       const next: AssistantPrefill = {
         text,
         ...(about ? { about } : {}),
         ...(images && images.length > 0 ? { images } : {}),
+        ...(refs && hasChatRefs(refs) ? { refs } : {}),
       };
       prefillRef.current = next;
       setPrefill(next);

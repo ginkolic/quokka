@@ -41,8 +41,8 @@ import {
   taskElapsedMs,
   taskLine,
   taskSteps,
+  toNewChatMessageRefs,
   updateRoutine,
-  uploadAttachment,
   type NeedsYouState,
   type RunningTimelineItem,
   type SinceLeftSeenState,
@@ -50,37 +50,28 @@ import {
 import type {
   Approval,
   ApprovalAnswer,
-  ChatAttachment,
+  ChatAbout,
+  ChatRefs,
   NeedsYouItem,
+  Project,
   Routine,
+  SkillSummary,
   Task,
   TaskStep,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
   ArrowSquareOut,
-  ArrowUp,
   ArrowUUpLeft,
   CaretLeft,
   CaretRight,
   Check,
   EyeSlash,
   LockSimple,
-  Paperclip,
   Warning,
-  X,
   XCircle,
 } from '@phosphor-icons/react';
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-  type MouseEvent,
-} from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   ApprovalCard,
   ApprovalPreviewContent,
@@ -92,6 +83,14 @@ import {
 } from '../components/approval-card.tsx';
 import { BrandMark } from '../components/brand-mark.tsx';
 import { CardQuestion } from '../components/card-question.tsx';
+import {
+  Composer,
+  setAssistantPrefill,
+  toPrefillAttachments,
+  useComposerSkills,
+  type ComposerAttachment,
+  type ComposerPrefillValue,
+} from '../components/composer.tsx';
 import {
   CollapsedApprovalRow,
   isReplyPromptItem,
@@ -112,7 +111,6 @@ import {
   WorkingRing,
   type SettleGuard,
 } from '../components/ui.tsx';
-import { ACCEPTED_IMAGE_MIMES, MAX_ATTACHMENTS, prepareImageForUpload } from '../lib/image.ts';
 import { formatPoliteAnnouncement, nextNeedsYouAnnouncement } from '../lib/live-announce.ts';
 import { PATHS, navigateTo, onLinkClick, settingsPath, taskPath } from '../lib/router.ts';
 import { useSettledCards } from '../lib/settled-cards.ts';
@@ -125,12 +123,13 @@ import {
   TODAY_LAST_SEEN_KEY,
 } from '../lib/since-left-seen.ts';
 import { useNow } from '../lib/use-now.ts';
-import { setAssistantPrefill } from './chat.tsx';
 import { useRoutineReadMap } from './report.tsx';
 
 export { TODAY_LAST_SEEN_KEY };
 export const TODAY_SETUP_DONE_KEY = 'quokka:today-setup-done';
 export const COLLAPSED_ROWS_LIMIT = 3;
+const EMPTY_PROJECTS: readonly Project[] = [];
+const EMPTY_CACHED_REPOS: readonly string[] = [];
 
 export type TodayMode = 'loading' | 'signed-out' | 'setup' | 'first-day' | 'quiet' | 'active';
 
@@ -1142,26 +1141,34 @@ function TodaySetupView({ state, onStart }: { state: NeedsYouState; onStart: () 
 /** First-day Today view (FirstDay.jpg / PhoneFirstDay.jpg): example chips fill composer only. */
 function TodayFirstDayView({
   state,
-  draft,
-  onDraftChange,
-  onSubmit,
+  onSend,
   sending,
   error,
+  onError,
   offline,
   noModel,
+  skills,
+  onEnsureSkills,
   settle,
 }: {
   state: NeedsYouState;
-  draft: string;
-  onDraftChange: (value: string) => void;
-  onSubmit: (event: FormEvent) => void;
+  onSend: (
+    text: string,
+    about: ChatAbout | undefined,
+    attachments: ComposerAttachment[],
+    refs?: ChatRefs | undefined,
+  ) => Promise<boolean>;
   sending: boolean;
   error: string | undefined;
+  onError: (message: string | undefined) => void;
   offline: boolean;
   noModel: boolean;
+  skills: readonly SkillSummary[];
+  onEnsureSkills: () => void;
   settle: SettleGuard;
 }) {
-  const inputId = useId();
+  const [prefillValue, setPrefillValue] = useState<ComposerPrefillValue | undefined>();
+  const prefillSeqRef = useRef(0);
   const briefTime = briefTimeText(state);
   const workers = formatWorkerNames(state);
   const showGithub = needsGithubHint(state);
@@ -1170,7 +1177,11 @@ function TodayFirstDayView({
     t('today.firstDayExample2'),
     t('today.firstDayExample3'),
   ];
-  const canSend = draft.trim().length > 0 && !offline && !noModel && !sending;
+  const placeholder = offline
+    ? t('today.composerOffline')
+    : noModel
+      ? t('today.composerNoModel')
+      : t('today.firstDayPlaceholder');
 
   return (
     <div className="mx-auto flex w-full max-w-180 flex-col gap-8 py-4">
@@ -1188,46 +1199,21 @@ function TodayFirstDayView({
           {t('today.firstDayTaskHeading')}
         </h2>
         <Alert message={error} />
-        <form
-          onSubmit={onSubmit}
-          className="flex items-center gap-2 rounded-sheet border border-line bg-surface-card p-2 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent"
-        >
-          <label htmlFor={inputId} className="sr-only">
-            {t('assistant.placeholder')}
-          </label>
-          <input
-            id={inputId}
-            value={draft}
-            disabled={offline || noModel || sending}
-            onChange={(event) => onDraftChange(event.target.value)}
-            placeholder={
-              offline
-                ? t('today.composerOffline')
-                : noModel
-                  ? t('today.composerNoModel')
-                  : t('today.firstDayPlaceholder')
-            }
-            className="min-h-11 min-w-0 flex-1 bg-transparent px-3 text-body text-text-primary placeholder:text-text-muted focus:outline-none disabled:opacity-60"
-          />
-          <button
-            type="submit"
-            disabled={!canSend}
-            aria-busy={sending || undefined}
-            aria-label={sending ? t('assistant.sending') : t('assistant.send')}
-            title={sending ? t('assistant.sending') : t('assistant.send')}
-            onClick={(event) => {
-              if (settle.settling()) event.preventDefault();
-            }}
-            className={
-              'flex size-11 shrink-0 items-center justify-center rounded-full transition-colors ' +
-              (canSend
-                ? 'bg-accent text-accent-on hover:opacity-90'
-                : 'bg-surface-sunken text-text-muted')
-            }
-          >
-            {sending ? <WorkingRing size="sm" tone="accent" /> : <ArrowUp aria-hidden size={20} />}
-          </button>
-        </form>
+        <Composer
+          offline={offline}
+          disabled={offline || noModel}
+          sending={sending}
+          vision={state.assistant?.vision}
+          placeholder={placeholder}
+          prefillValue={prefillValue}
+          projects={state.settings?.projects ?? EMPTY_PROJECTS}
+          cachedRepos={state.settings?.cachedRepos ?? EMPTY_CACHED_REPOS}
+          skills={skills}
+          onEnsureSkills={onEnsureSkills}
+          onSend={onSend}
+          onError={onError}
+          settle={settle}
+        />
 
         {/* Example chips fill the composer and NEVER send by themselves (DESIGN 13, §5.1). */}
         <div className="flex flex-wrap gap-2">
@@ -1236,7 +1222,10 @@ function TodayFirstDayView({
               key={example}
               surface="page"
               disabled={offline || noModel}
-              onClick={() => onDraftChange(example)}
+              onClick={() => {
+                prefillSeqRef.current += 1;
+                setPrefillValue({ seq: prefillSeqRef.current, text: example });
+              }}
               className="text-left"
             >
               {example}
@@ -2053,13 +2042,8 @@ export function TodayPage({
   const [cleanupError, setCleanupError] = useState<string | undefined>();
   const [undoDismiss, setUndoDismiss] = useState<{ ids: string[]; count: number } | undefined>();
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const [draft, setDraft] = useState('');
   const [sendingChat, setSendingChat] = useState(false);
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
-  const [uploadingCount, setUploadingCount] = useState(0);
   const [chatError, setChatError] = useState<string | undefined>();
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const composerInputId = useId();
 
   useEffect(() => {
     return () => {
@@ -2092,6 +2076,7 @@ export function TodayPage({
   const noModel =
     noModelOverride ?? (state.assistant !== undefined && state.assistant.runtime === undefined);
   const mode = modeOverride ?? resolveTodayMode(state, setupDismissed);
+  const { skills, ensureSkills } = useComposerSkills(true, offline);
 
   const items = state.items ?? [];
   const loaded = state.items !== undefined;
@@ -2187,7 +2172,6 @@ export function TodayPage({
   );
   const unconfirmedBrief = state.routines?.find((r) => r.kind === 'brief' && !r.confirmed);
   const canAsk = !noModel && state.assistant?.runtime !== undefined;
-  const visionSupported = Boolean(state.assistant?.vision);
   const workersLabel = formatWorkerNames(state);
 
   const handleDecided = useCallback(() => {
@@ -2213,59 +2197,45 @@ export function TodayPage({
     });
   }, []);
 
-  const handleUploadFiles = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    setChatError(undefined);
-    const remaining = MAX_ATTACHMENTS - attachments.length;
-    const picked = [...files].slice(0, Math.max(0, remaining));
-    if (picked.length === 0) return;
-    setUploadingCount((c) => c + picked.length);
-    for (const file of picked) {
-      try {
-        const prepared = await prepareImageForUpload(file);
-        const res = await uploadAttachment(prepared.blob, prepared.mimeType);
-        if (res.ok) setAttachments((prev) => [...prev, res.value]);
-        else setChatError(res.message ?? t('assistant.imageUploadFailed'));
-      } catch (err) {
-        setChatError(err instanceof Error ? err.message : t('assistant.imageUploadFailed'));
-      } finally {
-        setUploadingCount((c) => Math.max(0, c - 1));
+  const handleComposerSend = useCallback(
+    async (
+      text: string,
+      _about: ChatAbout | undefined,
+      attachments: ComposerAttachment[],
+      refs?: ChatRefs | undefined,
+    ): Promise<boolean> => {
+      if (offline || noModel || sendingChat) return false;
+      const trimmed = text.trim();
+      if (!trimmed && attachments.length === 0) return false;
+      setSendingChat(true);
+      setChatError(undefined);
+      const attachmentIds = attachments.map((a) => a.id);
+      const messageRefs = toNewChatMessageRefs(refs);
+      const res = await sendMessage(trimmed, {
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+        ...(messageRefs ? { refs: messageRefs } : {}),
+      });
+      setSendingChat(false);
+      if (!res.ok) {
+        if (res.status === 409) {
+          // Assistant is currently replying: hand draft, refs and uploaded attachments cleanly to Conversation.
+          setAssistantPrefill(trimmed, undefined, {
+            refs,
+            attachments: toPrefillAttachments(attachments),
+          });
+          navigateTo(PATHS.chat, 'today');
+          return true;
+        }
+        setChatError(
+          res.status === 0 ? t('assistant.sendFailed') : (res.message ?? t('assistant.sendFailed')),
+        );
+        return false;
       }
-    }
-    if (fileInputRef.current) fileInputRef.current.value = '';
-  };
-
-  const handleComposerSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (settle.settling()) return;
-    const trimmed = draft.trim();
-    if (!trimmed && attachments.length === 0) return;
-    if (offline || noModel || sendingChat) return;
-    setSendingChat(true);
-    setChatError(undefined);
-    const attachmentIds = attachments.map((a) => a.id);
-    const res = await sendMessage(trimmed, {
-      ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-    });
-    setSendingChat(false);
-    if (!res.ok) {
-      if (res.status === 409) {
-        // Assistant is currently replying: hand the draft cleanly to Conversation.
-        setAssistantPrefill(trimmed);
-        setDraft('');
-        setAttachments([]);
-        navigateTo(PATHS.chat, 'today');
-        return;
-      }
-      setChatError(
-        res.status === 0 ? t('assistant.sendFailed') : (res.message ?? t('assistant.sendFailed')),
-      );
-      return;
-    }
-    setDraft('');
-    setAttachments([]);
-    navigateTo(PATHS.chat, 'today');
-  };
+      navigateTo(PATHS.chat, 'today');
+      return true;
+    },
+    [offline, noModel, sendingChat],
+  );
 
   if (mode === 'signed-out') return <SignedOut />;
 
@@ -2312,13 +2282,14 @@ export function TodayPage({
       <div className={`${wideShellClass} ${phoneGroupedClass} flex flex-1 flex-col`}>
         <TodayFirstDayView
           state={state}
-          draft={draft}
-          onDraftChange={setDraft}
-          onSubmit={(ev) => void handleComposerSubmit(ev)}
+          onSend={handleComposerSend}
           sending={sendingChat}
           error={chatError}
+          onError={setChatError}
           offline={offline}
           noModel={noModel}
+          skills={skills}
+          onEnsureSkills={ensureSkills}
           settle={settle}
         />
       </div>
@@ -2334,12 +2305,11 @@ export function TodayPage({
     : noModel
       ? t('today.composerNoModel')
       : t('today.composerDesktop');
-  const canSendNow =
-    (draft.trim().length > 0 || attachments.length > 0) &&
-    !offline &&
-    !noModel &&
-    !sendingChat &&
-    uploadingCount === 0;
+  const phoneComposerPlaceholder = offline
+    ? t('today.composerOffline')
+    : noModel
+      ? t('today.composerNoModel')
+      : t('today.composerPlaceholder');
 
   const taskOfApproval = (approval: Approval) =>
     approval.taskId === 'assistant'
@@ -2916,118 +2886,23 @@ export function TodayPage({
       {/* Sticky composer at bottom of Today (desktop & tablet; aligned with main column). */}
       <div className="sticky bottom-0 z-10 mt-8 hidden bg-surface-page pt-2 pb-4 tablet:block">
         <div className="flex flex-wrap gap-x-14">
-          <form
-            onSubmit={(ev) => void handleComposerSubmit(ev)}
-            className="flex min-w-0 flex-[999_1_480px] flex-col gap-2"
-          >
+          <div className="flex min-w-0 flex-[999_1_480px] flex-col gap-2">
             <Alert message={chatError} />
-            {(attachments.length > 0 || uploadingCount > 0) && (
-              <ul className="flex flex-wrap items-center gap-2">
-                {attachments.map((att) => (
-                  <li
-                    key={att.id}
-                    className="flex items-center gap-2 rounded-row border border-line bg-surface-card py-1 pr-1 pl-2 text-caption text-text-secondary"
-                  >
-                    <span className="max-w-36 truncate font-mono">
-                      {att.filename ?? t('assistant.imageAlt')}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={t('assistant.removeImage')}
-                      title={t('assistant.removeImage')}
-                      onClick={() =>
-                        setAttachments((prev) => prev.filter((item) => item.id !== att.id))
-                      }
-                      className="flex size-8 items-center justify-center rounded-button text-text-muted transition-colors hover:bg-surface-sunken hover:text-text-primary"
-                    >
-                      <X aria-hidden size={14} />
-                    </button>
-                  </li>
-                ))}
-                {uploadingCount > 0 && (
-                  <li
-                    role="status"
-                    className="inline-flex items-center gap-2 rounded-row border border-line bg-surface-card px-3 py-1.5 text-caption text-text-muted"
-                  >
-                    <WorkingRing size="xs" tone="accent" />
-                    {t('assistant.imageUploading')}
-                  </li>
-                )}
-              </ul>
-            )}
-            <div className="flex items-center gap-2 rounded-sheet border border-line bg-surface-card p-2 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept={ACCEPTED_IMAGE_MIMES.join(',')}
-                multiple
-                className="hidden"
-                onChange={(event) => void handleUploadFiles(event.target.files)}
-              />
-              <button
-                type="button"
-                disabled={
-                  offline ||
-                  noModel ||
-                  !visionSupported ||
-                  uploadingCount > 0 ||
-                  attachments.length >= MAX_ATTACHMENTS
-                }
-                aria-busy={uploadingCount > 0 || undefined}
-                onClick={() => fileInputRef.current?.click()}
-                aria-label={
-                  uploadingCount > 0 ? t('assistant.imageUploading') : t('assistant.addImage')
-                }
-                title={
-                  uploadingCount > 0
-                    ? t('assistant.imageUploading')
-                    : visionSupported
-                      ? t('assistant.addImage')
-                      : t('assistant.visionHint')
-                }
-                className="flex size-11 shrink-0 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-40"
-              >
-                {uploadingCount > 0 ? (
-                  <WorkingRing size="sm" tone="accent" />
-                ) : (
-                  <Paperclip aria-hidden size={20} />
-                )}
-              </button>
-              <label htmlFor={composerInputId} className="sr-only">
-                {t('assistant.placeholder')}
-              </label>
-              <input
-                id={composerInputId}
-                value={draft}
-                disabled={offline || noModel || sendingChat}
-                onChange={(event) => setDraft(event.target.value)}
-                placeholder={composerPlaceholder}
-                className="min-h-11 min-w-0 flex-1 bg-transparent text-body text-text-primary placeholder:text-text-muted focus:outline-none disabled:opacity-60"
-              />
-              <button
-                type="submit"
-                disabled={!canSendNow}
-                aria-busy={sendingChat || undefined}
-                aria-label={sendingChat ? t('assistant.sending') : t('assistant.send')}
-                title={sendingChat ? t('assistant.sending') : t('assistant.send')}
-                onClick={(event) => {
-                  if (settle.settling()) event.preventDefault();
-                }}
-                className={
-                  'flex size-11 shrink-0 items-center justify-center rounded-full transition-colors ' +
-                  (canSendNow
-                    ? 'bg-accent text-accent-on hover:opacity-90'
-                    : 'bg-surface-sunken text-text-muted')
-                }
-              >
-                {sendingChat ? (
-                  <WorkingRing size="sm" tone="accent" />
-                ) : (
-                  <ArrowUp aria-hidden size={20} />
-                )}
-              </button>
-            </div>
-          </form>
+            <Composer
+              offline={offline}
+              disabled={offline || noModel}
+              sending={sendingChat}
+              vision={state.assistant?.vision}
+              placeholder={composerPlaceholder}
+              projects={state.settings?.projects ?? EMPTY_PROJECTS}
+              cachedRepos={state.settings?.cachedRepos ?? EMPTY_CACHED_REPOS}
+              skills={skills}
+              onEnsureSkills={ensureSkills}
+              onSend={handleComposerSend}
+              onError={setChatError}
+              settle={settle}
+            />
+          </div>
           {hasRightColumn && (
             <span aria-hidden className="hidden min-w-0 flex-[1_1_264px] desktop:block" />
           )}
@@ -3035,51 +2910,22 @@ export function TodayPage({
       </div>
 
       {/* Phone-width web composer bar (sits cleanly beside Phase 1's floating [≡] orb at z-30). */}
-      <div className="fixed inset-x-0 bottom-0 z-20 bg-surface-grouped pt-2 pr-3 pb-[calc(env(safe-area-inset-bottom)+10px)] pl-17 tablet:hidden">
-        <form
-          onSubmit={(ev) => void handleComposerSubmit(ev)}
-          className="flex min-h-13 items-center rounded-full border border-line bg-surface-card p-1 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent"
-        >
-          <label htmlFor={`${composerInputId}-phone`} className="sr-only">
-            {t('assistant.placeholder')}
-          </label>
-          <input
-            id={`${composerInputId}-phone`}
-            value={draft}
-            disabled={offline || noModel || sendingChat}
-            onChange={(event) => setDraft(event.target.value)}
-            placeholder={
-              offline
-                ? t('today.composerOffline')
-                : noModel
-                  ? t('today.composerNoModel')
-                  : t('today.composerPlaceholder')
-            }
-            className="min-h-11 min-w-0 flex-1 bg-transparent px-4 text-body text-text-primary placeholder:text-text-muted focus:outline-none disabled:opacity-60"
-          />
-          <button
-            type="submit"
-            disabled={!canSendNow}
-            aria-busy={sendingChat || undefined}
-            aria-label={sendingChat ? t('assistant.sending') : t('assistant.send')}
-            title={sendingChat ? t('assistant.sending') : t('assistant.send')}
-            onClick={(event) => {
-              if (settle.settling()) event.preventDefault();
-            }}
-            className={
-              'flex size-11 shrink-0 items-center justify-center rounded-full transition-colors ' +
-              (canSendNow
-                ? 'bg-accent text-accent-on hover:opacity-90'
-                : 'bg-surface-sunken text-text-muted')
-            }
-          >
-            {sendingChat ? (
-              <WorkingRing size="sm" tone="accent" />
-            ) : (
-              <ArrowUp aria-hidden size={20} />
-            )}
-          </button>
-        </form>
+      <div className="fixed inset-x-0 bottom-0 z-20 flex flex-col gap-2 bg-surface-grouped pt-2 pr-3 pb-[calc(env(safe-area-inset-bottom)+10px)] pl-17 tablet:hidden">
+        <Alert message={chatError} />
+        <Composer
+          offline={offline}
+          disabled={offline || noModel}
+          sending={sendingChat}
+          vision={state.assistant?.vision}
+          placeholder={phoneComposerPlaceholder}
+          projects={state.settings?.projects ?? EMPTY_PROJECTS}
+          cachedRepos={state.settings?.cachedRepos ?? EMPTY_CACHED_REPOS}
+          skills={skills}
+          onEnsureSkills={ensureSkills}
+          onSend={handleComposerSend}
+          onError={setChatError}
+          settle={settle}
+        />
       </div>
 
       {/* Phone-width web full Needs you screen (PhoneNeeds.jpg) */}
