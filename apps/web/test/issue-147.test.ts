@@ -1078,7 +1078,7 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     assert.ok(doneHtml.includes(t('task.session.stepsCount', { count: 8 })));
     assert.ok(!doneHtml.includes('src/file-1.ts'), 'routine steps omitted from done stream');
 
-    // 3. Failed TaskPage: error summary shown prominently; only the failed step surfaces inline in the stream.
+    // 3. Failed TaskPage: error summary shown prominently; all tool steps (including failed ones) stay in Task Info Execution Steps.
     const failedTask = makeTask('t-fail', {
       status: 'failed',
       error: '测试超时',
@@ -1108,11 +1108,14 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     );
     assert.ok(failedHtml.includes('测试超时'));
     assert.ok(
-      failedHtml.includes(t('assistant.activity.failedSingle', { label: '运行 · pnpm test' })),
+      !failedHtml.includes(t('assistant.activity.failedSingle', { label: '运行 · pnpm test' })),
     );
     assert.ok(failedHtml.includes(t('task.session.stepsCountFailed', { count: 8, failed: 1 })));
     assert.ok(!failedHtml.includes('src/file-1.ts'), 'routine steps stay hidden in stream');
-    assert.ok(failedHtml.includes('运行 · pnpm test'), 'failed command step stays visible');
+    assert.ok(
+      !failedHtml.includes('运行 · pnpm test'),
+      'failed tool steps stay out of main stream',
+    );
 
     // 4. Stopped TaskPage: stopped summary shown prominently; routine steps stay in Task Info.
     const stoppedTask = makeTask('t-stop', {

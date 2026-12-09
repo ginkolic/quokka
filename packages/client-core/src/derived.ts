@@ -1182,20 +1182,19 @@ export function resolveTaskLivePhase(input: {
 
 /**
  * Resolve tool-activity rows shown on a settled assistant conversation entry (DESIGN 1.1, 4, 17.4):
- * - Settled conversation replies never show routine tool-call trees (internal lookups, reads, task
- *   starts, or approval-gated actions that already have first-class cards/audit records).
- * - Only failed tool calls remain visible so tool errors are never silently swallowed.
+ * - Settled conversation replies never show inline tool-call trees (routine or failed), so
+ *   transient exploratory errors never clutter the conversation; the assistant's reply, turn
+ *   error recovery, approval cards, task cards, and Audit already surface every outcome and effect.
  */
 export function resolveConversationActivities(
-  activities: readonly ChatActivity[],
+  _activities: readonly ChatActivity[],
   _options: {
     proposals?: readonly TaskProposal[] | undefined;
     taskIds?: readonly string[] | undefined;
     approvals?: Readonly<Record<string, Approval>> | undefined;
   } = {},
 ): ChatActivity[] {
-  if (activities.length === 0) return [];
-  return activities.filter((step) => step.status === 'failed');
+  return [];
 }
 
 /** Compact duration for tool execution rows; omits sub-50ms local reads to stay quiet. */

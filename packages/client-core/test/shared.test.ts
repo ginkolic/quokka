@@ -2196,7 +2196,7 @@ test('requestStopReply reports success, failure, and timeout with AbortSignal', 
   });
 });
 
-test('resolveConversationActivities retains only failed tool notices for settled replies', () => {
+test('resolveConversationActivities omits both routine and failed tool steps for settled replies', () => {
   const waitingDetail = t('assistant.activity.waitingDetail');
   const waitingApproval: Approval = {
     id: 'apr-push-1',
@@ -2252,7 +2252,7 @@ test('resolveConversationActivities retains only failed tool notices for settled
   );
   assert.deepEqual(settledRoutine, []);
 
-  // Failed tool steps are always retained so errors are never silently swallowed.
+  // Failed tool steps are also omitted so transient errors do not clutter settled replies.
   const mixed = resolveConversationActivities(
     [
       { tool: 'list_tasks', label: '查看了任务列表', status: 'done' },
@@ -2265,10 +2265,7 @@ test('resolveConversationActivities retains only failed tool notices for settled
     ],
     { taskIds: ['t-other'], approvals: {} },
   );
-  assert.equal(mixed.length, 1);
-  assert.equal(mixed[0]?.tool, 'start_task');
-  assert.equal(mixed[0]?.status, 'failed');
-  assert.equal(mixed[0]?.detail, 'no repo');
+  assert.deepEqual(mixed, []);
 });
 
 test('resolveLiveReplyPhase maps active tool execution to calm tool-agnostic phases', () => {

@@ -396,9 +396,8 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
       'mobile pending approvals must be anchored at the bottom after the live single-session stream',
     );
 
-    assert.match(blocksSrc, /\bcompactStepTitle\b/);
     assert.match(blocksSrc, /\buseMobileSmoothStream\b/);
-    assert.match(blocksSrc, /\bMobileTaskToolGroupBlock\b/);
+    assert.doesNotMatch(blocksSrc, /\bMobileTaskToolGroupBlock\b/);
     assert.match(blocksSrc, /\bMobileTaskStepsInfoRow\b/);
     assert.doesNotMatch(blocksSrc, /\bMobileTaskCockpitPicker\b/);
     assert.doesNotMatch(tasksPaneSrc, /\/tasks\/new/);
