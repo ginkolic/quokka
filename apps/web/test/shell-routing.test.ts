@@ -279,15 +279,25 @@ describe('desktop rail, BackLink, and search overlay', () => {
     assert.match(html, new RegExp(t('connection.connected')));
   });
 
-  test('Header aligns chat BackLink with the conversation+outline width without hiding it below desktop', () => {
+  test('Header aligns chat BackLink with the centered conversation width without hiding it below desktop', () => {
     const html = renderToStaticMarkup(
       createElement(appMod.Header, {
         route: routeOf('/chat', 'today'),
       }),
     );
-    assert.match(html, /max-w-\[calc\(var\(--qk-reading-width\)\+120px\)\]/);
+    assert.match(html, /max-w-\[calc\(var\(--qk-reading-width\)\+48px\)\]/);
+    assert.match(html, /desktop:max-w-\[calc\(var\(--qk-reading-width\)\+160px\)\]/);
     assert.doesNotMatch(html, /hidden desktop:block/);
     assert.match(html, new RegExp(`>${t('nav.today')}<`));
+
+    const panelHtml = renderToStaticMarkup(
+      createElement(appMod.Header, {
+        route: routeOf('/chat', 'today'),
+        taskPanelOpen: true,
+      }),
+    );
+    assert.match(panelHtml, /max-w-\[calc\(var\(--qk-reading-width\)\+48px\)\]/);
+    assert.doesNotMatch(panelHtml, /desktop:max-w-\[calc\(var\(--qk-reading-width\)\+160px\)\]/);
   });
 
   test('ConversationLiveIndicator renders eating-leaf brand mark and ChatActivityGroup keeps failures only', () => {

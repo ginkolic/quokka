@@ -414,10 +414,12 @@ export function Header({
   route,
   titleBar,
   reserveWindowControls,
+  taskPanelOpen = false,
 }: {
   route: Route;
   titleBar?: DesktopTitleBar | undefined;
   reserveWindowControls?: boolean | undefined;
+  taskPanelOpen?: boolean | undefined;
 }) {
   const { place, taskId, from } = route;
   const backTo = backLinkTarget(route);
@@ -468,7 +470,12 @@ export function Header({
         <div
           className={
             (chatWidthAligned
-              ? 'mx-auto flex min-h-14 w-full max-w-[calc(var(--qk-reading-width)+120px)] items-center justify-between gap-4 px-4 tablet:px-6'
+              ? 'mx-auto flex min-h-14 w-full max-w-[calc(var(--qk-reading-width)+48px)] items-center justify-between gap-4 px-4 tablet:px-6' +
+                (taskPanelOpen
+                  ? ''
+                  : reserveWindowControls
+                    ? ' desktop:max-w-[calc(var(--qk-reading-width)+160px)] desktop:pl-20'
+                    : ' desktop:max-w-[calc(var(--qk-reading-width)+160px)] desktop:px-20')
               : `mx-auto flex min-h-14 w-full max-w-(--qk-reading-width) items-center justify-between gap-4 px-4 tablet:px-8 ${widthOf(place, taskId)}`) +
             (reserveWindowControls ? ' pr-36' : '')
           }
@@ -809,6 +816,7 @@ export function App() {
             route={route}
             titleBar={titleBar}
             reserveWindowControls={isWinOverlay && !showPanel}
+            taskPanelOpen={showPanel}
           />
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {chatMounted && (

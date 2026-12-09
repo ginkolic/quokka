@@ -6,11 +6,15 @@ import {
   appendLiveDraftToOutline,
   buildChatOutline,
   CODE_FOLD_LINES,
+  computeDesktopOutlineWindow,
   computeInitialRenderStart,
   computeSelectionToolbarPos,
   computeSmoothScrollStep,
   countCodeLines,
   createWebChatScrollController,
+  DESKTOP_OUTLINE_MAX_DOTS,
+  DESKTOP_OUTLINE_MAX_HEIGHT_PX,
+  DESKTOP_OUTLINE_VISIBLE_DOTS,
   extractMarkdownSections,
   extractOutlinePreview,
   holdQueueOnStop,
@@ -18,6 +22,7 @@ import {
   isScrolledAwayFromContent,
   resolveOutlineEntryIndex,
   syncQueueConnection,
+  type OutlineGroup,
   type QueuedMessage,
 } from '../src/lib/chat-helpers.ts';
 
@@ -451,4 +456,54 @@ test('buildChatOutline populates reply preview snippet and turn timestamp for de
     outline[0]?.preview,
     'Paseo 的 Relay 服务是完全开源的，官方也直接发布了 Docker 镜像。',
   );
+});
+
+test('computeDesktopOutlineWindow caps rail to 32 scrollable turns (8 visible) and tracks active turn smoothly', () => {
+  assert.equal(DESKTOP_OUTLINE_VISIBLE_DOTS, 8);
+  assert.equal(DESKTOP_OUTLINE_MAX_DOTS, 32);
+  assert.equal(DESKTOP_OUTLINE_MAX_HEIGHT_PX, 168);
+
+  const makeGroups = (count: number): OutlineGroup[] =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `q-${i + 1}`,
+      title: `问题 ${i + 1}`,
+      parts: [],
+    }));
+
+  // <= 32 turns: render all turns unchanged.
+  const shortGroups = makeGroups(8);
+  assert.deepEqual(computeDesktopOutlineWindow(shortGroups, 'q-8'), {
+    start: 0,
+    total: 8,
+    items: shortGroups,
+  });
+  const thirtyTwo = makeGroups(32);
+  assert.equal(computeDesktopOutlineWindow(thirtyTwo, 'q-12').items.length, 32);
+  assert.equal(computeDesktopOutlineWindow(thirtyTwo, 'q-12').start, 0);
+
+  // > 32 turns: defaults to the latest 32 turns when at the bottom.
+  const fifty = makeGroups(50);
+  const latest = computeDesktopOutlineWindow(fifty, 'q-50');
+  assert.equal(latest.total, 50);
+  assert.equal(latest.start, 18);
+  assert.equal(latest.items.length, 32);
+  assert.equal(latest.items[0]?.id, 'q-19');
+  assert.equal(latest.items.at(-1)?.id, 'q-50');
+
+  // Jumping inside the current 32-turn window preserves start (no jitter).
+  const stayed = computeDesktopOutlineWindow(fifty, 'q-19', latest.start);
+  assert.equal(stayed.start, 18);
+  assert.equal(stayed.items[0]?.id, 'q-19');
+
+  // Scrolling above the current window shifts cleanly to include the active turn with buffer.
+  const scrolledUp = computeDesktopOutlineWindow(fifty, 'q-10', latest.start);
+  assert.equal(scrolledUp.items.length, 32);
+  assert.equal(scrolledUp.start, 5);
+  assert.ok(scrolledUp.items.some((g) => g.id === 'q-10'));
+
+  // Appending a new turn while at the bottom shifts forward to include the latest turn.
+  const fiftyOne = makeGroups(51);
+  const appended = computeDesktopOutlineWindow(fiftyOne, 'q-51', latest.start);
+  assert.equal(appended.start, 19);
+  assert.equal(appended.items.at(-1)?.id, 'q-51');
 });
