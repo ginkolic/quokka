@@ -23,6 +23,18 @@ export const CHAT_WINDOW_STEP = 24;
 /** Trailing entries left eager (no content-visibility: auto) so the initial viewport paints immediately. */
 export const CHAT_DEFER_TAIL_COUNT = 8;
 
+/** Maximum number of message dots visible at once in the desktop navigator viewport. */
+export const DESKTOP_OUTLINE_VISIBLE_DOTS = 8;
+
+/** Maximum number of message dots held in the scrollable desktop navigator rail. */
+export const DESKTOP_OUTLINE_MAX_DOTS = 32;
+
+/** Height of one desktop dot button (20px = h-5) and rail vertical padding (4px × 2 = p-1). */
+export const DESKTOP_OUTLINE_DOT_HEIGHT_PX = 20;
+export const DESKTOP_OUTLINE_PADDING_Y_PX = 8;
+export const DESKTOP_OUTLINE_MAX_HEIGHT_PX =
+  DESKTOP_OUTLINE_VISIBLE_DOTS * DESKTOP_OUTLINE_DOT_HEIGHT_PX + DESKTOP_OUTLINE_PADDING_Y_PX;
+
 /** Compute the initial render start index so recent history mounts immediately without parsing all older turns. */
 export function computeInitialRenderStart(
   totalEntries: number,
@@ -349,6 +361,61 @@ export interface OutlineGroup {
   day?: string;
   taskStatus?: Task['status'];
   parts: OutlinePart[];
+}
+
+export interface DesktopOutlineWindow {
+  /** Zero-based index of `items[0]` inside the full `groups` array. */
+  start: number;
+  /** Total number of groups in the full conversation outline. */
+  total: number;
+  /** Up to `maxDots` (default 32) groups rendered in the scrollable desktop dot rail. */
+  items: readonly OutlineGroup[];
+}
+
+/**
+ * Bound the desktop dot rail to at most `maxDots` (32) scrollable turns.
+ * Conversations with <= 32 turns render all turns; longer conversations default to the latest 32
+ * turns and slide smoothly only if the active turn leaves the current 32-turn window.
+ */
+export function computeDesktopOutlineWindow(
+  groups: readonly OutlineGroup[],
+  activeGroupId: string | undefined,
+  prevStart?: number,
+  maxDots = DESKTOP_OUTLINE_MAX_DOTS,
+): DesktopOutlineWindow {
+  const total = groups.length;
+  if (maxDots <= 0) {
+    return { start: 0, total, items: [] };
+  }
+  if (total <= maxDots) {
+    return { start: 0, total, items: groups };
+  }
+
+  const maxStart = total - maxDots;
+  const foundIdx = activeGroupId ? groups.findIndex((g) => g.id === activeGroupId) : -1;
+  const activeIdx = foundIdx >= 0 ? foundIdx : total - 1;
+
+  let start: number;
+  if (prevStart !== undefined) {
+    const clampedPrev = Math.max(0, Math.min(maxStart, prevStart));
+    if (activeIdx >= clampedPrev && activeIdx < clampedPrev + maxDots) {
+      start = clampedPrev;
+    } else if (activeIdx < clampedPrev) {
+      start = Math.max(0, activeIdx - 4);
+    } else {
+      start = Math.min(maxStart, activeIdx - maxDots + 1 + 4);
+    }
+  } else if (activeIdx >= maxStart) {
+    start = maxStart;
+  } else {
+    start = Math.max(0, Math.min(maxStart, activeIdx - Math.floor(maxDots / 2)));
+  }
+
+  return {
+    start,
+    total,
+    items: groups.slice(start, start + maxDots),
+  };
 }
 
 export interface MarkdownSection {

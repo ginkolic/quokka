@@ -79,7 +79,25 @@ function createFakeScrollElement(): {
   };
 }
 
-function makeChatState(): NeedsYouState {
+function makeChatState(turnCount = 1): NeedsYouState {
+  const messages = Array.from({ length: turnCount }, (_, idx) => {
+    const n = idx + 1;
+    const baseMs = Date.parse('2026-12-05T08:00:00.000Z') + idx * 60_000;
+    return [
+      {
+        id: n * 2 - 1,
+        role: 'user' as const,
+        text: n === 1 ? '帮我看看本地向量数据库选哪个？' : `第 ${n} 个问题`,
+        at: new Date(baseMs).toISOString(),
+      },
+      {
+        id: n * 2,
+        role: 'assistant' as const,
+        text: n === 1 ? '先用 sqlite-vec。' : `第 ${n} 条回复。`,
+        at: new Date(baseMs + 10_000).toISOString(),
+      },
+    ];
+  }).flat();
   return {
     connection: 'live',
     items: [],
@@ -90,20 +108,7 @@ function makeChatState(): NeedsYouState {
     routines: [],
     assistant: {
       runtime: 'pi · claude-sonnet',
-      messages: [
-        {
-          id: 1,
-          role: 'user',
-          text: '帮我看看本地向量数据库选哪个？',
-          at: '2026-12-05T08:00:00.000Z',
-        },
-        {
-          id: 2,
-          role: 'assistant',
-          text: '先用 sqlite-vec。',
-          at: '2026-12-05T08:00:10.000Z',
-        },
-      ],
+      messages,
       replying: false,
       draft: '',
     },
@@ -227,21 +232,36 @@ describe('chat outline navigation integration and CSS', () => {
     chatMod = await loadWebModule<ChatModule>('/src/pages/chat.tsx');
   });
 
-  test('desktop outline nav carries on-demand scrollbar class, keyboard focusability, and unclipped focus padding while chat scroller stays untouched', () => {
+  test('desktop dot navigator is vertically centered, hides hover scrollbars, caps height to 8 dots, and renders at most 32 dots', () => {
     const html = renderToStaticMarkup(
-      createElement(chatMod.ChatPage, { state: makeChatState(), active: true }),
+      createElement(chatMod.ChatPage, { state: makeChatState(40), active: true }),
     );
 
     const navMatch = html.match(/<nav[^>]*data-desktop-outline=""[^>]*>/);
     assert.ok(navMatch, 'expected desktop outline <nav> in ChatPage markup');
     const navTag = navMatch[0];
-    assert.ok(
+    assert.equal(
       navTag.includes(ON_DEMAND_SCROLLBAR_CLASS),
-      `expected desktop outline nav to include ${ON_DEMAND_SCROLLBAR_CLASS}`,
+      false,
+      'desktop dot navigator must not reveal on-demand scrollbars on hover',
     );
     assert.ok(
-      navTag.includes('overflow-y-auto'),
-      'expected desktop outline nav to remain vertically scrollable',
+      navTag.includes('pa-no-scrollbar'),
+      'desktop dot navigator should hide both vertical and horizontal scrollbars',
+    );
+    assert.ok(
+      navTag.includes('overflow-x-hidden') && navTag.includes('overflow-y-auto'),
+      'desktop dot navigator should forbid horizontal overflow while remaining vertically scrollable',
+    );
+    assert.ok(
+      navTag.includes('top-1/2') &&
+        navTag.includes('-translate-y-1/2') &&
+        navTag.includes('right-6'),
+      'desktop dot navigator should be vertically centered on the right edge',
+    );
+    assert.ok(
+      navTag.includes('max-height:min(168px, calc(100% - 16px))'),
+      'desktop dot navigator should cap visible height to 8 dots (168px including padding)',
     );
     assert.ok(
       navTag.includes('tabindex="0"'),
@@ -252,7 +272,18 @@ describe('chat outline navigation integration and CSS', () => {
       'expected 4px padding on desktop outline nav so 2px focus outline + 2px offset is not clipped',
     );
 
-    // Scope check: the main conversation scroller is not opted into on-demand scrollbars yet.
+    const dots = html.match(/data-outline-dot=""/g) ?? [];
+    assert.equal(dots.length, 32, 'desktop dot navigator should cap scrollable items at 32 dots');
+    assert.ok(
+      html.includes('第 9 / 40 条'),
+      'first rendered dot should keep its true 1-based conversation index',
+    );
+    assert.ok(
+      html.includes('第 40 / 40 条'),
+      'last rendered dot should represent the latest conversation turn',
+    );
+
+    // Scope check: the main conversation scroller is not opted into on-demand scrollbars.
     const scrollerMatch = html.match(/<div[^>]*data-chat-scroller=""[^>]*>/);
     assert.ok(scrollerMatch, 'expected main chat scroller in ChatPage markup');
     assert.equal(
@@ -262,8 +293,10 @@ describe('chat outline navigation integration and CSS', () => {
     );
   });
 
-  test('styles.css defines stable gutter, 6px rounded thumb, hover darkening, and prefers-reduced-motion override', () => {
+  test('styles.css defines hidden scrollbars (.pa-no-scrollbar) and on-demand scrollbar rules with prefers-reduced-motion override', () => {
     const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+    assert.match(css, /\.pa-no-scrollbar\s*\{[^}]*scrollbar-width:\s*none;/s);
+    assert.match(css, /\.pa-no-scrollbar::-webkit-scrollbar\s*\{[^}]*display:\s*none;/s);
     assert.match(css, /\.qk-scrollbar-on-demand\s*\{[^}]*scrollbar-gutter:\s*stable;/s);
     assert.match(css, /\.qk-scrollbar-on-demand::-webkit-scrollbar\s*\{[^}]*width:\s*6px;/s);
     assert.match(

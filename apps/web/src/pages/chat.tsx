@@ -1,8 +1,9 @@
 // The conversation with the main assistant (DESIGN 2, 4, 8, 13; Today redesign §5.4, §4.4.4):
-// centered 720px reading column with a sticky dot message navigator on desktop (>=1024) and a
-// scrim-backed drawer/bottom sheet below 1024. User messages sit in accent.soft bubbles with
-// hover-revealed timestamps; assistant replies have no bubble and use 17px reading text. Only the
-// move the page; streaming and queued messages never scroll the reader's place.
+// centered 720px reading column with a vertically centered right-edge dot message navigator on
+// desktop (>=1024) and a scrim-backed drawer/bottom sheet below 1024. User messages sit in
+// accent.soft bubbles with hover-revealed timestamps; assistant replies have no bubble and use
+// 17px reading text. Only the user's actions move the page; streaming and queued messages never
+// scroll the reader's place.
 import { Popover } from '@base-ui/react/popover';
 import { Tooltip } from '@base-ui/react/tooltip';
 import {
@@ -131,11 +132,13 @@ import {
   buildChatOutline,
   CHAT_DEFER_TAIL_COUNT,
   CHAT_WINDOW_STEP,
+  computeDesktopOutlineWindow,
   computeInitialRenderStart,
   computeSelectionToolbarPos,
   computeSmoothScrollStep,
   computeStableRenderStart,
   createWebChatScrollController,
+  DESKTOP_OUTLINE_MAX_HEIGHT_PX,
   extractMarkdownSections,
   filterPendingOutgoing,
   holdQueueOnStop,
@@ -167,7 +170,6 @@ import { removeSettledCard, useSettledCards } from '../lib/settled-cards.ts';
 import { useShell } from '../lib/shell-context.ts';
 import { markChatSeen } from '../lib/since-left-seen.ts';
 import { useNow } from '../lib/use-now.ts';
-import { ON_DEMAND_SCROLLBAR_CLASS, useOnDemandScrollbar } from '../lib/use-on-demand-scrollbar.ts';
 import { useSmoothStream } from '../lib/use-smooth-stream.ts';
 
 /** A draft handed to the composer from elsewhere, and what it is about. */
@@ -1342,28 +1344,34 @@ interface OutlineDotPayload {
 }
 
 /**
- * Quiet desktop message navigator (DESIGN 1, 5, 7, 8, 11, 14): a slim vertical dot rail on the
- * right side of the conversation that reveals a floating preview card (title, reply snippet,
- * index, and timestamp) on hover or keyboard focus, and jumps straight to the turn on press.
+ * Quiet desktop message navigator (DESIGN 1, 5, 7, 8, 11, 14): a slim vertically centered dot rail
+ * on the right edge of the conversation (up to 8 visible dots, scrollable up to 32 turns without
+ * scrollbars) that reveals a floating preview card on hover or keyboard focus and jumps to the
+ * turn on press.
  */
 const DesktopOutlineRail = memo(function DesktopOutlineRail({
   groups,
+  startIndex = 0,
+  totalCount,
   activeGroupId,
   dayAnchorMs,
   onSelect,
 }: {
   groups: readonly OutlineGroup[];
+  startIndex?: number;
+  totalCount?: number;
   activeGroupId: string | undefined;
   dayAnchorMs: number;
   onSelect: (id: string) => void;
 }) {
   const tooltipHandle = useMemo(() => Tooltip.createHandle<OutlineDotPayload>(), []);
   const todayKey = useMemo(() => dayKey(new Date(dayAnchorMs).toISOString()), [dayAnchorMs]);
-  const total = groups.length;
+  const total = totalCount ?? groups.length;
 
   return (
     <Tooltip.Provider delay={120} closeDelay={80} timeout={400}>
-      {groups.map((group, index) => {
+      {groups.map((group, localIndex) => {
+        const index = startIndex + localIndex;
         const isCurrentGroup = group.id === activeGroupId;
         const timeLabel = group.at
           ? dayKey(group.at) === todayKey
@@ -2857,6 +2865,7 @@ const Conversation = memo(
     const markdownMedia = useMemo(() => ({ onPreviewImage: setPreviewSrc }), []);
     const [outlineOpen, setOutlineOpen] = useState(false);
     const [activeOutlineId, setActiveOutlineId] = useState('');
+    const [desktopOutlineStart, setDesktopOutlineStart] = useState<number | undefined>(undefined);
     const [away, setAway] = useState(false);
     const [viewportHeight, setViewportHeight] = useState(0);
     const [sendScrollSeq, setSendScrollSeq] = useState(0);
@@ -2886,7 +2895,6 @@ const Conversation = memo(
     const listRef = useRef<HTMLOListElement>(null);
     const liveReplyRef = useRef<HTMLDivElement>(null);
     const desktopOutlineRef = useRef<HTMLElement>(null);
-    const bindDesktopOutline = useOnDemandScrollbar(desktopOutlineRef);
     const approvalSectionRef = useRef<HTMLDivElement>(null);
     const offlineBannerRef = useRef<HTMLDivElement>(null);
     const outlineOpenerRef = useRef<HTMLButtonElement>(null);
@@ -4189,22 +4197,40 @@ const Conversation = memo(
 
     const resolvedOutlineId = activeOutlineId || activeGroup?.id || '';
 
-    // Keep the highlighted outline item visible inside the independently scrollable desktop rail.
+    const desktopOutlineWindow = useMemo(
+      () => computeDesktopOutlineWindow(outlineGroups, activeGroup?.id, desktopOutlineStart),
+      [outlineGroups, activeGroup?.id, desktopOutlineStart],
+    );
+
     useEffect(() => {
-      if (!active) return;
+      if (desktopOutlineStart !== desktopOutlineWindow.start) {
+        setDesktopOutlineStart(desktopOutlineWindow.start);
+      }
+    }, [desktopOutlineStart, desktopOutlineWindow.start]);
+
+    // Keep the highlighted dot visible inside the 8-dot desktop navigator viewport.
+    useEffect(() => {
+      if (!active || taskPanelOpen) return;
       const nav = desktopOutlineRef.current;
       if (!nav || !resolvedOutlineId) return;
       const current = nav.querySelector<HTMLElement>('[aria-current="location"]');
       if (!current) return;
       const navRect = nav.getBoundingClientRect();
       const itemRect = current.getBoundingClientRect();
-      const pad = 16;
+      const pad = 4;
       if (itemRect.top < navRect.top + pad) {
         nav.scrollTop = Math.max(0, nav.scrollTop - (navRect.top + pad - itemRect.top));
       } else if (itemRect.bottom > navRect.bottom - pad) {
         nav.scrollTop += itemRect.bottom - (navRect.bottom - pad);
       }
-    }, [active, resolvedOutlineId, outlineGroups.length, viewportHeight]);
+    }, [
+      active,
+      taskPanelOpen,
+      resolvedOutlineId,
+      desktopOutlineWindow.start,
+      desktopOutlineWindow.items.length,
+      viewportHeight,
+    ]);
 
     const lastUser = messages.findLast((m) => m.role === 'user');
     const latestApproval = cards[0] ?? settled[settled.length - 1];
@@ -4275,7 +4301,7 @@ const Conversation = memo(
           </div>
         )}
 
-        {/* Scrollable conversation + desktop sticky outline. */}
+        {/* Scrollable conversation + vertically centered right-edge desktop dot navigator. */}
         <MarkdownMediaProvider value={markdownMedia}>
           <div className="relative min-h-0 flex-1">
             <div
@@ -4293,10 +4319,10 @@ const Conversation = memo(
             >
               <div
                 className={
-                  'relative mx-auto flex min-h-full w-full items-start px-4 pt-6 pb-8 tablet:px-6 ' +
+                  'relative mx-auto flex min-h-full w-full items-start justify-center px-4 pt-6 pb-8 tablet:px-6 ' +
                   (taskPanelOpen
-                    ? 'max-w-[calc(var(--qk-reading-width)+48px)] justify-center'
-                    : 'max-w-[calc(var(--qk-reading-width)+120px)] gap-8')
+                    ? 'max-w-[calc(var(--qk-reading-width)+48px)]'
+                    : 'max-w-[calc(var(--qk-reading-width)+48px)] desktop:max-w-[calc(var(--qk-reading-width)+160px)] desktop:px-20')
                 }
               >
                 <div
@@ -4582,29 +4608,6 @@ const Conversation = memo(
                     />
                   )}
                 </div>
-
-                {/* Sticky right dot navigator on desktop (>=1024px) when the task detail panel is closed. */}
-                {outlineGroups.length > 0 && !taskPanelOpen && (
-                  <nav
-                    ref={bindDesktopOutline}
-                    data-desktop-outline=""
-                    tabIndex={0}
-                    aria-label={t('chat.outline.label')}
-                    style={
-                      viewportHeight > 0
-                        ? { maxHeight: `${Math.max(160, Math.min(480, viewportHeight - 96))}px` }
-                        : undefined
-                    }
-                    className={`${ON_DEMAND_SCROLLBAR_CLASS} sticky top-6 hidden w-10 shrink-0 flex-col items-center overflow-y-auto p-1 desktop:flex`}
-                  >
-                    <DesktopOutlineRail
-                      groups={outlineGroups}
-                      activeGroupId={activeGroup?.id}
-                      dayAnchorMs={dayAnchorMs}
-                      onSelect={jumpToId}
-                    />
-                  </nav>
-                )}
               </div>
 
               {/* Floating selection ask/copy toolbar centered above the selected passage. */}
@@ -4648,6 +4651,29 @@ const Conversation = memo(
                 </div>
               )}
             </div>
+
+            {/* Vertically centered right-edge dot navigator on desktop (>=1024px) when the task detail panel is closed. */}
+            {desktopOutlineWindow.items.length > 0 && !taskPanelOpen && (
+              <nav
+                ref={desktopOutlineRef}
+                data-desktop-outline=""
+                tabIndex={0}
+                aria-label={t('chat.outline.label')}
+                style={{
+                  maxHeight: `min(${DESKTOP_OUTLINE_MAX_HEIGHT_PX}px, calc(100% - 16px))`,
+                }}
+                className="pa-no-scrollbar absolute top-1/2 right-6 z-20 hidden w-10 -translate-y-1/2 flex-col items-center overflow-x-hidden overflow-y-auto overscroll-contain rounded-row p-1 desktop:flex"
+              >
+                <DesktopOutlineRail
+                  groups={desktopOutlineWindow.items}
+                  startIndex={desktopOutlineWindow.start}
+                  totalCount={desktopOutlineWindow.total}
+                  activeGroupId={activeGroup?.id}
+                  dayAnchorMs={dayAnchorMs}
+                  onSelect={jumpToId}
+                />
+              </nav>
+            )}
           </div>
 
           {/* Bottom dock: back-to-card bar, queued message bubbles, Stop bar, and Composer. */}
@@ -4657,28 +4683,25 @@ const Conversation = memo(
               <div className="pointer-events-none absolute inset-x-0 bottom-[calc(100%+12px)] z-20">
                 <div
                   className={
-                    'mx-auto flex w-full pr-3 pl-16 tablet:px-6 ' +
+                    'mx-auto flex w-full justify-center pr-3 pl-16 tablet:px-6 ' +
                     (taskPanelOpen
-                      ? 'max-w-[calc(var(--qk-reading-width)+48px)] justify-center'
-                      : 'max-w-[calc(var(--qk-reading-width)+120px)] gap-8')
+                      ? 'max-w-[calc(var(--qk-reading-width)+48px)]'
+                      : 'max-w-[calc(var(--qk-reading-width)+48px)] desktop:max-w-[calc(var(--qk-reading-width)+160px)] desktop:px-20')
                   }
                 >
                   <div className="flex min-w-0 max-w-(--qk-reading-width) flex-1 justify-center">
                     <ScrollToBottomButton visible onClick={scrollToBottom} floating={false} />
                   </div>
-                  {outlineGroups.length > 0 && !taskPanelOpen && (
-                    <span aria-hidden className="hidden w-10 shrink-0 desktop:block" />
-                  )}
                 </div>
               </div>
             )}
             <div className="qk-gutter-match">
               <div
                 className={
-                  'mx-auto flex w-full items-end pt-1 pr-3 pb-[calc(env(safe-area-inset-bottom)+12px)] pl-16 tablet:px-6 tablet:pb-6 ' +
+                  'mx-auto flex w-full items-end justify-center pt-1 pr-3 pb-[calc(env(safe-area-inset-bottom)+12px)] pl-16 tablet:px-6 tablet:pb-6 ' +
                   (taskPanelOpen
-                    ? 'max-w-[calc(var(--qk-reading-width)+48px)] justify-center'
-                    : 'max-w-[calc(var(--qk-reading-width)+120px)] gap-8')
+                    ? 'max-w-[calc(var(--qk-reading-width)+48px)]'
+                    : 'max-w-[calc(var(--qk-reading-width)+48px)] desktop:max-w-[calc(var(--qk-reading-width)+160px)] desktop:px-20')
                 }
               >
                 <div
@@ -4825,11 +4848,6 @@ const Conversation = memo(
                     />
                   </div>
                 </div>
-
-                {/* Mirrors desktop dot rail width so composer aligns under the reading column. */}
-                {outlineGroups.length > 0 && !taskPanelOpen && (
-                  <span aria-hidden className="hidden w-10 shrink-0 desktop:block" />
-                )}
               </div>
             </div>
           </div>

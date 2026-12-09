@@ -712,7 +712,7 @@
   scrollbar-gutter: stable;
 }
 
-/* A sideways strip that scrolls by touch or trackpad without showing a bar. */
+/* A strip or compact rail that scrolls by wheel, touch, trackpad, or keyboard without showing bars. */
 .pa-no-scrollbar {
   scrollbar-width: none;
 }
