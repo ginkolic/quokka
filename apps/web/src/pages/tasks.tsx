@@ -6,12 +6,20 @@ import {
   ended,
   groupTasks,
   sendMessage,
+  toNewChatMessageRefs,
   type NeedsYouState,
 } from '@quokka/client-core';
-import type { Task } from '@quokka/protocol';
+import type { ChatAbout, ChatRefs, Project, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { ArrowUp, ListChecks, MagnifyingGlass, X } from '@phosphor-icons/react';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { ListChecks, MagnifyingGlass, X } from '@phosphor-icons/react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import {
+  Composer,
+  setAssistantPrefill,
+  toPrefillAttachments,
+  useComposerSkills,
+  type ComposerAttachment,
+} from '../components/composer.tsx';
 import { EmptyState, LinkButton, SignedOut, SkeletonRows } from '../components/parts.tsx';
 import { TaskRow } from '../components/task-parts.tsx';
 import {
@@ -19,12 +27,14 @@ import {
   Button,
   OfflineBanner,
   SegmentedControl,
-  WorkingRing,
+  useSettle,
   type SegmentedOption,
 } from '../components/ui.tsx';
 import { navigateTo, onLinkClick, PATHS } from '../lib/router.ts';
 import { useNow } from '../lib/use-now.ts';
-import { setAssistantPrefill } from './chat.tsx';
+
+const EMPTY_PROJECTS: readonly Project[] = [];
+const EMPTY_CACHED_REPOS: readonly string[] = [];
 
 export type TaskFilter = 'all' | 'active' | 'failed';
 
@@ -73,37 +83,60 @@ function TasksBottomComposer({
   split: boolean;
   isPhone: boolean;
 }) {
-  const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | undefined>();
-  const inputId = useId();
-  const trimmed = text.trim();
-  const ready = trimmed.length > 0 && !sending;
+  const settle = useSettle();
+  const offline = state.connection === 'reconnecting';
+  const { skills, ensureSkills } = useComposerSkills(true, offline);
   const placeholder = t(
     isPhone ? 'tasks.p4.composerPlaceholderPhone' : 'tasks.p4.composerPlaceholder',
   );
 
-  const submit = async () => {
-    if (!trimmed || sending) return;
-    setError(undefined);
-    const live = state.connection === 'live';
-    const canSend = live && canAskAssistant(state.assistant) && !state.assistant?.replying;
-    if (!canSend) {
-      setAssistantPrefill(trimmed);
-      setText('');
+  const handleSend = useCallback(
+    async (
+      text: string,
+      _about: ChatAbout | undefined,
+      attachments: ComposerAttachment[],
+      refs?: ChatRefs | undefined,
+    ): Promise<boolean> => {
+      const trimmed = text.trim();
+      if ((!trimmed && attachments.length === 0) || sending) return false;
+      setError(undefined);
+      const live = state.connection === 'live';
+      const canSend = live && canAskAssistant(state.assistant) && !state.assistant?.replying;
+      if (!canSend) {
+        setAssistantPrefill(trimmed, undefined, {
+          refs,
+          attachments: toPrefillAttachments(attachments),
+        });
+        navigateTo(PATHS.chat, 'tasks');
+        return true;
+      }
+      setSending(true);
+      const attachmentIds = attachments.map((a) => a.id);
+      const messageRefs = toNewChatMessageRefs(refs);
+      const res = await sendMessage(trimmed, {
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+        ...(messageRefs ? { refs: messageRefs } : {}),
+      });
+      setSending(false);
+      if (!res.ok) {
+        if (res.status === 409) {
+          setAssistantPrefill(trimmed, undefined, {
+            refs,
+            attachments: toPrefillAttachments(attachments),
+          });
+          navigateTo(PATHS.chat, 'tasks');
+          return true;
+        }
+        setError(res.status === 0 ? t('assistant.sendFailed') : res.message);
+        return false;
+      }
       navigateTo(PATHS.chat, 'tasks');
-      return;
-    }
-    setSending(true);
-    const res = await sendMessage(trimmed);
-    setSending(false);
-    if (!res.ok) {
-      setError(res.status === 0 ? t('assistant.sendFailed') : res.message);
-      return;
-    }
-    setText('');
-    navigateTo(PATHS.chat, 'tasks');
-  };
+      return true;
+    },
+    [sending, state.assistant, state.connection],
+  );
 
   return (
     <div
@@ -116,48 +149,19 @@ function TasksBottomComposer({
     >
       <div className="flex flex-col gap-2">
         <Alert message={error} />
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
-          className="flex min-h-13 items-center gap-2 rounded-full bg-surface-card p-1 transition-colors focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent tablet:min-h-0 tablet:rounded-sheet tablet:border tablet:border-line tablet:p-2"
-        >
-          <label htmlFor={inputId} className="sr-only">
-            {placeholder}
-          </label>
-          <input
-            id={inputId}
-            value={text}
-            disabled={sending}
-            maxLength={8000}
-            onChange={(event) => setText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                event.preventDefault();
-                void submit();
-              }
-            }}
-            placeholder={placeholder}
-            className="min-h-11 min-w-0 flex-1 bg-transparent px-4 text-body text-text-primary placeholder:text-text-muted focus:outline-none disabled:opacity-60 tablet:px-3"
-          />
-          <button
-            type="submit"
-            disabled={!ready}
-            aria-busy={sending || undefined}
-            aria-label={sending ? t('assistant.sending') : t('task.composerSend')}
-            title={sending ? t('assistant.sending') : t('task.composerSend')}
-            className={
-              'flex size-11 shrink-0 items-center justify-center rounded-full transition-colors ' +
-              (ready
-                ? 'bg-accent text-accent-on hover:opacity-90'
-                : 'bg-surface-sunken text-text-muted')
-            }
-          >
-            {sending ? <WorkingRing size="sm" tone="accent" /> : <ArrowUp aria-hidden size={20} />}
-          </button>
-        </form>
+        <Composer
+          offline={offline}
+          sending={sending}
+          vision={state.assistant?.vision}
+          placeholder={placeholder}
+          projects={state.settings?.projects ?? EMPTY_PROJECTS}
+          cachedRepos={state.settings?.cachedRepos ?? EMPTY_CACHED_REPOS}
+          skills={skills}
+          onEnsureSkills={ensureSkills}
+          onSend={handleSend}
+          onError={setError}
+          settle={settle}
+        />
       </div>
     </div>
   );

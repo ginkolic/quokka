@@ -10,45 +10,35 @@ import {
   clockTime,
   dayHeading,
   dayKey,
-  detectComposerTrigger,
   duration,
   ended,
   entryAt,
   extractMarkdownImageTargets,
-  filterProjectCandidates,
-  filterSkillCandidates,
   formatTaskStartedAt,
   groupConversation,
   hasChatRefs,
   isPendingNextTask,
   latestCompletedAssistantReplyMs,
-  MAX_COMPOSER_SKILLS,
   messageQuoteTitle,
   requestStopReply,
-  resolveComposerAction,
   resolveConversationActivities,
   resolveConversationTaskCards,
   resolveLiveReplyPhase,
   routineMessageKind,
   routinePreview,
-  stripComposerTrigger,
   taskElapsedMs,
   taskLineSaysStatus,
   toNewChatMessageRefs,
-  type ComposerTriggerMatch,
   type ConversationEntry,
-  type ProjectRefCandidate,
   type ResolvedTaskResult,
 } from '@quokka/client-core';
 import type {
   Approval,
   ChatAbout,
   ChatActivity,
-  ChatAttachment,
   ChatMessage,
   ChatRefs,
   Routine,
-  SkillSummary,
   Task,
   TaskProposal,
 } from '@quokka/protocol';
@@ -57,7 +47,6 @@ import * as Haptics from 'expo-haptics';
 import { useIsFocused, useRouter } from 'expo-router';
 import {
   ArrowBendUpLeft,
-  ArrowBendUpRight,
   BookOpenText,
   CalendarDots,
   CaretDown,
@@ -67,14 +56,10 @@ import {
   Copy,
   Folder,
   GitBranch,
-  ImageSquare,
   Info,
   LinkSimple,
   ListBullets,
-  PaperPlaneTilt,
-  Plus,
   Stop,
-  X,
   XCircle,
 } from 'phosphor-react-native';
 import {
@@ -87,16 +72,7 @@ import {
   useState,
   type ComponentRef,
 } from 'react';
-import {
-  Keyboard,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { createChatScrollController, type ScrollDirective } from '../lib/chat-scroll.ts';
 import {
@@ -111,7 +87,6 @@ import { copyToClipboard } from '../lib/clipboard.ts';
 import {
   isImageAttachmentMeta,
   remoteAttachmentSource,
-  type DraftImageAttachment,
   type MobileImageSource,
 } from '../lib/images.ts';
 import { extractH2Titles } from '../lib/markdown-ast.ts';
@@ -121,15 +96,15 @@ import { useAssistantDraft, useNow, useQuokka, useSettledCards } from '../state/
 import { markMobileChatSeen } from '../state/since-left-seen.ts';
 import { monoStyle, textStyle, useTheme } from '../theme/index.tsx';
 import { ApprovalCard } from './approval-card.tsx';
-import { ChatActivityGroup, ConversationLiveIndicator } from './chat-activity.tsx';
 import {
-  ComposerAttachmentFeedback,
-  ComposerAttachmentModals,
-  ComposerAttachmentStrip,
-  MobileAttachmentGallery,
-  MobileFileAttachmentPills,
-  useMobileImageDraft,
-} from './composer-attachments.tsx';
+  AssistantComposer,
+  type MobileComposerInstructPayload,
+  type MobileComposerPrefillValue,
+  type MobileComposerSendPayload,
+} from './assistant-composer.tsx';
+import { ChatActivityGroup, ConversationLiveIndicator } from './chat-activity.tsx';
+import { MobileAttachmentGallery, MobileFileAttachmentPills } from './composer-attachments.tsx';
+import { ImagePreviewModal } from './image-preview-modal.tsx';
 import { Markdown } from './markdown.tsx';
 import { MobileMarkdownMediaProvider } from './markdown-context.tsx';
 import { TaskHandoffList } from './task-handoff-card.tsx';
@@ -149,7 +124,6 @@ import {
   ScrollToBottomButton,
   SkeletonRows,
   shouldAnimateScroll,
-  WorkingRing,
   StatusMark,
   useKeyboardVisible,
   usePrefersReducedMotion,
@@ -1399,105 +1373,18 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
     };
   }, [isFocused]);
 
-  const [text, setText] = useState('');
   const [about, setAbout] = useState<ChatAbout | undefined>();
-  const [refs, setRefs] = useState<ChatRefs>({});
-  const [skills, setSkills] = useState<SkillSummary[]>([]);
-  const [refSheetMode, setRefSheetMode] = useState<'menu' | 'project' | 'skill' | null>(null);
-  const [refSheetQuery, setRefSheetQuery] = useState('');
-  const [typingTrigger, setTypingTrigger] = useState<ComposerTriggerMatch | undefined>();
   const [instructTarget, setInstructTarget] = useState<Task | undefined>();
-
-  const ensureSkills = useCallback(() => {
-    if (!client || offline) return;
-    void client.skillsList().then((res) => {
-      if (res.ok) setSkills(res.value);
-    });
-  }, [client, offline]);
-
-  useEffect(() => {
-    if (!isFocused || !client || offline) return;
-    ensureSkills();
-  }, [isFocused, client, offline, ensureSkills]);
-
-  const projects = state.settings?.projects ?? [];
-  const cachedRepos = state.settings?.cachedRepos ?? [];
-
-  const triggerProjects = useMemo(
-    () =>
-      typingTrigger?.kind === 'project'
-        ? filterProjectCandidates(projects, cachedRepos, typingTrigger.query)
-        : { projects: [] as ProjectRefCandidate[], repositories: [] as ProjectRefCandidate[] },
-    [typingTrigger, projects, cachedRepos],
-  );
-  const triggerSkills = useMemo(
-    () =>
-      typingTrigger?.kind === 'skill' ? filterSkillCandidates(skills, typingTrigger.query) : [],
-    [typingTrigger, skills],
-  );
-  const sheetProjects = useMemo(
-    () =>
-      refSheetMode === 'project'
-        ? filterProjectCandidates(projects, cachedRepos, refSheetQuery)
-        : { projects: [] as ProjectRefCandidate[], repositories: [] as ProjectRefCandidate[] },
-    [refSheetMode, projects, cachedRepos, refSheetQuery],
-  );
-  const sheetSkills = useMemo(
-    () => (refSheetMode === 'skill' ? filterSkillCandidates(skills, refSheetQuery) : []),
-    [refSheetMode, skills, refSheetQuery],
-  );
-
-  const pickProjectRef = useCallback(
-    (candidate: ProjectRefCandidate, fromTrigger?: ComposerTriggerMatch) => {
-      setRefs((prev) => ({
-        ...prev,
-        project: { kind: candidate.kind, id: candidate.id, name: candidate.name },
-      }));
-      if (fromTrigger) {
-        const stripped = stripComposerTrigger(text, fromTrigger);
-        setText(stripped.text);
-        setTypingTrigger(undefined);
-      }
-      setRefSheetMode(null);
-      setRefSheetQuery('');
-      void Haptics.selectionAsync().catch(() => {});
-    },
-    [text],
-  );
-
-  const pickSkillRef = useCallback(
-    (skill: SkillSummary, fromTrigger?: ComposerTriggerMatch) => {
-      setRefs((prev) => {
-        const current = prev.skills ?? [];
-        if (current.some((s) => s.id === skill.id)) {
-          const next = current.filter((s) => s.id !== skill.id);
-          return next.length > 0
-            ? { ...prev, skills: next }
-            : { ...(prev.project ? { project: prev.project } : {}) };
-        }
-        if (current.length >= MAX_COMPOSER_SKILLS) {
-          setError(t('chat.refs.tooManySkills', { max: MAX_COMPOSER_SKILLS }));
-          return prev;
-        }
-        return { ...prev, skills: [...current, { id: skill.id, name: skill.name }] };
-      });
-      if (fromTrigger) {
-        const stripped = stripComposerTrigger(text, fromTrigger);
-        setText(stripped.text);
-        setTypingTrigger(undefined);
-      }
-      setRefSheetMode(null);
-      setRefSheetQuery('');
-      void Haptics.selectionAsync().catch(() => {});
-    },
-    [text],
-  );
+  const [composerPrefill, setComposerPrefill] = useState<MobileComposerPrefillValue | undefined>();
+  const composerPrefillSeqRef = useRef(0);
+  const [focusSignal, setFocusSignal] = useState(0);
+  const [hasComposerDraft, setHasComposerDraft] = useState(false);
+  const [previewSrc, setPreviewSrc] = useState<MobileImageSource | undefined>();
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [windowSize, setWindowSize] = useState(INITIAL_VISIBLE_ENTRIES);
   const [outgoing, setOutgoing] = useState<Outgoing[]>([]);
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   const [error, setError] = useState<string | undefined>();
-  const [sending, setSending] = useState(false);
   const [stopRequested, setStopRequested] = useState(false);
   const [stoppedAtId, setStoppedAtId] = useState<number | undefined>();
   const [showScrollBtn, setShowScrollBtn] = useState(false);
@@ -1510,9 +1397,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
 
   const counterRef = useRef(0);
   const queueIdRef = useRef(0);
-  const sendingRef = useRef(false);
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
-  const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const entryYRef = useRef(new Map<number, number>());
   const approvalYRef = useRef<number | undefined>(undefined);
   const approvalHeightRef = useRef(0);
@@ -1537,15 +1422,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
     [state.approvals],
   );
   const settled = useSettledCards(state, (a) => a.taskId === 'assistant' && !a.proposal);
-  const visionBlocked = conversation?.vision === false;
-  const imageDraft = useMobileImageDraft({
-    client,
-    offline,
-    disabled: (!instructTarget && visionBlocked) || sending,
-  });
-  const setPreviewSrc = imageDraft.setPreviewSrc;
-  const replaceDraftImages = imageDraft.replaceImages;
-  const markdownMedia = useMemo(() => ({ onPreviewImage: setPreviewSrc }), [setPreviewSrc]);
+  const markdownMedia = useMemo(() => ({ onPreviewImage: setPreviewSrc }), []);
 
   const attachmentSource = useCallback(
     (id: string): MobileImageSource =>
@@ -1568,13 +1445,16 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
     const taken = consumeAssistantPrefill();
     if (!taken) return;
     setInstructTarget(undefined);
-    setText(taken.text);
     setAbout(taken.about);
-    if (taken.images && taken.images.length > 0) {
-      replaceDraftImages(taken.images);
-    }
-    requestAnimationFrame(() => inputRef.current?.focus());
-  }, [isFocused, prefill, consumeAssistantPrefill, replaceDraftImages]);
+    composerPrefillSeqRef.current += 1;
+    setComposerPrefill({
+      seq: composerPrefillSeqRef.current,
+      text: taken.text,
+      refs: taken.refs ?? {},
+      ...(taken.images && taken.images.length > 0 ? { images: taken.images } : {}),
+      focus: true,
+    });
+  }, [isFocused, prefill, consumeAssistantPrefill]);
 
   const cancelPendingScroll = useCallback(() => {
     if (scrollRafRef.current !== undefined) {
@@ -1914,89 +1794,14 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
     }
   }, [cards.length, settle, applyScrollDirective]);
 
-  const send = async () => {
-    if (sendingRef.current) return;
-    const value = text.trim();
-    if (!client) return;
-    if (instructTarget) {
-      const currentImages = imageDraft.images;
-      if ((!value && currentImages.length === 0) || offline || imageDraft.uploading) return;
-      const target = instructTarget;
-      sendingRef.current = true;
-      setSending(true);
-      try {
-        settle.moved();
-        setError(undefined);
-        let attachmentIds: string[] = [];
-        if (currentImages.length > 0) {
-          const uploaded = await imageDraft.prepareAndUploadAll();
-          if (!uploaded.ok) return;
-          attachmentIds = uploaded.items
-            .map((item) => item.attachment?.id)
-            .filter((id): id is string => typeof id === 'string');
-        }
-        setText('');
-        const res = await client.instructTask(
-          target.id,
-          value || undefined,
-          attachmentIds.length > 0 ? { attachmentIds } : undefined,
-        );
-        if (res.ok) {
-          imageDraft.clearImages();
-          setInstructTarget(undefined);
-        } else {
-          setText(value);
-          setError(
-            res.status === 0
-              ? t('assistant.sendFailed')
-              : t('assistant.taskCard.instructFailed', {
-                  detail: res.message ?? t('assistant.sendFailed'),
-                }),
-          );
-        }
-      } finally {
-        sendingRef.current = false;
-        setSending(false);
-      }
-      return;
-    }
-
-    const currentImages = imageDraft.images;
-    if ((!value && currentImages.length === 0) || imageDraft.uploading) return;
-
-    // While offline, keep un-uploaded draft attachments intact in the composer so nothing is lost.
-    if (offline && imageDraft.hasUnuploadedImages) {
-      imageDraft.setError(t('mobile.image.offlineDraftKept'));
-      return;
-    }
-
-    sendingRef.current = true;
-    setSending(true);
-    setError(undefined);
-    try {
-      let readyDrafts: DraftImageAttachment[] = currentImages;
-      if (!offline && currentImages.length > 0) {
-        const uploaded = await imageDraft.prepareAndUploadAll();
-        if (!uploaded.ok) return;
-        readyDrafts = uploaded.items;
-      }
-
-      const sentAbout = about;
-      const sentRefs = hasChatRefs(refs) ? refs : undefined;
-      const sentImages = readyDrafts
-        .filter(
-          (img): img is DraftImageAttachment & { attachment: ChatAttachment } =>
-            img.status === 'ready' && img.attachment !== undefined,
-        )
-        .map((img) => ({ id: img.attachment.id, uri: img.uri }));
-
-      settle.moved();
-      setText('');
-      setAbout(undefined);
-      setRefs({});
-      setTypingTrigger(undefined);
-      imageDraft.clearImages();
-
+  const handleComposerSend = useCallback(
+    async ({
+      text: value,
+      about: sentAbout,
+      refs: sentRefs,
+      sentImages,
+    }: MobileComposerSendPayload): Promise<boolean> => {
+      if (!client) return false;
       if (offline || conversation?.replying) {
         setQueue((prev) => [
           ...prev,
@@ -2010,21 +1815,39 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
           },
         ]);
         applyScrollDirective(scrollCtrlRef.current.onQueuedMessage());
-        return;
+        return true;
       }
+      return dispatchMessage(value, sentAbout, sentImages, true, sentRefs);
+    },
+    [client, offline, conversation?.replying, applyScrollDirective, dispatchMessage],
+  );
 
-      const ok = await dispatchMessage(value, sentAbout, sentImages, true, sentRefs);
-      if (!ok) {
-        setText(value);
-        setAbout(sentAbout);
-        if (sentRefs) setRefs(sentRefs);
-        if (readyDrafts.length > 0) imageDraft.replaceImages(readyDrafts);
+  const handleComposerInstruct = useCallback(
+    async (
+      target: Task,
+      { text: value, attachmentIds }: MobileComposerInstructPayload,
+    ): Promise<boolean> => {
+      if (!client) return false;
+      const res = await client.instructTask(
+        target.id,
+        value || undefined,
+        attachmentIds.length > 0 ? { attachmentIds } : undefined,
+      );
+      if (res.ok) {
+        setInstructTarget(undefined);
+        return true;
       }
-    } finally {
-      sendingRef.current = false;
-      setSending(false);
-    }
-  };
+      setError(
+        res.status === 0
+          ? t('assistant.sendFailed')
+          : t('assistant.taskCard.instructFailed', {
+              detail: res.message ?? t('assistant.sendFailed'),
+            }),
+      );
+      return false;
+    },
+    [client],
+  );
 
   const handleStop = () => {
     if (!client) return;
@@ -2071,7 +1894,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
   const handleContinueTask = useCallback((target: Task) => {
     setInstructTarget(target);
     setAbout(undefined);
-    inputRef.current?.focus();
+    setFocusSignal((n) => n + 1);
   }, []);
 
   const canJump = useCallback(
@@ -2135,7 +1958,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
       );
       setAbout({ kind: 'message', id: String(target.id), title });
       void Haptics.selectionAsync().catch(() => {});
-      inputRef.current?.focus();
+      setFocusSignal((n) => n + 1);
     },
     [],
   );
@@ -2297,34 +2120,10 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
   }
 
   const lastUser = conversation.messages.findLast((m) => m.role === 'user');
-  const canAddMore =
-    (Boolean(instructTarget) || !visionBlocked) && !sending && imageDraft.canAddMore;
-  const hasContent = instructTarget
-    ? (text.trim().length > 0 || imageDraft.images.length > 0) && !offline
-    : text.trim().length > 0 || imageDraft.images.length > 0;
-  const composerAction = resolveComposerAction({
-    replying: isReplying,
-    stopRequested,
-    hasContent,
-    busy: sending || imageDraft.uploading,
-    offline,
-    instructMode: Boolean(instructTarget),
-  });
-  const composerFeedback = error ?? imageDraft.error;
   const activeGroup =
     outlineBaseGroups.find((g) => g.entryId === activeEntryId) ??
     outlineBaseGroups[outlineBaseGroups.length - 1];
   const latestApproval = cards[0] ?? settled[settled.length - 1];
-  const composerMaxHeight = Math.round(
-    theme.text.heading.size * theme.text.heading.leading * 6 + theme.space['4'],
-  );
-  const composerPlaceholder = instructTarget
-    ? t('assistant.taskCard.instructPlaceholder')
-    : offline
-      ? t('chat.composer.placeholderOffline')
-      : composerAction.mode === 'stop'
-        ? t('chat.composer.placeholderReplying')
-        : t('assistant.placeholder');
 
   return (
     <MobileMarkdownMediaProvider value={markdownMedia}>
@@ -2514,8 +2313,13 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
               <Welcome title={t('assistant.emptyTitle')}>
                 <Button
                   onPress={() => {
-                    setText((current) => (current.trim() ? current : t('assistant.emptyExample')));
-                    inputRef.current?.focus();
+                    composerPrefillSeqRef.current += 1;
+                    setComposerPrefill({
+                      seq: composerPrefillSeqRef.current,
+                      text: t('assistant.emptyExample'),
+                      fillIfEmpty: true,
+                      focus: true,
+                    });
                   }}
                 >
                   {t('assistant.emptyExample')}
@@ -2813,7 +2617,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                 onContinueTask={(target) => {
                   setInstructTarget(target);
                   setAbout(undefined);
-                  inputRef.current?.focus();
+                  setFocusSignal((n) => n + 1);
                 }}
               />
             )}
@@ -2882,7 +2686,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                       title: passagePick.text,
                     });
                     setPassagePick(null);
-                    inputRef.current?.focus();
+                    setFocusSignal((n) => n + 1);
                   }}
                   style={{
                     minHeight: theme.size.touch,
@@ -2928,7 +2732,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
         </View>
 
         {/* Bottom dock: back-to-card bar, queued bubbles, Stop bar, floating scroll-to-bottom + composer */}
-        <PullUpBar swipeEnabled={!keyboardVisible && text.length === 0}>
+        <PullUpBar swipeEnabled={!keyboardVisible && !hasComposerDraft}>
           <View
             style={{
               paddingHorizontal: theme.space['3'],
@@ -2946,613 +2750,152 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                 )
               }
             />
-            <ComposerAttachmentFeedback
-              error={composerFeedback}
-              permissionDenied={imageDraft.permissionDenied}
-              hasFailedImages={imageDraft.hasFailedImages}
-              disabled={sending || imageDraft.uploading}
-              onOpenSettings={imageDraft.openSystemSettings}
-              onRetryAll={() => void imageDraft.prepareAndUploadAll()}
-            />
-
-            {/* Back-to-card notice when approval card scrolls out of view. */}
-            {approvalOutOfView && latestApproval && (
-              <View
-                style={[
-                  styles.inlineRow,
-                  {
-                    minHeight: theme.size.touch,
-                    gap: theme.space['2'],
-                    paddingLeft: theme.space['1'],
-                  },
-                ]}
-              >
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    textStyle(theme, 'secondary', 'regular'),
-                    styles.flex1,
-                    { color: theme.color['text.secondary'] },
-                  ]}
-                >
-                  {latestApproval.state === 'waiting'
-                    ? t('chat.approval.waitingBanner', { what: latestApproval.what })
-                    : latestApproval.what}
-                </Text>
-                <Button
-                  variant="link"
-                  onPress={() => {
-                    const ay = approvalYRef.current;
-                    if (ay !== undefined) {
-                      applyScrollDirective(
-                        scrollCtrlRef.current.onJumpToOffset(Math.max(0, ay - 24), Date.now()),
-                      );
-                    }
-                  }}
-                >
-                  {t('chat.approval.backToCard')}
-                </Button>
-              </View>
-            )}
-
-            {/* Queued messages: muted bubbles with send-now and withdraw actions, guarded by useSettle. */}
-            {queue.length > 0 &&
-              (() => {
-                const queueItems = queue.map((item) => {
-                  const stateLabel =
-                    item.state === 'offline'
-                      ? t('chat.queue.waitingOnline')
-                      : item.state === 'held'
-                        ? t('chat.queue.held')
-                        : t('chat.queue.queued');
-                  return (
+            <AssistantComposer
+              client={client}
+              state={state}
+              offline={offline}
+              active={isFocused}
+              allowOfflineQueue
+              replying={isReplying}
+              stopRequested={stopRequested}
+              vision={conversation.vision}
+              surface="sunken"
+              leading={!keyboardVisible ? <NavOrb /> : undefined}
+              about={about}
+              onAboutChange={setAbout}
+              instructTarget={instructTarget}
+              onClearInstruct={() => setInstructTarget(undefined)}
+              prefillValue={composerPrefill}
+              focusSignal={focusSignal}
+              externalError={error}
+              onExternalErrorChange={setError}
+              onHasDraftChange={setHasComposerDraft}
+              onPreviewImage={setPreviewSrc}
+              onSend={handleComposerSend}
+              onStop={handleStop}
+              onInstruct={handleComposerInstruct}
+              settle={settle}
+              topContent={
+                <>
+                  {/* Back-to-card notice when approval card scrolls out of view. */}
+                  {approvalOutOfView && latestApproval && (
                     <View
-                      key={item.id}
                       style={[
                         styles.inlineRow,
                         {
                           minHeight: theme.size.touch,
-                          backgroundColor: theme.color['surface.sunken'],
-                          borderRadius: theme.radius.sheet,
-                          paddingLeft: theme.space['4'],
-                          paddingRight: theme.space['1'],
                           gap: theme.space['2'],
+                          paddingLeft: theme.space['1'],
                         },
                       ]}
                     >
-                      <Text
-                        style={[
-                          textStyle(theme, 'secondary', 'regular'),
-                          { color: theme.color['text.muted'] },
-                        ]}
-                      >
-                        {stateLabel}
-                      </Text>
                       <Text
                         numberOfLines={1}
                         style={[
                           textStyle(theme, 'secondary', 'regular'),
                           styles.flex1,
-                          { color: theme.color['text.primary'] },
+                          { color: theme.color['text.secondary'] },
                         ]}
                       >
-                        {item.text}
+                        {latestApproval.state === 'waiting'
+                          ? t('chat.approval.waitingBanner', { what: latestApproval.what })
+                          : latestApproval.what}
                       </Text>
-                      {!offline && (
-                        <Button
-                          variant="ghost"
-                          onPress={settle.guard(() => handleSendQueuedNow(item))}
-                        >
-                          {t('chat.queue.sendNow')}
-                        </Button>
-                      )}
                       <Button
-                        variant="ghost"
-                        accessibilityLabel={t('chat.queue.withdrawAria', { text: item.text })}
-                        onPress={settle.guard(() => handleWithdrawQueued(item.id))}
-                      >
-                        {t('chat.queue.withdraw')}
-                      </Button>
-                    </View>
-                  );
-                });
-                return queue.length > 2 ? (
-                  <ScrollView
-                    nestedScrollEnabled
-                    style={{ maxHeight: 160 }}
-                    contentContainerStyle={{ gap: theme.space['2'] }}
-                  >
-                    {queueItems}
-                  </ScrollView>
-                ) : (
-                  queueItems
-                );
-              })()}
-
-            {!instructTarget && typingTrigger && (
-              <View
-                style={[
-                  theme.overlayShadow,
-                  {
-                    backgroundColor: theme.color['surface.card'],
-                    borderRadius: theme.radius.card,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: theme.color.line,
-                    maxHeight: 200,
-                    overflow: 'hidden',
-                  },
-                ]}
-              >
-                <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
-                  {typingTrigger.kind === 'project' ? (
-                    triggerProjects.projects.length === 0 &&
-                    triggerProjects.repositories.length === 0 ? (
-                      <Text
-                        style={[
-                          textStyle(theme, 'secondary', 'regular'),
-                          { color: theme.color['text.muted'], padding: theme.space['3'] },
-                        ]}
-                      >
-                        {typingTrigger.query.trim()
-                          ? t('chat.refs.noMatch')
-                          : t('chat.refs.emptyProjects')}
-                      </Text>
-                    ) : (
-                      [...triggerProjects.projects, ...triggerProjects.repositories].map(
-                        (item, idx) => (
-                          <Pressable
-                            key={`${item.kind}:${item.id}`}
-                            accessibilityRole="button"
-                            onPress={() => pickProjectRef(item, typingTrigger)}
-                            style={{
-                              minHeight: theme.size.touch,
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              gap: theme.space['2'],
-                              paddingHorizontal: theme.space['3'],
-                              paddingVertical: theme.space['2'],
-                              borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
-                              borderTopColor: theme.color.line,
-                            }}
-                          >
-                            {item.kind === 'project' ? (
-                              <Folder size={16} color={theme.color['text.secondary']} />
-                            ) : (
-                              <GitBranch size={16} color={theme.color['text.secondary']} />
-                            )}
-                            <View style={styles.flex1}>
-                              <Text
-                                numberOfLines={1}
-                                style={[
-                                  textStyle(theme, 'body', 'medium'),
-                                  { color: theme.color['text.primary'] },
-                                ]}
-                              >
-                                {item.name}
-                              </Text>
-                              <Text
-                                numberOfLines={1}
-                                style={[
-                                  textStyle(theme, 'caption', 'regular'),
-                                  { color: theme.color['text.muted'] },
-                                ]}
-                              >
-                                {item.description}
-                              </Text>
-                            </View>
-                          </Pressable>
-                        ),
-                      )
-                    )
-                  ) : triggerSkills.length === 0 ? (
-                    <Text
-                      style={[
-                        textStyle(theme, 'secondary', 'regular'),
-                        { color: theme.color['text.muted'], padding: theme.space['3'] },
-                      ]}
-                    >
-                      {typingTrigger.query.trim()
-                        ? t('chat.refs.noMatch')
-                        : t('chat.refs.emptySkills')}
-                    </Text>
-                  ) : (
-                    triggerSkills.map((skill, idx) => (
-                      <Pressable
-                        key={skill.id}
-                        accessibilityRole="button"
-                        onPress={() => pickSkillRef(skill, typingTrigger)}
-                        style={{
-                          minHeight: theme.size.touch,
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: theme.space['2'],
-                          paddingHorizontal: theme.space['3'],
-                          paddingVertical: theme.space['2'],
-                          borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
-                          borderTopColor: theme.color.line,
+                        variant="link"
+                        onPress={() => {
+                          const ay = approvalYRef.current;
+                          if (ay !== undefined) {
+                            applyScrollDirective(
+                              scrollCtrlRef.current.onJumpToOffset(
+                                Math.max(0, ay - 24),
+                                Date.now(),
+                              ),
+                            );
+                          }
                         }}
                       >
-                        <BookOpenText size={16} color={theme.color['text.secondary']} />
-                        <View style={styles.flex1}>
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              monoStyle(theme, 'body'),
-                              { color: theme.color['text.primary'] },
-                            ]}
-                          >
-                            {skill.name}
-                          </Text>
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              textStyle(theme, 'caption', 'regular'),
-                              { color: theme.color['text.muted'] },
-                            ]}
-                          >
-                            {skill.description}
-                          </Text>
-                        </View>
-                      </Pressable>
-                    ))
+                        {t('chat.approval.backToCard')}
+                      </Button>
+                    </View>
                   )}
-                </ScrollView>
-              </View>
-            )}
 
-            <View style={[styles.thumbRow, { gap: theme.space['2'] }]}>
-              {!keyboardVisible && <NavOrb />}
-              <View
-                style={[
-                  styles.flex1,
-                  {
-                    backgroundColor: theme.color['surface.sunken'],
-                    borderRadius: theme.radius.sheet,
-                    padding: theme.space['1'],
-                    gap: theme.space['1'],
-                  },
-                ]}
-              >
-                {instructTarget && (
-                  <View
-                    style={[
-                      styles.inlineRow,
-                      {
-                        minHeight: theme.size.touch,
-                        paddingLeft: theme.space['3'],
-                        gap: theme.space['2'],
-                      },
-                    ]}
-                  >
-                    <ArrowBendUpRight size={16} color={theme.color.accent} />
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        textStyle(theme, 'secondary', 'regular'),
-                        styles.flex1,
-                        { color: theme.color['text.secondary'] },
-                      ]}
-                    >
-                      {t('assistant.taskCard.instructMode', { title: instructTarget.title })}
-                    </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t('assistant.taskCard.clearInstruct')}
-                      onPress={settle.guard(() => {
-                        settle.moved();
-                        setInstructTarget(undefined);
-                      })}
-                      style={[
-                        styles.sendBtn,
-                        { width: theme.size.touch, height: theme.size.touch },
-                      ]}
-                    >
-                      <X size={16} color={theme.color['text.secondary']} />
-                    </Pressable>
-                  </View>
-                )}
-                {!instructTarget && about && (
-                  <View
-                    style={[
-                      styles.inlineRow,
-                      {
-                        minHeight: theme.size.touch,
-                        paddingLeft: theme.space['3'],
-                        gap: theme.space['2'],
-                      },
-                    ]}
-                  >
-                    {about.kind === 'message' ? (
-                      <ArrowBendUpLeft size={16} color={theme.color['text.secondary']} />
-                    ) : (
-                      <LinkSimple size={16} color={theme.color['text.secondary']} />
-                    )}
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        textStyle(theme, 'secondary', 'regular'),
-                        styles.flex1,
-                        { color: theme.color['text.secondary'] },
-                      ]}
-                    >
-                      {about.kind === 'message'
-                        ? about.title
-                        : t('assistant.about', { title: about.title })}
-                    </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        about.kind === 'message'
-                          ? t('assistant.replyRemove')
-                          : t('assistant.aboutRemove')
-                      }
-                      onPress={settle.guard(() => {
-                        settle.moved();
-                        setAbout(undefined);
-                      })}
-                      style={[
-                        styles.sendBtn,
-                        { width: theme.size.touch, height: theme.size.touch },
-                      ]}
-                    >
-                      <X size={16} color={theme.color['text.secondary']} />
-                    </Pressable>
-                  </View>
-                )}
-                {!instructTarget && hasChatRefs(refs) && (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    keyboardShouldPersistTaps="handled"
-                    contentContainerStyle={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: theme.space['2'],
-                      paddingHorizontal: theme.space['2'],
-                      paddingTop: theme.space['1'],
-                    }}
-                  >
-                    {refs.project && (
-                      <View
-                        style={[
-                          styles.inlineRow,
-                          {
-                            minHeight: 32,
-                            backgroundColor: theme.color['surface.card'],
-                            borderRadius: theme.radius.full,
-                            borderWidth: StyleSheet.hairlineWidth,
-                            borderColor: theme.color.line,
-                            paddingLeft: theme.space['3'],
-                            paddingRight: theme.space['1'],
-                            gap: theme.space['1'],
-                          },
-                        ]}
-                      >
-                        {refs.project.kind === 'project' ? (
-                          <Folder size={14} color={theme.color['text.secondary']} />
-                        ) : (
-                          <GitBranch size={14} color={theme.color['text.secondary']} />
-                        )}
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            textStyle(theme, 'caption', 'regular'),
-                            { color: theme.color['text.muted'] },
-                          ]}
+                  {/* Queued messages: muted bubbles with send-now and withdraw actions, guarded by useSettle. */}
+                  {queue.length > 0 &&
+                    (() => {
+                      const queueItems = queue.map((item) => {
+                        const stateLabel =
+                          item.state === 'offline'
+                            ? t('chat.queue.waitingOnline')
+                            : item.state === 'held'
+                              ? t('chat.queue.held')
+                              : t('chat.queue.queued');
+                        return (
+                          <View
+                            key={item.id}
+                            style={[
+                              styles.inlineRow,
+                              {
+                                minHeight: theme.size.touch,
+                                backgroundColor: theme.color['surface.sunken'],
+                                borderRadius: theme.radius.sheet,
+                                paddingLeft: theme.space['4'],
+                                paddingRight: theme.space['1'],
+                                gap: theme.space['2'],
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                textStyle(theme, 'secondary', 'regular'),
+                                { color: theme.color['text.muted'] },
+                              ]}
+                            >
+                              {stateLabel}
+                            </Text>
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                textStyle(theme, 'secondary', 'regular'),
+                                styles.flex1,
+                                { color: theme.color['text.primary'] },
+                              ]}
+                            >
+                              {item.text}
+                            </Text>
+                            {!offline && (
+                              <Button
+                                variant="ghost"
+                                onPress={settle.guard(() => handleSendQueuedNow(item))}
+                              >
+                                {t('chat.queue.sendNow')}
+                              </Button>
+                            )}
+                            <Button
+                              variant="ghost"
+                              accessibilityLabel={t('chat.queue.withdrawAria', { text: item.text })}
+                              onPress={settle.guard(() => handleWithdrawQueued(item.id))}
+                            >
+                              {t('chat.queue.withdraw')}
+                            </Button>
+                          </View>
+                        );
+                      });
+                      return queue.length > 2 ? (
+                        <ScrollView
+                          nestedScrollEnabled
+                          style={{ maxHeight: 160 }}
+                          contentContainerStyle={{ gap: theme.space['2'] }}
                         >
-                          {refs.project.kind === 'project'
-                            ? t('chat.refs.projectKind')
-                            : t('chat.refs.repoKind')}
-                        </Text>
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            textStyle(theme, 'secondary', 'regular'),
-                            { color: theme.color['text.primary'], maxWidth: 160 },
-                          ]}
-                        >
-                          {refs.project.name}
-                        </Text>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t('chat.refs.removeProject')}
-                          hitSlop={6}
-                          onPress={() =>
-                            setRefs((prev) => (prev.skills?.length ? { skills: prev.skills } : {}))
-                          }
-                          style={[styles.sendBtn, { width: 28, height: 28 }]}
-                        >
-                          <X size={14} color={theme.color['text.muted']} />
-                        </Pressable>
-                      </View>
-                    )}
-                    {(refs.skills ?? []).map((skill) => (
-                      <View
-                        key={skill.id}
-                        style={[
-                          styles.inlineRow,
-                          {
-                            minHeight: 32,
-                            backgroundColor: theme.color['surface.card'],
-                            borderRadius: theme.radius.full,
-                            borderWidth: StyleSheet.hairlineWidth,
-                            borderColor: theme.color.line,
-                            paddingLeft: theme.space['3'],
-                            paddingRight: theme.space['1'],
-                            gap: theme.space['1'],
-                          },
-                        ]}
-                      >
-                        <BookOpenText size={14} color={theme.color['text.secondary']} />
-                        <Text
-                          style={[
-                            textStyle(theme, 'caption', 'regular'),
-                            { color: theme.color['text.muted'] },
-                          ]}
-                        >
-                          {t('chat.refs.skillKind')}
-                        </Text>
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            monoStyle(theme, 'caption'),
-                            { color: theme.color['text.primary'], maxWidth: 140 },
-                          ]}
-                        >
-                          {skill.name}
-                        </Text>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={t('chat.refs.removeSkill', { name: skill.name })}
-                          hitSlop={6}
-                          onPress={() =>
-                            setRefs((prev) => {
-                              const next = (prev.skills ?? []).filter((s) => s.id !== skill.id);
-                              return {
-                                ...(prev.project ? { project: prev.project } : {}),
-                                ...(next.length > 0 ? { skills: next } : {}),
-                              };
-                            })
-                          }
-                          style={[styles.sendBtn, { width: 28, height: 28 }]}
-                        >
-                          <X size={14} color={theme.color['text.muted']} />
-                        </Pressable>
-                      </View>
-                    ))}
-                  </ScrollView>
-                )}
-                <ComposerAttachmentStrip
-                  images={imageDraft.images}
-                  disabled={sending || imageDraft.uploading}
-                  onPreview={imageDraft.setPreviewSrc}
-                  onRemove={imageDraft.removeImage}
-                  onRetry={(key) => void imageDraft.retryImage(key)}
-                />
-                <View style={[styles.composerRow, { gap: theme.space['1'] }]}>
-                  {instructTarget ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        visionBlocked ? t('assistant.visionHint') : t('assistant.addImage')
-                      }
-                      disabled={!canAddMore}
-                      onPress={imageDraft.openPicker}
-                      style={[
-                        styles.sendBtn,
-                        {
-                          width: theme.size.touch,
-                          height: theme.size.touch,
-                          borderRadius: theme.radius.full,
-                          opacity: canAddMore ? 1 : 0.4,
-                        },
-                      ]}
-                    >
-                      <ImageSquare size={20} color={theme.color['text.secondary']} />
-                    </Pressable>
-                  ) : (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={t('chat.composer.plusAria')}
-                      disabled={sending}
-                      onPress={() => {
-                        Keyboard.dismiss();
-                        setRefSheetQuery('');
-                        setRefSheetMode('menu');
-                      }}
-                      style={[
-                        styles.sendBtn,
-                        {
-                          width: theme.size.touch,
-                          height: theme.size.touch,
-                          borderRadius: theme.radius.full,
-                          opacity: sending ? 0.4 : 1,
-                        },
-                      ]}
-                    >
-                      <Plus size={20} color={theme.color['text.secondary']} />
-                    </Pressable>
-                  )}
-                  <TextInput
-                    ref={inputRef}
-                    value={text}
-                    onChangeText={(nextVal) => {
-                      setText(nextVal);
-                      if (!instructTarget) {
-                        const match = detectComposerTrigger(nextVal, nextVal.length);
-                        if (match?.kind === 'skill') ensureSkills();
-                        setTypingTrigger(match);
-                      } else if (typingTrigger) {
-                        setTypingTrigger(undefined);
-                      }
-                    }}
-                    editable={!sending}
-                    multiline
-                    blurOnSubmit={false}
-                    maxLength={8000}
-                    placeholder={composerPlaceholder}
-                    placeholderTextColor={theme.color['text.muted']}
-                    style={[
-                      textStyle(theme, 'heading', 'regular'),
-                      styles.flex1,
-                      {
-                        minHeight: theme.size.touch,
-                        maxHeight: composerMaxHeight,
-                        color: theme.color['text.primary'],
-                        paddingHorizontal: theme.space['2'],
-                        paddingVertical: theme.space['2'],
-                      },
-                    ]}
-                  />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      sending || imageDraft.uploading
-                        ? t('mobile.image.sending')
-                        : composerAction.label
-                    }
-                    accessibilityState={{
-                      disabled: composerAction.disabled,
-                      busy: sending || imageDraft.uploading,
-                    }}
-                    disabled={composerAction.disabled}
-                    onPress={
-                      composerAction.mode === 'stop' ? handleStop : settle.guard(() => void send())
-                    }
-                    style={[
-                      styles.sendBtn,
-                      {
-                        width: theme.size.touch,
-                        height: theme.size.touch,
-                        borderRadius: theme.radius.full,
-                        backgroundColor:
-                          composerAction.mode === 'stop'
-                            ? theme.color['text.primary']
-                            : composerAction.disabled
-                              ? theme.color['surface.sunken']
-                              : theme.color.accent,
-                      },
-                    ]}
-                  >
-                    {sending || imageDraft.uploading ? (
-                      <WorkingRing size={14} borderWidth={2} color={theme.color.accent} />
-                    ) : composerAction.icon === 'square' ? (
-                      <Stop size={16} weight="fill" color={theme.color['surface.card']} />
-                    ) : (
-                      <PaperPlaneTilt
-                        size={18}
-                        weight="fill"
-                        color={
-                          composerAction.disabled
-                            ? theme.color['text.muted']
-                            : theme.color['accent.on']
-                        }
-                      />
-                    )}
-                  </Pressable>
-                </View>
-              </View>
-            </View>
+                          {queueItems}
+                        </ScrollView>
+                      ) : (
+                        queueItems
+                      );
+                    })()}
+                </>
+              }
+            />
           </View>
         </PullUpBar>
 
@@ -3641,304 +2984,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
           </ScrollView>
         </BottomSheet>
 
-        <BottomSheet
-          open={refSheetMode !== null}
-          onClose={() => {
-            setRefSheetMode(null);
-            setRefSheetQuery('');
-          }}
-          title={
-            refSheetMode === 'project'
-              ? t('chat.refs.pickProjectTitle')
-              : refSheetMode === 'skill'
-                ? t('chat.refs.pickSkillTitle')
-                : t('chat.composer.plusMenuLabel')
-          }
-          scrollable
-        >
-          {refSheetMode === 'menu' ? (
-            <View style={{ gap: theme.space['2'] }}>
-              <Pressable
-                accessibilityRole="button"
-                disabled={!canAddMore}
-                onPress={() => {
-                  setRefSheetMode(null);
-                  imageDraft.openPicker();
-                }}
-                style={{
-                  minHeight: 52,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: theme.space['3'],
-                  paddingHorizontal: theme.space['3'],
-                  borderRadius: theme.radius.row,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: theme.color.line,
-                  opacity: canAddMore ? 1 : 0.45,
-                }}
-              >
-                <View style={[styles.inlineRow, styles.flex1, { gap: theme.space['3'] }]}>
-                  <ImageSquare size={18} color={theme.color['text.secondary']} />
-                  <Text
-                    style={[
-                      textStyle(theme, 'body', 'medium'),
-                      { color: theme.color['text.primary'] },
-                    ]}
-                  >
-                    {t('chat.composer.menuAttachPhoto')}
-                  </Text>
-                </View>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  setRefSheetQuery('');
-                  setRefSheetMode('project');
-                }}
-                style={{
-                  minHeight: 52,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: theme.space['3'],
-                  paddingHorizontal: theme.space['3'],
-                  borderRadius: theme.radius.row,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: theme.color.line,
-                }}
-              >
-                <View style={[styles.inlineRow, styles.flex1, { gap: theme.space['3'] }]}>
-                  <Folder size={18} color={theme.color['text.secondary']} />
-                  <Text
-                    style={[
-                      textStyle(theme, 'body', 'medium'),
-                      { color: theme.color['text.primary'] },
-                    ]}
-                  >
-                    {t('chat.composer.menuProject')}
-                  </Text>
-                </View>
-                <Text
-                  style={[
-                    textStyle(theme, 'caption', 'regular'),
-                    {
-                      color: theme.color['text.secondary'],
-                      backgroundColor: theme.color['surface.sunken'],
-                      borderRadius: theme.radius.mark,
-                      paddingHorizontal: theme.space['2'],
-                      paddingVertical: theme.space['1'],
-                    },
-                  ]}
-                >
-                  {t('chat.refs.projectCountTag', { count: projects.length })}
-                </Text>
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  ensureSkills();
-                  setRefSheetQuery('');
-                  setRefSheetMode('skill');
-                }}
-                style={{
-                  minHeight: 52,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: theme.space['3'],
-                  paddingHorizontal: theme.space['3'],
-                  borderRadius: theme.radius.row,
-                  borderWidth: StyleSheet.hairlineWidth,
-                  borderColor: theme.color.line,
-                }}
-              >
-                <View style={[styles.inlineRow, styles.flex1, { gap: theme.space['3'] }]}>
-                  <BookOpenText size={18} color={theme.color['text.secondary']} />
-                  <Text
-                    style={[
-                      textStyle(theme, 'body', 'medium'),
-                      { color: theme.color['text.primary'] },
-                    ]}
-                  >
-                    {t('chat.composer.menuSkill')}
-                  </Text>
-                </View>
-                <Text
-                  style={[
-                    textStyle(theme, 'caption', 'regular'),
-                    {
-                      color: theme.color['text.secondary'],
-                      backgroundColor: theme.color['surface.sunken'],
-                      borderRadius: theme.radius.mark,
-                      paddingHorizontal: theme.space['2'],
-                      paddingVertical: theme.space['1'],
-                    },
-                  ]}
-                >
-                  {t('chat.refs.skillCountTag', {
-                    count: skills.filter((s) => s.enabled).length,
-                  })}
-                </Text>
-              </Pressable>
-            </View>
-          ) : (
-            <View style={{ gap: theme.space['3'] }}>
-              <TextInput
-                value={refSheetQuery}
-                onChangeText={setRefSheetQuery}
-                placeholder={
-                  refSheetMode === 'project'
-                    ? t('chat.refs.searchProject')
-                    : t('chat.refs.searchSkill')
-                }
-                placeholderTextColor={theme.color['text.muted']}
-                style={[
-                  textStyle(theme, 'body', 'regular'),
-                  {
-                    minHeight: theme.size.touch,
-                    borderRadius: theme.radius.button,
-                    borderWidth: StyleSheet.hairlineWidth,
-                    borderColor: theme.color.line,
-                    backgroundColor: theme.color['surface.sunken'],
-                    color: theme.color['text.primary'],
-                    paddingHorizontal: theme.space['3'],
-                    paddingVertical: theme.space['2'],
-                  },
-                ]}
-              />
-              {refSheetMode === 'project' ? (
-                sheetProjects.projects.length === 0 && sheetProjects.repositories.length === 0 ? (
-                  <Text
-                    style={[
-                      textStyle(theme, 'secondary', 'regular'),
-                      { color: theme.color['text.muted'] },
-                    ]}
-                  >
-                    {refSheetQuery.trim() ? t('chat.refs.noMatch') : t('chat.refs.emptyProjects')}
-                  </Text>
-                ) : (
-                  <View style={{ gap: theme.space['2'] }}>
-                    {[...sheetProjects.projects, ...sheetProjects.repositories].map((item) => {
-                      const selected =
-                        refs.project?.kind === item.kind && refs.project.id === item.id;
-                      return (
-                        <Pressable
-                          key={`${item.kind}:${item.id}`}
-                          accessibilityRole="button"
-                          onPress={() => pickProjectRef(item)}
-                          style={{
-                            minHeight: 52,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: theme.space['3'],
-                            paddingHorizontal: theme.space['3'],
-                            paddingVertical: theme.space['2'],
-                            borderRadius: theme.radius.row,
-                            borderWidth: StyleSheet.hairlineWidth,
-                            borderColor: theme.color.line,
-                          }}
-                        >
-                          {item.kind === 'project' ? (
-                            <Folder size={18} color={theme.color['text.secondary']} />
-                          ) : (
-                            <GitBranch size={18} color={theme.color['text.secondary']} />
-                          )}
-                          <View style={styles.flex1}>
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                textStyle(theme, 'body', 'medium'),
-                                { color: theme.color['text.primary'] },
-                              ]}
-                            >
-                              {item.name}
-                            </Text>
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                textStyle(theme, 'caption', 'regular'),
-                                { color: theme.color['text.muted'] },
-                              ]}
-                            >
-                              {item.description}
-                            </Text>
-                          </View>
-                          {selected && <Check size={16} color={theme.color.accent} />}
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                )
-              ) : sheetSkills.length === 0 ? (
-                <Text
-                  style={[
-                    textStyle(theme, 'secondary', 'regular'),
-                    { color: theme.color['text.muted'] },
-                  ]}
-                >
-                  {refSheetQuery.trim() ? t('chat.refs.noMatch') : t('chat.refs.emptySkills')}
-                </Text>
-              ) : (
-                <View style={{ gap: theme.space['2'] }}>
-                  {sheetSkills.map((skill) => {
-                    const selected = Boolean(refs.skills?.some((s) => s.id === skill.id));
-                    return (
-                      <Pressable
-                        key={skill.id}
-                        accessibilityRole="button"
-                        onPress={() => pickSkillRef(skill)}
-                        style={{
-                          minHeight: 52,
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: theme.space['3'],
-                          paddingHorizontal: theme.space['3'],
-                          paddingVertical: theme.space['2'],
-                          borderRadius: theme.radius.row,
-                          borderWidth: StyleSheet.hairlineWidth,
-                          borderColor: theme.color.line,
-                        }}
-                      >
-                        <BookOpenText size={18} color={theme.color['text.secondary']} />
-                        <View style={styles.flex1}>
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              monoStyle(theme, 'body'),
-                              { color: theme.color['text.primary'] },
-                            ]}
-                          >
-                            {skill.name}
-                          </Text>
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              textStyle(theme, 'caption', 'regular'),
-                              { color: theme.color['text.muted'] },
-                            ]}
-                          >
-                            {skill.description}
-                          </Text>
-                        </View>
-                        {selected && <Check size={16} color={theme.color.accent} />}
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              )}
-            </View>
-          )}
-        </BottomSheet>
-
-        <ComposerAttachmentModals
-          pickerOpen={imageDraft.pickerOpen}
-          onClosePicker={() => imageDraft.setPickerOpen(false)}
-          onPickLibrary={() => void imageDraft.pickFromLibrary()}
-          onTakePhoto={() => void imageDraft.takePhoto()}
-          previewSrc={imageDraft.previewSrc}
-          onClosePreview={() => imageDraft.setPreviewSrc(undefined)}
-        />
+        <ImagePreviewModal source={previewSrc} onClose={() => setPreviewSrc(undefined)} />
       </KeyboardContainer>
     </MobileMarkdownMediaProvider>
   );
@@ -3986,18 +3032,6 @@ const styles = StyleSheet.create({
   delivered: {
     textAlign: 'right',
     marginTop: -24,
-  },
-  thumbRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-  },
-  composerRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-  },
-  sendBtn: {
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   floatingBarWrap: {
     position: 'absolute',

@@ -4,20 +4,12 @@
 // Uses a strictly axis-gated Reanimated + Gesture Handler pan instead of a horizontal ScrollView
 // so vertical thumb scrolling, diagonal flicks, and nested horizontal scrolling never accidentally
 // flip between Today and Tasks.
+import { toNewChatMessageRefs } from '@quokka/client-core';
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ArrowUp, ImageSquare } from 'phosphor-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Keyboard,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  useWindowDimensions,
-  View,
-} from 'react-native';
+import { Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   cancelAnimation,
@@ -31,11 +23,10 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { isMobileDecisionSettling } from '../../src/components/approval-card.tsx';
 import {
-  ComposerAttachmentFeedback,
-  ComposerAttachmentModals,
-  ComposerAttachmentStrip,
-  useMobileImageDraft,
-} from '../../src/components/composer-attachments.tsx';
+  AssistantComposer,
+  type MobileComposerPrefillValue,
+  type MobileComposerSendPayload,
+} from '../../src/components/assistant-composer.tsx';
 import { TasksPane } from '../../src/components/tasks-pane.tsx';
 import { NavOrb, PullUpBar } from '../../src/components/thumb-nav.tsx';
 import { TodayPane } from '../../src/components/today-pane.tsx';
@@ -43,7 +34,6 @@ import {
   bottomBarPadding,
   KeyboardContainer,
   useKeyboardVisible,
-  WorkingRing,
   useSettle,
 } from '../../src/components/ui.tsx';
 import {
@@ -75,18 +65,12 @@ export default function HomePagerScreen() {
   const { activePage, setActivePage, pageRequest, requestHomePage } = useMobileNav();
 
   const [measuredWidth, setMeasuredWidth] = useState(0);
-  const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
+  const [fillValue, setFillValue] = useState<MobileComposerPrefillValue | undefined>();
+  const fillSeqRef = useRef(0);
   const [sendError, setSendError] = useState<string | undefined>();
-  const sendingRef = useRef(false);
+  const [hasDraftImages, setHasDraftImages] = useState(false);
   const settle = useSettle();
   const offline = state.connection === 'reconnecting';
-  const visionBlocked = state.assistant?.vision === false;
-  const imageDraft = useMobileImageDraft({
-    client,
-    offline,
-    disabled: sending || visionBlocked,
-  });
   const pageWidth = measuredWidth > 0 ? measuredWidth : windowWidth;
   const initializedRef = useRef(false);
   const currentPageRef = useRef<HomePage>(activePage);
@@ -251,69 +235,51 @@ export default function HomePagerScreen() {
     requestHomePage(page);
   };
 
-  const trimmed = draft.trim();
-  const hasContent = trimmed.length > 0 || imageDraft.images.length > 0;
-  const canSendNow =
-    hasContent && state.connection === 'live' && Boolean(client && state.assistant?.runtime);
-  const sendDisabled = !hasContent || sending || imageDraft.uploading;
-  const composerFeedback = sendError ?? imageDraft.error;
+  const canSendNow = state.connection === 'live' && Boolean(client && state.assistant?.runtime);
 
-  const handleSend = async () => {
-    if (sendingRef.current || settle.settling() || isMobileDecisionSettling()) return;
-    if (!hasContent) return;
-    if (offline) {
-      setSendError(
-        imageDraft.images.length > 0
-          ? t('mobile.image.offlineDraftKept')
-          : t('today.composerOffline'),
-      );
-      return;
-    }
+  const handleFillComposer = useCallback((example: string) => {
+    fillSeqRef.current += 1;
+    setFillValue({ seq: fillSeqRef.current, text: example });
+  }, []);
 
-    if (!canSendNow || !client) {
-      const handoffImages = imageDraft.images;
-      setDraft('');
-      imageDraft.clearImages();
-      setSendError(undefined);
-      Keyboard.dismiss();
-      setAssistantPrefill(trimmed, undefined, handoffImages);
-      router.push('/chat');
-      return;
-    }
+  const handleSend = useCallback(
+    async ({
+      text,
+      refs,
+      readyDrafts,
+      attachmentIds,
+    }: MobileComposerSendPayload): Promise<boolean> => {
+      if (!canSendNow || !client) {
+        setSendError(undefined);
+        Keyboard.dismiss();
+        setAssistantPrefill(text, undefined, readyDrafts, refs);
+        router.push('/chat');
+        return true;
+      }
 
-    sendingRef.current = true;
-    setSending(true);
-    setSendError(undefined);
-    try {
-      const uploaded = await imageDraft.prepareAndUploadAll();
-      if (!uploaded.ok) return;
-
-      const res = await client.sendMessage(trimmed, {
-        ...(uploaded.attachmentIds.length > 0 ? { attachmentIds: uploaded.attachmentIds } : {}),
+      const messageRefs = toNewChatMessageRefs(refs);
+      const res = await client.sendMessage(text, {
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+        ...(messageRefs ? { refs: messageRefs } : {}),
       });
       if (!res.ok) {
         if (res.status === 409) {
-          setDraft('');
-          imageDraft.clearImages();
           Keyboard.dismiss();
-          setAssistantPrefill(trimmed, undefined, uploaded.items);
+          setAssistantPrefill(text, undefined, readyDrafts, refs);
           router.push('/chat');
-          return;
+          return true;
         }
         setSendError(
           res.status === 0 ? t('assistant.sendFailed') : (res.message ?? t('assistant.sendFailed')),
         );
-        return;
+        return false;
       }
-      setDraft('');
-      imageDraft.clearImages();
       Keyboard.dismiss();
       router.push('/chat');
-    } finally {
-      sendingRef.current = false;
-      setSending(false);
-    }
-  };
+      return true;
+    },
+    [canSendNow, client, router, setAssistantPrefill],
+  );
 
   return (
     <KeyboardContainer style={{ backgroundColor: theme.color['surface.grouped'] }}>
@@ -384,7 +350,7 @@ export default function HomePagerScreen() {
             >
               <TodayPane
                 isActive={activePage === 'today'}
-                onFillComposer={setDraft}
+                onFillComposer={handleFillComposer}
                 settle={settle}
               />
             </View>
@@ -399,7 +365,7 @@ export default function HomePagerScreen() {
         </GestureDetector>
       </View>
 
-      <PullUpBar swipeEnabled={!keyboardVisible && imageDraft.images.length === 0}>
+      <PullUpBar swipeEnabled={!keyboardVisible && !hasDraftImages}>
         <View
           style={{
             paddingHorizontal: theme.space['4'],
@@ -409,125 +375,25 @@ export default function HomePagerScreen() {
             backgroundColor: theme.color['surface.grouped'],
           }}
         >
-          <ComposerAttachmentFeedback
-            error={composerFeedback}
-            permissionDenied={imageDraft.permissionDenied}
-            hasFailedImages={imageDraft.hasFailedImages}
-            disabled={sending || imageDraft.uploading}
-            onOpenSettings={imageDraft.openSystemSettings}
-            onRetryAll={() => void imageDraft.prepareAndUploadAll()}
+          <AssistantComposer
+            client={client}
+            state={state}
+            offline={offline}
+            canUpload={canSendNow}
+            vision={state.assistant?.vision}
+            placeholder={offline ? t('today.composerOffline') : t('today.composerPlaceholder')}
+            surface="card"
+            leading={<NavOrb />}
+            prefillValue={fillValue}
+            externalError={sendError}
+            onExternalErrorChange={setSendError}
+            onHasImagesChange={setHasDraftImages}
+            onSend={handleSend}
+            settle={settle}
+            isSettlingExtra={isMobileDecisionSettling}
           />
-          <View style={[styles.bottomRow, { gap: theme.space['2'] }]}>
-            <NavOrb />
-            <View
-              style={[
-                styles.composerBox,
-                {
-                  minHeight: theme.size.touch + theme.space['2'],
-                  padding: theme.space['1'],
-                  borderRadius:
-                    imageDraft.images.length > 0 ? theme.radius.sheet : theme.radius.full,
-                  backgroundColor: theme.color['surface.card'],
-                  gap: theme.space['1'],
-                },
-              ]}
-            >
-              <ComposerAttachmentStrip
-                images={imageDraft.images}
-                disabled={sending || imageDraft.uploading}
-                onPreview={imageDraft.setPreviewSrc}
-                onRemove={imageDraft.removeImage}
-                onRetry={(key) => void imageDraft.retryImage(key)}
-              />
-              <View style={styles.composerRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    visionBlocked ? t('assistant.visionHint') : t('assistant.addImage')
-                  }
-                  disabled={!imageDraft.canAddMore}
-                  onPress={imageDraft.openPicker}
-                  style={({ pressed }) => [
-                    styles.sendBtn,
-                    {
-                      width: theme.size.touch,
-                      height: theme.size.touch,
-                      borderRadius: theme.radius.full,
-                      opacity: !imageDraft.canAddMore ? 0.4 : pressed ? 0.75 : 1,
-                    },
-                  ]}
-                >
-                  <ImageSquare size={20} color={theme.color['text.secondary']} />
-                </Pressable>
-                <TextInput
-                  value={draft}
-                  onChangeText={(next) => {
-                    setDraft(next);
-                    if (sendError) setSendError(undefined);
-                  }}
-                  editable={!sending}
-                  placeholder={
-                    offline ? t('today.composerOffline') : t('today.composerPlaceholder')
-                  }
-                  placeholderTextColor={theme.color['text.muted']}
-                  accessibilityLabel={t('assistant.placeholder')}
-                  returnKeyType="send"
-                  onSubmitEditing={() => void handleSend()}
-                  style={[
-                    textStyle(theme, 'body', 'regular'),
-                    styles.flex1,
-                    {
-                      minHeight: theme.size.touch,
-                      paddingHorizontal: theme.space['2'],
-                      color: theme.color['text.primary'],
-                    },
-                  ]}
-                />
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    sending || imageDraft.uploading
-                      ? t('mobile.image.sending')
-                      : t('assistant.send')
-                  }
-                  disabled={sendDisabled}
-                  onPress={() => void handleSend()}
-                  style={({ pressed }) => [
-                    styles.sendBtn,
-                    {
-                      width: theme.size.touch,
-                      height: theme.size.touch,
-                      borderRadius: theme.radius.full,
-                      backgroundColor: sendDisabled
-                        ? theme.color['surface.sunken']
-                        : theme.color.accent,
-                      opacity: pressed ? 0.85 : 1,
-                    },
-                  ]}
-                >
-                  {sending || imageDraft.uploading ? (
-                    <WorkingRing size={14} borderWidth={2} color={theme.color.accent} />
-                  ) : (
-                    <ArrowUp
-                      size={20}
-                      color={sendDisabled ? theme.color['text.muted'] : theme.color['accent.on']}
-                    />
-                  )}
-                </Pressable>
-              </View>
-            </View>
-          </View>
         </View>
       </PullUpBar>
-
-      <ComposerAttachmentModals
-        pickerOpen={imageDraft.pickerOpen}
-        onClosePicker={() => imageDraft.setPickerOpen(false)}
-        onPickLibrary={() => void imageDraft.pickFromLibrary()}
-        onTakePhoto={() => void imageDraft.takePhoto()}
-        previewSrc={imageDraft.previewSrc}
-        onClosePreview={() => imageDraft.setPreviewSrc(undefined)}
-      />
     </KeyboardContainer>
   );
 }
@@ -552,20 +418,5 @@ const styles = StyleSheet.create({
   },
   page: {
     height: '100%',
-  },
-  bottomRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-  },
-  composerBox: {
-    flex: 1,
-  },
-  composerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  sendBtn: {
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });
