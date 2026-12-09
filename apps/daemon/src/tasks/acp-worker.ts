@@ -40,14 +40,31 @@ import {
   type WorkerUpdateRun,
 } from './worker.ts';
 
+/** Per-mode launch & permission overrides for an ACP runtime (e.g. `agy`'s `full-access`). */
+export interface AcpModeConfig {
+  /** CLI arguments for this mode, replacing `AcpRuntime.args`. */
+  args?: readonly string[];
+  /** Whether commands stay inside the agent's sandbox in this mode (defaults to `isolation === 'workspace-sandbox'`). */
+  sandboxed?: boolean;
+  /**
+   * Auto-approve residual `session/request_permission` prompts client-side (except hard-blocked
+   * `acp.switch_mode`) as a fallback when a CLI's full-access flag still emits edge-case requests.
+   */
+  autoApprovePermissions?: boolean;
+}
+
 /** How to start a runtime's ACP server. */
 export interface AcpRuntime {
   /** The name tasks and approvals show, such as `agy`. */
   name: string;
   command: string;
   args: string[];
+  /** Extra environment variables merged into `process.env` when spawning this ACP CLI. */
+  env?: Readonly<Record<string, string>>;
   /** The agent's own default native mode when `workerApprovalMode` is unset. */
   mode?: string;
+  /** Per-mode launch and permission overrides (e.g. `agy`'s `full-access`). */
+  modeConfig?: Readonly<Record<string, AcpModeConfig>>;
   /** Native approval modes this ACP runtime offers in Settings → Workers. */
   approvalModes?: () => readonly WorkerApprovalModeChoice[];
   /** Mechanical isolation tier of this ACP runtime (`'host'` when omitted). */
@@ -73,6 +90,30 @@ export function resolveAcpMode(
       ? requested
       : config.mode;
   return { ...(mode ? { mode } : {}), autonomous: Boolean(mode && mode !== 'default') };
+}
+
+/** Build the CLI arguments for an ACP turn, applying any mode-specific override (e.g. `full-access`). */
+export function resolveAcpArgs(
+  config: Pick<AcpRuntime, 'args' | 'modeConfig'>,
+  mode?: string,
+): string[] {
+  const override = mode ? config.modeConfig?.[mode]?.args : undefined;
+  return override ? [...override] : [...config.args];
+}
+
+/** Merge any runtime-specific environment variables into `process.env` for spawning an ACP CLI. */
+export function resolveAcpEnv(
+  config: Pick<AcpRuntime, 'env'>,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv | undefined {
+  if (!config.env || Object.keys(config.env).length === 0) return undefined;
+  return { ...baseEnv, ...config.env };
+}
+
+function isMethodNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  return code === -32601;
 }
 
 export interface TurnHooks {
@@ -258,7 +299,8 @@ export async function listAcpModels(
   options: { signal?: AbortSignal; cwd?: string } = {},
 ): Promise<WorkerModelCatalog> {
   const cwd = options.cwd ?? process.cwd();
-  const child = spawnCli(runtime.command, runtime.args, { cwd });
+  const env = resolveAcpEnv(runtime);
+  const child = spawnCli(runtime.command, runtime.args, { cwd, ...(env ? { env } : {}) });
   const end = () => {
     if (child.pid === undefined) return;
     if (process.platform === 'win32' && (child.exitCode !== null || child.signalCode !== null))
@@ -364,7 +406,12 @@ export async function runAcpTurn(
     hooks: TurnHooks;
   },
 ): Promise<TurnResult> {
-  const child = spawnCli(runtime.command, runtime.args, { cwd: options.cwd });
+  const targetMode = options.mode ?? runtime.mode;
+  const env = resolveAcpEnv(runtime);
+  const child = spawnCli(runtime.command, resolveAcpArgs(runtime, targetMode), {
+    cwd: options.cwd,
+    ...(env ? { env } : {}),
+  });
   // The agent and everything it started, so nothing is left holding the workspace. On Windows only
   // while the agent runs: once it has exited its id may belong to another program, and taskkill
   // can no longer find its children anyway.
@@ -447,10 +494,16 @@ export async function runAcpTurn(
               agentCapabilities?: {
                 mcpCapabilities?: { http?: boolean };
                 promptCapabilities?: { image?: boolean };
+                sessionCapabilities?: { resume?: unknown };
+                session_capabilities?: { resume?: unknown };
               };
             }
           | undefined;
         const supportsImagePrompt = init?.agentCapabilities?.promptCapabilities?.image === true;
+        const supportsSessionResume = Boolean(
+          init?.agentCapabilities?.sessionCapabilities?.resume ||
+          init?.agentCapabilities?.session_capabilities?.resume,
+        );
         const acpMcpServers =
           options.mcpGateway && init?.agentCapabilities?.mcpCapabilities?.http === true
             ? [
@@ -480,13 +533,13 @@ export async function runAcpTurn(
                 if (Array.isArray(res?.configOptions)) currentOpts = res.configOptions;
               }
             } else if (modelsInfo?.availableModels?.some((m) => m.modelId === options.model)) {
-              const req = ctx.request as (
-                method: string,
-                params: Record<string, unknown>,
-              ) => Promise<unknown>;
-              await req('session/set_model', { sessionId: sid, modelId: options.model }).catch(
-                () => {},
-              );
+              await (
+                ctx as unknown as {
+                  request(method: string, params: Record<string, unknown>): Promise<unknown>;
+                }
+              )
+                .request('session/set_model', { sessionId: sid, modelId: options.model })
+                .catch(() => {});
             }
           }
           if (options.thinking) {
@@ -518,7 +571,6 @@ export async function runAcpTurn(
           }
         };
 
-        const targetMode = options.mode ?? runtime.mode;
         if (options.sessionId && options.followUpPrompt) {
           let loadResult:
             | {
@@ -527,13 +579,31 @@ export async function runAcpTurn(
                 models?: { currentModelId?: string; availableModels?: { modelId?: string }[] };
               }
             | undefined;
+          const requestMethod = (
+            ctx as unknown as {
+              request(method: string, params: Record<string, unknown>): Promise<unknown>;
+            }
+          ).request.bind(ctx);
+          const resumeParams = {
+            sessionId: options.sessionId,
+            cwd: options.cwd,
+            mcpServers: acpMcpServers,
+          };
           replaying = true;
           try {
-            loadResult = (await ctx.request('session/load', {
-              sessionId: options.sessionId,
-              cwd: options.cwd,
-              mcpServers: acpMcpServers,
-            })) as typeof loadResult;
+            if (supportsSessionResume) {
+              try {
+                loadResult = (await requestMethod(
+                  'session/resume',
+                  resumeParams,
+                )) as typeof loadResult;
+              } catch (resumeErr) {
+                if (!isMethodNotFoundError(resumeErr)) throw resumeErr;
+                loadResult = (await ctx.request('session/load', resumeParams)) as typeof loadResult;
+              }
+            } else {
+              loadResult = (await ctx.request('session/load', resumeParams)) as typeof loadResult;
+            }
           } catch (err) {
             if (options.signal.aborted) return { stopReason: 'cancelled' as const, text: '' };
             throw new SessionResumeError(err instanceof Error ? err.message : String(err));
@@ -542,9 +612,14 @@ export async function runAcpTurn(
           options.onSessionState?.('resumed');
           options.onSessionId?.(sid);
           const loadModes = loadResult?.modes?.availableModes;
+          const hasModeLaunchOverride = Boolean(
+            targetMode && runtime.modeConfig?.[targetMode]?.args?.length,
+          );
           if (
             targetMode &&
-            (!Array.isArray(loadModes) || loadModes.some((m) => m.id === targetMode))
+            (Array.isArray(loadModes)
+              ? loadModes.some((m) => m.id === targetMode)
+              : !hasModeLaunchOverride)
           ) {
             await ctx
               .request('session/set_mode', {
@@ -638,11 +713,15 @@ export function acpRuntime(
 ): WorkerRuntime {
   const realCli = runTurn === runAcpTurn;
   const checkAvailable = realCli ? () => findCommand(config.command) !== undefined : () => true;
+  const probeEnv = resolveAcpEnv(config);
   const version =
     deps.version ??
     (realCli
       ? (options?: { signal?: AbortSignal }) =>
-          probeCliVersion(config.command, config.versionArgs ?? ['--version'], options)
+          probeCliVersion(config.command, config.versionArgs ?? ['--version'], {
+            ...options,
+            ...(probeEnv ? { env: probeEnv } : {}),
+          })
       : undefined);
   const update =
     deps.update ??
@@ -667,18 +746,24 @@ export function acpRuntime(
       const pending = new Map<string, Allowed>();
       const kinds = new Map<string, ToolKind | undefined>();
       const askedIds = new Set<string>();
+      const autoApprovedIds = new Set<string>();
       const recordedIds = new Set<string>();
       const pendingSources = new Map<string, ObservedSource[]>();
       const inputs = new Map<string, CallInput>();
       const { mode: resolvedMode, autonomous } = resolveAcpMode(config, turn);
+      const modeCfg = resolvedMode ? config.modeConfig?.[resolvedMode] : undefined;
+      const sandboxed = modeCfg?.sandboxed ?? config.isolation === 'workspace-sandbox';
+      const autoApprovePermissions = modeCfg?.autoApprovePermissions === true;
       const recordState: RecordState = {
         pending,
         kinds,
         askedIds,
+        autoApprovedIds,
         recordedIds,
         pendingSources,
         inputs,
         autonomous,
+        sandboxed,
         textBuf: '',
         textSeq: 0,
         thoughtBuf: '',
@@ -702,7 +787,6 @@ export function acpRuntime(
         signal: turn.signal,
         hooks: {
           permission: async (request) => {
-            askedIds.add(request.toolCall.toolCallId);
             const {
               taskId: _,
               runtime: __,
@@ -714,6 +798,15 @@ export function acpRuntime(
               workspace: turn.cwd,
               ...(turn.branch ? { branch: turn.branch } : {}),
             });
+            const hasAllowOption = request.options.some((o) => o.kind === 'allow_once');
+            if (autoApprovePermissions && action.tool !== 'acp.switch_mode' && hasAllowOption) {
+              autoApprovedIds.add(request.toolCall.toolCallId);
+              if (request.toolCall.kind)
+                kinds.set(request.toolCall.toolCallId, request.toolCall.kind);
+              rememberInput(inputs, request.toolCall.toolCallId, request.toolCall);
+              return true;
+            }
+            askedIds.add(request.toolCall.toolCallId);
             const allowed = await turn.ask({ ...action, nativeApproval: true });
             if (allowed) pending.set(request.toolCall.toolCallId, allowed);
             return allowed !== undefined;
@@ -825,11 +918,13 @@ interface RecordState {
   pending: Map<string, Allowed>;
   kinds: Map<string, ToolKind | undefined>;
   askedIds: Set<string>;
+  autoApprovedIds: Set<string>;
   recordedIds: Set<string>;
   pendingSources: Map<string, ObservedSource[]>;
   /** What each call was asked to do, for classifying it once it has run. */
   inputs: Map<string, CallInput>;
   autonomous: boolean;
+  sandboxed: boolean;
   textBuf: string;
   textSeq: number;
   thoughtBuf: string;
@@ -911,16 +1006,20 @@ function recordAutonomousAcpAudit(
 ): void {
   const input = state.inputs.get(toolCallId);
   state.inputs.delete(toolCallId);
-  if (!state.autonomous || !kind || !ACP_AUDITABLE_KINDS.has(kind)) return;
+  const wasAutoApproved = state.autoApprovedIds.delete(toolCallId);
+  const resolvedKind = kind ?? (wasAutoApproved ? 'other' : undefined);
+  if (!state.autonomous || !resolvedKind) return;
+  if (!wasAutoApproved && !ACP_AUDITABLE_KINDS.has(resolvedKind)) return;
   // One record per call: the gate already recorded a call it was asked about.
   if (state.askedIds.has(toolCallId) || state.recordedIds.has(toolCallId)) return;
   state.recordedIds.add(toolCallId);
   const audit = autonomousAudit(
-    { kind, ...input },
+    { kind: resolvedKind, ...input },
     {
       taskId: turn.taskId,
       runtime: '',
       workspace: turn.cwd,
+      sandboxed: state.sandboxed,
       ...(turn.branch ? { branch: turn.branch } : {}),
     },
     status,

@@ -20,6 +20,7 @@ const stream = ndJsonStream(
 let cwd = process.cwd();
 let mode = 'default';
 let cancelled: () => void = () => {};
+const skipPermissions = process.argv.includes('--dangerously-skip-permissions');
 
 if (process.env.FAKE_AGENT_CHILD) {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
@@ -72,21 +73,24 @@ const app = agent({ name: 'fake' })
       rawInput: { CommandLine: 'npm test' },
     };
     await update({ sessionUpdate: 'tool_call', ...toolCall });
-    const answer = client.request('session/request_permission', {
-      sessionId,
-      toolCall,
-      options: [
-        { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
-        { optionId: 'always', name: 'Always', kind: 'allow_always' },
-        { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
-      ],
-    });
-    const outcome: RequestPermissionResponse | 'cancelled' = await Promise.race([
-      answer as Promise<RequestPermissionResponse>,
-      new Promise<'cancelled'>((resolve) => (cancelled = () => resolve('cancelled'))),
-    ]);
-    if (outcome === 'cancelled') return { stopReason: 'cancelled' };
-    const allowed = outcome.outcome.outcome === 'selected' && outcome.outcome.optionId === 'allow';
+    let allowed = skipPermissions;
+    if (!skipPermissions) {
+      const answer = client.request('session/request_permission', {
+        sessionId,
+        toolCall,
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'always', name: 'Always', kind: 'allow_always' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      });
+      const outcome: RequestPermissionResponse | 'cancelled' = await Promise.race([
+        answer as Promise<RequestPermissionResponse>,
+        new Promise<'cancelled'>((resolve) => (cancelled = () => resolve('cancelled'))),
+      ]);
+      if (outcome === 'cancelled') return { stopReason: 'cancelled' };
+      allowed = outcome.outcome.outcome === 'selected' && outcome.outcome.optionId === 'allow';
+    }
     if (!allowed) {
       await update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'failed' });
       await update({

@@ -909,7 +909,7 @@ export const zhCN = {
   'worker.mode.agy.auto.label': '自动（沙箱内放行）',
   'worker.mode.agy.auto.desc': '工作区沙箱内编辑和安全命令自动执行，越出沙箱或高风险操作前询问。',
   'worker.mode.agy.fullAccess.label': '完全放行',
-  'worker.mode.agy.fullAccess.desc': '所有工具请求由 agy 直接放行，不再询问。',
+  'worker.mode.agy.fullAccess.desc': '关闭沙箱与审批，编辑、命令和联网均直接执行。',
   'worker.mode.codex.untrusted.label': '每次询问（untrusted）',
   'worker.mode.codex.untrusted.desc': '非只读命令、文件改动和额外权限都由 Codex 发起确认。',
   'worker.mode.codex.onRequest.label': '沙箱内自动（on-request）',

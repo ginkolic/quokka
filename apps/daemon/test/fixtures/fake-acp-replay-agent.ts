@@ -40,17 +40,29 @@ const modes = {
   ],
 };
 
+const supportResume = process.env['FAKE_AGENT_SUPPORT_RESUME'] === '1';
+
 const app = agent({ name: 'fake-replay' })
   .onRequest('initialize', () => ({
     protocolVersion: PROTOCOL_VERSION,
-    agentCapabilities: { loadSession: true },
+    agentCapabilities: {
+      loadSession: true,
+      ...(supportResume ? { sessionCapabilities: { resume: {} } } : {}),
+    },
     authMethods: [],
   }))
   .onRequest('session/new', ({ params }) => {
     cwd = params.cwd;
     return { sessionId: SESSION, modes, configOptions: configOptions(model) };
   })
+  .onRequest('session/resume', ({ params }) => {
+    cwd = params.cwd;
+    return { modes, configOptions: configOptions(model) };
+  })
   .onRequest('session/load', async ({ params, client }) => {
+    if (supportResume) {
+      throw new Error('session/load should not be called when session/resume is advertised');
+    }
     cwd = params.cwd;
     const history = loadHistory();
     for (const u of history)
