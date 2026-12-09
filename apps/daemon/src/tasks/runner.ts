@@ -694,13 +694,13 @@ export class TaskRunner {
         if (extraAttachments) this.queuedAttachments.set(queued.id, extraAttachments);
         return ledger.tasks.get(id)!;
       }
-      const control = this.running.get(id)?.control;
-      if (control) {
-        control.interruptText = effectiveSaid;
-        control.interruptAttachments = extraAttachments;
-        control.pending = true;
-        control.phase?.abort();
-      }
+      const entry = this.running.get(id);
+      if (!entry) throw new UserError(t('task.cannotRunAgain'));
+      entry.control.interrupts.push({
+        text: effectiveSaid,
+        ...(extraAttachments ? { attachments: extraAttachments } : {}),
+      });
+      entry.control.phase?.abort();
       return ledger.tasks.get(id)!;
     }
 
@@ -863,7 +863,8 @@ export class TaskRunner {
 
     const turnNum = Math.max(1, ledger.tasks.turnCount(id));
     const stop = new AbortController();
-    const control: TurnControl = {};
+    const phase = new AbortController();
+    const control: TurnControl = { phase, interrupts: [] };
     const entry = { stop, control } as {
       stop: AbortController;
       control: TurnControl;
@@ -873,6 +874,7 @@ export class TaskRunner {
     const prevSummary = task.summary;
     const wasPendingNext = prevStatus === 'waiting' && task.closure?.stage === 'pending-next';
     const signal = AbortSignal.any([stop.signal, this.closing.signal]);
+    const pushSignal = AbortSignal.any([signal, phase.signal]);
     let markAsked!: () => void;
     const asked = new Promise<void>((resolve) => (markAsked = resolve));
     let settledReported = false;
@@ -898,7 +900,7 @@ export class TaskRunner {
             task,
             task.workspace!,
             options.watched ?? true,
-            signal,
+            pushSignal,
             turnNum,
             pushHooks,
           );
@@ -909,7 +911,7 @@ export class TaskRunner {
             branch,
             task.baseCommit!,
             options.watched ?? true,
-            signal,
+            pushSignal,
             turnNum,
             pushHooks,
           );
@@ -983,7 +985,7 @@ export class TaskRunner {
           });
         }
       } catch (err) {
-        if (err instanceof Stopped || signal.aborted) {
+        if (err instanceof Stopped || pushSignal.aborted) {
           reportSettled({ status: 'not-pushed', branch, reason: 'cancelled' });
           ledger.tasks.update(id, { status: prevStatus, branch, currentStep: null });
         } else {
@@ -1000,8 +1002,48 @@ export class TaskRunner {
           });
         }
       } finally {
+        control.phase = undefined;
         if (this.running.get(id) === entry) this.running.delete(id);
-        if (chainDirectNext) {
+        let resumedByFollowUp = false;
+        if (!signal.aborted) {
+          const pendingInterrupts = control.interrupts.splice(0);
+          if (pendingInterrupts.length > 0) {
+            const [first, ...rest] = pendingInterrupts;
+            try {
+              this.instruct(
+                id,
+                first!.text,
+                'interrupt',
+                first!.attachments ? { attachments: first!.attachments } : undefined,
+              );
+              if (rest.length > 0) {
+                const nextEntry = this.running.get(id);
+                if (nextEntry) nextEntry.control.interrupts.push(...rest);
+              }
+              resumedByFollowUp = true;
+            } catch (err) {
+              console.error(redact(err instanceof Error ? err.message : String(err)));
+            }
+          } else {
+            const nextQueued = ledger.tasks.dequeue(id);
+            if (nextQueued) {
+              const queuedAtts = this.queuedAttachments.get(nextQueued.id);
+              this.queuedAttachments.delete(nextQueued.id);
+              try {
+                this.instruct(
+                  id,
+                  nextQueued.text,
+                  'queue',
+                  queuedAtts ? { attachments: queuedAtts } : undefined,
+                );
+                resumedByFollowUp = true;
+              } catch (err) {
+                console.error(redact(err instanceof Error ? err.message : String(err)));
+              }
+            }
+          }
+        }
+        if (chainDirectNext && !resumedByFollowUp) {
           queueMicrotask(() => this.maybeTriggerDirectNext(id, true));
         }
       }
@@ -1533,11 +1575,14 @@ export class TaskRunner {
     skillIds?: string[],
   ): void {
     const stop = new AbortController();
-    const control: TurnControl = {};
+    const control: TurnControl = { interrupts: [] };
     const entry = { stop, control } as {
       stop: AbortController;
       control: TurnControl;
       done: Promise<void>;
+    };
+    const releaseRunning = () => {
+      if (this.running.get(task.id) === entry) this.running.delete(task.id);
     };
     entry.done = this.run(
       task,
@@ -1545,6 +1590,7 @@ export class TaskRunner {
       watched,
       stop.signal,
       control,
+      releaseRunning,
       prepare,
       again,
       initialTurnNum,
@@ -1555,7 +1601,7 @@ export class TaskRunner {
       references,
       skillIds,
     ).finally(() => {
-      if (this.running.get(task.id) === entry) this.running.delete(task.id);
+      releaseRunning();
       if (watched) {
         queueMicrotask(() => this.maybeTriggerDirectNext(task.id, watched));
       }
@@ -1654,7 +1700,9 @@ export class TaskRunner {
 
   /** Wait for a task to end; for tests and the CLI. */
   async settled(id: string): Promise<TaskRecord | undefined> {
-    await this.running.get(id)?.done;
+    while (this.running.has(id)) {
+      await this.running.get(id)?.done;
+    }
     return this.options.ledger.tasks.get(id);
   }
 
@@ -1664,6 +1712,7 @@ export class TaskRunner {
     watched: boolean,
     signal: AbortSignal,
     control: TurnControl,
+    releaseRunning: () => void,
     prepare: TaskInput['prepare'] | undefined,
     again: boolean,
     initialTurnNum: number,
@@ -1794,8 +1843,74 @@ export class TaskRunner {
       }
       if (signal.aborted) throw new Stopped();
 
+      const applyTurnAttachments = async (nextAttachments?: TaskAttachmentInput[]) => {
+        if (!nextAttachments || nextAttachments.length === 0) return;
+        const added = await stageWorkspaceAttachments(workspace, nextAttachments);
+        turnNewImages = added.images;
+        turnNewFiles = added.files;
+        stagedImages = listStagedWorkspaceImages(workspace.path);
+        stagedFiles = listStagedWorkspaceFiles(workspace.path);
+      };
+
+      const startPendingInterrupt = async (options: {
+        finishCurrentAsInterrupted: boolean;
+        summary?: string;
+      }): Promise<boolean> => {
+        const pending = control.interrupts.shift();
+        if (!pending) return false;
+        const intMetas = attachmentMetas(pending.attachments);
+        if (options.finishCurrentAsInterrupted) {
+          tasks.finishTurn(task.id, turnNum, t('task.turnInterruptedReply'));
+        }
+        const latest = tasks.get(task.id)!;
+        const next = tasks.startTurn(task.id, pending.text || latest.goal, {
+          interruptedPrev: true,
+          sessionFresh: !latest.sessionId || !pending.text,
+          ...(intMetas ? { attachments: intMetas } : {}),
+        });
+        turnNum = next.num;
+        followUpPrompt = pending.text;
+        await applyTurnAttachments(pending.attachments);
+        if (pending.text) this.recordInstruction(task.id, latest, pending.text, turnNum);
+        set({
+          ...(options.summary !== undefined ? { summary: options.summary } : {}),
+          durationMs: accumulateDuration(),
+        });
+        return true;
+      };
+
+      const startNextQueued = async (summary?: string): Promise<boolean> => {
+        const nextQueued = tasks.dequeue(task.id);
+        if (!nextQueued) return false;
+        const queuedAtts = this.queuedAttachments.get(nextQueued.id);
+        this.queuedAttachments.delete(nextQueued.id);
+        const queuedMetas = nextQueued.attachments ?? attachmentMetas(queuedAtts);
+        const latest = tasks.get(task.id)!;
+        const next = tasks.startTurn(task.id, nextQueued.text, {
+          sessionFresh: !latest.sessionId || !nextQueued.text,
+          ...(queuedMetas ? { attachments: queuedMetas } : {}),
+        });
+        turnNum = next.num;
+        followUpPrompt = nextQueued.text;
+        await applyTurnAttachments(queuedAtts);
+        this.recordInstruction(task.id, latest, nextQueued.text, turnNum);
+        set({
+          ...(summary !== undefined ? { summary } : {}),
+          durationMs: accumulateDuration(),
+        });
+        return true;
+      };
+
       let restarted = false;
+      // An interrupt that arrived while preparing the workspace supersedes the initial turn
+      // before the worker starts, instead of being cleared when entering the loop.
+      if (control.interrupts.length > 0) {
+        await startPendingInterrupt({ finishCurrentAsInterrupted: true });
+        restarted = true;
+      }
+
       for (; ; restarted = true) {
+        if (signal.aborted) throw new Stopped();
         if (restarted) {
           turnStartedAt = Date.now();
           set({
@@ -1806,11 +1921,7 @@ export class TaskRunner {
         }
         const phase = new AbortController();
         control.phase = phase;
-        control.pending = false;
-        control.interruptText = undefined;
-        control.interruptAttachments = undefined;
         const phaseSignal = AbortSignal.any([signal, phase.signal]);
-        const interrupted = () => phase.signal.aborted || control.pending === true;
         let turnDenial: 'denied' | 'expired' | 'blocked' | undefined;
         const noteDenial = (reason: 'denied' | 'expired' | 'blocked') => {
           turnDenial = reason;
@@ -1895,9 +2006,31 @@ export class TaskRunner {
         );
         turnNewImages = [];
         turnNewFiles = [];
-        let turn: Awaited<ReturnType<WorkerRuntime['run']>>;
+        if (signal.aborted) {
+          grantedMcp?.revoke();
+          throw new Stopped();
+        }
+        if (phase.signal.aborted && control.interrupts.length > 0) {
+          control.phase = undefined;
+          grantedMcp?.revoke();
+          await startPendingInterrupt({ finishCurrentAsInterrupted: true });
+          continue;
+        }
+        let runtimeAbortedByInterrupt = false;
+        let turn: Awaited<ReturnType<WorkerRuntime['run']>> | undefined;
         try {
           turn = await runtime.run(builtTurn);
+        } catch (err) {
+          if (
+            !signal.aborted &&
+            !(err instanceof SessionResumeError) &&
+            phase.signal.aborted &&
+            control.interrupts.length > 0
+          ) {
+            runtimeAbortedByInterrupt = true;
+          } else {
+            throw err;
+          }
         } finally {
           this.clearTaskDrafts(task.id);
           grantedMcp?.revoke();
@@ -1919,34 +2052,14 @@ export class TaskRunner {
           }
         }
         if (signal.aborted) throw new Stopped();
-        const applyTurnAttachments = async (nextAttachments?: TaskAttachmentInput[]) => {
-          if (!nextAttachments || nextAttachments.length === 0) return;
-          const added = await stageWorkspaceAttachments(workspace, nextAttachments);
-          turnNewImages = added.images;
-          turnNewFiles = added.files;
-          stagedImages = listStagedWorkspaceImages(workspace.path);
-          stagedFiles = listStagedWorkspaceFiles(workspace.path);
-        };
-        if (interrupted()) {
-          const nextText = control.interruptText;
-          const nextAttachments = control.interruptAttachments;
-          const intMetas = attachmentMetas(nextAttachments);
-          tasks.finishTurn(task.id, turnNum, t('task.turnInterruptedReply'));
-          const latest = tasks.get(task.id)!;
-          const next = tasks.startTurn(task.id, nextText || latest.goal, {
-            interruptedPrev: true,
-            sessionFresh: !latest.sessionId || !nextText,
-            ...(intMetas ? { attachments: intMetas } : {}),
-          });
-          turnNum = next.num;
-          followUpPrompt = nextText;
-          await applyTurnAttachments(nextAttachments);
-          if (nextText) this.recordInstruction(task.id, latest, nextText, turnNum);
-          set({ durationMs: accumulateDuration() });
+        control.phase = undefined;
+        if (runtimeAbortedByInterrupt || (phase.signal.aborted && control.interrupts.length > 0)) {
+          await startPendingInterrupt({ finishCurrentAsInterrupted: true });
           continue;
         }
-        const normalizedTurnText = turn.text
-          ? rewriteWorkspaceMarkdownImagePaths(turn.text, workspace.path)
+        const completedTurn = turn!;
+        const normalizedTurnText = completedTurn.text
+          ? rewriteWorkspaceMarkdownImagePaths(completedTurn.text, workspace.path)
           : '';
         const collectTurnOutputImages = (): TaskOutputImage[] => {
           const referenced = extractWorkspaceMarkdownImagePaths(normalizedTurnText);
@@ -1957,7 +2070,7 @@ export class TaskRunner {
           }
           return collectNewWorkspaceImages(workspace.path, beforeImages, referenced);
         };
-        if (turn.stopReason === 'cancelled') {
+        if (completedTurn.stopReason === 'cancelled') {
           const error =
             turnDenial === 'denied'
               ? t('task.cancelledByDenial')
@@ -1981,6 +2094,14 @@ export class TaskRunner {
             research,
             normalizedTurnText,
           );
+          if (signal.aborted) throw new Stopped();
+          if (control.interrupts.length > 0) {
+            await startPendingInterrupt({
+              finishCurrentAsInterrupted: false,
+              ...(normalizedTurnText ? { summary: normalizedTurnText } : {}),
+            });
+            continue;
+          }
           const failed = set({
             status: 'failed',
             currentStep: null,
@@ -1989,6 +2110,7 @@ export class TaskRunner {
             durationMs: accumulateDuration(),
             error,
           });
+          releaseRunning();
           this.settleTaskEnded(failed);
           return;
         }
@@ -2003,63 +2125,48 @@ export class TaskRunner {
           });
         const turnOutputImages = collectTurnOutputImages();
         tasks.finishTurn(task.id, turnNum, replyText, Date.now(), turnOutputImages);
-        if (turn.stopReason === 'refusal' || turn.stopReason === 'max_turn_requests') {
+        if (
+          completedTurn.stopReason === 'refusal' ||
+          completedTurn.stopReason === 'max_turn_requests'
+        ) {
           const resultSummary = await this.collectResultSummary(
             workspace,
             research,
             normalizedTurnText,
           );
+          if (signal.aborted) throw new Stopped();
+          if (control.interrupts.length > 0) {
+            await startPendingInterrupt({
+              finishCurrentAsInterrupted: false,
+              summary: normalizedTurnText,
+            });
+            continue;
+          }
           const failed = set({
             status: 'failed',
             currentStep: null,
             summary: normalizedTurnText,
             resultSummary: resultSummary ?? null,
             durationMs: accumulateDuration(),
-            error: t(turn.stopReason === 'refusal' ? 'task.refused' : 'task.tooManyTurns'),
+            error: t(completedTurn.stopReason === 'refusal' ? 'task.refused' : 'task.tooManyTurns'),
           });
+          releaseRunning();
           this.settleTaskEnded(failed);
           return;
         }
 
-        // If the user queued a follow-up while this turn was running, run it next with context!
-        const nextQueued = tasks.dequeue(task.id);
-        if (nextQueued) {
-          const queuedAtts = this.queuedAttachments.get(nextQueued.id);
-          this.queuedAttachments.delete(nextQueued.id);
-          const queuedMetas = nextQueued.attachments ?? attachmentMetas(queuedAtts);
-          const latest = tasks.get(task.id)!;
-          const next = tasks.startTurn(task.id, nextQueued.text, {
-            sessionFresh: !latest.sessionId || !nextQueued.text,
-            ...(queuedMetas ? { attachments: queuedMetas } : {}),
-          });
-          turnNum = next.num;
-          followUpPrompt = nextQueued.text;
-          await applyTurnAttachments(queuedAtts);
-          this.recordInstruction(task.id, latest, nextQueued.text, turnNum);
-          set({ summary: replyText, durationMs: accumulateDuration() });
-          continue;
-        }
-
+        // Immediate interrupts take precedence over queued instructions and must never be lost.
         if (signal.aborted) throw new Stopped();
-        if (interrupted()) {
-          const nextText = control.interruptText;
-          const nextAttachments = control.interruptAttachments;
-          const intMetas = attachmentMetas(nextAttachments);
-          const latest = tasks.get(task.id)!;
-          const next = tasks.startTurn(task.id, nextText || latest.goal, {
-            interruptedPrev: true,
-            sessionFresh: !latest.sessionId || !nextText,
-            ...(intMetas ? { attachments: intMetas } : {}),
-          });
-          turnNum = next.num;
-          followUpPrompt = nextText;
-          await applyTurnAttachments(nextAttachments);
-          if (nextText) this.recordInstruction(task.id, latest, nextText, turnNum);
-          set({ summary: replyText, durationMs: accumulateDuration() });
+        if (control.interrupts.length > 0) {
+          await startPendingInterrupt({ finishCurrentAsInterrupted: false, summary: replyText });
           continue;
         }
 
-        control.phase = undefined;
+        // If the user queued a follow-up while this turn was running, run it next with context!
+        if (tasks.queued(task.id).length > 0) {
+          if (await startNextQueued(replyText)) continue;
+        }
+
         const resultSummary = await this.collectResultSummary(workspace, research, replyText);
         // Lazy branch promotion: detached git worktrees stay branchless while clean (zero local
         // branch pollution) and automatically attach a task branch once edits or commits appear, so
@@ -2069,6 +2176,15 @@ export class TaskRunner {
           if (changed) {
             workspace.branch = await ensureWorkspaceBranch(workspace.path, task.id);
           }
+        }
+
+        if (signal.aborted) throw new Stopped();
+        if (control.interrupts.length > 0) {
+          await startPendingInterrupt({ finishCurrentAsInterrupted: false, summary: replyText });
+          continue;
+        }
+        if (tasks.queued(task.id).length > 0) {
+          if (await startNextQueued(replyText)) continue;
         }
 
         const latestBeforeEval = tasks.get(task.id) ?? task;
@@ -2106,6 +2222,17 @@ export class TaskRunner {
           workspace.branch = evaluated.actualBranch;
         }
 
+        // Synchronous critical section: drain any interrupt or queued instruction that arrived
+        // during closure evaluation before marking the task settled and releasing `running`.
+        if (signal.aborted) throw new Stopped();
+        if (control.interrupts.length > 0) {
+          await startPendingInterrupt({ finishCurrentAsInterrupted: false, summary: replyText });
+          continue;
+        }
+        if (tasks.queued(task.id).length > 0) {
+          if (await startNextQueued(replyText)) continue;
+        }
+
         if (evaluated.pendingNext && evaluated.closure) {
           const pending = set({
             status: 'waiting',
@@ -2122,6 +2249,7 @@ export class TaskRunner {
             durationMs: accumulateDuration(),
           });
           this.upsertReviewItem(pending, evaluated.closure);
+          releaseRunning();
           this.settleTaskEnded(pending);
           return;
         }
@@ -2141,10 +2269,12 @@ export class TaskRunner {
           ...(evaluated.workspaceState ? { workspaceState: evaluated.workspaceState } : {}),
           durationMs: accumulateDuration(),
         });
+        releaseRunning();
         this.settleTaskEnded(done);
         return;
       }
     } catch (err) {
+      control.phase = undefined;
       const durationMs = accumulateDuration();
       let settled: TaskRecord;
       if (err instanceof Stopped || signal.aborted) {
@@ -2193,6 +2323,7 @@ export class TaskRunner {
         });
         settled = set({ status: 'failed', currentStep: null, durationMs, error: t('task.failed') });
       }
+      releaseRunning();
       this.settleTaskEnded(settled);
     }
   }
@@ -3055,15 +3186,18 @@ export class TaskRunner {
 
 class Stopped extends Error {}
 
+interface PendingInterrupt {
+  text: string;
+  attachments?: TaskAttachmentInput[] | undefined;
+}
+
 /**
  * How an interrupting instruction reaches a running task: it stops the current phase (the worker's
- * turn, or the push waiting on its card) and carries the new instruction for the immediate next turn.
+ * turn, or the push waiting on its card) and carries pending instructions for immediate follow-up.
  */
 interface TurnControl {
   phase?: AbortController | undefined;
-  pending?: boolean;
-  interruptText?: string | undefined;
-  interruptAttachments?: TaskAttachmentInput[] | undefined;
+  interrupts: PendingInterrupt[];
 }
 
 interface InlineWaiter {

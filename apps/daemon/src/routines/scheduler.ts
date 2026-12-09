@@ -135,19 +135,50 @@ export class Scheduler {
     schedule(this.options.firstMs ?? STARTUP_DELAY_MS);
   }
 
-  /** Original scheduled slot timestamp preserved across busy-retry postponements so grace windows cannot drift. */
-  private readonly originalScheduledAt = new Map<string, number>();
+  /**
+   * Original scheduled slot preserved across busy-retry postponements so grace windows cannot
+   * drift, bound to the exact postponed `retryAt` and `mutationVersion` so pausing, resuming, or
+   * rescheduling invalidates any stale slot instead of dropping the new slot as missed.
+   */
+  private readonly postponedSlots = new Map<
+    string,
+    { scheduledAt: number; retryAt: number; version: number }
+  >();
+
+  private resolveScheduledAt(routineId: string, nextMs: number): number {
+    const tracked = this.postponedSlots.get(routineId);
+    if (
+      tracked &&
+      tracked.retryAt === nextMs &&
+      tracked.version === this.options.ledger.routines.mutationVersion(routineId)
+    ) {
+      return tracked.scheduledAt;
+    }
+    if (tracked) this.postponedSlots.delete(routineId);
+    return nextMs;
+  }
 
   /** Run what is due now (or record missed if past its grace window). Never throws. */
   tick(now = Date.now()): Promise<void> {
     return (this.ticking ??= (async () => {
-      for (const routine of this.options.ledger.routines.due(now)) {
+      for (const candidate of this.options.ledger.routines.due(now)) {
         if (this.stopped) return;
-        if (this.running.has(routine.id)) continue;
-        const nextMs = routine.nextRunAt ? Date.parse(routine.nextRunAt) : now;
-        const scheduledAt = this.originalScheduledAt.get(routine.id) ?? nextMs;
+        if (this.running.has(candidate.id)) continue;
+        // Re-read fresh state before acting: the user may have paused, rescheduled, or deleted
+        // this routine while an earlier due routine in the same tick was running.
+        const routine = this.options.ledger.routines.get(candidate.id);
+        if (!routine || !routine.enabled || !routine.nextRunAt) {
+          this.postponedSlots.delete(candidate.id);
+          continue;
+        }
+        const nextMs = Date.parse(routine.nextRunAt);
+        if (Number.isNaN(nextMs) || nextMs > now) {
+          this.postponedSlots.delete(candidate.id);
+          continue;
+        }
+        const scheduledAt = this.resolveScheduledAt(routine.id, nextMs);
         if (!isWithinGraceWindow(routine, scheduledAt, now)) {
-          this.originalScheduledAt.delete(routine.id);
+          this.postponedSlots.delete(routine.id);
           this.recordMissed(routine, scheduledAt, now);
           continue;
         }
@@ -186,6 +217,8 @@ export class Scheduler {
     const { ledger } = this.options;
     const startedAt = now;
     const wallStart = Date.now();
+    const expectedNextRunAt = routine.nextRunAt ? Date.parse(routine.nextRunAt) : undefined;
+    const startVersion = ledger.routines.mutationVersion(routine.id);
     ledger.routines.markRunning(routine.id, startedAt);
     let outcome: RoutineOutcome;
     try {
@@ -208,17 +241,29 @@ export class Scheduler {
       return;
     }
     if (outcome === 'busy') {
-      ledger.routines.clearRunning(routine.id, false);
-      if (scheduledAt !== undefined) {
-        if (!this.originalScheduledAt.has(routine.id)) {
-          this.originalScheduledAt.set(routine.id, scheduledAt);
+      let postponed = false;
+      if (
+        scheduledAt !== undefined &&
+        startVersion === ledger.routines.mutationVersion(routine.id)
+      ) {
+        const retryAt = now + RETRY_MS;
+        postponed = ledger.routines.postpone(routine.id, retryAt, now, expectedNextRunAt);
+        if (postponed) {
+          this.postponedSlots.set(routine.id, {
+            scheduledAt,
+            retryAt,
+            version: startVersion,
+          });
         }
-        ledger.routines.postpone(routine.id, now + RETRY_MS, now);
+      }
+      if (!postponed) {
+        if (scheduledAt !== undefined) this.postponedSlots.delete(routine.id);
+        ledger.routines.clearRunning(routine.id, true, Date.now());
       }
     } else {
-      this.originalScheduledAt.delete(routine.id);
+      this.postponedSlots.delete(routine.id);
       const elapsed = Math.max(0, Date.now() - wallStart);
-      ledger.routines.ran(
+      const updated = ledger.routines.ran(
         routine.id,
         {
           ...outcome,
@@ -228,10 +273,12 @@ export class Scheduler {
         { manual: scheduledAt === undefined },
       );
       ledger.routines.clearRunning(routine.id, false);
-      try {
-        this.options.onRoutineRan?.(routine, outcome, startedAt + elapsed);
-      } catch (err) {
-        console.error(redact(err instanceof Error ? err.message : String(err)));
+      if (updated) {
+        try {
+          this.options.onRoutineRan?.(updated, outcome, startedAt + elapsed);
+        } catch (err) {
+          console.error(redact(err instanceof Error ? err.message : String(err)));
+        }
       }
     }
   }
