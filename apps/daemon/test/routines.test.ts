@@ -570,3 +570,184 @@ test('scheduler exposes running and runningSince while a check executes and clea
   assert.equal(after.runningSince, undefined);
   assert.equal(after.lastStatus, 'done');
 });
+
+test('pausing a due routine while another routine runs in the same tick skips it without running or marking missed', async (t) => {
+  const ledger = openLedger(t);
+  const t0 = local(2026, 11, 27, 9, 0);
+
+  const first = ledger.routines.create(
+    {
+      title: '先执行的巡检',
+      kind: 'check',
+      schedule: { type: 'daily', time: '08:55', weekdays: false },
+      text: '先跑这个',
+    },
+    t0 - 10 * 60_000,
+  );
+  const pausedBeforeRun = ledger.routines.create(
+    {
+      title: '稍后被暂停的提醒',
+      kind: 'reminder',
+      schedule: { type: 'daily', time: '08:58', weekdays: false },
+      text: '不该发出',
+    },
+    t0 - 10 * 60_000,
+  );
+  const rescheduledBeforeRun = ledger.routines.create(
+    {
+      title: '稍后被改期的检查',
+      kind: 'check',
+      schedule: { type: 'daily', time: '08:59', weekdays: false },
+      text: '不该立刻跑',
+    },
+    t0 - 10 * 60_000,
+  );
+
+  const ranIds: string[] = [];
+  let releaseFirst!: () => void;
+  let firstStarted!: () => void;
+  const started = new Promise<void>((resolve) => (firstStarted = resolve));
+
+  const scheduler = new Scheduler({
+    ledger,
+    runCheck: async (routine) => {
+      ranIds.push(routine.id);
+      if (routine.id === first.id) {
+        firstStarted();
+        await new Promise<void>((resolve) => (releaseFirst = resolve));
+      }
+      return { status: 'done', result: 'ok' };
+    },
+  });
+
+  const tickPromise = scheduler.tick(t0);
+  await started;
+  // While the first due routine is running, user pauses the second and reschedules the third.
+  ledger.routines.update(pausedBeforeRun.id, { enabled: false }, t0 + 1000);
+  ledger.routines.update(
+    rescheduledBeforeRun.id,
+    { schedule: { type: 'daily', time: '18:00', weekdays: false } },
+    t0 + 1000,
+  );
+  releaseFirst();
+  await tickPromise;
+
+  assert.deepEqual(ranIds, [first.id]);
+  assert.equal(ledger.chat.recent().length, 0, 'paused reminder must not fire');
+  assert.equal(ledger.needsYou.get(`routine:${pausedBeforeRun.id}`), undefined);
+  const pausedAfter = ledger.routines.get(pausedBeforeRun.id)!;
+  assert.equal(pausedAfter.enabled, false);
+  assert.equal(pausedAfter.lastStatus, undefined);
+  const rescheduledAfter = ledger.routines.get(rescheduledBeforeRun.id)!;
+  assert.equal(rescheduledAfter.lastStatus, undefined);
+});
+
+test('pausing and later resuming a busy-postponed routine does not drop its new slot as missed', async (t) => {
+  const ledger = openLedger(t);
+  const t0 = local(2026, 11, 27, 9, 0);
+  const check = ledger.routines.create(
+    {
+      title: '每小时巡检',
+      kind: 'check',
+      schedule: { type: 'every', minutes: 60 },
+      text: '检查服务',
+    },
+    t0 - 60 * 60_000,
+  );
+
+  let busy = true;
+  let ranCount = 0;
+  const scheduler = new Scheduler({
+    ledger,
+    runCheck: async () => {
+      if (busy) return 'busy';
+      ranCount += 1;
+      return { status: 'done', result: '一切正常' };
+    },
+  });
+
+  // At 09:00, assistant is busy -> routine is postponed to 09:01 and original slot 09:00 is tracked.
+  await scheduler.tick(t0);
+  assert.equal(ranCount, 0);
+
+  // User pauses the routine at 09:00:30, then resumes it at 09:30 (past the original 10m grace window).
+  ledger.routines.update(check.id, { enabled: false }, t0 + 30_000);
+  const resumed = ledger.routines.update(check.id, { enabled: true }, t0 + 30 * 60_000)!;
+  const nextSlot = Date.parse(resumed.nextRunAt!);
+  assert.equal(nextSlot, t0 + 90 * 60_000);
+
+  // When the newly scheduled 10:30 slot arrives, it must run rather than being dropped as missed.
+  busy = false;
+  await scheduler.tick(nextSlot);
+  assert.equal(ranCount, 1);
+  const after = ledger.routines.get(check.id)!;
+  assert.equal(after.lastStatus, 'done');
+  assert.equal(after.lastResult, '一切正常');
+});
+
+test('pausing or rescheduling a routine while runCheck is in flight prevents busy-postpone from overwriting it', async (t) => {
+  const ledger = openLedger(t);
+  const t0 = local(2026, 11, 27, 9, 0);
+  const checkA = ledger.routines.create(
+    {
+      title: '运行中被暂停',
+      kind: 'check',
+      schedule: { type: 'daily', time: '09:00', weekdays: false },
+      text: '检查 A',
+    },
+    t0 - 60_000,
+  );
+  const checkB = ledger.routines.create(
+    {
+      title: '运行中被改期',
+      kind: 'check',
+      schedule: { type: 'daily', time: '09:00', weekdays: false },
+      text: '检查 B',
+    },
+    t0 - 50_000,
+  );
+
+  let release!: () => void;
+  let entered!: () => void;
+  let currentEntered = new Promise<void>((resolve) => (entered = resolve));
+  const scheduler = new Scheduler({
+    ledger,
+    runCheck: async () => {
+      entered();
+      await new Promise<void>((resolve) => (release = resolve));
+      return 'busy';
+    },
+  });
+
+  // Pause checkA while its runCheck is awaiting, then return 'busy'.
+  const tickA = scheduler.tick(t0);
+  await currentEntered;
+  const originalNextA = ledger.routines.get(checkA.id)!.nextRunAt;
+  ledger.routines.update(checkA.id, { enabled: false }, t0 + 5_000);
+  // Also prepare for checkB which runs next in the same tick.
+  currentEntered = new Promise<void>((resolve) => (entered = resolve));
+  release();
+  await currentEntered;
+
+  // Reschedule checkB to 15:00 while its runCheck is awaiting, then return 'busy'.
+  const rescheduledB = ledger.routines.update(
+    checkB.id,
+    { schedule: { type: 'daily', time: '15:00', weekdays: false } },
+    t0 + 6_000,
+  )!;
+  release();
+  await tickA;
+
+  const afterA = ledger.routines.get(checkA.id)!;
+  assert.equal(afterA.enabled, false, 'pause must stay intact');
+  assert.equal(afterA.running, undefined, 'running indicator must be cleared');
+  assert.equal(afterA.nextRunAt, originalNextA, 'paused routine must not be postponed');
+
+  const afterB = ledger.routines.get(checkB.id)!;
+  assert.equal(afterB.running, undefined, 'running indicator must be cleared');
+  assert.equal(
+    afterB.nextRunAt,
+    rescheduledB.nextRunAt,
+    'busy-postpone must not overwrite a user reschedule',
+  );
+});

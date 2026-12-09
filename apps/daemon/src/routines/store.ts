@@ -146,9 +146,20 @@ export class RoutineStore {
   private readonly ledger: Ledger;
   /** In-memory active runs so restarts never leave stale running markers in SQLite. */
   private readonly runningStartedAt = new Map<string, number>();
+  /** Monotonic per-routine edit counter so scheduler busy-retries detect pause/reschedule/delete. */
+  private readonly editVersion = new Map<string, number>();
 
   constructor(ledger: Ledger) {
     this.ledger = ledger;
+  }
+
+  /** Current edit version for one routine; increments on user/assistant updates and removals. */
+  mutationVersion(id: string): number {
+    return this.editVersion.get(id) ?? 0;
+  }
+
+  private bumpVersion(id: string): void {
+    this.editVersion.set(id, (this.editVersion.get(id) ?? 0) + 1);
   }
 
   /** Mark a routine as currently executing and broadcast `routine.updated`. */
@@ -258,6 +269,7 @@ export class RoutineStore {
           now,
           id,
         );
+      this.bumpVersion(id);
       return this.changed(id, now);
     });
   }
@@ -293,10 +305,10 @@ export class RoutineStore {
         )
         .run(runId, id, startedAt, finishedAt, outcome.status, summary, content, error);
       this.pruneRoutine(id, undefined, 1, ROUTINE_RUN_MAX_PER_ROUTINE);
-      // A scheduled one-off has run and finishes; a manual runNow preserves a still-future one-off slot.
+      // A due one-off has run and finishes; preserve any still-future one-off slot (from manual
+      // runNow or a reschedule that happened while this run was in flight).
       const existingNext = routine.nextRunAt ? Date.parse(routine.nextRunAt) : null;
       const keepFutureOnce =
-        options.manual === true &&
         routine.schedule.type === 'once' &&
         routine.enabled &&
         existingNext !== null &&
@@ -486,13 +498,26 @@ export class RoutineStore {
     return deleted;
   }
 
-  /** Try again a little later without counting it as a run, such as when the assistant is busy. */
-  postpone(id: string, until: number, now = Date.now()): void {
-    this.ledger.atomic(() => {
+  /**
+   * Try again a little later without counting it as a run, such as when the assistant is busy.
+   * Refuses if the routine was paused, deleted, or rescheduled in the meantime.
+   */
+  postpone(id: string, until: number, now = Date.now(), expectedNextRunAt?: number): boolean {
+    return this.ledger.atomic(() => {
+      const current = this.get(id);
+      if (!current || !current.enabled) return false;
+      if (
+        expectedNextRunAt !== undefined &&
+        (current.nextRunAt === undefined || Date.parse(current.nextRunAt) !== expectedNextRunAt)
+      ) {
+        return false;
+      }
       this.ledger.db
         .prepare('UPDATE routine SET next_run_at = ?, updated_at = ? WHERE id = ?')
         .run(until, now, id);
+      this.runningStartedAt.delete(id);
       this.changed(id, now);
+      return true;
     });
   }
 
@@ -508,6 +533,7 @@ export class RoutineStore {
         this.ledger.needsYou.remove(BRIEF_CONFIRM_ID);
       }
       this.runningStartedAt.delete(id);
+      this.editVersion.delete(id);
       this.ledger.events.append({ type: 'routine.removed', id }, now);
       return true;
     });

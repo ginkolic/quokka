@@ -365,3 +365,191 @@ test('POST /tasks/:id/instruct stages uploaded attachmentIds into the workspace 
   assert.equal(prompts.length, 2);
   assert.match(prompts[1]!, /notes\.txt/);
 });
+
+test('interrupt instruction sent during prepare is preserved instead of cleared before turn 1', async (t) => {
+  const { running, repo, prompts } = await setup(t, [finish('按打断后的要求完成了')]);
+  let releasePrepare!: () => void;
+  let markPrepareStarted!: () => void;
+  const prepareStarted = new Promise<void>((resolve) => {
+    markPrepareStarted = resolve;
+  });
+  const task = running.tasks.start({
+    title: 'Prepare race',
+    goal: 'Initial goal.',
+    runtime: 'agy',
+    prepare: async () => {
+      markPrepareStarted();
+      await new Promise<void>((done) => {
+        releasePrepare = done;
+      });
+      return { repository: repo };
+    },
+  });
+
+  await prepareStarted;
+  running.tasks.instruct(task.id, '改成新的目标', 'interrupt');
+  releasePrepare();
+
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.equal(done.summary, '按打断后的要求完成了');
+  assert.equal(prompts.length, 1, 'initial stale turn never ran');
+  assert.match(prompts[0]!, /改成新的目标/);
+  const turns = running.ledger.tasks.turns(task.id);
+  assert.equal(turns.length, 2);
+  assert.equal(turns[1]!.interruptedPrev, true);
+  assert.equal(turns[1]!.prompt, '改成新的目标');
+});
+
+test('interrupt instruction arriving during closure evaluation is not dropped', async (t) => {
+  const base = tempDir(t);
+  let turnCount = 0;
+  const seenPrompts: string[] = [];
+  let releaseEval!: () => void;
+  let evalEntered!: () => void;
+  const evalReady = new Promise<void>((resolve) => (evalEntered = resolve));
+
+  const running = await startDaemon({
+    createBrief: false,
+    stateDir: join(base, 'state'),
+    judge: null,
+    runtimes: {
+      mock: {
+        name: 'mock',
+        async run(turn) {
+          turnCount += 1;
+          seenPrompts.push(turn.followUpPrompt ?? turn.prompt);
+          writeFileSync(join(turn.cwd, 'draft.md'), `# Draft turn ${turnCount}\n`);
+          return { stopReason: 'end_turn', text: `第 ${turnCount} 轮完成` };
+        },
+      },
+    },
+    defaultRuntime: 'mock',
+    plugins: [],
+    suggestClosureNext: async () => {
+      if (turnCount === 1) {
+        evalEntered();
+        await new Promise<void>((resolve) => (releaseEval = resolve));
+      }
+      return undefined;
+    },
+  });
+  t.after(() => running.stop());
+
+  const task = running.tasks.start({
+    title: 'Closure race',
+    goal: 'Do initial work.',
+    runtime: 'mock',
+  });
+  await evalReady;
+  running.tasks.instruct(task.id, '再补一个边界检查', 'interrupt');
+  releaseEval();
+
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'waiting', done.error);
+  assert.equal(turnCount, 2);
+  assert.match(seenPrompts[1]!, /再补一个边界检查/);
+});
+
+test('interrupt works when runtime rejects on abort and preserves back-to-back interrupts', async (t) => {
+  let releaseFirstAbort!: () => void;
+  const firstTurn: Turn = (turn) =>
+    new Promise((_resolve, reject) => {
+      turn.signal.addEventListener(
+        'abort',
+        () => {
+          releaseFirstAbort = () => reject(new Error('worker killed on abort'));
+        },
+        { once: true },
+      );
+    });
+  const { running, repo, prompts } = await setup(t, [
+    firstTurn,
+    finish('第一条打断完成'),
+    finish('第二条打断完成'),
+  ]);
+  const task = running.tasks.start({
+    title: 'Rapid interrupt',
+    goal: 'Start work.',
+    repository: repo,
+    runtime: 'agy',
+  });
+  await until(() => prompts.length === 1, 'turn 1 running');
+
+  running.tasks.instruct(task.id, '第一条立即打断', 'interrupt');
+  await until(() => Boolean(releaseFirstAbort), 'abort received by turn 1');
+  // Second interrupt arrives before turn 1 finishes unwinding.
+  running.tasks.instruct(task.id, '第二条立即打断', 'interrupt');
+  releaseFirstAbort();
+
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.equal(done.summary, '第二条打断完成');
+  assert.equal(prompts.length, 3);
+  assert.match(prompts[1]!, /第一条立即打断/);
+  assert.match(prompts[2]!, /第二条立即打断/);
+});
+
+test('interrupt arriving while push waits on approval withdraws the card and runs the instruction', async (t) => {
+  const base = tempDir(t);
+  const remote = join(base, 'remote.git');
+  const repo = join(base, 'repo');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  writeFileSync(join(repo, 'README.md'), '# repo\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'first');
+  git(repo, 'remote', 'add', 'origin', remote);
+  git(repo, 'push', '-qu', 'origin', 'main');
+
+  const seenPrompts: string[] = [];
+  let runIndex = 0;
+  const running = await startDaemon({
+    createBrief: false,
+    stateDir: join(base, 'state'),
+    judge: null,
+    runtimes: {
+      mock: {
+        name: 'mock',
+        async run(turn) {
+          runIndex += 1;
+          seenPrompts.push(turn.followUpPrompt ?? turn.prompt);
+          if (runIndex === 1) {
+            writeFileSync(join(turn.cwd, 'README.md'), '# updated\n');
+            git(turn.cwd, 'add', '.');
+            git(turn.cwd, 'commit', '-qm', 'change readme');
+            return { stopReason: 'end_turn', text: '已提交修改' };
+          }
+          return { stopReason: 'end_turn', text: '已按打断指令继续处理' };
+        },
+      },
+    },
+    defaultRuntime: 'mock',
+    plugins: [],
+  });
+  t.after(() => running.stop());
+  running.gate.setMode('ask');
+
+  const task = running.tasks.start({
+    title: 'Push interrupt',
+    goal: 'Update README.',
+    repository: repo,
+    branch: 'quokka/push-interrupt',
+    runtime: 'mock',
+  });
+  const afterTurn1 = (await running.tasks.settled(task.id))!;
+  assert.equal(afterTurn1.status, 'waiting');
+
+  // Start push; it raises a push approval card and waits.
+  await running.tasks.push(task.id, { confirmFloor: true });
+  assert.equal(running.gate.list().length, 1, 'push approval card is waiting');
+
+  // Send an immediate interrupt while push is waiting on the card.
+  running.tasks.instruct(task.id, '先别推，顺便补一段说明', 'interrupt');
+
+  const afterTurn2 = (await running.tasks.settled(task.id))!;
+  assert.equal(running.gate.list().length, 0, 'waiting push card was withdrawn');
+  assert.equal(afterTurn2.summary, '已按打断指令继续处理');
+  assert.equal(seenPrompts.length, 2);
+  assert.match(seenPrompts[1]!, /先别推，顺便补一段说明/);
+});
