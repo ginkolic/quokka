@@ -121,6 +121,11 @@ export function formatHandoffContext(proposal: TaskProposal): string | undefined
     : undefined;
 }
 
+/** True when the handoff proposal carries read-only reference context text for on-demand preview. */
+export function hasProposalContextPreview(proposal: TaskProposal): boolean {
+  return Boolean(proposal.context?.trim());
+}
+
 /** True when the full worker goal carries more detail than the one-line summary. */
 export function hasDistinctProposalGoal(proposal: TaskProposal): boolean {
   const summary = proposal.summary.trim();

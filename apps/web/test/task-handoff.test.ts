@@ -657,4 +657,52 @@ describe('web TaskHandoffCard rendered markup', () => {
       'legacy proposal without reason fields does not render an empty why-ask row',
     );
   });
+
+  test('renders detached repo copy, local branch, in-place write caution, and read-only context disclosure', () => {
+    const { branch: _b1, ...detachedBase } = makeProposal();
+    const detachedHtml = renderToStaticMarkup(
+      React.createElement(mod.TaskHandoffCard, {
+        proposal: detachedBase,
+        tasks: [],
+        replying: false,
+        offline: false,
+      }),
+    );
+    assert.ok(detachedHtml.includes(t('handoff.detachedCopy')));
+
+    const { repository: _r1, branch: _b2, ...localBase } = makeProposal();
+    const inPlaceHtml = renderToStaticMarkup(
+      React.createElement(mod.TaskHandoffCard, {
+        proposal: {
+          ...localBase,
+          where: 'Notes（local-notes）',
+          inPlaceWrite: true,
+          context: '### User (#10 · 09:00)\n不要改动历史归档目录。',
+          contextItems: ['关联对话（1 轮）', '个人偏好'],
+        },
+        tasks: [],
+        replying: false,
+        offline: false,
+      }),
+    );
+    assert.ok(inPlaceHtml.includes('Notes（local-notes）'));
+    assert.ok(inPlaceHtml.includes(t('handoff.inPlaceWrite')));
+    assert.ok(inPlaceHtml.includes(t('handoff.showContext')));
+
+    const localGitHtml = renderToStaticMarkup(
+      React.createElement(mod.TaskHandoffCard, {
+        proposal: {
+          ...localBase,
+          where: 'WebApp（local-app）',
+          branch: 'fix-local',
+        },
+        tasks: [],
+        replying: false,
+        offline: false,
+      }),
+    );
+    assert.ok(localGitHtml.includes('WebApp（local-app）'));
+    assert.ok(localGitHtml.includes(t('handoff.newBranch')));
+    assert.ok(localGitHtml.includes('fix-local'));
+  });
 });

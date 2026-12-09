@@ -761,20 +761,45 @@ export class MemoryStore {
   }
 
   /**
-   * Compile a bounded L1 `<quokka-memory>` context block for an external CLI worker.
-   * Includes active `user/profile`, optional `repos/<repoName>`, and optional `projects/<project>`,
-   * capped at 800 tokens, with independent per-section budgets so a long profile never truncates
-   * repository/project conventions.
+   * Resolve active worker memory nodes (`user/profile`, optional `projects/<slug>`, and optional
+   * `repos/<repoName>` or local `repos/local/<alias>`) from one shared source of truth for both
+   * worker prompt injection and handoff card disclosure.
    */
-  workerMemory(repoName?: string, projectName?: string): string | undefined {
+  resolveWorkerMemories(
+    repoName?: string,
+    projectName?: string,
+  ): { profile?: MemoryNode; project?: MemoryNode; repo?: MemoryNode } {
     const profile = this.activeByUri('user/profile');
-    const repo = repoName ? this.activeByUri(`repos/${repoName}`) : undefined;
+    let repo: MemoryNode | undefined;
+    if (repoName) {
+      if (repoName.startsWith('mount:')) {
+        const alias = repoName.slice('mount:'.length);
+        repo = this.activeByUri(`repos/local/${alias}`) ?? this.activeByUri(`repos/${alias}`);
+      } else {
+        repo = this.activeByUri(`repos/${repoName}`);
+      }
+    }
     const projectSlug = projectName
       ?.trim()
       .toLowerCase()
       .replace(/[^a-z0-9._\-\u4e00-\u9fff]+/g, '-')
       .replace(/^-+|-+$/g, '');
     const project = projectSlug ? this.activeByUri(`projects/${projectSlug}`) : undefined;
+    return {
+      ...(profile ? { profile } : {}),
+      ...(project ? { project } : {}),
+      ...(repo ? { repo } : {}),
+    };
+  }
+
+  /**
+   * Compile a bounded L1 `<quokka-memory>` context block for an external CLI worker.
+   * Includes active `user/profile`, optional `repos/<repoName>`, and optional `projects/<project>`,
+   * capped at 800 tokens, with independent per-section budgets so a long profile never truncates
+   * repository/project conventions.
+   */
+  workerMemory(repoName?: string, projectName?: string): string | undefined {
+    const { profile, project, repo } = this.resolveWorkerMemories(repoName, projectName);
     if (!profile && !repo && !project) return undefined;
 
     const profileBlock = profile ? `## ${profile.uri}\n${profile.overview}` : undefined;

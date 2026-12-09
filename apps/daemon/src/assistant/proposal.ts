@@ -13,6 +13,21 @@ import type {
 import { t } from '@quokka/strings';
 import { isApprovalMode, isApprovalReasonCode } from '../approvals/reason.ts';
 
+export interface TaskProposalHandoffMeta {
+  /** True when edits happen directly inside an in-place host directory (no git branch isolation). */
+  inPlaceWrite?: boolean;
+  /** Local space alias when started from a local mount or single-folder local project. */
+  mount?: string;
+  /** Selected skill IDs passed to the worker. */
+  skillIds?: string[];
+  /** Conversation attachment IDs passed to the worker. */
+  attachmentIds?: string[];
+  /** Referenced prior task IDs passed to the worker. */
+  contextTaskIds?: string[];
+  /** Selected prior conversation message IDs attached verbatim. */
+  contextMessageIds?: number[];
+}
+
 export interface TaskProposalRow {
   approval_id: string;
   message_id: number | null;
@@ -26,8 +41,10 @@ export interface TaskProposalRow {
   where_label: string;
   summary: string;
   goal: string;
+  context?: string | null;
   will_ask: string;
   context_items?: string | null;
+  handoff_meta?: string | null;
   project?: string | null;
   repositories?: string | null;
   state: TaskProposalState;
@@ -37,6 +54,38 @@ export interface TaskProposalRow {
   reason_code?: string | null;
   reason?: string | null;
   approval_mode?: string | null;
+}
+
+export function parseHandoffMeta(raw: string | null | undefined): TaskProposalHandoffMeta {
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const strList = (v: unknown) =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+    const skillIds = strList(parsed['skillIds']);
+    const attachmentIds = strList(parsed['attachmentIds']);
+    const contextTaskIds = strList(parsed['contextTaskIds']);
+    const mount =
+      typeof parsed['mount'] === 'string' && parsed['mount'].trim()
+        ? parsed['mount'].trim()
+        : undefined;
+    const contextMessageIds = Array.isArray(parsed['contextMessageIds'])
+      ? parsed['contextMessageIds'].filter(
+          (x): x is number => typeof x === 'number' && Number.isInteger(x) && x > 0,
+        )
+      : [];
+    return {
+      ...(parsed['inPlaceWrite'] === true ? { inPlaceWrite: true } : {}),
+      ...(mount ? { mount } : {}),
+      ...(skillIds.length > 0 ? { skillIds } : {}),
+      ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+      ...(contextTaskIds.length > 0 ? { contextTaskIds } : {}),
+      ...(contextMessageIds.length > 0 ? { contextMessageIds } : {}),
+    };
+  } catch {
+    return {};
+  }
 }
 
 export function toTaskProposal(row: TaskProposalRow): TaskProposal {
@@ -88,6 +137,9 @@ export function toTaskProposal(row: TaskProposalRow): TaskProposal {
     row.mandate === 'workspace-write'
       ? row.mandate
       : undefined;
+  const handoffMeta = parseHandoffMeta(row.handoff_meta);
+  const context =
+    typeof row.context === 'string' && row.context.trim() ? row.context.trim() : undefined;
   return {
     approvalId: row.approval_id,
     title: row.title,
@@ -100,8 +152,10 @@ export function toTaskProposal(row: TaskProposalRow): TaskProposal {
     ...(repositories.length > 0 ? { repositories } : {}),
     ...(mandate ? { mandate } : {}),
     where: row.where_label,
+    ...(handoffMeta.inPlaceWrite ? { inPlaceWrite: true } : {}),
     summary: row.summary,
     goal: row.goal,
+    ...(context ? { context } : {}),
     willAsk,
     ...(contextItems.length > 0 ? { contextItems } : {}),
     state: row.state,
@@ -118,6 +172,7 @@ const BRANCH_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,63}$/;
 const SUMMARY_MAX = 160;
 const WILL_ASK_ITEM_MAX = 80;
 const WILL_ASK_MAX = 6;
+const CONTEXT_NAME_MAX = 28;
 
 export type TaskProposalInput = Omit<
   TaskProposal,
@@ -129,15 +184,20 @@ export type TaskProposalInput = Omit<
   | 'reasonCode'
   | 'reason'
   | 'approvalMode'
->;
+> & {
+  /** Internal handoff metadata persisted in `task_proposal.handoff_meta` for faithful "改一下". */
+  handoffMeta?: TaskProposalHandoffMeta;
+};
 
 export interface InferWillAskInput {
-  /** Expected approval items suggested by the assistant when calling `start_task`. */
+  /** Expected approval items suggested by the assistant (optional; daemon rules are authoritative). */
   assistantWillAsk?: readonly string[] | undefined;
   title: string;
   goal: string;
   runtime: string;
   repository?: string | undefined;
+  /** True when the target includes a git repository (provider repo, local git-worktree, or multi-repo git member). */
+  hasGitTarget?: boolean | undefined;
   /** Whether a git branch is planned upfront (false for detached inspection/review tasks). */
   branchPlanned?: boolean | undefined;
   mandate?: TaskMandate | undefined;
@@ -225,7 +285,7 @@ export function inferProposalWillAsk(input: InferWillAskInput): string[] {
   }
 
   const combined = `${input.title}\n${input.goal}`;
-  const hasRepo = Boolean(input.repository?.trim());
+  const hasRepo = input.hasGitTarget ?? Boolean(input.repository?.trim());
   const expectsBranchPush =
     hasRepo && input.mandate !== 'readonly-inspect' && input.branchPlanned !== false;
 
@@ -280,30 +340,80 @@ export function inferProposalWillAsk(input: InferWillAskInput): string[] {
   return items.slice(0, WILL_ASK_MAX);
 }
 
-/** Build compact disclosure labels ("带入") for the handoff card from attached context. */
+function formatShortNames(names: readonly string[], maxShown = 2): string {
+  const clean = names
+    .map((n) => n.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .map((n) =>
+      n.length > CONTEXT_NAME_MAX ? `${n.slice(0, CONTEXT_NAME_MAX - 1).trimEnd()}…` : n,
+    );
+  if (clean.length <= maxShown) return clean.join(t('handoff.listSeparator'));
+  const head = clean.slice(0, maxShown).join(t('handoff.listSeparator'));
+  return `${head}${t('taskProposal.context.moreSuffix', { count: clean.length })}`;
+}
+
+/** Build compact, named disclosure labels ("带入") for the handoff card from attached context. */
 export function buildProposalContextItems(input: {
+  conversationTurns?: number;
+  hasQuotedContext?: boolean;
+  memoryLabels?: readonly string[];
   memoryCount?: number;
+  attachmentNames?: readonly string[];
   attachmentCount?: number;
   allImages?: boolean;
+  contextTaskTitles?: readonly string[];
   contextTaskCount?: number;
+  skillNames?: readonly string[];
   skillCount?: number;
   hasReference?: boolean;
 }): string[] {
   const items: string[] = [];
-  if (input.memoryCount && input.memoryCount > 0) {
+  if (input.conversationTurns && input.conversationTurns > 0) {
+    items.push(t('taskProposal.context.conversationTurns', { count: input.conversationTurns }));
+  }
+  if (input.hasQuotedContext) {
+    items.push(t('taskProposal.context.quoted'));
+  }
+  if (input.memoryLabels && input.memoryLabels.length > 0) {
+    items.push(input.memoryLabels.join(t('handoff.listSeparator')));
+  } else if (input.memoryCount && input.memoryCount > 0) {
     items.push(t('taskProposal.context.memory', { count: input.memoryCount }));
   }
-  if (input.attachmentCount && input.attachmentCount > 0) {
+  const namedAttachments = (input.attachmentNames ?? []).filter((n) => n.trim().length > 0);
+  if (
+    namedAttachments.length > 0 &&
+    namedAttachments.length === (input.attachmentCount ?? namedAttachments.length)
+  ) {
+    items.push(
+      t('taskProposal.context.attachmentsNamed', {
+        names: formatShortNames(namedAttachments),
+      }),
+    );
+  } else if (input.attachmentCount && input.attachmentCount > 0) {
     items.push(
       t(input.allImages ? 'taskProposal.context.images' : 'taskProposal.context.attachments', {
         count: input.attachmentCount,
       }),
     );
   }
-  if (input.contextTaskCount && input.contextTaskCount > 0) {
+  const namedTasks = (input.contextTaskTitles ?? []).filter((n) => n.trim().length > 0);
+  if (namedTasks.length > 0) {
+    items.push(
+      t('taskProposal.context.tasksNamed', {
+        names: formatShortNames(namedTasks.map((title) => `「${title}」`)),
+      }),
+    );
+  } else if (input.contextTaskCount && input.contextTaskCount > 0) {
     items.push(t('taskProposal.context.tasks', { count: input.contextTaskCount }));
   }
-  if (input.skillCount && input.skillCount > 0) {
+  const namedSkills = (input.skillNames ?? []).filter((n) => n.trim().length > 0);
+  if (namedSkills.length > 0) {
+    items.push(
+      t('taskProposal.context.skillsNamed', {
+        names: formatShortNames(namedSkills),
+      }),
+    );
+  } else if (input.skillCount && input.skillCount > 0) {
     items.push(t('taskProposal.context.skills', { count: input.skillCount }));
   }
   if (input.hasReference) {
@@ -315,11 +425,14 @@ export function buildProposalContextItems(input: {
 /** Plain-text fallback preview for non-handoff surfaces such as Feishu cards. */
 export function formatProposalPreview(proposal: TaskProposalInput, imageNote = ''): string {
   const worker = [proposal.runtime, proposal.model, proposal.thinking].filter(Boolean).join(' · ');
-  const where = proposal.repository
+  const whereBase = proposal.repository
     ? proposal.branch
       ? `${proposal.repository} · ${proposal.branch}`
       : proposal.repository
-    : proposal.where;
+    : proposal.branch
+      ? `${proposal.where} · ${proposal.branch}`
+      : proposal.where;
+  const where = proposal.inPlaceWrite ? `${whereBase} · ${t('handoff.inPlaceWrite')}` : whereBase;
   const lines = [
     `${proposal.title} · ${worker}`,
     where,

@@ -10,6 +10,7 @@ import { hostname } from 'node:os';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { StringEnum } from '@earendil-works/pi-ai';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { ChatActivity, ChatActivityTarget, TaskMandate } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { ApprovalGate, Operation } from '../approvals/gate.ts';
@@ -108,6 +109,12 @@ export interface ToolDeps {
   watched: boolean;
   /** True when this turn was triggered by pressing "改一下" on an earlier task proposal. */
   revisingProposal?: boolean;
+  /** Main-conversation user message id that triggered this reply (for lossless `recentTurns` slicing). */
+  triggerMessageId?: number;
+  /** Attachment ids uploaded on the triggering user message (auto-forwarded to `start_task`). */
+  triggerAttachmentIds?: readonly string[];
+  /** Non-revision `[about]` context attached to the triggering user message (auto-forwarded to `start_task`). */
+  triggerAboutContext?: string;
   /**
    * What the user asked for, for the approval model: their latest messages, or a routine's
    * instruction.
@@ -118,6 +125,147 @@ export interface ToolDeps {
 const TITLE_MAX = 120;
 const GOAL_MAX = 4000;
 const CONTEXT_MAX = 12_000;
+const CONTEXT_MESSAGES_MAX = 6;
+const RECENT_TURN_PART_MAX = 4_000;
+const RECENT_TRANSCRIPT_MAX = 16_000;
+const PROPOSAL_CONTEXT_PREVIEW_MAX = 6_000;
+
+function formatClockHm(atMs: number): string {
+  const d = new Date(atMs);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function extractAssistantText(body: unknown): string {
+  if (!body || typeof body !== 'object') return '';
+  const msg = body as Partial<AssistantMessage>;
+  if (msg.stopReason === 'error' || msg.stopReason === 'aborted') return '';
+  if (!Array.isArray(msg.content)) return '';
+  return msg.content
+    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+    .join('')
+    .trim();
+}
+
+function clampText(value: string, max: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= max) return trimmed;
+  return `${trimmed.slice(0, max - 1).trimEnd()}…`;
+}
+
+/**
+ * Mechanically fetch the selected prior conversation turns by message id (cherry-picking relevant
+ * turns across interleaved topics in the single main conversation, skipping unrelated topics and
+ * avoiding lossy paraphrasing by the main assistant).
+ */
+function collectSelectedConversation(
+  ledger: Ledger,
+  triggerMessageId: number | undefined,
+  requestedIds: readonly number[] | undefined,
+): { count: number; ids: number[]; transcript: string } | undefined {
+  if (triggerMessageId === undefined || !requestedIds || requestedIds.length === 0) {
+    return undefined;
+  }
+  const uniqueRequested = [
+    ...new Set(
+      requestedIds
+        .map((id) => Math.trunc(id))
+        .filter((id) => Number.isFinite(id) && id > 0 && id < triggerMessageId),
+    ),
+  ];
+  if (uniqueRequested.length === 0) return undefined;
+
+  // Map each requested id to its owning main-scope user turn (tolerant of assistant message ids;
+  // silently ignores missing, routine-scope, notice, or toolResult ids).
+  const userTurnById = new Map<number, { id: number; at: number; text: string }>();
+  for (const id of uniqueRequested) {
+    const row = ledger.chat.getStored(id);
+    if (!row || row.contextScope !== 'main') continue;
+    if (row.role === 'user') {
+      userTurnById.set(row.id, { id: row.id, at: row.at, text: row.text.trim() });
+    } else if (row.role === 'assistant') {
+      const owner = ledger.db
+        .prepare(
+          `SELECT id, at, text FROM chat_message
+           WHERE context_scope = 'main' AND role = 'user' AND id <= ?
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .get(row.id) as { id: number; at: number; text: string } | undefined;
+      if (owner && owner.id < triggerMessageId) {
+        userTurnById.set(owner.id, {
+          id: owner.id,
+          at: owner.at,
+          text: owner.text.trim(),
+        });
+      }
+    }
+  }
+
+  const resolvedTurns = [...userTurnById.values()]
+    .sort((a, b) => a.id - b.id)
+    .slice(-CONTEXT_MESSAGES_MAX);
+  if (resolvedTurns.length === 0) return undefined;
+
+  const sections: string[] = [];
+  const includedIds: number[] = [];
+  for (const turn of resolvedTurns) {
+    const nextUser = ledger.db
+      .prepare(
+        `SELECT id FROM chat_message
+         WHERE context_scope = 'main' AND role = 'user' AND id > ? AND id <= ?
+         ORDER BY id ASC LIMIT 1`,
+      )
+      .get(turn.id, triggerMessageId) as { id: number } | undefined;
+    const upperBound = nextUser ? nextUser.id : triggerMessageId;
+    const assistantRows = ledger.db
+      .prepare(
+        `SELECT at, body FROM chat_message
+         WHERE context_scope = 'main' AND role = 'assistant' AND id > ? AND id < ?
+         ORDER BY id ASC`,
+      )
+      .all(turn.id, upperBound) as unknown as { at: number; body: string }[];
+    const assistantTexts: string[] = [];
+    let assistantAt = turn.at;
+    for (const aRow of assistantRows) {
+      try {
+        const extracted = extractAssistantText(JSON.parse(aRow.body));
+        if (extracted) {
+          assistantTexts.push(extracted);
+          assistantAt = aRow.at;
+        }
+      } catch {
+        // Ignore malformed row.
+      }
+    }
+    if (!turn.text && assistantTexts.length === 0) continue;
+    includedIds.push(turn.id);
+    if (turn.text) {
+      sections.push(
+        `### User (#${turn.id} · ${formatClockHm(turn.at)})\n${clampText(turn.text, RECENT_TURN_PART_MAX)}`,
+      );
+    }
+    if (assistantTexts.length > 0) {
+      sections.push(
+        `### Assistant (${formatClockHm(assistantAt)})\n${clampText(assistantTexts.join('\n\n'), RECENT_TURN_PART_MAX)}`,
+      );
+    }
+  }
+  if (includedIds.length === 0) return undefined;
+
+  const triggerRow = ledger.chat.getStored(triggerMessageId);
+  const triggerText = triggerRow?.role === 'user' ? triggerRow.text.trim() : '';
+  if (triggerText) {
+    sections.push(
+      `### User (#${triggerRow!.id} · ${formatClockHm(triggerRow!.at)})\n${clampText(triggerText, RECENT_TURN_PART_MAX)}`,
+    );
+  }
+  const raw = sections.join('\n\n').trim();
+  if (!raw) return undefined;
+  const transcript =
+    raw.length > RECENT_TRANSCRIPT_MAX
+      ? `…\n${raw.slice(-(RECENT_TRANSCRIPT_MAX - 2)).trimStart()}`
+      : raw;
+  return { count: includedIds.length, ids: includedIds, transcript };
+}
 
 export interface ToolActivityMeta {
   status?: 'done' | 'waiting';
@@ -437,18 +585,18 @@ const startParams = obj({
   title: str({ description: 'A short title, in the user’s language.' }),
   goal: str({
     description:
-      'Concise task contract in clean standard Markdown: the user’s objective and explicit constraints. Do not invent extra output files, line limits, or git delivery rules. Put external quotes, logs, or background excerpts in `context`.',
+      'Concise user objective and explicit constraints (1–3 sentences, What only). Stay faithful to the user’s request; never write implementation steps, guessed file paths, or how the worker should do the job.',
   }),
+  contextMessageIds: opt(
+    arr(int(), {
+      description:
+        'Optional up to 6 prior user message ids (from [#id] tags in the conversation, or from search_history) on this same topic. Quokka attaches those exact verbatim turns automatically—skipping unrelated interleaved topics—so you do not need to paraphrase prior discussion into goal or context.',
+    }),
+  ),
   context: opt(
     str({
       description:
-        'Optional background facts, conversation decisions, or quoted external excerpts (GitHub issues/PRs, web findings, logs). Wrapped mechanically as read-only <reference-data> and staged to disk when large.',
-    }),
-  ),
-  summary: opt(
-    str({
-      description:
-        'One concise sentence describing what the worker will do, shown on the "要做什么" row of the proposal card.',
+        'Optional extra background facts or external excerpts (for example from tools you just called) that are not already in the conversation text. Wrapped mechanically as read-only <reference-data>; omit when not needed.',
     }),
   ),
   mandate: opt(
@@ -466,13 +614,7 @@ const startParams = obj({
   branch: opt(
     str({
       description:
-        'Optional planned new git branch name when you expect to edit code in a repository (e.g. "fix-140-login"). Omit for repository inspection/review/analysis (starts on an isolated detached copy and attaches a branch lazily if edits happen later) and non-repository tasks.',
-    }),
-  ),
-  willAsk: opt(
-    arr(str(), {
-      description:
-        'Actions expected to ask the user for approval (e.g. ["推送分支", "在 #140 发评论"]). The daemon also infers and merges mandatory permission rules.',
+        'Optional git branch name when the user explicitly asked for a branch name or when planning code edits on a repository. Omit for inspection/review or when unsure (Quokka starts on a detached worktree and attaches a branch lazily if edits occur).',
     }),
   ),
   runtime: opt(
@@ -496,7 +638,7 @@ const startParams = obj({
   attachmentIds: opt(
     arr(str(), {
       description:
-        'Optional conversation attachment ids (images or files from [attachments: ...]) to copy into the worker workspace.',
+        'Optional attachment ids from earlier turns (from [attachments: ...]) to copy into the worker workspace. Attachments on the current user message are forwarded automatically.',
     }),
   ),
   mount: opt(
@@ -1055,15 +1197,14 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const p = params as {
           title: string;
           goal: string;
+          contextMessageIds?: number[];
           context?: string;
-          summary?: string;
           mandate?: TaskMandate;
           repository?: string;
           mount?: string;
           project?: string;
           repositories?: RepoChoice[];
           branch?: string;
-          willAsk?: string[];
           runtime?: string;
           model?: string;
           thinking?: string;
@@ -1102,9 +1243,18 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           rawResolvedMount && singleProjectReadOnly && rawResolvedMount.mode !== 'git-worktree'
             ? { ...rawResolvedMount, mode: 'read-only' as const }
             : rawResolvedMount;
-        const rawIds = [...new Set((p.attachmentIds ?? []).map((id) => id.trim()).filter(Boolean))];
-        if (rawIds.length > ATTACHMENTS_PER_MESSAGE)
+        const explicitIds = [
+          ...new Set((p.attachmentIds ?? []).map((id) => id.trim()).filter(Boolean)),
+        ];
+        if (explicitIds.length > ATTACHMENTS_PER_MESSAGE)
           throw new Error(t('assistant.tooManyAttachments', { max: ATTACHMENTS_PER_MESSAGE }));
+        const autoTriggerIds = (deps.triggerAttachmentIds ?? [])
+          .map((id) => id.trim())
+          .filter(Boolean);
+        const rawIds = [...new Set([...explicitIds, ...autoTriggerIds])].slice(
+          0,
+          ATTACHMENTS_PER_MESSAGE,
+        );
         const taskAttachments: TaskAttachmentInput[] = [];
         for (const id of rawIds) {
           const loaded = deps.attachments?.readFile(id);
@@ -1128,16 +1278,44 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const skillIds = [
           ...new Set((p.skillIds ?? []).map((id) => id.trim()).filter(Boolean)),
         ].filter((id) => enabledSkillSet.has(id));
-        const references: TaskReferenceInput[] = context
-          ? [
-              {
-                label: 'conversation-context',
-                inlineText: context,
-                fileName: 'conversation-context.md',
-                untrusted: true,
-              },
-            ]
-          : [];
+        const selectedConversation = collectSelectedConversation(
+          ledger,
+          deps.triggerMessageId,
+          p.contextMessageIds,
+        );
+        const quotedContext = deps.triggerAboutContext?.trim() || undefined;
+        const references: TaskReferenceInput[] = [
+          ...(selectedConversation
+            ? [
+                {
+                  label: 'conversation-history',
+                  inlineText: selectedConversation.transcript,
+                  fileName: 'conversation.md',
+                  untrusted: true,
+                },
+              ]
+            : []),
+          ...(quotedContext
+            ? [
+                {
+                  label: 'quoted-context',
+                  inlineText: quotedContext,
+                  fileName: 'quoted-context.md',
+                  untrusted: true,
+                },
+              ]
+            : []),
+          ...(context
+            ? [
+                {
+                  label: 'conversation-context',
+                  inlineText: context,
+                  fileName: 'conversation-context.md',
+                  untrusted: true,
+                },
+              ]
+            : []),
+        ];
 
         const requestedRuntime = p.runtime?.trim();
         // Server-side mandate invariant: repositories, writable/git-worktree local mounts, and
@@ -1356,41 +1534,89 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             ? `\n\n[${t(allImages ? 'assistant.imageCount' : 'assistant.attachmentCount', { count: taskAttachments.length })}]`
             : '';
         const branch = multi
-          ? plannedBranchName(p.branch)
+          ? multi.hasGitWrite
+            ? plannedBranchName(p.branch)
+            : undefined
           : (repository || resolvedMount?.mode === 'git-worktree') && p.branch?.trim()
             ? plannedBranchName(p.branch)
             : undefined;
+        const inPlaceWrite =
+          resolvedMount?.mode === 'read-write' || multi?.hasInPlaceWrite === true;
+        const hasGitTarget = Boolean(
+          repository || resolvedMount?.mode === 'git-worktree' || multi?.hasGitWrite,
+        );
+        const localWhereBase = resolvedMount
+          ? singleProjectName && singleProjectName !== resolvedMount.alias
+            ? t('taskProposal.whereProject', {
+                project: singleProjectName,
+                alias: resolvedMount.alias,
+              })
+            : singleProjectName || t('mounts.where', { alias: resolvedMount.alias })
+          : undefined;
         const where = multi
           ? multi.project
             ? t('task.repos.whereProject', { project: multi.project, count: multi.repos.length })
             : t('task.repos.where', { count: multi.repos.length })
           : repository ||
-            (resolvedMount
-              ? t('mounts.where', { alias: resolvedMount.alias })
-              : t('taskProposal.whereReadOnly'));
-        const summary = summarizeGoal(goal, p.summary);
+            (resolvedMount && localWhereBase
+              ? resolvedMount.mode === 'read-only'
+                ? t('taskProposal.whereReadOnlyLabel', { target: localWhereBase })
+                : localWhereBase
+              : t('taskProposal.whereStandalone'));
+        const summary = summarizeGoal(goal);
         const willAsk = inferProposalWillAsk({
-          assistantWillAsk: p.willAsk,
           title,
           goal,
           runtime,
           repository: repository || undefined,
-          ...(repository ? { branchPlanned: Boolean(branch) } : {}),
+          hasGitTarget,
+          ...(hasGitTarget ? { branchPlanned: Boolean(branch) } : {}),
           mandate: effectiveMandate,
           workerApprovalMode: savedCfg.approvalMode,
           approvalMode: deps.gate.mode(),
         });
-        const memoryCount =
-          (ledger.memory.activeByUri('user/profile') ? 1 : 0) +
-          (repository && ledger.memory.activeByUri(`repos/${repository}`) ? 1 : 0);
+        const memoryRepoName = repository
+          ? repository
+          : resolvedMount?.mode === 'git-worktree'
+            ? `mount:${resolvedMount.alias}`
+            : undefined;
+        const memoryProjectName = multi?.project ?? singleProjectName;
+        const matchedMemories = ledger.memory.resolveWorkerMemories(
+          memoryRepoName,
+          memoryProjectName,
+        );
+        const memoryLabels = [
+          ...(matchedMemories.profile ? [t('taskProposal.context.memoryProfile')] : []),
+          ...(matchedMemories.project ? [t('taskProposal.context.memoryProject')] : []),
+          ...(matchedMemories.repo ? [t('taskProposal.context.memoryRepo')] : []),
+        ];
+        const attachmentNames = taskAttachments
+          .map((a) => a.filename?.trim() ?? '')
+          .filter(Boolean);
+        const contextTaskTitles = contextTaskIds
+          .map((id) => ledger.tasks.get(id)?.title?.trim() ?? '')
+          .filter(Boolean);
         const contextItems = buildProposalContextItems({
-          memoryCount,
+          ...(selectedConversation ? { conversationTurns: selectedConversation.count } : {}),
+          ...(quotedContext ? { hasQuotedContext: true } : {}),
+          memoryLabels,
+          attachmentNames,
           attachmentCount: taskAttachments.length,
           allImages,
+          contextTaskTitles,
           contextTaskCount: contextTaskIds.length,
+          skillNames: skillIds,
           skillCount: skillIds.length,
-          hasReference: references.length > 0,
+          hasReference: Boolean(context),
         });
+        const previewParts: string[] = [];
+        if (selectedConversation) previewParts.push(selectedConversation.transcript);
+        if (quotedContext) previewParts.push(quotedContext);
+        if (context) previewParts.push(context);
+        const contextPreview =
+          previewParts.length > 0
+            ? clampText(previewParts.join('\n\n---\n\n'), PROPOSAL_CONTEXT_PREVIEW_MAX)
+            : undefined;
         const proposal: TaskProposalInput = {
           title,
           runtime,
@@ -1412,10 +1638,20 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             : {}),
           mandate: effectiveMandate,
           where,
+          ...(inPlaceWrite ? { inPlaceWrite: true } : {}),
           summary,
           goal,
+          ...(contextPreview ? { context: contextPreview } : {}),
           willAsk,
           ...(contextItems.length > 0 ? { contextItems } : {}),
+          handoffMeta: {
+            ...(inPlaceWrite ? { inPlaceWrite: true } : {}),
+            ...(resolvedMount ? { mount: resolvedMount.alias } : {}),
+            ...(skillIds.length > 0 ? { skillIds } : {}),
+            ...(rawIds.length > 0 ? { attachmentIds: rawIds } : {}),
+            ...(contextTaskIds.length > 0 ? { contextTaskIds } : {}),
+            ...(selectedConversation ? { contextMessageIds: selectedConversation.ids } : {}),
+          },
         };
         return gated(
           deps,
@@ -1427,7 +1663,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             preview: formatProposalPreview(proposal, imageNote),
             // In-place read-write host mounts (standalone or inside a multi-folder project) have no
             // git branch isolation, so edits are not automatically reversible.
-            reversible: resolvedMount?.mode !== 'read-write' && !multi?.hasInPlaceWrite,
+            reversible: !inPlaceWrite,
             why: t('assistant.why.startTask'),
             scope: multi
               ? `assistant.start_task:repos:${multi.repos

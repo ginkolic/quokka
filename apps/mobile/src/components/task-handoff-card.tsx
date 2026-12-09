@@ -18,7 +18,7 @@ import type { Approval, Task, TaskProposal } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { ArrowBendUpLeft, CaretDown, CaretRight, ListChecks } from 'phosphor-react-native';
+import { ArrowBendUpLeft, CaretDown, CaretRight, ListChecks, Warning } from 'phosphor-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
@@ -31,6 +31,7 @@ import {
   HANDOFF_FEEDBACK_MAX,
   HANDOFF_GOAL_MAX,
   hasDistinctProposalGoal,
+  hasProposalContextPreview,
   resolveLiveProposal,
   submitProposalDecision,
   type HandoffDecisionPayload,
@@ -87,6 +88,7 @@ export function TaskHandoffCard({
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [showGoal, setShowGoal] = useState(false);
+  const [showContext, setShowContext] = useState(false);
   const [showWhy, setShowWhy] = useState(false);
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalDraft, setGoalDraft] = useState(persisted.goal);
@@ -281,6 +283,7 @@ export function TaskHandoffCard({
 
   const workerText = formatHandoffWorker(proposal);
   const contextText = formatHandoffContext(proposal);
+  const hasContextPreview = hasProposalContextPreview(proposal);
   const willAskText = formatHandoffWillAsk(proposal);
   const whyAsk = formatHandoffWhyAsk(proposal);
   const whatText = proposal.summary || proposal.goal;
@@ -389,15 +392,28 @@ export function TaskHandoffCard({
                 {t('handoff.field.where')}
               </Text>
               {proposal.repositories?.length ? (
-                <View style={styles.fieldValue}>
+                <View style={[styles.fieldValue, { gap: theme.space['2'] }]}>
                   <HandoffRepos
                     proposal={proposal}
                     edits={repoEdits}
                     onChange={setRepoEdits}
                     disabled={busy || offline}
                   />
+                  {proposal.inPlaceWrite ? (
+                    <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
+                      <Warning size={16} color={theme.color['status.needsYou']} />
+                      <Text
+                        style={[
+                          textStyle(theme, 'caption', 'medium'),
+                          { color: theme.color['status.needsYou'], flexShrink: 1 },
+                        ]}
+                      >
+                        {t('handoff.inPlaceWrite')}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
-              ) : (
+              ) : proposal.repository ? (
                 <Text
                   style={[
                     styles.fieldValue,
@@ -405,34 +421,67 @@ export function TaskHandoffCard({
                     { color: theme.color['text.primary'] },
                   ]}
                 >
-                  {proposal.repository ? (
+                  <Text
+                    style={[monoStyle(theme, 'secondary'), { color: theme.color['text.primary'] }]}
+                  >
+                    {proposal.repository}
+                  </Text>
+                  {' · '}
+                  {proposal.branch ? (
                     <>
+                      {`${t('handoff.newBranch')} `}
                       <Text
                         style={[
                           monoStyle(theme, 'secondary'),
                           { color: theme.color['text.primary'] },
                         ]}
                       >
-                        {proposal.repository}
+                        {proposal.branch}
                       </Text>
-                      {proposal.branch ? (
-                        <>
-                          {` · ${t('handoff.newBranch')} `}
-                          <Text
-                            style={[
-                              monoStyle(theme, 'secondary'),
-                              { color: theme.color['text.primary'] },
-                            ]}
-                          >
-                            {proposal.branch}
-                          </Text>
-                        </>
-                      ) : null}
                     </>
                   ) : (
-                    proposal.where
+                    <Text style={{ color: theme.color['text.secondary'] }}>
+                      {t('handoff.detachedCopy')}
+                    </Text>
                   )}
                 </Text>
+              ) : (
+                <View style={[styles.fieldValue, { gap: theme.space['1'] }]}>
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'regular'),
+                      { color: theme.color['text.primary'] },
+                    ]}
+                  >
+                    {proposal.where}
+                    {proposal.branch ? (
+                      <>
+                        {` · ${t('handoff.newBranch')} `}
+                        <Text
+                          style={[
+                            monoStyle(theme, 'secondary'),
+                            { color: theme.color['text.primary'] },
+                          ]}
+                        >
+                          {proposal.branch}
+                        </Text>
+                      </>
+                    ) : null}
+                  </Text>
+                  {proposal.inPlaceWrite ? (
+                    <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
+                      <Warning size={16} color={theme.color['status.needsYou']} />
+                      <Text
+                        style={[
+                          textStyle(theme, 'caption', 'medium'),
+                          { color: theme.color['status.needsYou'], flexShrink: 1 },
+                        ]}
+                      >
+                        {t('handoff.inPlaceWrite')}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
               )}
             </View>
 
@@ -492,15 +541,6 @@ export function TaskHandoffCard({
                   </View>
                 ) : (
                   <View style={{ gap: theme.space['1'] }}>
-                    <CollapsibleText
-                      text={whatText}
-                      maxLines={4}
-                      maxChars={220}
-                      style={[
-                        textStyle(theme, 'secondary', 'regular'),
-                        { color: theme.color['text.primary'] },
-                      ]}
-                    />
                     {hasDistinctGoal && showGoal ? (
                       <View
                         style={{
@@ -508,14 +548,23 @@ export function TaskHandoffCard({
                           borderRadius: theme.radius.button,
                           paddingHorizontal: theme.space['3'],
                           paddingVertical: theme.space['2'],
-                          marginTop: theme.space['1'],
                         }}
                       >
                         <Markdown compact surface="sunken">
                           {proposal.goal}
                         </Markdown>
                       </View>
-                    ) : null}
+                    ) : (
+                      <CollapsibleText
+                        text={whatText}
+                        maxLines={4}
+                        maxChars={220}
+                        style={[
+                          textStyle(theme, 'secondary', 'regular'),
+                          { color: theme.color['text.primary'] },
+                        ]}
+                      />
+                    )}
                     <View style={[styles.wrapRow, { gap: theme.space['3'] }]}>
                       {hasDistinctGoal ? (
                         <Pressable
@@ -569,7 +618,7 @@ export function TaskHandoffCard({
               </View>
             </View>
 
-            {contextText ? (
+            {contextText || hasContextPreview ? (
               <View style={[styles.detailRow, { columnGap: theme.space['3'] }]}>
                 <Text
                   style={[
@@ -580,15 +629,78 @@ export function TaskHandoffCard({
                 >
                   {t('handoff.field.context')}
                 </Text>
-                <Text
-                  style={[
-                    styles.fieldValue,
-                    textStyle(theme, 'secondary', 'regular'),
-                    { color: theme.color['text.secondary'] },
-                  ]}
-                >
-                  {contextText}
-                </Text>
+                <View style={[styles.fieldValue, { gap: theme.space['1'] }]}>
+                  {contextText ? (
+                    <Text
+                      style={[
+                        textStyle(theme, 'secondary', 'regular'),
+                        { color: theme.color['text.secondary'] },
+                      ]}
+                    >
+                      {contextText}
+                    </Text>
+                  ) : null}
+                  {hasContextPreview ? (
+                    <>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: showContext }}
+                        disabled={busy}
+                        onPress={() => setShowContext((open) => !open)}
+                        style={({ pressed }) => [
+                          styles.inlineRow,
+                          {
+                            minHeight: theme.size.touch,
+                            gap: theme.space['1'],
+                            opacity: pressed ? 0.7 : 1,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            textStyle(theme, 'caption', 'medium'),
+                            { color: theme.color['text.secondary'] },
+                          ]}
+                        >
+                          {t(showContext ? 'handoff.hideContext' : 'handoff.showContext')}
+                        </Text>
+                        <CaretDown
+                          size={14}
+                          color={theme.color['text.muted']}
+                          style={showContext ? { transform: [{ rotate: '180deg' }] } : undefined}
+                        />
+                      </Pressable>
+                      {showContext ? (
+                        <View
+                          style={{
+                            backgroundColor: theme.color['surface.sunken'],
+                            borderRadius: theme.radius.button,
+                            paddingHorizontal: theme.space['3'],
+                            paddingVertical: theme.space['2'],
+                            gap: theme.space['1'],
+                          }}
+                        >
+                          <Text
+                            style={[
+                              textStyle(theme, 'caption', 'regular'),
+                              { color: theme.color['text.muted'] },
+                            ]}
+                          >
+                            {t('handoff.contextNote')}
+                          </Text>
+                          <Text
+                            style={[
+                              textStyle(theme, 'secondary', 'regular'),
+                              { color: theme.color['text.primary'] },
+                            ]}
+                          >
+                            {proposal.context}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </>
+                  ) : null}
+                </View>
               </View>
             ) : null}
 

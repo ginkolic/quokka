@@ -128,6 +128,30 @@ test('renderTaskBrief enforces 4-layer separation, tag escaping, runtime profile
   });
   assert.match(withDelta, /^看新截图\n\n<turn-attachments /);
   assert.match(withDelta, /\.quokka\/attachments\/image-2\.png/);
+
+  // 4. Multi-folder projects containing plain localFolder entries never emit "on the branch undefined".
+  const mixedPrompt = renderTaskBrief(
+    {
+      ...builtinBrief,
+      mandate: 'workspace-write',
+      workspace: {
+        kind: 'repos',
+        repos: [
+          { dir: 'api', name: 'acme/api', access: 'write', branch: 'feat-1' },
+          { dir: 'notes', name: 'notes', access: 'write', localFolder: true },
+          { dir: 'docs', name: 'docs', access: 'readonly', localFolder: true },
+        ],
+      },
+    },
+    { hasSystemPrompt: false, hasNativePlan: false },
+  );
+  assert.doesNotMatch(mixedPrompt, /on the branch undefined/);
+  assert.match(mixedPrompt, /api\/: acme\/api, on the branch feat-1/);
+  assert.match(
+    mixedPrompt,
+    /notes\/: notes, local folder \(in-place writable; not a git repository\)/,
+  );
+  assert.match(mixedPrompt, /docs\/: docs, local folder \(read-only reference\)/);
 });
 
 test('fixGoal isolates CI logs inside <external-data> and stages long logs with tail excerpt', () => {
@@ -273,7 +297,6 @@ test('start_task rejects overly long goal, isolates context, exposes contextItem
       [
         fauxToolCall('start_task', {
           title: '修复表单校验',
-          summary: '修复登录表单校验并补测试',
           goal: '修复登录表单校验逻辑并补单测。',
           context: longContext,
           repository: 'acme/web',
@@ -292,8 +315,9 @@ test('start_task rejects overly long goal, isolates context, exposes contextItem
 
   const [card] = running.gate.list();
   assert.ok(card);
-  assert.ok(card.proposal?.contextItems?.includes('记忆：1 条'));
+  assert.ok(card.proposal?.contextItems?.includes('个人偏好'));
   assert.ok(card.proposal?.contextItems?.includes('含参考资料'));
+  assert.ok(card.proposal?.context?.includes('Background note:'));
   assert.equal(card.editable, true);
 
   // Approve with inline edited goal.
@@ -377,4 +401,102 @@ test('start_task rejects overly long goal, isolates context, exposes contextItem
   assert.match(freshTurn.prompt, /\.quokka\/context\/prior-turns\.md/);
   const turnLine = freshTurn.prompt.match(/- Turn 1: (.+)/)?.[1] ?? '';
   assert.ok(turnLine.length <= PRIOR_SUMMARY_INLINE_MAX + 5);
+});
+
+test('start_task contextMessageIds cherry-picks topic A across interleaved topic B, tolerates assistant/invalid ids, auto-forwards attachments & [about], and keeps context out of proposalIntent', async (t) => {
+  const { running, script, api, idle, capturedTurns } = await setupDaemon(t);
+  running.gate.setMode('ask');
+
+  // Turn 1 (Topic A): agree on schema constraint.
+  script(
+    fauxAssistantMessage([fauxText('好的，建议先保留旧接口并做双写兼容，不动数据库 schema。')]),
+  );
+  await api('/assistant/messages', {
+    method: 'POST',
+    body: JSON.stringify({ text: '登录重构时注意不要改数据库 schema，用兼容层过渡。' }),
+  });
+  await idle();
+
+  // Turn 2 (Topic B): unrelated weather question interleaved in the same single stream.
+  script(fauxAssistantMessage([fauxText('明天上海多云，12~18°C。')]));
+  await api('/assistant/messages', {
+    method: 'POST',
+    body: JSON.stringify({ text: '顺便问下明天上海天气怎么样？' }),
+  });
+  await idle();
+
+  const afterTwo = (await (await api('/assistant')).json()) as {
+    messages: { id: number; role: string; text: string }[];
+  };
+  const topicAUserMsg = afterTwo.messages.find(
+    (m) => m.role === 'user' && m.text.includes('不要改数据库 schema'),
+  );
+  const topicAAssistantMsg = afterTwo.messages.find(
+    (m) => m.role === 'assistant' && m.text.includes('双写兼容'),
+  );
+  assert.ok(topicAUserMsg);
+  assert.ok(topicAAssistantMsg);
+
+  // Turn 3 (Topic A again): verify model context shows [#id], pick Topic A by id (plus duplicate
+  // assistant id and non-existent id 999999 to verify dedupe & fault-tolerance), skip Topic B.
+  const shot = running.assistant.uploadAttachment(PNG_1X1, 'image/png', 'oauth-bug.png');
+  let sawIdTag = false;
+  script(
+    (ctx) => {
+      sawIdTag = JSON.stringify(ctx.messages).includes(`[#${topicAUserMsg.id}]`);
+      return fauxAssistantMessage(
+        [
+          fauxToolCall('start_task', {
+            title: '修复 OAuth 登录回调',
+            goal: '按刚才商定的约束修复 OAuth 登录回调失效。',
+            contextMessageIds: [topicAUserMsg.id, topicAAssistantMsg.id, 999_999],
+            repository: 'acme/web',
+            branch: 'fix-oauth',
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      );
+    },
+    fauxAssistantMessage([fauxText('已准备好任务提案，请确认开始。')]),
+  );
+  await api('/assistant/messages', {
+    method: 'POST',
+    body: JSON.stringify({
+      text: '按刚聊的开任务修一下，报错看这张图。',
+      attachmentIds: [shot.id],
+      about: { messageId: topicAAssistantMsg.id },
+    }),
+  });
+  await idle();
+
+  assert.equal(sawIdTag, true, 'user messages in assistant context expose immutable [#id] tags');
+  const [card] = running.gate.list();
+  assert.ok(card?.proposal);
+  assert.ok(card.proposal.contextItems?.includes('关联对话（1 轮）'));
+  assert.ok(card.proposal.contextItems?.includes('引用上下文'));
+  assert.ok(card.proposal.contextItems?.includes('附件：oauth-bug.png'));
+  assert.ok(card.proposal.context?.includes('不要改数据库 schema'));
+  assert.ok(card.proposal.context?.includes('双写兼容'));
+  assert.equal(
+    card.proposal.context?.includes('上海天气'),
+    false,
+    'interleaved Topic B is skipped',
+  );
+
+  // Approve and verify worker receives Topic A verbatim without Topic B, plus quoted-context & image,
+  // while settled task intent excludes untrusted reference context.
+  const started = await running.gate.decideAsync(card.id, 'once');
+  const taskId = started.proposal?.taskId;
+  assert.ok(taskId);
+  const settled = (await running.tasks.settled(taskId))!;
+  assert.doesNotMatch(settled.intent ?? '', /双写兼容/);
+
+  const turn1 = capturedTurns[0]!;
+  assert.match(turn1.prompt, /<source label="conversation-history" trust="untrusted">/);
+  assert.match(turn1.prompt, /不要改数据库 schema/);
+  assert.match(turn1.prompt, /双写兼容/);
+  assert.doesNotMatch(turn1.prompt, /上海天气/);
+  assert.doesNotMatch(turn1.prompt, /12~18/);
+  assert.match(turn1.prompt, /<source label="quoted-context" trust="untrusted">/);
+  assert.equal(turn1.images?.length, 1);
 });

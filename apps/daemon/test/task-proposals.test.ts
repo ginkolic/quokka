@@ -21,7 +21,7 @@ import {
   summarizeGoal,
 } from '../src/assistant/proposal.ts';
 import { startDaemon } from '../src/daemon.ts';
-import { tempDir } from './helpers.ts';
+import { mountTempDir, tempDir } from './helpers.ts';
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
@@ -223,12 +223,10 @@ test('task proposal "开始" returns created taskId, uses planned branch, and pe
       [
         fauxToolCall('start_task', {
           title: '修复窄屏下登录按钮错位（#140）',
-          summary: '在 360 像素宽复现，修好按钮的位置，补一条窄屏截图测试',
           goal: '在 360 像素宽复现并修复按钮位置，补充窄屏截图测试，之后在 #140 回复。',
           repository: 'acme/web',
           branch: 'fix-140-login',
           model: 'gpt-5',
-          willAsk: ['推送分支', '在 #140 发评论'],
         }),
       ],
       { stopReason: 'toolUse' },
@@ -250,7 +248,10 @@ test('task proposal "开始" returns created taskId, uses planned branch, and pe
   assert.equal(card.proposal?.repository, 'acme/web');
   assert.equal(card.proposal?.branch, 'fix-140-login');
   assert.equal(card.proposal?.where, 'acme/web');
-  assert.equal(card.proposal?.summary, '在 360 像素宽复现，修好按钮的位置，补一条窄屏截图测试');
+  assert.equal(
+    card.proposal?.summary,
+    '在 360 像素宽复现并修复按钮位置，补充窄屏截图测试，之后在 #140 回复。',
+  );
   assert.deepEqual(card.proposal?.willAsk, ['推送分支', '在 #140 发评论', '运行终端命令']);
   assert.equal(card.proposal?.state, 'waiting');
 
@@ -420,7 +421,7 @@ test('task proposal "先不用" marks proposal skipped, records notice, and star
 
   const [card] = running.gate.list();
   assert.ok(card);
-  assert.equal(card.proposal?.where, '只读资料');
+  assert.equal(card.proposal?.where, '独立工作区');
   assert.equal(card.proposal?.repository, undefined);
   assert.equal(card.proposal?.branch, undefined);
 
@@ -525,4 +526,129 @@ test('the start-task card never promises to ask about steps inside the workspace
   assert.ok(items.includes('调用 gh api'));
   assert.ok(items.includes('推送分支'));
   assert.ok(items.includes('运行终端命令'));
+});
+
+test('local projects disclose git-worktree branch, in-place write risk, multi-repo push willAsk, memory labels, and revise fidelity', async (t) => {
+  const { running, script, say, api, idle } = await setup(t);
+  running.gate.setMode('ask');
+
+  // Create two local directories: one git repo (git-worktree) and one ordinary folder (read-write).
+  const base = mountTempDir(t);
+  const localGitDir = join(base, 'local-app');
+  const localNotesDir = join(base, 'local-notes');
+  execFileSync('git', ['init', '-q', '-b', 'main', localGitDir]);
+  writeFileSync(join(localGitDir, 'README.md'), '# local app\n');
+  git(localGitDir, 'add', '.');
+  git(localGitDir, 'commit', '-qm', 'init');
+  execFileSync('mkdir', ['-p', localNotesDir]);
+  writeFileSync(join(localNotesDir, 'todo.md'), '- item\n');
+
+  running.ledger.mounts.add('local-app', localGitDir, 'git-worktree');
+  running.ledger.mounts.add('local-notes', localNotesDir, 'read-write');
+  running.ledger.projects.save({
+    name: 'WebApp',
+    repositories: [{ source: 'local', ref: 'local-app', readonly: false }],
+  });
+  running.ledger.projects.save({
+    name: 'Notes',
+    repositories: [{ source: 'local', ref: 'local-notes', readonly: false }],
+  });
+  running.ledger.memory.upsert({
+    uri: 'user/profile',
+    abstract: '偏好简洁中文',
+    overview: '偏好简洁中文回复',
+    status: 'active',
+    origin: 'explicit',
+  });
+  running.ledger.memory.upsert({
+    uri: 'projects/webapp',
+    abstract: 'WebApp 规范',
+    overview: '使用 pnpm test 验收',
+    status: 'active',
+    origin: 'explicit',
+  });
+  running.ledger.memory.upsert({
+    uri: 'repos/local/local-app',
+    abstract: 'local-app 规范',
+    overview: '保持零外部依赖',
+    status: 'active',
+    origin: 'explicit',
+  });
+
+  // 1) Single local git-worktree project -> shows project name, branch, pushBranch in willAsk, and all 3 memory labels.
+  script(
+    fauxAssistantMessage(
+      [
+        fauxToolCall('start_task', {
+          title: '修本地项目测试',
+          goal: '修好 local-app 的构建问题。',
+          project: 'WebApp',
+          branch: 'fix-local',
+          context: 'CI 报错：missing export',
+        }),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage([fauxText('已提议本地项目任务。')]),
+  );
+  await say('修一下 WebApp');
+  await idle();
+  const gitCard = running.gate.list().find((c) => c.proposal?.title === '修本地项目测试');
+  assert.ok(gitCard?.proposal);
+  assert.equal(gitCard.proposal.where, 'WebApp（local-app）');
+  assert.equal(gitCard.proposal.branch, 'fix-local');
+  assert.equal(gitCard.proposal.inPlaceWrite, undefined);
+  assert.ok(gitCard.proposal.willAsk.includes('推送分支'));
+  assert.ok(gitCard.proposal.contextItems?.includes('个人偏好、项目记忆、仓库记忆'));
+  assert.ok(gitCard.proposal.context?.includes('CI 报错：missing export'));
+
+  // Press 改一下 on a branchless proposal (verify no empty `(branch )` and full handoffMeta fidelity).
+  let reviseMessages = '';
+  script((ctx) => {
+    reviseMessages = JSON.stringify(ctx.messages);
+    return fauxAssistantMessage([fauxText('好的，稍后调整。')]);
+  });
+  await api(`/approvals/${gitCard.id}/decision`, {
+    method: 'POST',
+    body: JSON.stringify({ answer: 'revise', feedback: '改用 pi' }),
+  });
+  await idle();
+  assert.match(reviseMessages, /Previous project: WebApp/);
+  assert.match(reviseMessages, /mount.*local-app/);
+  assert.match(reviseMessages, /CI 报错：missing export/);
+
+  // 2) Single local ordinary folder (read-write) -> sets inPlaceWrite=true and reversible=false.
+  script(
+    fauxAssistantMessage(
+      [
+        fauxToolCall('start_task', {
+          title: '整理本地笔记',
+          goal: '整理 todo.md 里的待办事项。',
+          project: 'Notes',
+        }),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage([fauxText('已提议原地修改任务。')]),
+  );
+  await say('帮我整理 Notes');
+  await idle();
+  const notesCard = running.gate.list().find((c) => c.proposal?.title === '整理本地笔记');
+  assert.ok(notesCard?.proposal);
+  assert.equal(notesCard.proposal.inPlaceWrite, true);
+  assert.equal(notesCard.reversible, false);
+  assert.ok(notesCard.preview?.includes('原地修改（不建分支）'));
+  assert.equal(notesCard.proposal.willAsk.includes('推送分支'), false);
+
+  // 3) inferProposalWillAsk honors hasGitTarget for multi-repo proposals where repository is omitted.
+  const multiWillAsk = inferProposalWillAsk({
+    title: '跨仓改接口',
+    goal: '更新接口并创建 PR',
+    runtime: 'codex',
+    hasGitTarget: true,
+    branchPlanned: true,
+    approvalMode: 'ask',
+  });
+  assert.ok(multiWillAsk.includes('推送分支'));
+  assert.ok(multiWillAsk.includes('创建 PR'));
 });

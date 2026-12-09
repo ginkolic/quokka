@@ -40,7 +40,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 45;
+export const LEDGER_SCHEMA = 46;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1156,6 +1156,13 @@ const MIGRATIONS: Record<number, MigrationStep> = {
         insertRepo.run(id, 'local', m.alias, m.mode === 'read-only' ? 1 : 0);
       }
     }
+  },
+  46: (db) => {
+    // Persist read-only handoff reference context preview and internal handoff metadata on
+    // `task_proposal` so cards can preview reference context and disclose in-place writes, and
+    // "改一下" preserves attached skills/attachments/context cleanly.
+    addColumnIfMissing(db, 'task_proposal', 'context', 'TEXT');
+    addColumnIfMissing(db, 'task_proposal', 'handoff_meta', 'TEXT');
   },
 };
 

@@ -271,7 +271,7 @@ function renderRows(
       hasUser = true;
       const body = row.body as StoredUserBody;
       const ids = Array.isArray(body.attachments) ? body.attachments : [];
-      const timeSuffix = `[Now: ${formatTime(row.at)}]`;
+      const timeSuffix = `[Now: ${formatTime(row.at)}] [#${row.id}]`;
       if (ids.length === 0) {
         if (typeof body.content === 'string') {
           const content = body.content ? `${body.content}\n\n${timeSuffix}` : timeSuffix;
