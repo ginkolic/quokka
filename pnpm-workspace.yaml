@@ -20,6 +20,12 @@ allowBuilds:
   # Transitive dependency of electron-builder's Squirrel.Windows target (unused; desktop packs NSIS/portable).
   electron-winstaller: false
 
+minimumReleaseAgeExclude:
+  - '@earendil-works/pi-agent-core@1.9.0'
+  - '@earendil-works/pi-ai@1.9.0'
+  - '@earendil-works/pi-schema@1.9.0'
+  - '@earendil-works/pi-telemetry@1.9.0'
+
 overrides:
   # @anthropic-ai/sandbox-runtime@0.0.83 imports `zod/v3` specifically so consumers can resolve
   # `zod` to v4 without breaking v3 schemas (resolves GHSA-mrhx-c7xc-m3w5 on zod@3.25.76).

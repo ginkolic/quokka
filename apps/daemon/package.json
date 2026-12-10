@@ -24,9 +24,9 @@
   "dependencies": {
     "@agentclientprotocol/sdk": "2.12.1",
     "@anthropic-ai/sandbox-runtime": "0.0.83",
-    "@earendil-works/pi-agent-core": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-schema": "1.8.0",
+    "@earendil-works/pi-agent-core": "1.9.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-schema": "1.9.0",
     "@quokka/plugin-feishu": "workspace:*",
     "@quokka/plugin-github": "workspace:*",
     "@quokka/plugin-sdk": "workspace:*",
