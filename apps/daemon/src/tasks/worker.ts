@@ -7,9 +7,7 @@ import type {
   ApprovalReasonCode,
   EffectKind,
   ImageMimeType,
-  LocalMountMode,
   TaskDraftKind,
-  TaskMandate,
   TaskStep,
   TaskStepCategory,
   WorkerApprovalModeChoice,
@@ -37,18 +35,10 @@ export interface WorkerFileAttachment {
   relativePath: string;
 }
 
-/** A user-configured named local space attached to a worker turn. */
-export interface WorkerMount {
-  alias: string;
-  mode: LocalMountMode;
-  /** Canonical real host directory path (never revealed to the main assistant). */
-  realPath: string;
-}
-
 /** Mechanical isolation tier of a worker runtime's shell/tool execution. */
-export type WorkerIsolation = 'isolated-sandbox' | 'workspace-sandbox' | 'host';
+export type WorkerIsolation = 'workspace-sandbox' | 'host';
 
-/** How a runtime guards against writes during `readonly-inspect` repository tasks (#249). */
+/** How a runtime guards against writes when inspecting a repository. */
 export type WorkerWriteGuard = 'enforced' | 'detect';
 
 /** One workspace-autonomous action recorded into the unified audit trail. */
@@ -110,8 +100,6 @@ export interface WorkerStreamDelta {
 
 export interface WorkerTurn {
   taskId: string;
-  /** Execution scope for this task (`readonly-compute` for builtin offline sandbox, or `workspace-write`). */
-  mandate?: TaskMandate;
   /** The task's workspace: a git worktree (named branch or detached) or an isolated directory. */
   cwd: string;
   /** The git branch the workspace is on; omitted for standalone (non-repository) tasks. */
@@ -138,8 +126,6 @@ export interface WorkerTurn {
   onRuntimeMeta?(meta: { model?: string; thinking?: string }): void;
   /** Optional reference images attached by the user and staged in the workspace. */
   images?: WorkerImage[];
-  /** Optional named local read-only directory attached to this turn. */
-  mount?: WorkerMount;
   /** Ephemeral per-task loopback Quokka MCP Gateway descriptor (revoked when the turn ends). */
   mcpGateway?: WorkerMcpGatewayInfo;
   /** Effective global approval mode for Quokka-side actions; external workers use `workerApprovalMode`. */
@@ -200,7 +186,7 @@ export interface WorkerRuntime {
   readonly name: string;
   /** Mechanical isolation tier of this runtime's shell/tool execution (`'host'` when omitted). */
   readonly isolation?: WorkerIsolation;
-  /** How this runtime guards writes under `readonly-inspect` (`'detect'` when omitted). */
+  /** How this runtime guards writes inside a detached/read-only worktree (`'detect'` when omitted). */
   readonly writeGuard?: WorkerWriteGuard;
   /** Native approval modes supported by this runtime (empty/omitted when it has no built-in approval). */
   readonly approvalModes?: () => readonly WorkerApprovalModeChoice[];

@@ -2,7 +2,7 @@
 // 1. Local separate-process stdio servers (with minimal env allowlist and optional sandbox wrap).
 // 2. Remote Streamable HTTP servers (JSON and SSE responses, Mcp-Session-Id, Bearer auth, 401 refresh).
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
-import { shellEnvironment } from '../sandbox/sandbox.ts';
+import { shellEnvironment } from '../platform/process.ts';
 import type { McpToolAnnotations } from './effects.ts';
 
 export const MCP_PROTOCOL_VERSION = '2025-06-18';

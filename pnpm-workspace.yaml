@@ -3,11 +3,7 @@ packages:
   - 'packages/*'
   - 'plugins/*'
 
-# Dependencies of @microsoft/mxc-sdk. Their install scripts never run, and both packages ship
-# the prebuilt assets that the Windows sandbox needs.
 allowBuilds:
-  koffi: false
-  node-pty: false
   # Dependencies of pi's Google provider. Their install scripts never run; the main assistant
   # calls providers over HTTP and needs nothing built.
   '@google/genai': false
@@ -19,8 +15,3 @@ allowBuilds:
   esbuild: false
   # Transitive dependency of electron-builder's Squirrel.Windows target (unused; desktop packs NSIS/portable).
   electron-winstaller: false
-
-overrides:
-  # @anthropic-ai/sandbox-runtime@0.0.83 imports `zod/v3` specifically so consumers can resolve
-  # `zod` to v4 without breaking v3 schemas (resolves GHSA-mrhx-c7xc-m3w5 on zod@3.25.76).
-  '@anthropic-ai/sandbox-runtime>zod': '^4.6.7'

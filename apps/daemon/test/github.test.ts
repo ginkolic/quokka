@@ -546,7 +546,6 @@ test('main assistant searches repos/PRs/CI, reads & replies by repository + numb
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => ({
       label: 'pi · faux',
       thinking: 'off' as const,
@@ -862,7 +861,6 @@ test('main assistant creates PR/issue on confirm-floor cards (with editable body
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(tempDir(t), 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => ({
       label: 'pi · faux',
       thinking: 'off' as const,
@@ -1164,7 +1162,6 @@ test('main assistant reads files, searches code, and reviews/merges PRs on confi
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(tempDir(t), 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => ({
       label: 'pi · faux',
       thinking: 'off' as const,

@@ -4,13 +4,7 @@
 import type { ApprovalMode, Grant } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { Stack, useRouter } from 'expo-router';
-import {
-  CaretDown,
-  CaretRight,
-  CircleIcon as Circle,
-  RadioButton,
-  Warning,
-} from 'phosphor-react-native';
+import { CaretRight, CircleIcon as Circle, RadioButton, Warning } from 'phosphor-react-native';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -46,7 +40,6 @@ export default function ApprovalsSettingsScreen() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [revoking, setRevoking] = useState<Grant | undefined>();
-  const [sandboxDetailOpen, setSandboxDetailOpen] = useState(false);
 
   const options: {
     mode: ApprovalMode;
@@ -54,7 +47,6 @@ export default function ApprovalsSettingsScreen() {
     body: 'settings.mode.askBody' | 'settings.mode.autoBody' | 'settings.mode.fullBody';
     subBody?: 'settings.approvals.autoSubBody';
     unavailable: string | undefined;
-    detail?: string | undefined;
   }[] = approvals
     ? [
         {
@@ -74,8 +66,7 @@ export default function ApprovalsSettingsScreen() {
           mode: 'full',
           title: 'settings.mode.full',
           body: 'settings.mode.fullBody',
-          unavailable: approvals.fullAccess ? undefined : (approvals.fullAccessReason ?? ''),
-          detail: approvals.fullAccess ? undefined : approvals.fullAccessDetail,
+          unavailable: undefined,
         },
       ]
     : [];
@@ -241,66 +232,6 @@ export default function ApprovalsSettingsScreen() {
                           )}
                         </View>
                       </Pressable>
-                      {opt.detail && (
-                        <View
-                          style={{
-                            paddingHorizontal: theme.space['4'],
-                            paddingBottom: theme.space['3'],
-                            paddingLeft: theme.space['4'] + 20 + theme.space['3'],
-                            gap: theme.space['2'],
-                          }}
-                        >
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityState={{ expanded: sandboxDetailOpen }}
-                            onPress={() => setSandboxDetailOpen((open) => !open)}
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              alignSelf: 'flex-start',
-                              minHeight: 44,
-                              gap: theme.space['1'],
-                            }}
-                          >
-                            <Text
-                              style={[
-                                textStyle(theme, 'caption', 'medium'),
-                                { color: theme.color['text.secondary'] },
-                              ]}
-                            >
-                              {t('settings.mode.detail')}
-                            </Text>
-                            <CaretDown
-                              size={16}
-                              color={theme.color['text.secondary']}
-                              style={{
-                                transform: [{ rotate: sandboxDetailOpen ? '180deg' : '0deg' }],
-                              }}
-                            />
-                          </Pressable>
-                          {sandboxDetailOpen && (
-                            <ScrollView
-                              nestedScrollEnabled
-                              style={{
-                                maxHeight: 180,
-                                backgroundColor: theme.color['surface.sunken'],
-                                borderRadius: theme.radius.mark,
-                              }}
-                              contentContainerStyle={{ padding: theme.space['3'] }}
-                            >
-                              <Text
-                                selectable
-                                style={[
-                                  monoStyle(theme, 'caption'),
-                                  { color: theme.color['text.secondary'] },
-                                ]}
-                              >
-                                {opt.detail}
-                              </Text>
-                            </ScrollView>
-                          )}
-                        </View>
-                      )}
                     </View>
                   );
                 })}

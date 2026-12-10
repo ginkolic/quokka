@@ -9,7 +9,7 @@ import { t } from '@quokka/strings';
 import type { Operation } from '../approvals/gate.ts';
 import { isReadOnlyGhApiCommand } from '../approvals/command-classify.ts';
 import { reasonShortText } from '../approvals/reason.ts';
-import { PROTECTED_WRITES } from '../sandbox/sandbox.ts';
+import { PROTECTED_WRITES } from '../platform/process.ts';
 
 const PREVIEW_MAX = 20_000;
 const TITLE_MAX = 80;

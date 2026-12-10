@@ -97,7 +97,6 @@ test('formatUsageBucketLabel and defaultSelectedBucketIndex handle every granula
   );
   assert.equal(usageGroupLabel('background'), '后台运行');
   assert.equal(usageSourceLabel('dreaming'), '记忆整理');
-  assert.equal(usageSourceLabel('triage'), '只读诊断');
 });
 
 test('usageSummary sends range and tzOffsetMinutes query params to GET /usage', async () => {

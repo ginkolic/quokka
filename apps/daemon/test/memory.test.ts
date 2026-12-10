@@ -551,7 +551,6 @@ test('end-to-end: save_memory blocks prompt injection in Auto mode, preserves fr
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => runtime,
     pluginsOn: [],
     // Custom judge: approves only when user's request actually mentions "记住".

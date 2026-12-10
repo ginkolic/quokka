@@ -153,7 +153,6 @@ async function startTestDaemon(t: TestContext) {
     stateDir: join(tempDir(t), 'state'),
     createBrief: false,
     plugins: [],
-    gate: { fullAccess: () => ({ available: true }) },
   });
   t.after(() => running.stop());
   const token = readFileSync(running.paths.apiToken, 'utf8').trim();

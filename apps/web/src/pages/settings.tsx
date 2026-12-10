@@ -13,7 +13,6 @@ import {
   setApprovalMode,
   setAssistant,
   setCleanup,
-  setTriage,
   cancelPluginSetup,
   addCustomMcpPlugin,
   removePlugin,
@@ -43,7 +42,6 @@ import type {
   SavedModel,
   Settings,
   ThinkingLevel,
-  TriageSetup,
   WorkerChoice,
   WorkerModelCatalog,
 } from '@quokka/protocol';
@@ -1057,7 +1055,6 @@ export function ApprovalModes({ approvals }: { approvals: Settings['approvals'] 
     body: 'settings.mode.askBody' | 'settings.mode.autoBody' | 'settings.mode.fullBody';
     subBody?: 'settings.approvals.autoSubBody';
     unavailable: string | undefined;
-    detail?: string | undefined;
   }[] = [
     {
       mode: 'auto',
@@ -1076,8 +1073,7 @@ export function ApprovalModes({ approvals }: { approvals: Settings['approvals'] 
       mode: 'full',
       title: 'settings.mode.full',
       body: 'settings.mode.fullBody',
-      unavailable: approvals.fullAccess ? undefined : (approvals.fullAccessReason ?? ''),
-      detail: approvals.fullAccess ? undefined : approvals.fullAccessDetail,
+      unavailable: undefined,
     },
   ];
   const radioRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -1115,7 +1111,7 @@ export function ApprovalModes({ approvals }: { approvals: Settings['approvals'] 
           </a>
         </div>
         <div role="radiogroup" aria-labelledby={modeHeadingId} className="flex flex-col gap-2">
-          {options.map(({ mode, title, body, subBody, unavailable: reason, detail }, index) => {
+          {options.map(({ mode, title, body, subBody, unavailable: reason }, index) => {
             const unavailable = reason !== undefined;
             const checked = approvals.mode === mode;
             return (
@@ -1169,21 +1165,6 @@ export function ApprovalModes({ approvals }: { approvals: Settings['approvals'] 
                     )}
                   </span>
                 </button>
-                {detail && (
-                  <details className="group/detail px-4 pb-2 pl-12">
-                    <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 text-caption text-text-secondary hover:text-text-primary">
-                      {t('settings.mode.detail')}
-                      <CaretDown
-                        aria-hidden
-                        size={16}
-                        className="transition-transform group-open/detail:rotate-180 motion-reduce:transition-none"
-                      />
-                    </summary>
-                    <p className="max-h-48 overflow-y-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption [overflow-wrap:anywhere] text-text-secondary">
-                      {detail}
-                    </p>
-                  </details>
-                )}
               </div>
             );
           })}
@@ -1586,15 +1567,7 @@ function WorkerConfigPanel({ runtime }: { runtime: WorkerChoice }) {
 }
 
 /** Which agent new tasks go to; one the assistant names for a task still wins. */
-function WorkerChoices({
-  workers,
-  triage,
-  sandboxDetail,
-}: {
-  workers: Settings['workers'];
-  triage: TriageSetup;
-  sandboxDetail?: string | undefined;
-}) {
+function WorkerChoices({ workers }: { workers: Settings['workers'] }) {
   const [error, setError] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState<string | undefined>();
@@ -1602,17 +1575,6 @@ function WorkerChoices({
   const [updateNote, setUpdateNote] = useState<Record<string, { ok: boolean; text: string }>>({});
   const name = useId();
   const detectedInstalled = (workers.detected ?? []).filter((agent) => agent.installed);
-  const builtin = workers.builtin;
-  const builtinChoice: WorkerChoice | undefined = builtin
-    ? {
-        name: 'builtin',
-        ...(builtin.model ? { model: builtin.model } : {}),
-        ...(builtin.thinking ? { thinking: builtin.thinking } : {}),
-        configurable: true,
-      }
-    : undefined;
-  const builtinOpen = expanded === 'builtin' && builtinChoice !== undefined;
-  const autoOpenAdvanced = Boolean((builtin && !builtin.sandboxAvailable) || triage.enabled);
 
   return (
     <div className="flex flex-col gap-6">
@@ -1799,143 +1761,6 @@ function WorkerChoices({
           <Lock aria-hidden size={16} className="mt-1 shrink-0" />
           <span>{t('settings.workers.cliNote')}</span>
         </div>
-      </div>
-
-      <details open={autoOpenAdvanced} className="group/advanced flex flex-col gap-3">
-        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-card border border-line bg-surface-card px-4 py-3 transition-colors hover:bg-surface-sunken/60">
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-secondary font-semibold text-text-primary">
-              {t('settings.workers.advancedTitle')}
-            </span>
-            <span className="text-caption text-text-secondary">
-              {t('settings.workers.advancedHint')}
-            </span>
-          </span>
-          <CaretDown
-            aria-hidden
-            size={16}
-            className="shrink-0 text-text-muted transition-transform group-open/advanced:rotate-180 motion-reduce:transition-none"
-          />
-        </summary>
-        <div className="mt-3 flex flex-col gap-6">
-          {builtin && builtinChoice && (
-            <div className="flex flex-col gap-3">
-              <h3 className="text-secondary font-semibold text-text-secondary">
-                {t('settings.workers.builtinSection')}
-              </h3>
-              <div className={`${cardClass} flex flex-col overflow-hidden`}>
-                <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-4 tablet:flex-nowrap">
-                  <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-text-primary">
-                        {t('settings.workers.builtinTitle')}
-                      </span>
-                      {builtin.sandboxAvailable && (
-                        <span className="inline-flex items-center gap-1 text-secondary text-status-done">
-                          <Check aria-hidden size={16} className="shrink-0" />
-                          {t('settings.workers.builtinSandboxReady')}
-                        </span>
-                      )}
-                    </div>
-                    {!builtin.sandboxAvailable && (
-                      <div className="flex flex-col gap-1">
-                        <span className="flex items-start gap-1 text-secondary break-words text-status-needs-you">
-                          <Warning aria-hidden size={16} className="mt-1 shrink-0" />
-                          <span className="min-w-0">
-                            {t('settings.workers.builtinSandboxOff', {
-                              reason: builtin.sandboxReason ?? '',
-                            })}
-                          </span>
-                        </span>
-                        {sandboxDetail && (
-                          <details className="group/detail">
-                            <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 text-caption text-text-secondary hover:text-text-primary">
-                              {t('settings.mode.detail')}
-                              <CaretDown
-                                aria-hidden
-                                size={16}
-                                className="transition-transform group-open/detail:rotate-180 motion-reduce:transition-none"
-                              />
-                            </summary>
-                            <p className="max-h-48 overflow-y-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption [overflow-wrap:anywhere] text-text-secondary">
-                              {sandboxDetail}
-                            </p>
-                          </details>
-                        )}
-                      </div>
-                    )}
-                    <span className={noteClass}>{t('settings.workers.builtinSubtitle')}</span>
-                    <span className="font-mono text-caption break-words text-text-muted">
-                      {builtin.toolchains.length > 0
-                        ? t('settings.workers.builtinToolchains', {
-                            tools: builtin.toolchains.join(', '),
-                          })
-                        : t('settings.workers.builtinNoToolchains')}
-                    </span>
-                    <span className="font-mono text-caption break-words text-text-muted">
-                      {builtin.model || builtin.thinking
-                        ? workerConfigSummary(builtinChoice)
-                        : t('settings.workers.builtinFollowAssistant')}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 items-center">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => setExpanded(builtinOpen ? undefined : 'builtin')}
-                    >
-                      {t(builtinOpen ? 'settings.workers.collapse' : 'settings.workers.configure')}
-                    </Button>
-                  </div>
-                </div>
-                {builtinOpen && <WorkerConfigPanel runtime={builtinChoice} />}
-              </div>
-            </div>
-          )}
-          <TriageSection triage={triage} />
-        </div>
-      </details>
-    </div>
-  );
-}
-
-function TriageSection({ triage }: { triage: TriageSetup }) {
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | undefined>();
-  const labelId = useId();
-  const bodyId = useId();
-
-  return (
-    <div className="flex flex-col gap-3">
-      <h3 className="text-secondary font-semibold text-text-secondary">
-        {t('settings.triage.section')}
-      </h3>
-      <div className={`${cardClass} flex flex-col gap-2 px-4 py-4`}>
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <span id={labelId} className="font-semibold text-text-primary">
-              {t('settings.triage.title')}
-            </span>
-            <span id={bodyId} className={noteClass}>
-              {t('settings.triage.body')}
-            </span>
-          </div>
-          <Switch
-            checked={triage.enabled}
-            disabled={saving}
-            aria-labelledby={labelId}
-            aria-describedby={bodyId}
-            onCheckedChange={(next) => {
-              setSaving(true);
-              setError(undefined);
-              void setTriage(next).then((result) => {
-                setSaving(false);
-                setError(problem(result));
-              });
-            }}
-          />
-        </div>
-        <Alert message={error} />
       </div>
     </div>
   );
@@ -3488,11 +3313,7 @@ export function SettingsPage({
               title={t('settings.workers.title')}
               subtitle={t('settings.workers.subtitle')}
             >
-              <WorkerChoices
-                workers={settings.workers}
-                triage={settings.triage ?? { enabled: false }}
-                sandboxDetail={settings.approvals.fullAccessDetail}
-              />
+              <WorkerChoices workers={settings.workers} />
             </Section>
           ) : effectiveSection === 'projects' ? (
             <Section

@@ -202,7 +202,7 @@ function buildSettingsItems(): SearchItem[] {
       section: 'workers',
       title: t('settings.nav.workers'),
       detail: t('command.setting.workers'),
-      keywords: 'worker cli agy codex pi sandbox triage',
+      keywords: 'worker cli agy codex pi',
     },
     {
       section: 'projects',

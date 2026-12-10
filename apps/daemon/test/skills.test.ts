@@ -169,7 +169,6 @@ test('assistant proposes declarative skills on confirm-floor cards, reads skills
     runtimes: { fake: fakeRuntime },
     defaultRuntime: 'fake',
     skills: { externalDirs: [externalDir] },
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => ({
       label: 'pi · faux',
       thinking: 'off' as const,

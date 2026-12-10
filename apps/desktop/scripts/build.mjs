@@ -1,6 +1,5 @@
 // Bundles the Electron main process, sandboxed preload, and the utilityProcess daemon entry into
-// apps/desktop/dist/. Keeps native/asset-heavy sandbox packages external so they resolve from real
-// files on disk rather than inside an ASAR archive.
+// apps/desktop/dist/.
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -83,12 +82,7 @@ await Promise.all([
     target: 'node24',
     sourcemap: true,
     banner: { js: cjsShimBanner },
-    external: [
-      'electron',
-      '@microsoft/mxc-sdk',
-      '@microsoft/mxc-sdk/*',
-      '@anthropic-ai/sandbox-runtime',
-    ],
+    external: ['electron'],
   }),
 ]);
 

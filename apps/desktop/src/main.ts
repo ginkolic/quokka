@@ -1217,8 +1217,6 @@ if (!gotLock) {
               modelsCount: Array.isArray(models) ? models.length : 0,
               openaiSignInStep: openaiSignIn?.step ?? null,
               openaiSignInOk,
-              fullAccess: settings?.approvals?.fullAccess ?? null,
-              fullAccessReason: settings?.approvals?.fullAccessReason ?? null,
             };
           })()`)) as Record<string, unknown>;
           writeFileSync(

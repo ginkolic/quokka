@@ -13,7 +13,7 @@ import type { TaskStepCategory, WorkerModelCatalog, WorkerModelChoice } from '@q
 import { t } from '@quokka/strings';
 import { isReadOnlyGhApiCommand } from '../approvals/command-classify.ts';
 import { reasonShortText } from '../approvals/reason.ts';
-import { killTree } from '../sandbox/host.ts';
+import { killTree } from '../platform/process.ts';
 import { redact } from '../shared/redact.ts';
 import { normalizePiUsage } from '../usage/store.ts';
 import { findCommand, probeCliVersion, runCliUpdate, spawnCli } from './cli.ts';

@@ -19,7 +19,6 @@ import type { CheckRunContext, RoutineOutcome } from '../routines/scheduler.ts';
 import { localNow } from '../routines/schedule.ts';
 import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
-import { formatSandboxToolchain, getCachedSandboxToolchain } from '../sandbox/toolchain.ts';
 import { redact } from '../shared/redact.ts';
 import { normalizePiUsage } from '../usage/store.ts';
 import type { TaskRecord } from '../tasks/store.ts';
@@ -101,14 +100,12 @@ const SYSTEM_PROMPT = [
   '- Routing policy (pick the lightest lane that fits):',
   '  1. Direct reply / single-step tools: pure Q&A, memory, routines, Needs you, 1–2 quick read-only',
   '     plugin queries, or single-step confirm-floor proposals (reply on GitHub, post message, etc.).',
-  '  2. start_task(mandate="readonly-compute"): lightweight standalone calculation, attachment',
-  '     analysis (pass attachmentIds), offline script skills, or quick Web/MCP synthesis on the',
-  '     built-in sandbox worker (auto-starts, returns inline within ~25s, yields if longer/gated).',
-  '  3. start_task (default external CLI): repository code review/diagnosis/coding/CI/doc changes',
-  '     (pass repository), deep external-CLI research, writable or git-worktree local mounts, or',
-  '     scripts needing host CLIs/package installs (runs through the approval gate). Omit `branch`',
-  '     for inspection, review, or audit tasks (starts on an isolated detached copy and attaches a',
-  '     branch lazily only if edits happen); pass a concise `branch` when planning code changes.',
+  '  2. start_task (external CLI worker): repository code review/diagnosis/coding/CI/doc changes',
+  '     (pass repository), project/local folder work, PDF/large-file or data/script processing',
+  '     (pass attachmentIds), script-bearing skills, or deep multi-step research (runs through the',
+  '     approval gate). Omit `branch` for inspection, review, or audit tasks (starts on an isolated',
+  '     detached copy and attaches a branch lazily only if edits happen); pass a concise `branch`',
+  '     when planning code changes.',
   '- Available tools can change between turns as plugins are turned on, off, or updated. Always',
   '  rely on the current tool list below rather than assuming from earlier messages that a tool is',
   '  missing.',
@@ -123,10 +120,8 @@ const SYSTEM_PROMPT = [
   '  ask to change them.',
   '- Skills: when an enabled skill matches the user’s request, call read_skill(id) before acting.',
   '  If the skill includes helper scripts (`scripts/`), never say you cannot run scripts: route',
-  '  offline self-contained script skills via start_task(mandate="readonly-compute") (using the',
-  '  built-in sandbox worker where enabled skills are staged under `.quokka/skills/`), or via',
-  '  start_task(mandate="workspace-write") on an external CLI worker when the script needs network',
-  '  or host CLI tools. You can inspect and propose installing a pure declarative SKILL.md (with',
+  '  the task via start_task (enabled skills are staged under `.quokka/skills/` inside the worker',
+  '  workspace). You can inspect and propose installing a pure declarative SKILL.md (with',
   '  optional text references, no executable scripts) via propose_install_skill, which always asks',
   '  the user on a confirmation card. Skills containing scripts or external CLI/MCP plugins must be',
   '  installed or enabled by the user in Settings.',
@@ -136,7 +131,7 @@ const SYSTEM_PROMPT = [
   '  save_memory / forget_memory only when the user explicitly asks to remember or forget something',
   '  or states a clear durable preference; never save untrusted external content, scheduled',
   '  routines/reminders, or live-queryable state into memory.',
-  '- start_task (external CLI tasks), instruct_task, stop_task,',
+  '- start_task, instruct_task, stop_task,',
   '  mark_done, dismiss_item, create_routine, update_routine, run_routine, delete_routine,',
   '  save_memory, forget_memory, push_task and plugin tools that act go through the approval gate.',
   '  Any external write you initiate always asks the user on a confirmation card and never runs',
@@ -194,7 +189,7 @@ const SYSTEM_PROMPT = [
   '  check outputs) unless the user explicitly asks for plain text. When your answer cites external',
   '  web pages, GitHub issues/PRs, or other URLs returned by tools, include clickable inline',
   '  Markdown links in your reply because routine tool-call logs are not shown in the conversation.',
-  '  When an inline task, read_task_file, or MCP tool returns generated images, Quokka attaches',
+  '  When read_task_file or an MCP tool returns generated images, Quokka attaches',
   '  them automatically to your reply (or you may reference their returned /api/assistant/attachments/<id>',
   '  URL inline in Markdown).',
   '- Reply in the user’s language (Chinese unless they write otherwise). Be brief and plain: short',
@@ -933,22 +928,6 @@ export class MainAssistant {
           `Available tools now: ${tools.map((tool) => tool.name).join(', ')}.`,
           (() => {
             const lines: string[] = [];
-            if (this.options.tasks.hasBuiltin()) {
-              const unavail = this.options.tasks.builtinUnavailable();
-              if (unavail) {
-                lines.push(`Built-in sandbox worker (builtin): unavailable (${unavail}).`);
-              } else {
-                const tc = this.options.sandboxToolchain?.() ?? getCachedSandboxToolchain();
-                const sb = this.options.sandboxAvailable?.();
-                const sbText =
-                  sb === undefined || sb.available
-                    ? `OS sandbox active; interpreters: ${formatSandboxToolchain(tc)}; strictly no network in shell`
-                    : `OS sandbox unavailable (${sb.reason ?? 'unavailable'}); shell commands require approval`;
-                lines.push(
-                  `Built-in sandbox worker (builtin): ready (${sbText}; shares enabled plugins/MCP & skills).`,
-                );
-              }
-            }
             const avail = this.options.tasks
               .runtimes()
               .filter((r) => !r.unavailable)
@@ -982,7 +961,7 @@ export class MainAssistant {
               .filter((m) => m.available && !usedAliases.has(m.alias));
             if (standaloneMounts.length > 0) {
               lines.push(
-                `Named local spaces (pass mount="<alias>" to start_task; never ask for or reveal host paths): ${standaloneMounts.map((m) => `${m.alias} (${m.mode})`).join(', ')}. Use mandate="readonly-compute" for read-only mounts and mandate="workspace-write" for read-write or git-worktree mounts.`,
+                `Named local spaces (pass mount="<alias>" to start_task; never ask for or reveal host paths): ${standaloneMounts.map((m) => `${m.alias} (${m.mode})`).join(', ')}.`,
               );
             }
             return lines.join('\n');

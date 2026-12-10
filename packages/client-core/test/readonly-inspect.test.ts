@@ -9,70 +9,26 @@ import {
   runtimeLimitNote,
   shouldShowWorkspaceRow,
   taskBoundaryMessage,
-  taskMandateLabel,
 } from '../src/index.ts';
 
-test('taskMandateLabel and taskBoundaryMessage cover all three mandates cleanly (#249)', () => {
-  assert.equal(taskMandateLabel({ mandate: 'readonly-compute' }), '只读 · 无外网');
-  assert.equal(taskMandateLabel({ mandate: 'readonly-inspect' }), '不改你的代码');
-  assert.equal(taskMandateLabel({ mandate: 'workspace-write' }), '工作区可写');
-  assert.equal(taskMandateLabel({}), '工作区可写');
-
-  assert.match(taskBoundaryMessage({ mandate: 'readonly-compute' }), /只读沙箱/);
-  assert.equal(
-    taskBoundaryMessage({ mandate: 'readonly-inspect', repository: 'ginkolic/quokka' }),
-    '在仓库副本里查看，不建分支；结论直接写在回复里。',
-  );
-  assert.equal(
-    taskBoundaryMessage({ mandate: 'readonly-inspect' }),
-    '在独立目录里查资料；结论直接写在回复里。',
-  );
-  assert.match(
-    taskBoundaryMessage({ mandate: 'workspace-write', repository: 'ginkolic/quokka' }),
-    /推送分支/,
-  );
+test('taskBoundaryMessage covers repository and standalone tasks cleanly (#249)', () => {
+  assert.match(taskBoundaryMessage({ repository: 'ginkolic/quokka' }), /推送分支/);
+  assert.match(taskBoundaryMessage({}), /独立工作区/);
 });
 
-test('runtimeLimitNote applies to agy and codex under inspect and write, not readonly-compute or pi', () => {
-  assert.equal(runtimeLimitNote({ runtime: 'agy', mandate: 'readonly-compute' }), undefined);
-  assert.equal(runtimeLimitNote({ runtime: 'pi', mandate: 'readonly-inspect' }), undefined);
-  assert.equal(runtimeLimitNote({ runtime: 'pi', mandate: 'workspace-write' }), undefined);
-  assert.match(runtimeLimitNote({ runtime: 'agy', mandate: 'readonly-inspect' }) ?? '', /agy/);
-  assert.match(runtimeLimitNote({ runtime: 'codex', mandate: 'readonly-inspect' }) ?? '', /codex/);
-  assert.match(runtimeLimitNote({ runtime: 'codex', mandate: 'workspace-write' }) ?? '', /codex/);
+test('runtimeLimitNote applies to agy and codex, not pi', () => {
+  assert.equal(runtimeLimitNote({ runtime: 'pi' }), undefined);
+  assert.match(runtimeLimitNote({ runtime: 'agy' }) ?? '', /agy/);
+  assert.match(runtimeLimitNote({ runtime: 'codex' }) ?? '', /codex/);
 });
 
-test('shouldShowWorkspaceRow hides clean read-only scratchpads and shows dirty/exported/write workspaces', () => {
-  assert.equal(
-    shouldShowWorkspaceRow({ mandate: 'readonly-inspect', workspaceState: 'active' }),
-    false,
-  );
-  assert.equal(
-    shouldShowWorkspaceRow({ mandate: 'readonly-compute', workspaceState: 'cleaned' }),
-    false,
-  );
-  assert.equal(
-    shouldShowWorkspaceRow({ mandate: 'readonly-inspect', workspaceState: 'kept-dirty' }),
-    true,
-  );
-  assert.equal(
-    shouldShowWorkspaceRow(
-      { mandate: 'readonly-inspect', workspaceState: 'active' },
-      { hasChanges: true },
-    ),
-    true,
-  );
-  assert.equal(
-    shouldShowWorkspaceRow(
-      { mandate: 'readonly-compute', workspaceState: 'active' },
-      { hasFiles: true },
-    ),
-    true,
-  );
-  assert.equal(
-    shouldShowWorkspaceRow({ mandate: 'workspace-write', workspaceState: 'active' }),
-    true,
-  );
+test('shouldShowWorkspaceRow hides clean detached workspaces and shows branched/dirty/exported ones', () => {
+  assert.equal(shouldShowWorkspaceRow({ workspaceState: 'active' }), false);
+  assert.equal(shouldShowWorkspaceRow({ workspaceState: 'cleaned' }), false);
+  assert.equal(shouldShowWorkspaceRow({ workspaceState: 'kept-dirty' }), true);
+  assert.equal(shouldShowWorkspaceRow({ workspaceState: 'active' }, { hasChanges: true }), true);
+  assert.equal(shouldShowWorkspaceRow({ workspaceState: 'active' }, { hasFiles: true }), true);
+  assert.equal(shouldShowWorkspaceRow({ branch: 'quokka/fix', workspaceState: 'active' }), true);
 });
 
 test('plainGoalPreview strips Markdown syntax for single-line collapsed disclosure', () => {
@@ -102,11 +58,10 @@ test('isProseFile and defaultDiffPreviewMode handle prose wrapping and added Mar
   assert.equal(defaultDiffPreviewMode({ path: 'src/app.ts', status: 'added' }), false);
 });
 
-test('composerPlaceholder and canContinueTaskResult handle reclaimed read-only tasks', () => {
+test('composerPlaceholder and canContinueTaskResult handle reclaimed detached repo tasks', () => {
   assert.equal(
     composerPlaceholder({
       status: 'done',
-      mandate: 'readonly-inspect',
       repository: 'ginkolic/quokka',
       workspaceState: 'cleaned',
     }),
@@ -115,7 +70,6 @@ test('composerPlaceholder and canContinueTaskResult handle reclaimed read-only t
   assert.equal(
     composerPlaceholder({
       status: 'done',
-      mandate: 'readonly-inspect',
       repository: 'ginkolic/quokka',
       workspaceState: 'active',
     }),
@@ -123,24 +77,6 @@ test('composerPlaceholder and canContinueTaskResult handle reclaimed read-only t
   );
   assert.equal(
     canContinueTaskResult({
-      mandate: 'readonly-inspect',
-      workspaceState: 'cleaned',
-      canRunAgain: true,
-    }),
-    true,
-  );
-  assert.equal(
-    composerPlaceholder({
-      status: 'done',
-      mandate: 'workspace-write',
-      repository: 'ginkolic/quokka',
-      workspaceState: 'cleaned',
-    }),
-    '接着问，会读仓库最新的代码',
-  );
-  assert.equal(
-    canContinueTaskResult({
-      mandate: 'workspace-write',
       repository: 'ginkolic/quokka',
       workspaceState: 'cleaned',
       canRunAgain: true,
@@ -149,7 +85,6 @@ test('composerPlaceholder and canContinueTaskResult handle reclaimed read-only t
   );
   assert.equal(
     canContinueTaskResult({
-      mandate: 'workspace-write',
       workspaceState: 'cleaned',
       canRunAgain: true,
     }),

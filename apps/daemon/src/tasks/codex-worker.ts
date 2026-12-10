@@ -21,7 +21,7 @@ import { t } from '@quokka/strings';
 import { isReadOnlyGhApiCommand } from '../approvals/command-classify.ts';
 import { reasonShortText } from '../approvals/reason.ts';
 import type { WorkerMcpGatewayInfo } from '../mcp/gateway.ts';
-import { killTree } from '../sandbox/host.ts';
+import { killTree } from '../platform/process.ts';
 import { redact } from '../shared/redact.ts';
 import {
   diffNormalizedTokens,

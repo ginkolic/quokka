@@ -75,9 +75,7 @@ function folderTagLabel(repo: ProjectRepository): string {
       ? t('settings.projects.typeGitReadOnlyTag')
       : t('settings.projects.typeGitWriteTag');
   }
-  return repo.readonly
-    ? t('settings.projects.typeFolderReadOnlyTag')
-    : t('settings.projects.typeFolderWriteTag');
+  return t('settings.projects.typeFolderWriteTag');
 }
 
 interface DraftFolder {
@@ -162,7 +160,7 @@ function ProjectEditRow({
           source: f.source,
           ...(f.path ? { path: f.path } : {}),
           ...(f.ref && !f.key.startsWith('new:') ? { ref: f.ref } : {}),
-          readonly: f.readonly,
+          readonly: f.isGit && f.readonly,
         }));
         void setProject(project.id, { name: trimmedName, repositories }).then((result) => {
           setSaving(false);
@@ -217,23 +215,25 @@ function ProjectEditRow({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <SegmentedControl
-                  surface="page"
-                  value={folder.readonly ? 'readonly' : 'writable'}
-                  disabled={saving}
-                  aria-label={t('settings.projects.accessLabel')}
-                  options={[
-                    { value: 'writable', label: t('settings.projects.writable') },
-                    { value: 'readonly', label: t('settings.projects.readonly') },
-                  ]}
-                  onChange={(value) => {
-                    setFolders((prev) =>
-                      prev.map((item, i) =>
-                        i === idx ? { ...item, readonly: value === 'readonly' } : item,
-                      ),
-                    );
-                  }}
-                />
+                {folder.isGit && (
+                  <SegmentedControl
+                    surface="page"
+                    value={folder.readonly ? 'readonly' : 'writable'}
+                    disabled={saving}
+                    aria-label={t('settings.projects.accessLabel')}
+                    options={[
+                      { value: 'writable', label: t('settings.projects.writable') },
+                      { value: 'readonly', label: t('settings.projects.readonly') },
+                    ]}
+                    onChange={(value) => {
+                      setFolders((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, readonly: value === 'readonly' } : item,
+                        ),
+                      );
+                    }}
+                  />
+                )}
                 {folders.length > 1 && (
                   <Button
                     type="button"

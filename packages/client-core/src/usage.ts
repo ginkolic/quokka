@@ -132,8 +132,6 @@ export function usageSourceLabel(source: UsageSource): string {
       return t('settings.usage.source.epochSummary');
     case 'dreaming':
       return t('settings.usage.source.dreaming');
-    case 'triage':
-      return t('settings.usage.source.triage');
   }
 }
 

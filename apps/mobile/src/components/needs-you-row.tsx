@@ -48,7 +48,6 @@ import {
   SheetItem,
   StatusMark,
   useSettle,
-  WorkingRing,
   type SettleGuard,
 } from './ui.tsx';
 
@@ -524,61 +523,6 @@ export function NeedsYouRow({
             {` · ${age}`}
           </Text>
         </View>
-        {item.triage?.status === 'running' && (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['1'] }}>
-            <WorkingRing size={10} borderWidth={1.5} color={theme.color.accent} />
-            <Text
-              style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
-            >
-              {t('triage.running')}
-            </Text>
-          </View>
-        )}
-        {item.triage?.status === 'done' && item.triage.summary && (
-          <View
-            style={{
-              marginTop: theme.space['1'],
-              borderRadius: theme.radius.row,
-              backgroundColor: theme.color['surface.sunken'],
-              paddingHorizontal: theme.space['3'],
-              paddingVertical: theme.space['2'],
-              gap: theme.space['1'],
-            }}
-          >
-            <Text
-              numberOfLines={3}
-              style={[
-                textStyle(theme, 'secondary', 'regular'),
-                { color: theme.color['text.secondary'] },
-              ]}
-            >
-              {item.triage.summary}
-            </Text>
-            {item.triage.taskId && (
-              <Pressable
-                accessibilityRole="link"
-                onPress={() => {
-                  if (settle.settling()) return;
-                  router.push({
-                    pathname: '/task/[id]',
-                    params: { id: item.triage!.taskId! },
-                  });
-                }}
-                style={{
-                  alignSelf: 'flex-start',
-                  minHeight: 44,
-                  justifyContent: 'center',
-                }}
-              >
-                <Text
-                  style={[textStyle(theme, 'caption', 'medium'), { color: theme.color.accent }]}
-                >
-                  {t('triage.viewTask')}
-                </Text>
-              </Pressable>
-            )}
-          </View>
-        )}
         <Alert message={error} />
       </View>
 
@@ -677,27 +621,6 @@ export function NeedsYouRow({
           >
             {sheetMeta}
           </Text>
-          {item.triage?.status === 'done' && item.triage.summary && (
-            <View
-              style={{
-                marginTop: theme.space['2'],
-                borderRadius: theme.radius.row,
-                backgroundColor: theme.color['surface.sunken'],
-                paddingHorizontal: theme.space['3'],
-                paddingVertical: theme.space['2'],
-              }}
-            >
-              <Text
-                selectable
-                style={[
-                  textStyle(theme, 'secondary', 'regular'),
-                  { color: theme.color['text.secondary'] },
-                ]}
-              >
-                {item.triage.summary}
-              </Text>
-            </View>
-          )}
           {item.url && (
             <Pressable
               accessibilityRole="link"

@@ -6,7 +6,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, extname, isAbsolute, join } from 'node:path';
-import { killTree } from '../sandbox/host.ts';
+import { killTree } from '../platform/process.ts';
 
 const WIN_DEFAULT_PATHEXT = ['.EXE', '.COM', '.CMD', '.BAT'];
 

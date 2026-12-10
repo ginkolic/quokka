@@ -21,7 +21,7 @@ import type {
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { WorkerMcpGatewayInfo } from '../mcp/gateway.ts';
-import { killTree } from '../sandbox/host.ts';
+import { killTree } from '../platform/process.ts';
 import { findCommand, probeCliVersion, runCliUpdate, spawnCli } from './cli.ts';
 import { normalizeAcpUsage } from '../usage/store.ts';
 import { answerOption, autonomousAudit, toOperation } from './permissions.ts';

@@ -334,7 +334,7 @@ export function formatAuditReasonMeta(
 export function findTaskStartupAudit(entries: readonly AuditEntry[]): AuditEntry | undefined {
   const candidates = entries.filter(
     (entry) =>
-      (entry.tool === 'assistant.start_task' || entry.tool === 'assistant.start_readonly_task') &&
+      entry.tool === 'assistant.start_task' &&
       (isApprovalReasonCode(entry.reasonCode) || entry.proposalOutcome !== undefined),
   );
   if (candidates.length === 0) return undefined;

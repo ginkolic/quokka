@@ -1,12 +1,10 @@
-// Unit tests for M1 modules: quokka:// deep links, Calm notification tracker, window geometry
-// clamping/persistence, and stage-pack external dependency resolution.
+// Unit tests for M1 modules: quokka:// deep links, Calm notification tracker, and window geometry
+// clamping/persistence.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { copyPackageTree } from '../scripts/stage-pack.mjs';
 import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { findDeepLinkArg, parseDeepLink } from '../src/deep-link.ts';
 import { NotificationTracker, type DesktopNotificationPayload } from '../src/notifications.ts';
@@ -187,23 +185,4 @@ test('window state clamps off-screen bounds and round-trips through disk', (t) =
   // Windows minimized sentinel rectangle must not overwrite saved window-state.json.
   assert.equal(isPersistableBounds({ x: -32000, y: -32000, width: 160, height: 28 }), false);
   assert.equal(isPersistableBounds({ x: 100, y: 80, width: 1280, height: 820 }), true);
-});
-
-test('stage-pack copyPackageTree resolves packages whose exports omit ./package.json', (t) => {
-  const desktopRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-  const out = mkdtempSync(join(tmpdir(), 'quokka-stage-pack-'));
-  t.after(() => rmSync(out, { recursive: true, force: true }));
-
-  const copied = new Set<string>();
-  copyPackageTree('@anthropic-ai/sandbox-runtime', desktopRoot, out, copied, false);
-  assert.equal(existsSync(join(out, 'commander', 'package.json')), true);
-
-  if (process.platform === 'win32') {
-    copyPackageTree('@microsoft/mxc-sdk', desktopRoot, out, copied, false);
-    assert.equal(existsSync(join(out, 'koffi', 'package.json')), true);
-    assert.equal(
-      existsSync(join(out, '@koromix', `koffi-win32-${process.arch}`, 'package.json')),
-      true,
-    );
-  }
 });

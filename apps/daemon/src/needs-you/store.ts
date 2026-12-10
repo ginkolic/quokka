@@ -1,6 +1,6 @@
 // Needs you: what is waiting on the user now. Every change is also an event, written in the same
 // transaction, so a client that catches up from the event log ends with the same list.
-import type { NeedsYouAction, NeedsYouItem, NeedsYouKind, NeedsYouTriage } from '@quokka/protocol';
+import type { NeedsYouAction, NeedsYouItem, NeedsYouKind } from '@quokka/protocol';
 import type { Ledger } from '../platform/ledger.ts';
 
 /** An item and where it sorts. Lower ranks come first; within a rank, the newest. */
@@ -22,7 +22,6 @@ interface RawRow {
   url: string | null;
   repository: string | null;
   action: NeedsYouAction | null;
-  triage: string | null;
 }
 
 const OPTIONAL = [
@@ -34,24 +33,6 @@ const OPTIONAL = [
   ['repository', 'repository'],
   ['action', 'action'],
 ] as const;
-
-function parseTriage(raw: string | null): NeedsYouTriage | undefined {
-  if (!raw) return undefined;
-  try {
-    const parsed = JSON.parse(raw) as NeedsYouTriage;
-    if (
-      parsed &&
-      typeof parsed === 'object' &&
-      (parsed.status === 'running' || parsed.status === 'done' || parsed.status === 'failed') &&
-      typeof parsed.updatedAt === 'string'
-    ) {
-      return parsed;
-    }
-  } catch {
-    // Ignore malformed triage payload.
-  }
-  return undefined;
-}
 
 function toEntry(row: RawRow): NeedsYouEntry {
   const entry: NeedsYouEntry = {
@@ -66,8 +47,6 @@ function toEntry(row: RawRow): NeedsYouEntry {
     const value = row[column];
     if (value !== null) (entry as unknown as Record<string, string>)[key] = value;
   }
-  const triage = parseTriage(row.triage);
-  if (triage) entry.triage = triage;
   return entry;
 }
 
@@ -84,7 +63,6 @@ function toItem({ rank: _, ...item }: NeedsYouEntry): NeedsYouItem {
     const value = item[key];
     if (value !== undefined) (out as unknown as Record<string, string>)[key] = value;
   }
-  if (item.triage !== undefined) out.triage = item.triage;
   return out;
 }
 
@@ -116,8 +94,8 @@ export class NeedsYouStore {
         .prepare(
           `INSERT OR REPLACE INTO needs_you
              (id, kind, rank, title, why, created_at, task_id, approval_id, source, suggestion, url,
-              repository, action, triage)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              repository, action)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           item.id,
@@ -133,7 +111,6 @@ export class NeedsYouStore {
           item.url ?? null,
           item.repository ?? null,
           item.action ?? null,
-          item.triage ? JSON.stringify(item.triage) : null,
         );
       // A client that already has this id replaces it.
       this.ledger.events.append({ type: 'needs-you.added', item }, now);
@@ -150,14 +127,6 @@ export class NeedsYouStore {
   setTask(id: string, taskId: string, now = Date.now()): boolean {
     const entry = this.get(id);
     return entry ? this.put({ ...entry, taskId }, now) : false;
-  }
-
-  /** Attach or update a speculative read-only triage diagnosis on an existing item. */
-  setTriage(id: string, triage: NeedsYouTriage | undefined, now = Date.now()): boolean {
-    const entry = this.get(id);
-    if (!entry) return false;
-    const { triage: _, ...rest } = entry;
-    return this.put(triage ? { ...rest, triage } : rest, now);
   }
 
   /** False when there was no such item. */
@@ -246,18 +215,9 @@ export class NeedsYouStore {
       }
       for (const entry of entries) {
         // A task started from an item stays named on it; the source does not know about tasks.
-        // Similarly, a read-only triage stays attached while the item's timestamp has not changed.
         const prev = existingById.get(entry.id) ?? this.get(entry.id);
         const taskId = entry.taskId ?? prev?.taskId;
-        const triage =
-          entry.triage ??
-          (prev?.triage && Date.parse(prev.createdAt) === Date.parse(entry.createdAt)
-            ? prev.triage
-            : undefined);
-        this.put(
-          { ...entry, source, ...(taskId ? { taskId } : {}), ...(triage ? { triage } : {}) },
-          now,
-        );
+        this.put({ ...entry, source, ...(taskId ? { taskId } : {}) }, now);
       }
     });
   }

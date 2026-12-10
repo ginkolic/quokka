@@ -292,7 +292,6 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.ok(withoutResearchData.includes(t('assistant.livePhase.searching')));
     assert.ok(withoutResearchData.includes(t('task.session.stepsCount', { count: 2 })));
     assert.ok(!withoutResearchData.includes('定下三个候选'));
-    assert.equal(withoutResearchData.includes(t('task.p4.mandateWorkspaceWrite')), false);
     // #111 sections must be hidden when daemon does not provide structured research data.
     assert.ok(!withoutResearchData.includes(t('task.p4.findingsTitle')));
     assert.ok(!withoutResearchData.includes('读过的资料'));
@@ -985,7 +984,6 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const stalledTask = makeTask('t-stalled', {
       title: '长时间运行任务',
       status: 'running',
-      mandate: 'readonly-compute',
       repository: '',
     });
     delete stalledTask.branch;
@@ -1011,7 +1009,6 @@ describe('Phase 4: Tasks list and Task detail', () => {
     );
     assert.ok(stalledHtml.includes(t('task.p4.watchdogTitle')));
     assert.ok(stalledHtml.includes('已超过 10 分钟没有新进展'));
-    assert.equal(stalledHtml.includes(t('task.p4.mandateReadonly')), false);
 
     // Done multi-turn task keeps chronological order BEFORE right-rail delivery/diff/sources,
     // preserves origin link and collapsed read sources, shows diff totals & unpushed commit count,
@@ -1214,7 +1211,6 @@ describe('Phase 4: Tasks list and Task detail', () => {
       title: '评估架构',
       runtime: 'agy',
       repository: 'ginkolic/quokka',
-      mandate: 'readonly-inspect',
       where: 'ginkolic/quokka',
       summary: '只读评估代码边界',
       goal: '## 检查清单\n- 检查 `tools.ts`',
@@ -1242,7 +1238,6 @@ describe('Phase 4: Tasks list and Task detail', () => {
       title: '评估 Quokka 架构',
       goal: '## 评估范围\n- 检查 `tools.ts` 与 `gate.ts`\n- 给出 **只读调研** 建议',
       runtime: 'agy',
-      mandate: 'readonly-inspect',
       repository: 'ginkolic/quokka',
       status: 'done',
       summary: '调研完成，主助手工具边界清晰。',
@@ -1267,7 +1262,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
       }),
     );
     assert.equal(activeGoalHtml.includes('line-clamp-5'), false);
-    assert.ok(activeGoalHtml.includes(t('task.p4.boundaryInspectRepo')));
+    assert.ok(activeGoalHtml.includes(t('task.p4.boundaryRepo')));
 
     // 3. Clean branchless repo task omits routine mandate labels, hides workspace row, and keeps runtime limit note on the worker row.
     const cleanHtml = renderToStaticMarkup(
@@ -1285,8 +1280,6 @@ describe('Phase 4: Tasks list and Task detail', () => {
         ],
       }),
     );
-    assert.equal(cleanHtml.includes(t('task.p4.mandateInspect')), false);
-    assert.equal(cleanHtml.includes(t('task.p4.mandateWorkspaceWrite')), false);
     assert.ok(cleanHtml.includes(t('task.p4.mandateNoteToggle')));
     assert.equal(cleanHtml.includes(t('task.p4.workspaceLabel')), false);
     assert.equal(cleanHtml.includes(t('task.branch')), false);
@@ -1356,7 +1349,6 @@ describe('Phase 4: Tasks list and Task detail', () => {
       goal: '梳理模块边界并输出结论',
       status: 'done',
       runtime: 'codex',
-      mandate: 'workspace-write',
       createdAt: '2026-12-04T10:00:00+08:00',
       updatedAt: '2026-12-04T10:04:00+08:00',
       summary: '已整理完成。',

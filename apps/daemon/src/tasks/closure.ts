@@ -9,7 +9,6 @@ import type {
   NextActionExecutor,
   TaskClosure,
   TaskClosureStage,
-  TaskMandate,
   TaskOrigin,
   TaskResultSummary,
   TaskWatch,
@@ -362,8 +361,6 @@ export interface EvaluateClosureInput {
   taskId: string;
   title: string;
   goal: string;
-  mandate: TaskMandate;
-  inline?: boolean;
   watched: boolean;
   origin?: TaskOrigin;
   workspacePath?: string;
@@ -443,11 +440,7 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
     multi || (input.workspacePath && input.baseCommit && existsSync(input.workspacePath)),
   );
   const isStandaloneWritable = Boolean(
-    !multi &&
-    input.workspacePath &&
-    !input.baseCommit &&
-    existsSync(input.workspacePath) &&
-    input.mandate !== 'readonly-compute',
+    !multi && input.workspacePath && !input.baseCommit && existsSync(input.workspacePath),
   );
 
   // Inspect physical workspace deliverables (zero-LLM, universal).
@@ -504,8 +497,8 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
 
   if (!multi) shownBranch = actualBranch;
 
-  // Anti-noise guard: inline turns and unattended routine runs stay silent and self-settled.
-  if (input.inline || !input.watched || input.origin?.kind === 'routine') {
+  // Anti-noise guard: unattended routine runs stay silent and self-settled.
+  if (!input.watched || input.origin?.kind === 'routine') {
     return {
       closure: null,
       pendingNext: false,

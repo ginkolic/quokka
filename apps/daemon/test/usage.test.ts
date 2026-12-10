@@ -359,13 +359,13 @@ test('UsageStore aggregates by range, timezone, source, model (with unreported),
   }
 });
 
-test('TaskRunner records reported, unreported, and triage usage and exposes them via GET /usage and /tasks', async () => {
+test('TaskRunner records reported and unreported usage and exposes them via GET /usage and /tasks', async () => {
   const dir = tempDir('quokka-usage-api-');
   const ledger = Ledger.open(join(dir, 'ledger.sqlite'));
   const gate = new ApprovalGate(ledger);
 
   const reportedRuntime: WorkerRuntime = {
-    name: 'builtin',
+    name: 'pi',
     async run(turn) {
       turn.onUsage?.({
         provider: 'anthropic',
@@ -390,8 +390,7 @@ test('TaskRunner records reported, unreported, and triage usage and exposes them
     ledger,
     gate,
     workspaces: join(dir, 'workspaces'),
-    runtimes: { agy: silentRuntime },
-    builtinRuntime: reportedRuntime,
+    runtimes: { agy: silentRuntime, pi: reportedRuntime },
     defaultRuntime: () => 'agy',
   });
 
@@ -405,26 +404,15 @@ test('TaskRunner records reported, unreported, and triage usage and exposes them
   });
 
   try {
-    // 1. User task on builtin (reported)
+    // 1. User task on pi (reported)
     const userTask = runner.start({
       title: 'Compute summary',
       goal: 'Run calculation',
-      runtime: 'builtin',
-      mandate: 'readonly-compute',
+      runtime: 'pi',
     });
     await runner.settled(userTask.id);
 
-    // 2. Speculative triage task on builtin (attributed to background 'triage')
-    const triageTask = runner.start({
-      title: 'Triage CI failure',
-      goal: 'Diagnose CI',
-      runtime: 'builtin',
-      mandate: 'readonly-compute',
-      usageSource: 'triage',
-    });
-    await runner.settled(triageTask.id);
-
-    // 3. External ACP task with no usage reported
+    // 2. External ACP task with no usage reported
     const acpTask = runner.start({
       title: 'Edit docs with agy',
       goal: 'Update README',
@@ -492,17 +480,14 @@ test('TaskRunner records reported, unreported, and triage usage and exposes them
     const usageRes = await fetch(`${server.url}/api/usage?range=7d&tzOffsetMinutes=0`, { headers });
     assert.equal(usageRes.status, 200);
     const summary = (await usageRes.json()) as UsageSummary;
-    assert.equal(summary.totals.total, 2200 + 2200 + 340);
+    assert.equal(summary.totals.total, 2200 + 340);
     assert.equal(summary.unreportedCount, 1);
 
     const bg = summary.bySource.find((s) => s.group === 'background');
     assert.ok(bg);
     assert.deepEqual(
       bg.children?.map((c) => [c.source, c.usage.total]),
-      [
-        ['triage', 2200],
-        ['approval-judge', 340],
-      ],
+      [['approval-judge', 340]],
     );
 
     // Verify GET /tasks (list) also hydrates usage for immediate Task Detail rendering

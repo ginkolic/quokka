@@ -431,19 +431,7 @@ test('migrating task from v25 to v26 adds mandate and inline with safe defaults'
     .user_version;
   assert.equal(version, LEDGER_SCHEMA);
   const loaded = migrated.tasks.get(legacy.id);
-  assert.equal(loaded?.mandate, 'workspace-write');
-  assert.equal(loaded?.inline, undefined);
-
-  const readonly = migrated.tasks.create({
-    title: '封闭计算',
-    goal: '汇总统计',
-    runtime: 'builtin',
-    repository: '',
-    mandate: 'readonly-compute',
-    inline: true,
-  });
-  assert.equal(migrated.tasks.get(readonly.id)?.mandate, 'readonly-compute');
-  assert.equal(migrated.tasks.get(readonly.id)?.inline, true);
+  assert.equal(loaded?.title, '旧任务');
 });
 
 test('migrating chat_attachment from v26 to v27 adds kind and filename while preserving existing images', (t) => {

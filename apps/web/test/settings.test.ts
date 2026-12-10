@@ -48,7 +48,6 @@ function makeApprovals(mode: Settings['approvals']['mode']): Settings['approvals
   return {
     mode,
     auto: true,
-    fullAccess: true,
   };
 }
 
@@ -495,10 +494,8 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
       workers: {
         runtime: 'codex',
         runtimes: [{ name: 'codex', configurable: true }],
-        builtin: { sandboxAvailable: true, toolchains: ['node'] },
       },
       mounts: [],
-      triage: { enabled: false },
       approvals: makeApprovals('auto'),
       grants: [],
       askRules: [],
@@ -544,9 +541,6 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
       }),
     );
     assert.ok(workersHtml.includes(t('settings.workers.externalSection')));
-    assert.ok(workersHtml.includes(t('settings.workers.advancedTitle')));
-    assert.ok(workersHtml.includes(t('settings.workers.builtinSection')));
-    assert.ok(workersHtml.includes(t('settings.triage.section')));
     // Projects live in their own Settings -> Projects section now.
     assert.equal(workersHtml.includes(t('settings.projects.add')), false);
 
@@ -609,8 +603,8 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
                     source: 'local',
                     ref: 'notes',
                     path: '/home/me/notes',
-                    mode: 'read-only',
-                    readonly: true,
+                    mode: 'read-write',
+                    readonly: false,
                     available: true,
                   },
                 ],
@@ -626,7 +620,7 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.ok(populatedProjectsHtml.includes('电商前后端'));
     assert.ok(populatedProjectsHtml.includes(t('settings.projects.folderCount', { count: 2 })));
     assert.ok(populatedProjectsHtml.includes(t('settings.projects.typeGitWriteTag')));
-    assert.ok(populatedProjectsHtml.includes(t('settings.projects.typeFolderReadOnlyTag')));
+    assert.ok(populatedProjectsHtml.includes(t('settings.projects.typeFolderWriteTag')));
     assert.ok(populatedProjectsHtml.includes(t('settings.dirs.edit')));
     assert.ok(populatedProjectsHtml.includes(t('settings.projects.deleteShort')));
 
@@ -691,47 +685,5 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     );
     assert.ok(pluginsHtml.includes(`>${t('settings.plugins.on')}</h3>`));
     assert.ok(pluginsHtml.includes(`>${t('settings.plugins.off')}</h3>`));
-
-    const sandboxOffSettings: Settings = {
-      ...baseSettings,
-      approvals: {
-        ...makeApprovals('ask'),
-        fullAccess: false,
-        fullAccessReason: t('sandbox.unavailablePlain'),
-        fullAccessDetail: 'bwrap unavailable: install bubblewrap',
-      },
-      workers: {
-        ...baseSettings.workers,
-        builtin: {
-          sandboxAvailable: false,
-          sandboxReason: t('sandbox.unavailablePlain'),
-          toolchains: ['node'],
-        },
-      },
-    };
-    const sandboxOffHtml = renderToStaticMarkup(
-      createElement(settingsMod.SettingsPage, {
-        section: 'workers',
-        pathname: '/settings/workers',
-        search: '',
-        state: {
-          items: [],
-          approvals: {},
-          settled: {},
-          tasks: [],
-          assistant: undefined,
-          routines: undefined,
-          settings: sandboxOffSettings,
-          connection: 'live',
-        },
-      }),
-    );
-    assert.ok(
-      sandboxOffHtml.includes(
-        t('settings.workers.builtinSandboxOff', { reason: t('sandbox.unavailablePlain') }),
-      ),
-    );
-    assert.ok(sandboxOffHtml.includes(t('settings.mode.detail')));
-    assert.ok(sandboxOffHtml.includes('bwrap unavailable: install bubblewrap'));
   });
 });

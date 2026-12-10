@@ -17,7 +17,6 @@ function makePendingTask(overrides: Partial<Task> = {}): Task {
     goal: '对比方案 A 与方案 B',
     status: 'waiting',
     runtime: 'agy',
-    mandate: 'workspace-write',
     workspaceState: 'active',
     canRunAgain: true,
     createdAt: '2026-12-06T08:00:00Z',

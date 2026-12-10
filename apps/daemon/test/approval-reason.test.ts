@@ -417,7 +417,7 @@ async function setupDaemon(
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }), expireMs: 25 },
+    gate: { expireMs: 25 },
     ...(options.judge !== undefined ? { judge: options.judge } : {}),
     assistantRuntime: async () => runtime,
     runtimes: {

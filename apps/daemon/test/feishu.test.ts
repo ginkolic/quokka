@@ -91,7 +91,6 @@ async function setup(
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(tempDir(t), 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => ({
       label: 'pi · faux',
       thinking: 'off' as const,

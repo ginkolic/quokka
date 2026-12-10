@@ -311,7 +311,7 @@ function renderRows(
               const truncated = rawText.length > TEXT_ATTACHMENT_PREVIEW_CHARS;
               const preview = truncated ? rawText.slice(0, TEXT_ATTACHMENT_PREVIEW_CHARS) : rawText;
               const truncNote = truncated
-                ? `\n[truncated at ${TEXT_ATTACHMENT_PREVIEW_CHARS} chars of ${meta.bytes} bytes; pass attachmentIds: ["${id}"] to start_task(mandate="readonly-compute") for full processing]`
+                ? `\n[truncated at ${TEXT_ATTACHMENT_PREVIEW_CHARS} chars of ${meta.bytes} bytes; pass attachmentIds: ["${id}"] to start_task for full processing]`
                 : '';
               fileSections.push(
                 [
@@ -322,7 +322,7 @@ function renderRows(
               );
             } else {
               fileSections.push(
-                `<attachment id="${escapeAttr(id)}" filename="${escapeAttr(label)}" mimeType="${escapeAttr(meta.mimeType)}" bytes="${meta.bytes}" preview="omitted; pass attachmentIds: [&quot;${escapeAttr(id)}&quot;] to start_task(mandate=&quot;readonly-compute&quot;) if full processing is needed" />`,
+                `<attachment id="${escapeAttr(id)}" filename="${escapeAttr(label)}" mimeType="${escapeAttr(meta.mimeType)}" bytes="${meta.bytes}" preview="omitted; pass attachmentIds: [&quot;${escapeAttr(id)}&quot;] to start_task if full processing is needed" />`,
               );
             }
           }

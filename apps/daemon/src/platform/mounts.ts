@@ -1,5 +1,5 @@
 // Named local workspace mounts (PRODUCT 3.2, 5): user-configured local directories exposed to
-// workers by short alias (`read-only`, `read-write`, or `git-worktree`). The main assistant sees
+// workers by short alias (`read-write` or `git-worktree`). The main assistant sees
 // only `{ alias, mode, available }` and never receives raw host absolute paths.
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -16,7 +16,7 @@ import { git } from '../tasks/workspace.ts';
 import type { Ledger } from './ledger.ts';
 
 export const MOUNT_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$/;
-export const MOUNT_MODES: readonly LocalMountMode[] = ['read-only', 'read-write', 'git-worktree'];
+export const MOUNT_MODES: readonly LocalMountMode[] = ['read-write', 'git-worktree'];
 export const MAX_MOUNTS = 20;
 
 interface MountRow {

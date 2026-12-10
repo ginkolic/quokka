@@ -6,15 +6,12 @@ import type { AssistantState, AuditPage, Event, ModelChoice, Settings } from '@q
 import type { Operation } from '../src/approvals/gate.ts';
 import { keyPath } from '../src/assistant/config.ts';
 import { startDaemon } from '../src/daemon.ts';
-import type { SandboxAvailability } from '../src/sandbox/domains.ts';
 import { tempDir } from './helpers.ts';
 
 async function daemon(t: TestContext) {
-  let sandbox: SandboxAvailability = { available: true };
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(tempDir(t), 'state'),
-    gate: { fullAccess: () => sandbox },
   });
   t.after(() => running.stop());
   const token = readFileSync(running.paths.apiToken, 'utf8').trim();
@@ -29,7 +26,7 @@ async function daemon(t: TestContext) {
     });
   const events = async () =>
     ((await (await call('/events')).json()) as Event[]).map((e) => e.data.type);
-  return { running, call, events, setSandbox: (s: SandboxAvailability) => (sandbox = s) };
+  return { running, call, events };
 }
 
 const push: Operation = {
@@ -50,7 +47,7 @@ test('Settings starts empty: no model, Ask, no grants', async (t) => {
   assert.equal(settings.assistant.provider, undefined);
   assert.equal(settings.assistant.hasKey, false);
   assert.ok(settings.assistant.providers.includes('openrouter'));
-  assert.deepEqual(settings.approvals, { mode: 'ask', auto: false, fullAccess: true });
+  assert.deepEqual(settings.approvals, { mode: 'ask', auto: false });
   // Auto judges with the main assistant's model, which is not set up yet.
   assert.equal((await call('/settings/approval-mode', 'PUT', { mode: 'auto' })).status, 409);
   assert.deepEqual(settings.grants, []);
@@ -136,22 +133,11 @@ test('the thinking level is a setting, kept within what the model supports', asy
   assert.equal(((await (await put({})).json()) as Settings).assistant.thinking, 'max');
 });
 
-test('full access only while the sandbox is available; a stored "full" counts as Ask otherwise', async (t) => {
-  const { running, call, setSandbox } = await daemon(t);
+test('approval mode can switch between ask and full and rejects unknown values', async (t) => {
+  const { running, call } = await daemon(t);
   const full = await call('/settings/approval-mode', 'PUT', { mode: 'full' });
   assert.equal(((await full.json()) as Settings).approvals.mode, 'full');
   assert.equal(running.gate.mode(), 'full');
-  setSandbox({ available: false, reason: '没有沙箱' });
-  assert.equal(running.gate.mode(), 'ask');
-  const settings = (await (await call('/settings')).json()) as Settings;
-  assert.deepEqual(settings.approvals, {
-    mode: 'ask',
-    auto: false,
-    fullAccess: false,
-    fullAccessReason: '没有沙箱',
-  });
-  const refused = await call('/settings/approval-mode', 'PUT', { mode: 'full' });
-  assert.equal(refused.status, 409);
   assert.equal((await call('/settings/approval-mode', 'PUT', { mode: 'yolo' })).status, 400);
   const ask = await call('/settings/approval-mode', 'PUT', { mode: 'ask' });
   assert.equal(((await ask.json()) as Settings).approvals.mode, 'ask');

@@ -2,7 +2,6 @@
 // through the plugin that provides repositories, and starts from its default branch unless the
 // caller says otherwise. The main assistant and plugins' item actions start these.
 import type { RepoProvider, RepoTask } from '@quokka/plugin-sdk';
-import type { TaskMandate } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { ApprovalGate } from '../approvals/gate.ts';
 import type { Ledger } from '../platform/ledger.ts';
@@ -39,7 +38,6 @@ export class RepoTasks {
   start(
     input: RepoTask & {
       branch?: string;
-      mandate?: TaskMandate;
       model?: string;
       thinking?: string;
       attachments?: TaskAttachmentInput[];
@@ -58,7 +56,6 @@ export class RepoTasks {
       goal: input.goal,
       repoName: repository,
       ...(input.branch ? { branch: input.branch } : {}),
-      ...(input.mandate ? { mandate: input.mandate } : {}),
       ...(input.intent === undefined ? {} : { intent: input.intent }),
       ...(input.runtime ? { runtime: input.runtime } : {}),
       ...(input.model ? { model: input.model } : {}),

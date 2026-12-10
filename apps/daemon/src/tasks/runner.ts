@@ -1,14 +1,7 @@
 // Runs tasks: a workspace, multi-turn worker sessions with context continuity, queued/interrupt
 // follow-ups, and guarded git push / pull request delivery. The worker asks the gate before every
 // action that leaves its workspace; the daemon owns the workspace, turns, queue, push and PR flow.
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RepoProvider, TaskReferenceInput } from '@quokka/plugin-sdk';
 import {
@@ -16,10 +9,9 @@ import {
   TASK_SUMMARY_MAX_OUTPUTS,
   validateTaskResultSummary,
   type ChatAttachment,
+  type LocalMountMode,
   type TaskClosure,
   type TaskDraft,
-  type TaskFile,
-  type TaskMandate,
   type TaskNextRequest,
   type TaskOrigin,
   type TaskOutputImage,
@@ -64,14 +56,11 @@ import {
   SessionResumeError,
   type WorkerFileAttachment,
   type WorkerImage,
-  type WorkerMount,
   type WorkerRuntime,
-  type WorkerStep,
   type WorkerStreamDelta,
   type WorkerTurn,
   type WorkerUpdateRun,
 } from './worker.ts';
-import { BUILTIN_RUNTIME_NAME } from './builtin-worker.ts';
 import { ENDED, isMultiRepo, type TaskRecord, type TaskRepoRecord } from './store.ts';
 import { reachesOutside } from './outside-workspace.ts';
 import {
@@ -158,14 +147,8 @@ export interface TaskInput {
   skillIds?: string[];
   /** Someone is following the task, so its approval cards wait rather than expire. */
   watched?: boolean;
-  /** Immutable execution scope boundary; defaults to `'workspace-write'`. */
-  mandate?: TaskMandate;
-  /** True when launched via Sync-until-Async inline fast path. */
-  inline?: boolean;
-  /** Optional named local directory mount resolved from Settings. */
-  mount?: WorkerMount;
-  /** Token usage attribution bucket for this task (`'triage'` for speculative read-only triage). */
-  usageSource?: 'task' | 'triage';
+  /** Optional named local directory mount resolved from Settings (for in-place read-write folders). */
+  mount?: { alias: string; mode: LocalMountMode; realPath: string };
   /** The project the repositories came from, when the task started from one. */
   project?: string;
   /**
@@ -181,25 +164,6 @@ export interface TaskInput {
   }[];
 }
 
-/** Default foreground Sync-until-Async fast-path window (25 seconds). */
-export const DEFAULT_INLINE_WAIT_MS = 25_000;
-
-export type StartAndWaitResult =
-  | {
-      outcome: 'done' | 'failed' | 'stopped';
-      task: TaskRecord;
-      reply: string;
-      files: TaskFile[];
-      /** Raster images produced in the inline task's workspace (ready to attach to the assistant's reply). */
-      outputImages?: TaskOutputImage[];
-    }
-  | {
-      outcome: 'yielded';
-      reason: 'timeout' | 'approval' | 'aborted';
-      task: TaskRecord;
-      approvalId?: string;
-    };
-
 function attachmentMetas(
   attachments?: readonly TaskAttachmentInput[],
 ): ChatAttachment[] | undefined {
@@ -208,23 +172,12 @@ function attachmentMetas(
   return metas.length > 0 ? metas : undefined;
 }
 
-export interface StartAndWaitOptions {
-  /** Maximum milliseconds to wait inline before yielding to background (default 25_000). */
-  waitMs?: number;
-  /** Abort signal from the active assistant turn (stops the inline task if aborted before yield). */
-  signal?: AbortSignal;
-  /** Live worker step callback so the conversation draft can show progress while waiting. */
-  onStep?: (step: WorkerStep) => void;
-}
-
 export interface RunnerOptions {
   ledger: Ledger;
   gate: ApprovalGate;
   /** Where workspaces live: the state directory's workspaces/. */
   workspaces: string;
   runtimes: Record<string, WorkerRuntime>;
-  /** Optional built-in sandboxed micro-worker (`builtin`) for `readonly-compute` tasks. */
-  builtinRuntime?: WorkerRuntime | undefined;
   /** The runtime a task uses when it names none; read when the task starts. */
   defaultRuntime: () => string;
   /** The active repository plugin, for opening pull requests from pushed task branches. */
@@ -234,7 +187,7 @@ export interface RunnerOptions {
   /** Loopback MCP Gateway; grants each turn an ephemeral token to invoke Quokka plugins & skills. */
   mcpGateway?: QuokkaMcpGateway | undefined;
   /** Called once when a task reaches a terminal or pending-next state after a turn completes. */
-  onTaskEnded?: (task: TaskRecord, meta: { inlineCompleted: boolean }) => void;
+  onTaskEnded?: (task: TaskRecord) => void;
   /** Optional Rule-of-Two-safe fallback suggester when a worker omits `.quokka/handoff.json`. */
   suggestClosureNext?: (
     input: ClosureSuggestionInput,
@@ -277,9 +230,7 @@ export class TaskRunner {
     string,
     { stop: AbortController; done: Promise<void>; control: TurnControl }
   >();
-  private readonly inlineWaiters = new Map<string, InlineWaiter>();
   private readonly queuedAttachments = new Map<string, TaskAttachmentInput[]>();
-  private readonly usageSources = new Map<string, 'task' | 'triage'>();
   private readonly creatingPr = new Set<string>();
   private readonly directNextControllers = new Map<string, AbortController>();
   private readonly closing = new AbortController();
@@ -410,29 +361,10 @@ export class TaskRunner {
   }
 
   private resolveRuntime(name: string): WorkerRuntime | undefined {
-    if (name === BUILTIN_RUNTIME_NAME && this.options.builtinRuntime) {
-      return this.options.builtinRuntime;
-    }
     return this.options.runtimes[name];
   }
 
-  /** Whether the built-in sandboxed micro-worker is registered. */
-  hasBuiltin(): boolean {
-    return this.options.builtinRuntime !== undefined;
-  }
-
-  /** Why the built-in micro-worker cannot run now; undefined when ready. */
-  builtinUnavailable(): string | undefined {
-    if (!this.options.builtinRuntime) {
-      return t('task.unknownRuntime', { runtime: BUILTIN_RUNTIME_NAME });
-    }
-    return this.options.builtinRuntime.unavailable?.();
-  }
-
-  private createAndLaunch(
-    input: TaskInput,
-    beforeLaunch?: (created: TaskRecord) => void,
-  ): TaskRecord {
+  start(input: TaskInput): TaskRecord {
     const runtimeName = input.runtime ?? this.options.defaultRuntime();
     const runtime = this.resolveRuntime(runtimeName);
     if (!runtime) throw new UserError(t('task.unknownRuntime', { runtime: runtimeName }));
@@ -460,8 +392,6 @@ export class TaskRunner {
       ...(input.branch === undefined ? {} : { branch: input.branch }),
       ...(input.intent === undefined ? {} : { intent: input.intent }),
       ...(input.origin === undefined ? {} : { origin: input.origin }),
-      ...(input.mandate === undefined ? {} : { mandate: input.mandate }),
-      ...(input.inline === undefined ? {} : { inline: input.inline }),
       ...(input.project ? { project: input.project } : {}),
       ...(input.repos && input.repos.length > 0 ? { repos: input.repos } : {}),
     });
@@ -471,9 +401,7 @@ export class TaskRunner {
       input.goal,
       firstTurnMetas ? { attachments: firstTurnMetas } : {},
     );
-    if (input.usageSource) this.usageSources.set(task.id, input.usageSource);
     const created = this.options.ledger.tasks.get(task.id)!;
-    beforeLaunch?.(created);
     this.launch(
       created,
       runtime,
@@ -491,134 +419,9 @@ export class TaskRunner {
     return created;
   }
 
-  start(input: TaskInput): TaskRecord {
-    return this.createAndLaunch(input);
-  }
-
-  /**
-   * Sync-until-Async fast path for lightweight tasks (PRODUCT 3.2): starts a task and waits up to
-   * `waitMs` (default 25s) while streaming live steps. Finishes inline if the task ends cleanly
-   * within the window; immediately yields to a background task if it exceeds `waitMs` OR triggers
-   * any approval card (preventing conversation deadlocks).
-   */
-  async startAndWait(
-    input: TaskInput,
-    options: StartAndWaitOptions = {},
-  ): Promise<StartAndWaitResult> {
-    const waitMs = Math.max(50, options.waitMs ?? DEFAULT_INLINE_WAIT_MS);
-    let resolveRace!: (result: StartAndWaitResult) => void;
-    const race = new Promise<StartAndWaitResult>((resolve) => (resolveRace = resolve));
-    let settled = false;
-    let taskId = '';
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const cleanup = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      if (taskId) this.inlineWaiters.delete(taskId);
-      options.signal?.removeEventListener('abort', onAbort);
-    };
-
-    const promoteToBackground = (id: string): TaskRecord => {
-      const latest = this.options.ledger.tasks.get(id);
-      if (latest?.inline) {
-        return this.options.ledger.tasks.update(id, { inline: false });
-      }
-      return latest!;
-    };
-
-    const finish = (result: StartAndWaitResult) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolveRace(result);
-    };
-
-    const onAbort = () => {
-      if (settled || !taskId) return;
-      try {
-        this.stop(taskId);
-      } catch {
-        // Already ended.
-      }
-      const latest = promoteToBackground(taskId);
-      finish({ outcome: 'yielded', reason: 'aborted', task: latest });
-    };
-
-    const created = this.createAndLaunch({ ...input, inline: true }, (rec) => {
-      taskId = rec.id;
-      this.inlineWaiters.set(rec.id, {
-        ...(options.onStep ? { onStep: options.onStep } : {}),
-        resolveDone: (doneTask) => {
-          const files =
-            doneTask.workspace && existsSync(doneTask.workspace)
-              ? listWorkspaceFiles(doneTask.workspace)
-              : [];
-          const outputImages =
-            doneTask.workspace && existsSync(doneTask.workspace)
-              ? collectNewWorkspaceImages(doneTask.workspace, new Map())
-              : [];
-          const outcome =
-            doneTask.status === 'done'
-              ? 'done'
-              : doneTask.status === 'stopped'
-                ? 'stopped'
-                : 'failed';
-          finish({
-            outcome,
-            task: doneTask,
-            reply: doneTask.summary ?? doneTask.error ?? t('task.noSummary'),
-            files,
-            ...(outputImages.length > 0 ? { outputImages } : {}),
-          });
-        },
-        resolveYield: (reason, approvalId) => {
-          const latest = promoteToBackground(rec.id);
-          finish({
-            outcome: 'yielded',
-            reason,
-            task: latest,
-            ...(approvalId ? { approvalId } : {}),
-          });
-        },
-      });
-    });
-
-    if (options.signal?.aborted) {
-      onAbort();
-      return race;
-    }
-    options.signal?.addEventListener('abort', onAbort, { once: true });
-
-    timer = setTimeout(() => {
-      if (settled) return;
-      const latest = promoteToBackground(created.id);
-      finish({ outcome: 'yielded', reason: 'timeout', task: latest });
-    }, waitMs);
-    timer.unref();
-
-    return race;
-  }
-
-  private yieldInline(taskId: string, reason: 'approval', approvalId?: string): void {
-    const waiter = this.inlineWaiters.get(taskId);
-    if (!waiter) return;
-    waiter.resolveYield(reason, approvalId);
-  }
-
   private settleTaskEnded(task: TaskRecord): void {
-    const waiter = this.inlineWaiters.get(task.id);
-    if (waiter) {
-      waiter.resolveDone(task);
-      if (!this.closing.signal.aborted) {
-        this.options.onTaskEnded?.(task, { inlineCompleted: true });
-      }
-      return;
-    }
     if (!this.closing.signal.aborted) {
-      this.options.onTaskEnded?.(task, { inlineCompleted: false });
+      this.options.onTaskEnded?.(task);
     }
   }
 
@@ -1570,7 +1373,7 @@ export class TaskRunner {
     initialFollowUp?: string,
     attachments?: TaskInput['attachments'],
     contextTaskIds?: string[],
-    mount?: WorkerMount,
+    mount?: TaskInput['mount'],
     references?: TaskReferenceInput[],
     skillIds?: string[],
   ): void {
@@ -1719,7 +1522,7 @@ export class TaskRunner {
     initialFollowUp?: string,
     attachments?: TaskInput['attachments'],
     contextTaskIds?: string[],
-    mount?: WorkerMount,
+    mount?: TaskInput['mount'],
     references?: TaskReferenceInput[],
     skillIds?: string[],
   ): Promise<void> {
@@ -1759,28 +1562,6 @@ export class TaskRunner {
       set({ status: 'running', currentStep: t('task.step.preparing'), startedAt: turnStartedAt });
       const workspace = await this.workspace(task, again, mount);
       await ensureQuokkaGitExcluded(workspace);
-      let activeMount: WorkerMount | undefined = mount?.mode === 'read-only' ? mount : undefined;
-      const mountMetaFile = join(workspace.path, '.quokka', 'mount.json');
-      if (activeMount) {
-        try {
-          mkdirSync(join(workspace.path, '.quokka'), { recursive: true });
-          writeFileSync(mountMetaFile, JSON.stringify({ alias: activeMount.alias }), {
-            mode: 0o600,
-          });
-        } catch {
-          // Best-effort persistence for follow-up turns.
-        }
-      } else if (existsSync(mountMetaFile)) {
-        try {
-          const parsed = JSON.parse(readFileSync(mountMetaFile, 'utf8')) as { alias?: string };
-          if (typeof parsed.alias === 'string') {
-            const resolved = ledger.mounts.resolveForWorker(parsed.alias);
-            if (resolved.mode === 'read-only') activeMount = resolved;
-          }
-        } catch {
-          // Mount removed or unavailable on follow-up turn; continue without it.
-        }
-      }
       const storedResearch = tasks.storedResearch(task.id);
       const research = new ResearchTracker({
         workspacePath: workspace.path,
@@ -1936,7 +1717,6 @@ export class TaskRunner {
               status: 'waiting',
               currentStep: t('task.waitingFor', { what }),
             });
-            this.yieldInline(task.id, 'approval');
           },
           onAskEnd: () => {
             if (tasks.get(task.id)?.status === 'waiting') {
@@ -1946,7 +1726,6 @@ export class TaskRunner {
           onDeny: noteDenial,
         });
         let turnReportedUsage = false;
-        const usageSource = this.usageSources.get(task.id) ?? 'task';
         const recordTurnUsage: WorkerTurn['onUsage'] = (sample) => {
           try {
             const latestTask = tasks.get(task.id);
@@ -1960,7 +1739,7 @@ export class TaskRunner {
             turnReportedUsage = true;
             const effectiveModel = sample.model ?? latestTask?.model;
             this.options.ledger.usage.record({
-              source: usageSource,
+              source: 'task',
               runtime: runtime.name,
               ...(sample.provider ? { provider: sample.provider } : {}),
               ...(effectiveModel ? { model: effectiveModel } : {}),
@@ -2000,7 +1779,6 @@ export class TaskRunner {
           turnNewFiles,
           grantedMcp,
           research,
-          activeMount,
           noteDenial,
           recordTurnUsage,
         );
@@ -2040,7 +1818,7 @@ export class TaskRunner {
           try {
             const latestTask = tasks.get(task.id);
             this.options.ledger.usage.record({
-              source: usageSource,
+              source: 'task',
               runtime: runtime.name,
               ...(latestTask?.model ? { model: latestTask.model } : {}),
               taskId: task.id,
@@ -2192,8 +1970,6 @@ export class TaskRunner {
           taskId: task.id,
           title: latestBeforeEval.title,
           goal: latestBeforeEval.goal,
-          mandate: latestBeforeEval.mandate ?? 'workspace-write',
-          ...(latestBeforeEval.inline ? { inline: true } : {}),
           watched,
           ...(latestBeforeEval.origin ? { origin: latestBeforeEval.origin } : {}),
           workspacePath: workspace.path,
@@ -2383,7 +2159,7 @@ export class TaskRunner {
   private async workspace(
     task: TaskRecord,
     again: boolean,
-    mount?: WorkerMount,
+    mount?: TaskInput['mount'],
   ): Promise<Workspace> {
     if (isMultiRepo(task)) return this.reposWorkspace(task, again);
     if (mount?.mode === 'read-write' && !task.repositoryPath) {
@@ -2581,7 +2357,6 @@ export class TaskRunner {
     turnNewFiles: readonly WorkerFileAttachment[],
     mcpGateway?: WorkerMcpGatewayInfo,
     research?: ResearchTracker,
-    mount?: WorkerMount,
     onDeny?: (reason: 'denied' | 'expired' | 'blocked') => void,
     onUsage?: WorkerTurn['onUsage'],
   ): Promise<WorkerTurn> {
@@ -2603,11 +2378,7 @@ export class TaskRunner {
       summary: compactTurnSummary(tr.reply),
     }));
     const laterInstructions = tasks.instructions(taskId).slice(-LATER_INSTRUCTIONS_MAX);
-    const mandate = current.mandate ?? 'workspace-write';
-    const memoryBlock =
-      mandate === 'readonly-compute'
-        ? undefined
-        : ledger.memory.workerMemory(current.repoName, current.project);
+    const memoryBlock = ledger.memory.workerMemory(current.repoName, current.project);
     const referencedTasks = this.collectReferencedTasks(contextTaskIds, stagedContextFiles);
 
     let briefSkills = stagedSkills;
@@ -2628,12 +2399,10 @@ export class TaskRunner {
       referencedTasks,
       images,
       files,
-      ...(mount ? { mount } : {}),
       ...(memoryBlock ? { memoryBlock } : {}),
       skills: briefSkills,
       ...(skillsFiltered ? { skillsFiltered: true } : {}),
       totalStagedSkills: stagedSkills.length,
-      mandate,
       workspace: workspace.repos
         ? { kind: 'repos', repos: workspace.repos.map(({ baseCommit: _c, ...repo }) => repo) }
         : workspace.branch
@@ -2667,13 +2436,11 @@ export class TaskRunner {
 
     return {
       taskId,
-      mandate,
       cwd: workspace.path,
       ...(workspace.branch ? { branch: workspace.branch } : {}),
       prompt,
       brief,
       ...(images.length > 0 ? { images } : {}),
-      ...(mount ? { mount } : {}),
       ...(mcpGateway ? { mcpGateway } : {}),
       ...(effectiveFollowUp ? { followUpPrompt: effectiveFollowUp } : {}),
       ...(turnNewImages.length > 0 ? { followUpImages: [...turnNewImages] } : {}),
@@ -2735,12 +2502,11 @@ export class TaskRunner {
           {
             watched,
             signal,
-            onAsk: (approvalId) => {
+            onAsk: () => {
               tasks.update(taskId, {
                 status: 'waiting',
                 currentStep: t('task.waitingFor', { what: action.what }),
               });
-              this.yieldInline(taskId, 'approval', approvalId);
             },
           },
         );
@@ -2803,9 +2569,6 @@ export class TaskRunner {
         }
         if (kind === 'tool' && step.status === 'running' && step.title)
           tasks.update(taskId, { currentStep: step.title });
-        if (kind === 'tool') {
-          this.inlineWaiters.get(taskId)?.onStep?.(step);
-        }
         if (kind === 'tool' && (step.status === 'done' || step.status === 'failed')) {
           research?.checkFile();
         }
@@ -3198,10 +2961,4 @@ interface PendingInterrupt {
 interface TurnControl {
   phase?: AbortController | undefined;
   interrupts: PendingInterrupt[];
-}
-
-interface InlineWaiter {
-  onStep?: (step: WorkerStep) => void;
-  resolveDone: (task: TaskRecord) => void;
-  resolveYield: (reason: 'approval', approvalId?: string) => void;
 }

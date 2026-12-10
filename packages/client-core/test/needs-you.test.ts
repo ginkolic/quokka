@@ -108,7 +108,7 @@ let settingsNow: Settings = {
     gatewayUrls: {},
     gatewayKeys: [],
   },
-  approvals: { mode: 'ask', auto: false, fullAccess: true },
+  approvals: { mode: 'ask', auto: false },
   workers: { runtime: 'agy', runtimes: [{ name: 'agy' }] },
   cleanup: {},
   grants: [],

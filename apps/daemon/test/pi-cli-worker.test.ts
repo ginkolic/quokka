@@ -258,7 +258,6 @@ test('pi CLI executes native tools directly while Quokka push still goes through
   const running = await startDaemon({
     createBrief: false,
     stateDir,
-    gate: { fullAccess: () => ({ available: true }) },
     judge: null,
     runtimes: {
       pi: fakePiRuntime(stateDir, {

@@ -50,7 +50,6 @@ test('Property P1: ApprovalGate strictly enforces precedence (Block -> ConfirmFl
         const tool = 'tool.pbt';
         let blockActive = false;
         const gate = new ApprovalGate(ledger, {
-          fullAccess: () => ({ available: true }),
           blockRules: [() => (blockActive ? 'blocked by rule' : undefined)],
           judge: {
             ready: () => true,
@@ -114,8 +113,7 @@ test('Property P1: ApprovalGate strictly enforces precedence (Block -> ConfirmFl
                   title: 'PBT task',
                   summary: 'Run PBT task',
                   goal: 'Run PBT task',
-                  runtime: 'builtin',
-                  mandate: 'workspace-write',
+                  runtime: 'pi',
                   where: 'workspace',
                   willAsk: ['confirm before pushing'],
                   repositories: [],

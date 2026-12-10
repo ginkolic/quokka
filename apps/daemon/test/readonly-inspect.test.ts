@@ -59,7 +59,6 @@ test('ledger migration 38 expands task.mandate to readonly-inspect and adds task
     goal: 'do work',
     runtime: 'codex',
     repository: '',
-    mandate: 'workspace-write',
   });
   seeded.tasks.startTurn(oldTask.id, 'do work');
   seeded.close();
@@ -110,13 +109,11 @@ test('ledger migration 38 expands task.mandate to readonly-inspect and adds task
   assert.equal(migrated.tasks.get(oldTask.id)?.title, 'legacy task');
 
   const inspectTask = migrated.tasks.create({
-    title: 'Readonly inspect',
+    title: 'Detached inspect',
     goal: 'Inspect repo without branch',
     runtime: 'agy',
     repository: 'ginkolic/quokka',
-    mandate: 'readonly-inspect',
   });
-  assert.equal(inspectTask.mandate, 'readonly-inspect');
   assert.equal(inspectTask.branch, undefined);
 
   // Proposal table accepts the new mandate column.
@@ -189,7 +186,6 @@ test('detached repo workspaces keep native worker permissions and flexible TaskB
     images: [],
     files: [],
     skills: [],
-    mandate: 'workspace-write',
     workspace: { kind: 'git', repoName: 'ginkolic/quokka' },
   });
   assert.match(prompt, /isolated git worktree of ginkolic\/quokka/);
@@ -200,7 +196,7 @@ test('detached repo workspaces keep native worker permissions and flexible TaskB
 test('branchless repo task starts detached with no branch, then lazily attaches a branch when a follow-up turn edits and commits', async (t) => {
   const { base, origin } = makeRepoWithOrigin(t);
   let turnMode: 'inspect' | 'edit-and-commit' = 'inspect';
-  let capturedTurn: { mandate?: string; branch?: string } | undefined;
+  let capturedTurn: { branch?: string } | undefined;
 
   const faux = fauxProvider({ provider: 'faux' });
   const models = createModels();
@@ -216,14 +212,12 @@ test('branchless repo task starts detached with no branch, then lazily attaches 
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => assistantRuntime,
     runtimes: {
       agy: {
         name: 'agy',
         async run(turn) {
           capturedTurn = {
-            ...(turn.mandate ? { mandate: turn.mandate } : {}),
             ...(turn.branch ? { branch: turn.branch } : {}),
           };
           if (turnMode === 'edit-and-commit') {
@@ -303,7 +297,6 @@ test('branchless repo task starts detached with no branch, then lazily attaches 
 
   const [card] = running.gate.list();
   assert.ok(card);
-  assert.equal(card.proposal?.mandate, 'workspace-write');
   assert.equal(card.proposal?.branch, undefined);
   assert.equal(card.proposal?.willAsk.includes(str('taskProposal.willAsk.pushBranch')), false);
   assert.ok(card.preview?.includes('ginkolic/quokka'));
@@ -320,10 +313,9 @@ test('branchless repo task starts detached with no branch, then lazily attaches 
 
   const done = await waitTurn(taskId, 1);
   assert.equal(done.status, 'done');
-  assert.equal(done.mandate, 'workspace-write');
   assert.equal(done.branch, undefined);
   assert.equal(done.workspaceState, 'active');
-  assert.deepEqual(capturedTurn, { mandate: 'workspace-write' });
+  assert.deepEqual(capturedTurn, {});
 
   const filesRes = await api(`/tasks/${taskId}/files`);
   assert.equal(filesRes.status, 200);
@@ -393,28 +385,26 @@ test('cleanReadonlyCaches silently reclaims clean 7d caches, spares dirty/export
   const localRepo = join(base, 'local-clone');
   execFileSync('git', ['clone', '-q', origin, localRepo]);
 
-  // Start a clean readonly-inspect repo task.
+  // Start a clean branchless repo task.
   const task = running.tasks.start({
     title: 'Inspect src',
     goal: 'Read src.txt',
     repository: localRepo,
     repoName: 'ginkolic/quokka',
     runtime: 'agy',
-    mandate: 'readonly-inspect',
   });
   const done1 = await waitDone(task.id, 1);
   assert.equal(seenSrcContent, 'v1');
   const oldWsPath = done1.workspace!;
   assert.ok(existsSync(oldWsPath));
 
-  // Create a second standalone readonly-inspect task with an exported file -> must NOT be reclaimed.
+  // Create a second standalone task with an exported file -> must NOT be reclaimed.
   const exported = running.ledger.tasks.create(
     {
       title: 'Standalone export',
       goal: 'Export csv',
       runtime: 'agy',
       repository: '',
-      mandate: 'readonly-inspect',
     },
     Date.now() - READONLY_CACHE_KEEP_MS - 60_000,
   );

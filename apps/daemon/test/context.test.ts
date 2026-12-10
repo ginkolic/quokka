@@ -552,7 +552,6 @@ test('end-to-end: routine check is isolated from main context, systemPrompt stay
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => runtime,
     pluginsOn: [],
     runTurn: async () => ({

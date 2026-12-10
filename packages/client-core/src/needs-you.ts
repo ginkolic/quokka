@@ -790,10 +790,6 @@ export const setProject = (id: string, project: ProjectChange, options: Options 
 export const removeProject = (id: string, options: Options = {}) =>
   call<Settings>(`/settings/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }, options);
 
-/** Turn automatic read-only triage for event-source items on or off. */
-export const setTriage = (enabled: boolean, options: Options = {}) =>
-  call<Settings>('/settings/triage', { method: 'PUT', body: { enabled } }, options);
-
 /** The worker tasks use when they name none. */
 export const setWorker = (runtime: string, options: Options = {}) =>
   call<Settings>('/settings/worker', { method: 'PUT', body: { runtime } }, options);
@@ -1597,7 +1593,6 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
     setProject: (id: string, project: ProjectChange, o?: CallOptions) =>
       setProject(id, project, opts(o)),
     removeProject: (id: string, o?: CallOptions) => removeProject(id, opts(o)),
-    setTriage: (enabled: boolean, o?: CallOptions) => setTriage(enabled, opts(o)),
     setWorker: (runtime: string, o?: CallOptions) => setWorker(runtime, opts(o)),
     workerModels: (runtime: string, refresh = false, o?: CallOptions) =>
       workerModels(runtime, refresh, opts(o)),

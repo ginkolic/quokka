@@ -52,9 +52,7 @@ function folderTagLabel(repo: ProjectRepository): string {
       ? t('settings.projects.typeGitReadOnlyTag')
       : t('settings.projects.typeGitWriteTag');
   }
-  return repo.readonly
-    ? t('settings.projects.typeFolderReadOnlyTag')
-    : t('settings.projects.typeFolderWriteTag');
+  return t('settings.projects.typeFolderWriteTag');
 }
 
 interface DraftFolder {
@@ -363,7 +361,7 @@ function ProjectEditSheet({
       source: f.source,
       ...(f.path ? { path: f.path } : {}),
       ...(f.ref && !f.key.startsWith('new:') ? { ref: f.ref } : {}),
-      readonly: f.readonly,
+      readonly: f.isGit && f.readonly,
     }));
     const res = await client.setProject(project.id, { name: trimmedName, repositories });
     setBusy(false);
@@ -471,41 +469,45 @@ function ProjectEditSheet({
                     </Text>
                   )}
                 </View>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: theme.space['2'],
-                  }}
-                >
-                  <SegmentedControl
-                    surface="page"
-                    value={folder.readonly ? 'readonly' : 'writable'}
-                    disabled={busy}
-                    accessibilityLabel={t('settings.projects.accessLabel')}
-                    options={[
-                      { value: 'writable', label: t('settings.projects.writable') },
-                      { value: 'readonly', label: t('settings.projects.readonly') },
-                    ]}
-                    onChange={(value) => {
-                      setFolders((prev) =>
-                        prev.map((item, i) =>
-                          i === idx ? { ...item, readonly: value === 'readonly' } : item,
-                        ),
-                      );
+                {(folder.isGit || folders.length > 1) && (
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: theme.space['2'],
                     }}
-                  />
-                  {folders.length > 1 && (
-                    <Button
-                      variant="ghost"
-                      disabled={busy}
-                      onPress={() => setFolders((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      {t('settings.projects.removeFolder')}
-                    </Button>
-                  )}
-                </View>
+                  >
+                    {folder.isGit && (
+                      <SegmentedControl
+                        surface="page"
+                        value={folder.readonly ? 'readonly' : 'writable'}
+                        disabled={busy}
+                        accessibilityLabel={t('settings.projects.accessLabel')}
+                        options={[
+                          { value: 'writable', label: t('settings.projects.writable') },
+                          { value: 'readonly', label: t('settings.projects.readonly') },
+                        ]}
+                        onChange={(value) => {
+                          setFolders((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, readonly: value === 'readonly' } : item,
+                            ),
+                          );
+                        }}
+                      />
+                    )}
+                    {folders.length > 1 && (
+                      <Button
+                        variant="ghost"
+                        disabled={busy}
+                        onPress={() => setFolders((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        {t('settings.projects.removeFolder')}
+                      </Button>
+                    )}
+                  </View>
+                )}
               </View>
             ))}
 

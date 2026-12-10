@@ -79,14 +79,16 @@ export function validateProject(
     const source = r.source as RepositorySource;
     if (source === 'provider' && (!PROVIDER_REPO.test(ref) || ref.includes('..')))
       throw new UserError(t('repo.badName', { repo: ref }));
+    let isGit = source === 'provider';
     if (source === 'local') {
       const mount = MOUNT_ALIAS_RE.test(ref) ? ledger.mounts.get(ref) : undefined;
       if (!mount) throw new UserError(t('projects.notLocalRepo', { alias: ref }));
+      isGit = mount.mode === 'git-worktree';
     }
     const key = `${source}:${ref.toLowerCase()}`;
     if (seen.has(key)) throw new UserError(t('projects.duplicateRepo', { repo: ref }));
     seen.add(key);
-    return { source, ref, readonly: r.readonly === true };
+    return { source, ref, readonly: isGit && r.readonly === true };
   });
   return { name, repositories };
 }
@@ -134,6 +136,7 @@ export async function prepareProjectChange(
     const source = r.source as RepositorySource;
     let ref = typeof r.ref === 'string' ? r.ref.trim() : '';
 
+    let isGit = source === 'provider';
     if (source === 'provider') {
       if (!ref || !PROVIDER_REPO.test(ref) || ref.includes('..'))
         throw new UserError(t('repo.badName', { repo: ref }));
@@ -142,19 +145,18 @@ export async function prepareProjectChange(
       const validated = await validateNewMount({ alias: preferred, path: r.path }, stateRoot);
       const canon = normPath(validated.path);
       const reused = byPath.get(canon);
+      isGit = validated.mode === 'git-worktree';
       if (reused) {
         ref = reused;
+        const existing = existingMounts.find((m) => m.alias === reused);
+        if (existing) isGit = existing.mode === 'git-worktree';
       } else {
         if (existingMounts.length + newMounts.length >= MAX_MOUNTS) {
           throw new UserError(t('assistant.tooMany', { max: MAX_MOUNTS }));
         }
         const alias = uniqueAlias(validated.alias, takenAliases);
         const mode: LocalMountMode =
-          validated.mode === 'git-worktree'
-            ? 'git-worktree'
-            : r.readonly === true
-              ? 'read-only'
-              : 'read-write';
+          validated.mode === 'git-worktree' ? 'git-worktree' : 'read-write';
         newMounts.push({ alias, path: validated.path, mode });
         byPath.set(canon, alias);
         ref = alias;
@@ -162,12 +164,13 @@ export async function prepareProjectChange(
     } else {
       const mount = MOUNT_ALIAS_RE.test(ref) ? ledger.mounts.get(ref) : undefined;
       if (!mount) throw new UserError(t('projects.notLocalRepo', { alias: ref }));
+      isGit = mount.mode === 'git-worktree';
     }
 
     const key = `${source}:${ref.toLowerCase()}`;
     if (seen.has(key)) throw new UserError(t('projects.duplicateRepo', { repo: ref }));
     seen.add(key);
-    repositories.push({ source, ref, readonly: r.readonly === true });
+    repositories.push({ source, ref, readonly: isGit && r.readonly === true });
   }
 
   return { name, repositories, newMounts };

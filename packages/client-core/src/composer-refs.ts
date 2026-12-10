@@ -92,11 +92,7 @@ export function formatProjectFolderSummary(project: Project): string {
           : 'settings.projects.summarySingleGit',
       );
     }
-    return t(
-      only.readonly
-        ? 'settings.projects.summarySingleFolderReadOnly'
-        : 'settings.projects.summarySingleFolder',
-    );
+    return t('settings.projects.summarySingleFolder');
   }
   const gitCount = repos.filter((r) => r.source === 'provider' || r.mode === 'git-worktree').length;
   const roCount = repos.filter((r) => r.readonly).length;
