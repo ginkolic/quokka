@@ -2070,7 +2070,13 @@ export class TaskRunner {
           }
           return collectNewWorkspaceImages(workspace.path, beforeImages, referenced);
         };
-        if (completedTurn.stopReason === 'cancelled') {
+        // Causal turn outcome: external CLIs may end a turn with `end_turn` and empty output
+        // after a permission denial/expiry/block rather than returning `stopReason: 'cancelled'`.
+        // Treat an empty turn following a denial as failed so it never reports a false "done".
+        if (
+          completedTurn.stopReason === 'cancelled' ||
+          (turnDenial !== undefined && !normalizedTurnText)
+        ) {
           const error =
             turnDenial === 'denied'
               ? t('task.cancelledByDenial')

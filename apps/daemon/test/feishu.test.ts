@@ -631,3 +631,31 @@ test('Feishu bounds long outbound replies with an app link and guards card byte 
   const settled = settledCard({ ...oversizedFloor, state: 'denied' });
   assert.ok(Buffer.byteLength(JSON.stringify(settled), 'utf8') < 4000);
 });
+
+test('Feishu tags inbound messages with channel provenance while keeping visible text clean', async (t) => {
+  const { running, feishu, until, script } = await bound(t);
+  let seenUserContent = '';
+  script((ctx) => {
+    const user = ctx.messages.findLast((m) => m.role === 'user');
+    seenUserContent =
+      typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content);
+    return fauxAssistantMessage([fauxText('当前飞书插件不支持列出群组。')]);
+  });
+
+  await feishu.sendRaw({
+    chatType: 'p2p',
+    senderType: 'user',
+    senderId: 'ou_me',
+    messageId: 'om_channel_1',
+    text: '我有哪些群组',
+  });
+  await until(() => feishu.sent.some((m) => m.text?.includes('不支持列出群组')));
+
+  assert.match(seenUserContent, /\[channel: feishu\]/);
+  assert.match(running.plugins.prompts().join('\n'), /Feishu channel:/);
+  const stored = running.ledger.chat
+    .recent()
+    .find((m) => m.role === 'user' && m.text === '我有哪些群组');
+  assert.ok(stored);
+  assert.equal(stored.text.includes('[channel:'), false);
+});

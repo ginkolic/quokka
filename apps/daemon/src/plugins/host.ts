@@ -74,7 +74,11 @@ export interface PluginHostOptions {
   /** Say something to the main assistant as the user, for a chat channel. */
   send: (
     text: string,
-    options?: { images?: ImageAttachmentInput[]; about?: NewChatMessage['about'] },
+    options?: {
+      images?: ImageAttachmentInput[];
+      about?: NewChatMessage['about'];
+      channel?: string;
+    },
   ) => Promise<ChatMessage>;
   /** The https origins the user's devices reach Quokka by, for links into the app. */
   appOrigins: () => string[];
@@ -578,7 +582,7 @@ export class PluginHost {
         send: async (text, sendOptions) => {
           if (!on()) throw new UserError(t('plugin.turnedOff'));
           try {
-            return await this.options.send(text, sendOptions);
+            return await this.options.send(text, { ...sendOptions, channel: id });
           } catch (err) {
             if (err instanceof UserError) throw err;
             // The assistant's refusals (still replying, too long, unsupported vision) are meant for the user.

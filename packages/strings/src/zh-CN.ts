@@ -119,6 +119,8 @@ export const zhCN = {
   'github.act.readRun': '查看了 {repo} 的 CI 运行 #{runId}',
   'github.listReposFailed': '没能查询 GitHub 仓库：{detail}',
   'github.searchIssuesFailed': '没能查询 GitHub issue 或 PR：{detail}',
+  'github.repoNotFoundOrRenamed':
+    '未找到仓库 {repository}（可能不存在或已更名），请先核对当前完整的 owner/name',
   'github.listRunsFailed': '没能读取 {repo} 的 CI 运行：{detail}',
   'github.readRunFailed': '没能读取 {repo} 的 CI 运行 #{runId}：{detail}',
   'github.badTitle': '标题不能为空，也不能超过 {max} 字或包含换行',
@@ -210,6 +212,7 @@ export const zhCN = {
   'worker.what.fetch': '访问网页：{title}',
   'worker.what.switchMode': '切换执行器自己的模式：{title}',
   'worker.what.read': '读取：{title}',
+  'worker.what.mcp': '调用工具：{title}',
   'worker.what.other': '使用工具：{title}',
   'worker.step.search': '搜索 · {title}',
   'worker.step.fetch': '读取网页 · {title}',
@@ -218,6 +221,7 @@ export const zhCN = {
   'worker.step.move': '移动 · {title}',
   'worker.step.delete': '删除 · {title}',
   'worker.step.execute': '运行 · {title}',
+  'worker.step.mcp': '调用工具 · {title}',
   'worker.step.think': '思考 · {title}',
   'worker.step.searchBare': '正在搜索',
   'worker.step.fetchBare': '正在读取网页',
@@ -233,6 +237,8 @@ export const zhCN = {
   'worker.why.protectedWrite': '会改动工作区里受保护的配置文件（如 .git 或编辑器配置）',
   'worker.why.execute': '命令可能改动工作区以外的东西',
   'worker.why.executeOutsideSandbox': '要在沙盒外运行，能联网、能读你的登录凭据',
+  'worker.why.mcp': '执行器要调用外部 MCP 工具',
+  'worker.modeDegraded': '执行器 {runtime} 不支持模式「{requested}」，当前以「{effective}」运行',
   'worker.notStarted': '启动不了 {command}：{detail}。请确认它已安装并已登录。',
   'worker.notInstalled': '本机没找到 {command} CLI。先安装并完成配置，再回来选用。',
   'worker.exited': '执行器意外退出（代码 {code}）：{detail}',
@@ -594,6 +600,9 @@ export const zhCN = {
   'watchdog.loopWhy': '当前轮次已连续 {count} 步执行失败，可能陷入循环，建议查看、追加指示或停止',
   'watchdog.loopWhyStep':
     '当前轮次已连续 {count} 步执行失败（最近：{step}），可能陷入循环，建议查看、追加指示或停止',
+  'watchdog.approvalBurstTitle': '任务「{title}」短时间内频繁请求审批',
+  'watchdog.approvalBurstWhy':
+    '当前轮次已连续触发 {count} 次审批（执行器：{runtime}），可能未进入预期审批档位，建议检查执行器设置或暂停任务',
   'assistant.op.startTask': '开始任务「{title}」',
   'assistant.op.instructTask': '继续任务「{title}」',
   'assistant.op.fixCi': '开始修复 {repo} 的 CI',

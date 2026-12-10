@@ -1206,3 +1206,139 @@ test('POST /api/tasks/{id}/instruct supports freshSession after session resume f
   assert.equal(turns[0]!.sessionFresh, undefined);
   assert.equal(turns[2]!.sessionFresh, true);
 });
+
+test('ACP MCP tool calls classify as acp.mcp / worker_external_tool instead of shell commands', () => {
+  const ctx = { taskId: 't-mcp', runtime: 'agy', workspace: '/tmp/ws' };
+  const req = request({
+    toolCallId: 'mcp-1',
+    kind: 'execute',
+    title: 'MCP Tool web_fetch',
+    rawInput: {
+      ServerName: 'quokka',
+      ToolName: 'web_fetch',
+      Arguments: { url: 'https://example.com' },
+    },
+  });
+  const op = toOperation(req, ctx);
+  assert.equal(op.tool, 'acp.mcp');
+  assert.equal(op.reasonCode, 'worker_external_tool');
+  assert.equal(op.shellCommand, undefined);
+  assert.equal(op.what, '调用工具：quokka/web_fetch');
+  assert.equal(op.why, '执行器要调用外部 MCP 工具');
+  assert.equal(op.scope, 'acp.mcp:quokka/web_fetch');
+
+  const audited = autonomousAudit(
+    {
+      kind: 'execute',
+      title: 'MCP Tool web_fetch',
+      rawInput: { ServerName: 'quokka', ToolName: 'web_fetch', Arguments: {} },
+    },
+    { ...ctx, sandboxed: true },
+    'done',
+    '{"ok":true}',
+  );
+  assert.equal(audited.tool, 'acp.mcp');
+  assert.equal(audited.effect, 'external-write');
+  assert.equal(audited.what, '调用工具：quokka/web_fetch');
+
+  assert.equal(
+    formatAcpStepTitle('MCP Tool web_fetch', 'execute', {
+      ServerName: 'quokka',
+      ToolName: 'web_fetch',
+    }),
+    '调用工具 · quokka/web_fetch',
+  );
+});
+
+test('a worker ending with end_turn and empty text after a denied permission marks the task failed instead of done', async (t) => {
+  const running = await startDaemon({
+    createBrief: false,
+    stateDir: join(tempDir(t), 'state'),
+    judge: null,
+    runtimes: {
+      mock: {
+        name: 'mock',
+        async run(turn) {
+          const allowed = await turn.ask({
+            tool: 'acp.execute',
+            effect: 'external-write',
+            what: '运行命令：rg foo',
+            where: '任务工作区',
+            preview: 'rg foo',
+            reversible: false,
+            nativeApproval: true,
+          });
+          assert.equal(allowed, undefined);
+          return { stopReason: 'end_turn', text: '' };
+        },
+      },
+    },
+    defaultRuntime: 'mock',
+  });
+  t.after(() => running.stop());
+
+  const task = running.tasks.start({ title: '检查审批链', goal: '读源码' });
+  let cardId: string | undefined;
+  for (let i = 0; i < 200; i++) {
+    const waiting = running.gate.list().find((c) => c.taskId === task.id);
+    if (waiting) {
+      cardId = waiting.id;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(cardId);
+  running.gate.decide(cardId!, 'deny');
+
+  const settled = (await running.tasks.settled(task.id))!;
+  assert.equal(settled.status, 'failed');
+  assert.match(settled.error ?? '', /未获批准/);
+  assert.notEqual(settled.summary, '执行器没有写总结。');
+});
+
+test('acpRuntime records a mode-degraded audit entry instead of silently skipping an unsupported target mode', async (t) => {
+  const audits: { tool: string; what: string; detail?: string }[] = [];
+  const worker = acpRuntime(
+    {
+      name: 'fake-degrade',
+      command: 'fake',
+      args: [],
+      mode: 'auto',
+      approvalModes: () => [
+        { id: 'default', label: 'Default', description: '' },
+        { id: 'auto', label: 'Auto', description: '' },
+      ],
+    },
+    async (_runtime, options) => {
+      options.onModeReconciled?.({
+        requested: 'auto',
+        effective: 'default',
+        degraded: true,
+        available: ['default'],
+      });
+      return { stopReason: 'end_turn', text: 'done' };
+    },
+  );
+  const res = await worker.run({
+    taskId: 'task-degrade',
+    cwd: tempDir(t),
+    prompt: 'check',
+    approvalMode: 'auto',
+    workerApprovalMode: 'auto',
+    watched: true,
+    signal: new AbortController().signal,
+    ask: async () => undefined,
+    step: () => {},
+    recordWorkspaceAudit: (entry) =>
+      audits.push({
+        tool: entry.tool,
+        what: entry.what,
+        ...(entry.detail ? { detail: entry.detail } : {}),
+      }),
+  });
+  assert.equal(res.text, 'done');
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0]!.tool, 'acp.mode_degraded');
+  assert.match(audits[0]!.what, /不支持模式「auto」.*「default」/);
+  assert.match(audits[0]!.detail ?? '', /effective=default/);
+});

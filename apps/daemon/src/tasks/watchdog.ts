@@ -1,12 +1,13 @@
-// Task Watchdog: periodically inspects active tasks for prolonged stalls or repeated tool-failure
-// loops (PRODUCT 3.2). Runs deterministically against the ledger with zero extra model calls, never
-// silently kills a user's task, ignores tasks already waiting on an approval card, surfaces alerts
-// in Needs you (with automatic cleanup once progress resumes or the task ends), and posts a single
-// quiet notice per anomaly episode into the main conversation.
+// Task Watchdog: periodically inspects active tasks for prolonged stalls, repeated tool-failure
+// loops, or unexpected bursts of worker approval cards in autonomous modes (PRODUCT 3.2). Runs
+// deterministically against the ledger with zero extra model calls, never silently kills a user's
+// task, skips waiting tasks for stall checks, surfaces alerts in Needs you (with automatic cleanup
+// once progress resumes or the task ends), and posts a single quiet notice per anomaly episode into
+// the main conversation.
 import { t } from '@quokka/strings';
 import type { NeedsYouEntry } from '../needs-you/store.ts';
 import type { Ledger } from '../platform/ledger.ts';
-import { type TaskRecord } from './store.ts';
+import { readWorkerConfig } from './worker.ts';
 
 export const WATCHDOG_SOURCE = 'watchdog';
 export const WATCHDOG_INTERVAL_MS = 30_000;
@@ -14,8 +15,10 @@ export const WATCHDOG_FIRST_MS = 15_000;
 export const WATCHDOG_STALL_MS = 10 * 60_000;
 export const WATCHDOG_QUEUED_STALL_MS = 5 * 60_000;
 export const WATCHDOG_FAILURE_LOOP = 5;
+export const WATCHDOG_APPROVAL_BURST = 5;
+export const WATCHDOG_APPROVAL_BURST_WINDOW_MS = 10 * 60_000;
 
-export type WatchdogKind = 'stalled' | 'failure-loop';
+export type WatchdogKind = 'stalled' | 'failure-loop' | 'approval-burst';
 
 export interface WatchdogAlert {
   taskId: string;
@@ -25,6 +28,7 @@ export interface WatchdogAlert {
   reason: string;
   idleMs: number;
   consecutiveFailures: number;
+  approvalBurstCount?: number;
   currentStep?: string;
 }
 
@@ -40,6 +44,12 @@ export interface WatchdogOptions {
   queuedStallMs?: number;
   /** Consecutive failed tool steps in the current turn before flagging a failure loop; 5 by default. */
   failureLoopThreshold?: number;
+  /** Worker approvals within `approvalBurstWindowMs` in an autonomous mode before flagging a burst; 5 by default. */
+  approvalBurstThreshold?: number;
+  /** Time window for counting approval bursts in the current turn; 10 minutes by default. */
+  approvalBurstWindowMs?: number;
+  /** Optional predicate returning whether `runtime` is configured for an autonomous approval mode. */
+  isAutonomousMode?: (runtime: string) => boolean;
   /** Called once when a new alert episode starts (for posting a quiet notice in Assistant). */
   onAlert?: (alert: WatchdogAlert) => void;
 }
@@ -58,12 +68,58 @@ const watchdogItemId = (taskId: string) => `${WATCHDOG_SOURCE}:${taskId}`;
 interface WatchdogTaskRow {
   id: string;
   title: string;
-  status: 'queued' | 'running';
+  runtime: string;
+  status: 'queued' | 'running' | 'waiting';
   created_at: number;
   started_at: number | null;
   updated_at: number;
   currentStep: string | null;
   repository: string;
+  closure: string | null;
+}
+
+const NON_AUTONOMOUS_MODES = new Set(['ask', 'default', 'untrusted', 'on-request']);
+
+function defaultIsAutonomousMode(ledger: Ledger, runtime: string): boolean {
+  if (runtime === 'builtin') {
+    const mode = ledger.setting('approval.mode') ?? 'ask';
+    return mode === 'auto' || mode === 'full';
+  }
+  const configured = readWorkerConfig(ledger, runtime).approvalMode;
+  if (configured) return !NON_AUTONOMOUS_MODES.has(configured);
+  if (runtime === 'agy') return true; // agy defaults to `auto`
+  if (runtime === 'codex') return false; // codex defaults to `on-request`
+  const globalMode = ledger.setting('approval.mode') ?? 'ask';
+  return globalMode === 'auto' || globalMode === 'full';
+}
+
+function isClosurePaused(closureRaw: string | null): boolean {
+  if (!closureRaw) return false;
+  try {
+    const parsed = JSON.parse(closureRaw) as { stage?: unknown };
+    return parsed.stage === 'pending-next' || parsed.stage === 'watching';
+  } catch {
+    return false;
+  }
+}
+
+function recentWorkerApprovalBurst(
+  ledger: Ledger,
+  taskId: string,
+  windowStartMs: number,
+): { count: number; firstApprovalId: string } {
+  const latestTurnRow = ledger
+    .stmt('SELECT at FROM task_turn WHERE task_id = ? ORDER BY num DESC LIMIT 1')
+    .get(taskId) as { at: number } | undefined;
+  const since = Math.max(windowStartMs, latestTurnRow?.at ?? 0);
+  const rows = ledger
+    .stmt(
+      `SELECT id FROM approval
+       WHERE task_id = ? AND confirm_floor = 0 AND actor LIKE 'worker:%' AND created_at >= ?
+       ORDER BY created_at ASC, id ASC`,
+    )
+    .all(taskId, since) as { id: string }[];
+  return { count: rows.length, firstApprovalId: rows[0]?.id ?? '' };
 }
 
 function lastProgressMs(ledger: Ledger, task: WatchdogTaskRow): number {
@@ -167,14 +223,20 @@ export class TaskWatchdog {
     const stallMs = this.options.stallMs ?? WATCHDOG_STALL_MS;
     const queuedStallMs = this.options.queuedStallMs ?? WATCHDOG_QUEUED_STALL_MS;
     const failureThreshold = this.options.failureLoopThreshold ?? WATCHDOG_FAILURE_LOOP;
+    const burstThreshold = this.options.approvalBurstThreshold ?? WATCHDOG_APPROVAL_BURST;
+    const burstWindowMs = this.options.approvalBurstWindowMs ?? WATCHDOG_APPROVAL_BURST_WINDOW_MS;
+    const isAutonomous =
+      this.options.isAutonomousMode ??
+      ((runtime: string) => defaultIsAutonomousMode(ledger, runtime));
 
-    // Query only active (`queued` / `running`) tasks using the `task_status_updated` index,
-    // avoiding hydrating all historical tasks on every 30-second tick.
+    // Query only active (`queued` / `running` / `waiting`) tasks using the `task_status_updated`
+    // index, avoiding hydrating all historical tasks on every 30-second tick.
     const tasks = ledger
       .stmt(
-        `SELECT id, title, status, created_at, started_at, updated_at,
-                current_step AS currentStep, COALESCE(repo_name, repository) AS repository
-         FROM task WHERE status IN ('queued', 'running')`,
+        `SELECT id, title, runtime, status, created_at, started_at, updated_at,
+                current_step AS currentStep, COALESCE(repo_name, repository) AS repository,
+                closure
+         FROM task WHERE status IN ('queued', 'running', 'waiting')`,
       )
       .all() as unknown as WatchdogTaskRow[];
     const activeIds = new Set<string>();
@@ -182,23 +244,36 @@ export class TaskWatchdog {
     const newlyTriggered: WatchdogAlert[] = [];
 
     for (const task of tasks) {
+      if (task.status === 'waiting' && isClosurePaused(task.closure)) continue;
       const lastAt = lastProgressMs(ledger, task);
       const idleMs = Math.max(0, now - lastAt);
-      const failures = trailingToolFailures(ledger, task.id, failureThreshold);
+      const failures =
+        task.status === 'waiting'
+          ? { count: 0, firstStepId: 0 }
+          : trailingToolFailures(ledger, task.id, failureThreshold);
+      const burst =
+        task.status !== 'queued' && burstThreshold > 0 && isAutonomous(task.runtime)
+          ? recentWorkerApprovalBurst(ledger, task.id, now - burstWindowMs)
+          : { count: 0, firstApprovalId: '' };
 
       let kind: WatchdogKind | undefined;
       let episodeKey: string | undefined;
       let title = '';
       let why = '';
 
-      if (failures.count >= failureThreshold) {
+      if (burst.count >= burstThreshold && burst.firstApprovalId) {
+        kind = 'approval-burst';
+        episodeKey = `approval-burst:${task.id}:${burst.firstApprovalId}`;
+        title = t('watchdog.approvalBurstTitle', { title: task.title });
+        why = t('watchdog.approvalBurstWhy', { count: burst.count, runtime: task.runtime });
+      } else if (task.status !== 'waiting' && failures.count >= failureThreshold) {
         kind = 'failure-loop';
         episodeKey = `failure-loop:${task.id}:${failures.firstStepId}`;
         title = t('watchdog.loopTitle', { title: task.title });
         why = failures.lastTitle
           ? t('watchdog.loopWhyStep', { count: failures.count, step: failures.lastTitle })
           : t('watchdog.loopWhy', { count: failures.count });
-      } else {
+      } else if (task.status !== 'waiting') {
         const limit = task.status === 'queued' ? queuedStallMs : stallMs;
         if (idleMs >= limit) {
           kind = 'stalled';
@@ -221,6 +296,7 @@ export class TaskWatchdog {
           ...existing.alert,
           idleMs,
           consecutiveFailures: failures.count,
+          ...(kind === 'approval-burst' ? { approvalBurstCount: burst.count } : {}),
           ...(task.currentStep ? { currentStep: task.currentStep } : {}),
         };
         entries.push({
@@ -247,6 +323,7 @@ export class TaskWatchdog {
         reason: why,
         idleMs,
         consecutiveFailures: failures.count,
+        ...(kind === 'approval-burst' ? { approvalBurstCount: burst.count } : {}),
         ...(task.currentStep ? { currentStep: task.currentStep } : {}),
       };
       this.episodes.set(task.id, {
@@ -287,7 +364,9 @@ export class TaskWatchdog {
           what:
             alert.kind === 'stalled'
               ? t('watchdog.stalledTitle', { title: alert.taskTitle })
-              : t('watchdog.loopTitle', { title: alert.taskTitle }),
+              : alert.kind === 'approval-burst'
+                ? t('watchdog.approvalBurstTitle', { title: alert.taskTitle })
+                : t('watchdog.loopTitle', { title: alert.taskTitle }),
           target: alert.taskTitle,
           decision: 'allowed',
           decidedBy: 'mode',

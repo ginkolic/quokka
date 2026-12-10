@@ -528,3 +528,28 @@ test('main assistant uses web_search and web_fetch out of the box, records activ
     ],
   );
 });
+
+test('fetchPage flags empty SPA HTML shells with actionable recovery hint while normal pages stay clean', async () => {
+  const publicLookup = async () => ['93.184.216.34'];
+  const spaHtml =
+    '<!doctype html><html><head><title>Index of Template Application</title></head><body><div id="root"></div><script src="/app.bundle.js"></script></body></html>';
+  const normalHtml =
+    '<!doctype html><html><head><title>Real Article</title></head><body><main><p>This is a full server-rendered article with plenty of readable text content for the reader.</p></main></body></html>';
+
+  const spaPage = await fetchPage('https://spa.example.com/job/123', {
+    lookup: publicLookup,
+    fetch: async () => htmlResponse(spaHtml),
+  });
+  assert.equal(spaPage.title, 'Index of Template Application');
+  assert.equal(spaPage.content, '');
+  assert.equal(spaPage.emptyShell, true);
+  assert.match(spaPage.hint ?? '', /web_search/);
+
+  const normalPage = await fetchPage('https://article.example.com/post', {
+    lookup: publicLookup,
+    fetch: async () => htmlResponse(normalHtml),
+  });
+  assert.equal(normalPage.emptyShell, undefined);
+  assert.equal(normalPage.hint, undefined);
+  assert.match(normalPage.content, /server-rendered article/);
+});
