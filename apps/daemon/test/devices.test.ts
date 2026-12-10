@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -7,7 +7,11 @@ import type { DevicesSetup, OpenedPairing, PairResult, Settings } from '@quokka/
 import { startDaemon } from '../src/daemon.ts';
 import { Ledger } from '../src/platform/ledger.ts';
 import { deviceName, PAIRING_TRIES } from '../src/devices/store.ts';
-import type { RunTailscale } from '../src/devices/tailscale.ts';
+import {
+  resolveTailscaleCommand,
+  tailscaleFallbackPaths,
+  type RunTailscale,
+} from '../src/devices/tailscale.ts';
 import { tempDir } from './helpers.ts';
 
 const DNS = 'desk.tail1234.ts.net';
@@ -469,4 +473,72 @@ test('POST /devices/ssh issues an audited desktop credential for local owner onl
     headers: { authorization: `Bearer ${issued.token}`, 'x-quokka-via': 'ssh' },
   });
   assert.equal(rejected.status, 401);
+});
+
+test('resolveTailscaleCommand prefers PATH and falls back to platform-native install paths', (t) => {
+  const binDir = tempDir(t);
+  const binName = process.platform === 'win32' ? 'tailscale.cmd' : 'tailscale';
+  const binPath = join(binDir, binName);
+  writeFileSync(binPath, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n');
+  if (process.platform !== 'win32') chmodSync(binPath, 0o755);
+
+  const fromPath = resolveTailscaleCommand({ env: { PATH: binDir } });
+  assert.deepEqual(fromPath, { file: binPath, display: 'tailscale' });
+
+  // macOS App Store / standalone bundle in /Applications.
+  const macApp = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+  assert.deepEqual(
+    resolveTailscaleCommand({
+      env: {},
+      platform: 'darwin',
+      homeDir: '/Users/alice',
+      isExecutable: (file) => file === macApp,
+    }),
+    { file: macApp, display: macApp },
+  );
+
+  // macOS user-level ~/Applications with spaces in home path gets quoted for terminal hints.
+  const userMacApp = '/Users/Alice Smith/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+  assert.deepEqual(
+    resolveTailscaleCommand({
+      env: {},
+      platform: 'darwin',
+      homeDir: '/Users/Alice Smith',
+      isExecutable: (file) => file === userMacApp,
+    }),
+    { file: userMacApp, display: `"${userMacApp}"` },
+  );
+
+  // Windows Program Files install gets quoted because of the space in "Program Files".
+  const winExe = 'C:\\Program Files\\Tailscale\\tailscale.exe';
+  assert.deepEqual(
+    resolveTailscaleCommand({
+      env: { ProgramFiles: 'C:\\Program Files' },
+      platform: 'win32',
+      isExecutable: (file) => file === winExe,
+    }),
+    { file: winExe, display: `"${winExe}"` },
+  );
+
+  // Linux fallback includes /usr/sbin and /snap/bin when omitted from a minimal service PATH.
+  assert.ok(tailscaleFallbackPaths({}, 'linux').includes('/snap/bin/tailscale'));
+  assert.deepEqual(
+    resolveTailscaleCommand({
+      env: {},
+      platform: 'linux',
+      isExecutable: (file) => file === '/usr/sbin/tailscale',
+    }),
+    { file: '/usr/sbin/tailscale', display: '/usr/sbin/tailscale' },
+  );
+
+  // Missing everywhere returns undefined so callers surface ENOENT / status: 'missing'.
+  assert.equal(
+    resolveTailscaleCommand({
+      env: {},
+      platform: 'darwin',
+      homeDir: '/Users/alice',
+      isExecutable: () => false,
+    }),
+    undefined,
+  );
 });
