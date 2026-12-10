@@ -541,8 +541,8 @@ test('pi worker writing .quokka/research.json and reading sources pushes task.up
   clearInterval(autoApprove);
   unsubscribe();
 
-  assert.equal(settled?.status, 'waiting');
-  assert.equal(settled?.closure?.stage, 'pending-next');
+  assert.equal(settled?.status, 'done');
+  assert.equal(settled?.closure, undefined);
   assert.ok(settled?.research);
   assert.equal(settled.research.plan?.length, 3);
   assert.equal(settled.research.plan?.[0]?.detail, 'sqlite-vec、LanceDB、Chroma');

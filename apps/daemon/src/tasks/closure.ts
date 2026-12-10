@@ -1,8 +1,9 @@
-// Universal post-turn closure evaluator & dynamic next-action sanitizer (v2 zero-custom design).
-// Separates "worker turn finished" from "user goal settled" using two domain-agnostic signals:
-// 1. Physical boundary guard (unsettled isolated workspace deliverables)
-// 2. Semantic worker handoff (`.quokka/handoff.json`, with optional Rule-of-Two-safe fallback)
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+// Universal post-turn closure evaluator & dynamic next-action sanitizer.
+// Default-to-done model with two domain-agnostic signals:
+// 1. Structural isolation trap (new unlanded changes inside an isolated git worktree)
+// 2. Daemon-side Closure Judge (Rule-of-Two isolated, default-settled semantic check for
+//    blocking decisions or user-requested boundary actions)
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   DynamicNextAction,
@@ -17,16 +18,16 @@ import type {
 import { t } from '@quokka/strings';
 import { commitsSince, git, headCommit, listWorkspaceFiles, remoteUrl } from './workspace.ts';
 
-/** Workspace-relative path for optional worker-emitted handoff JSON (excluded from git via `.quokka/`). */
-export const HANDOFF_FILE_REL = '.quokka/handoff.json';
 /** Prefix for deduplicated Needs you `review` items representing tasks paused in `pending-next`. */
 export const REVIEW_ITEM_PREFIX = 'review:';
 /** Needs you sort rank for `review` items (after approvals=0 & watchdog=10, ahead of routine/event). */
 export const REVIEW_ITEM_RANK = 12;
 
-const HANDOFF_MAX_BYTES = 32 * 1024;
 const MAX_NEXT_ACTIONS = 3;
 const MAX_PENDING_CHECKS = 3;
+const REPLY_EXCERPT_MAX = 1_600;
+const REPLY_EXCERPT_HEAD = 600;
+const REPLY_EXCERPT_TAIL = 980;
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g;
 const WHITESPACE_RE = /\s+/g;
 
@@ -127,7 +128,7 @@ export function sanitizeDynamicNextActions(raw: unknown): DynamicNextAction[] {
   return out;
 }
 
-function sanitizePendingChecks(raw: unknown): string[] | undefined {
+export function sanitizePendingChecks(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: string[] = [];
   for (const item of raw) {
@@ -194,60 +195,31 @@ export function validateTaskClosure(raw: unknown): TaskClosure | undefined {
   };
 }
 
-/** Parsed optional worker handoff from `.quokka/handoff.json`. */
-export interface WorkerHandoff {
-  settled?: boolean;
-  headline?: string;
-  reasonLabel?: string;
-  pendingChecks?: string[];
-  nextActions?: DynamicNextAction[];
+/** Snapshot of a git worktree's HEAD and working-tree status before a turn starts. */
+export interface GitRepoSnapshot {
+  head: string | undefined;
+  statusPorcelain: string;
 }
 
-/** Clear any previous turn's `.quokka/handoff.json` before starting a fresh turn. */
-export function clearHandoffFile(workspacePath: string | undefined): void {
-  if (!workspacePath) return;
-  try {
-    const file = join(workspacePath, '.quokka', 'handoff.json');
-    if (existsSync(file)) rmSync(file, { force: true });
-  } catch {
-    // Best-effort cleanup.
-  }
+/** Capture lightweight git state before running a turn so closure can detect per-turn deltas. */
+export async function snapshotGitState(workspacePath: string): Promise<GitRepoSnapshot> {
+  if (!existsSync(workspacePath)) return { head: undefined, statusPorcelain: '' };
+  const [head, statusPorcelain] = await Promise.all([
+    headCommit(workspacePath).catch(() => undefined),
+    git(workspacePath, ['status', '--porcelain']).catch(() => ''),
+  ]);
+  return { head, statusPorcelain };
 }
 
-/** Read and validate optional `.quokka/handoff.json` produced during the latest worker turn. */
-export function readWorkerHandoff(workspacePath: string | undefined): WorkerHandoff | undefined {
-  if (!workspacePath) return undefined;
-  const file = join(workspacePath, '.quokka', 'handoff.json');
-  if (!existsSync(file)) return undefined;
-  try {
-    const stat = statSync(file);
-    if (!stat.isFile() || stat.size === 0 || stat.size > HANDOFF_MAX_BYTES) return undefined;
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object') return undefined;
-    const settled = typeof parsed['settled'] === 'boolean' ? parsed['settled'] : undefined;
-    const headline = cleanText(parsed['headline'], 160);
-    const reasonLabel = cleanText(parsed['reasonLabel'], 48);
-    const pendingChecks = sanitizePendingChecks(parsed['pendingChecks']);
-    const nextActions = sanitizeDynamicNextActions(parsed['nextActions']);
-    if (
-      settled === undefined &&
-      !headline &&
-      !reasonLabel &&
-      !pendingChecks &&
-      nextActions.length === 0
-    ) {
-      return undefined;
-    }
-    return {
-      ...(settled !== undefined ? { settled } : {}),
-      ...(headline ? { headline } : {}),
-      ...(reasonLabel ? { reasonLabel } : {}),
-      ...(pendingChecks ? { pendingChecks } : {}),
-      ...(nextActions.length > 0 ? { nextActions } : {}),
-    };
-  } catch {
-    return undefined;
-  }
+/** Build a bounded head+tail excerpt of the worker's final reply for the Closure Judge. */
+export function buildReplyExcerpt(replyText: string | undefined): string | undefined {
+  if (!replyText) return undefined;
+  const trimmed = replyText.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length <= REPLY_EXCERPT_MAX) return trimmed;
+  const head = trimmed.slice(0, REPLY_EXCERPT_HEAD).trimEnd();
+  const tail = trimmed.slice(-REPLY_EXCERPT_TAIL).trimStart();
+  return `${head}\n...\n${tail}`;
 }
 
 /** Detect the actual checked-out git branch in `workspacePath` (handles worker `git checkout -b`). */
@@ -265,8 +237,7 @@ export async function detectActualBranch(
 }
 
 /**
- * Count commits since `baseCommit` on `workspacePath` that are not yet on `origin/<branch>`.
- * Returns `{ totalCommits, unpushedCommits, hasRemote }`.
+ * Inspect a git worktree's branch, dirty state, HEAD commit, and commits ahead of `origin/<branch>`.
  */
 export async function inspectGitDelivery(
   workspacePath: string,
@@ -274,19 +245,22 @@ export async function inspectGitDelivery(
   branch: string | undefined,
 ): Promise<{
   actualBranch: string | undefined;
+  head: string | undefined;
+  statusPorcelain: string;
   dirty: boolean;
   totalCommits: number;
   unpushedCommits: number;
   hasRemote: boolean;
 }> {
   const actualBranch = await detectActualBranch(workspacePath, branch);
-  let dirty = false;
+  let statusPorcelain = '';
   try {
-    const statusOut = await git(workspacePath, ['status', '--porcelain']);
-    dirty = statusOut.trim().length > 0;
+    statusPorcelain = (await git(workspacePath, ['status', '--porcelain'])).trim();
   } catch {
-    dirty = false;
+    statusPorcelain = '';
   }
+  const dirty = statusPorcelain.length > 0;
+  const head = await headCommit(workspacePath).catch(() => undefined);
 
   let totalCommits = 0;
   try {
@@ -298,22 +272,45 @@ export async function inspectGitDelivery(
   const remote = await remoteUrl(workspacePath);
   const hasRemote = Boolean(remote);
   if (totalCommits === 0) {
-    return { actualBranch, dirty, totalCommits: 0, unpushedCommits: 0, hasRemote };
+    return {
+      actualBranch,
+      head,
+      statusPorcelain,
+      dirty,
+      totalCommits: 0,
+      unpushedCommits: 0,
+      hasRemote,
+    };
   }
 
-  if (!hasRemote || !actualBranch) {
-    return { actualBranch, dirty, totalCommits, unpushedCommits: totalCommits, hasRemote };
+  if (!hasRemote || !actualBranch || !head) {
+    return {
+      actualBranch,
+      head,
+      statusPorcelain,
+      dirty,
+      totalCommits,
+      unpushedCommits: totalCommits,
+      hasRemote,
+    };
   }
 
   try {
-    const head = await headCommit(workspacePath);
     await git(workspacePath, [
       'merge-base',
       '--is-ancestor',
       head,
       `refs/remotes/origin/${actualBranch}`,
     ]);
-    return { actualBranch, dirty, totalCommits, unpushedCommits: 0, hasRemote };
+    return {
+      actualBranch,
+      head,
+      statusPorcelain,
+      dirty,
+      totalCommits,
+      unpushedCommits: 0,
+      hasRemote,
+    };
   } catch {
     // Count commits ahead of remote ref if it exists, otherwise all commits since baseCommit.
     try {
@@ -325,36 +322,58 @@ export async function inspectGitDelivery(
       const n = Number.parseInt(ahead, 10);
       return {
         actualBranch,
+        head,
+        statusPorcelain,
         dirty,
         totalCommits,
         unpushedCommits: Number.isFinite(n) && n > 0 ? n : totalCommits,
         hasRemote,
       };
     } catch {
-      return { actualBranch, dirty, totalCommits, unpushedCommits: totalCommits, hasRemote };
+      return {
+        actualBranch,
+        head,
+        statusPorcelain,
+        dirty,
+        totalCommits,
+        unpushedCommits: totalCommits,
+        hasRemote,
+      };
     }
   }
 }
 
-export interface ClosureSuggestionInput {
+export type ClosureVerdict = 'settled' | 'needs_decision' | 'needs_boundary_action';
+
+export interface ClosureJudgeInput {
   taskId: string;
   title: string;
   goal: string;
+  /** The specific user prompt for THIS turn (follow-up instruction or Turn 1 goal). */
+  turnPrompt: string;
+  turnNum: number;
+  /** Bounded excerpt (head + tail) of the worker's final reply for this turn. */
+  replyExcerpt?: string;
   resultSummary?: TaskResultSummary;
   workspaceFacts: {
-    kind: 'git' | 'standalone' | 'readonly';
+    kind: 'git' | 'in-place' | 'standalone' | 'readonly';
     branch?: string;
     unpushedCommits?: number;
     dirty?: boolean;
     hasRemote?: boolean;
+    turnMutatedGit?: boolean;
     outputFiles?: string[];
   };
+  /** True when Condition 1 (isolated git worktree with new unlanded changes) already triggered. */
+  physicalTrap: boolean;
   enabledCapabilities: string[];
 }
 
-export interface ClosureSuggestionResult {
+export interface ClosureJudgment {
+  verdict: ClosureVerdict;
   headline?: string;
   reasonLabel?: string;
+  pendingChecks?: string[];
   nextActions: DynamicNextAction[];
 }
 
@@ -362,20 +381,38 @@ export interface EvaluateClosureInput {
   taskId: string;
   title: string;
   goal: string;
+  /** What the user asked in THIS turn (defaults to `goal`). */
+  turnPrompt?: string;
+  turnNum?: number;
+  /** Worker's final reply text for this turn (bounded before sending to the Closure Judge). */
+  replyText?: string;
   mandate: TaskMandate;
   inline?: boolean;
   watched: boolean;
   origin?: TaskOrigin;
   workspacePath?: string;
+  /** True when `workspacePath` is an in-place writable local folder (not an isolated shadow copy). */
+  inPlace?: boolean;
   branch?: string;
   baseCommit?: string;
-  /** For a task on several repositories: each repository's worktree in the task's folder. */
-  repos?: { path: string; baseCommit: string; branch?: string; access: 'write' | 'readonly' }[];
+  /** True when an earlier turn of this task already finished cleanly (enables per-turn delta gating). */
+  hasPriorCompletedTurn?: boolean;
+  /** Pre-turn git state snapshot for single-repo workspaces. */
+  beforeGit?: GitRepoSnapshot;
+  /** For a task on several repositories: each member under the task's folder. */
+  repos?: {
+    path: string;
+    baseCommit: string;
+    branch?: string;
+    access: 'write' | 'readonly';
+    localFolder?: boolean;
+    beforeGit?: GitRepoSnapshot;
+  }[];
   prUrl?: string;
   resultSummary?: TaskResultSummary;
   enabledCapabilities?: string[];
-  /** Optional Rule-of-Two-safe fallback suggester when worker omitted `.quokka/handoff.json`. */
-  suggestFallback?: (input: ClosureSuggestionInput) => Promise<ClosureSuggestionResult | undefined>;
+  /** Daemon-side Rule-of-Two-safe Closure Judge (decides semantic closure & next actions). */
+  judgeClosure?: (input: ClosureJudgeInput) => Promise<ClosureJudgment | undefined>;
   now?: number;
 }
 
@@ -433,45 +470,60 @@ function buildDeterministicFallbackActions(params: {
 }
 
 /**
- * Evaluate whether a normally finished worker turn is truly settled or enters `pending-next`.
+ * Evaluate whether a normally finished worker turn is settled (`done`) or enters `pending-next`.
+ * Default-to-done: only a new unlanded mutation inside an isolated git worktree (Condition 1) or
+ * an explicit Daemon Closure Judge non-settled verdict (Condition 2) raises `Needs you`.
  */
 export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<EvaluatedClosure> {
   const nowIso = new Date(input.now ?? Date.now()).toISOString();
-  const handoff = readWorkerHandoff(input.workspacePath);
-  const multi = (input.repos?.length ?? 0) > 0;
+  const gitRepos = (input.repos ?? []).filter((r) => !r.localFolder && Boolean(r.baseCommit));
+  const hasReposList = (input.repos?.length ?? 0) > 0;
+  const multiGit = gitRepos.length > 0;
   const isGitWritable = Boolean(
-    multi || (input.workspacePath && input.baseCommit && existsSync(input.workspacePath)),
+    multiGit ||
+    (!hasReposList && input.workspacePath && input.baseCommit && existsSync(input.workspacePath)),
   );
-  const isStandaloneWritable = Boolean(
-    !multi &&
+  const isInPlace = Boolean(
+    !isGitWritable && (input.inPlace || (hasReposList && gitRepos.length === 0)),
+  );
+  const isStandalone = Boolean(
+    !isGitWritable &&
+    !isInPlace &&
     input.workspacePath &&
-    !input.baseCommit &&
     existsSync(input.workspacePath) &&
     input.mandate !== 'readonly-compute',
   );
 
-  // Inspect physical workspace deliverables (zero-LLM, universal).
+  // Inspect physical workspace state (strictly scoped to real isolated git worktrees).
   let actualBranch = input.branch;
   let shownBranch: string | undefined;
   let dirty = false;
   let totalCommits = 0;
   let unpushedCommits = 0;
+  let pushableUnpushedCommits = 0;
   let hasRemote = false;
+  let turnMutatedGit = false;
   let standaloneFiles: string[] = [];
 
-  if (multi) {
-    // Every repository: commits only count where the task may change it; edits count everywhere.
-    for (const repo of input.repos!) {
+  if (multiGit) {
+    for (const repo of gitRepos) {
       if (!existsSync(repo.path)) continue;
       const info = await inspectGitDelivery(repo.path, repo.baseCommit, repo.branch);
+      const mutated = repo.beforeGit
+        ? info.head !== repo.beforeGit.head ||
+          info.statusPorcelain !== repo.beforeGit.statusPorcelain
+        : true;
+      if (mutated) turnMutatedGit = true;
       dirty ||= info.dirty;
       if (repo.access !== 'write') continue;
-      if (info.unpushedCommits > 0) shownBranch ??= info.actualBranch;
+      if (info.hasRemote && info.unpushedCommits > 0) {
+        shownBranch ??= info.actualBranch;
+        pushableUnpushedCommits += info.unpushedCommits;
+      }
       totalCommits += info.totalCommits;
       unpushedCommits += info.unpushedCommits;
       hasRemote ||= info.hasRemote;
     }
-    // A repository's own branch, for what the card says; the task keeps no single branch.
     actualBranch = undefined;
   } else if (isGitWritable && input.workspacePath && input.baseCommit) {
     const gitInfo = await inspectGitDelivery(input.workspacePath, input.baseCommit, input.branch);
@@ -480,7 +532,13 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
     totalCommits = gitInfo.totalCommits;
     unpushedCommits = gitInfo.unpushedCommits;
     hasRemote = gitInfo.hasRemote;
-  } else if (isStandaloneWritable && input.workspacePath) {
+    pushableUnpushedCommits = hasRemote ? unpushedCommits : 0;
+    turnMutatedGit = input.beforeGit
+      ? gitInfo.head !== input.beforeGit.head ||
+        gitInfo.statusPorcelain !== input.beforeGit.statusPorcelain
+      : true;
+  } else if (isStandalone && input.workspacePath) {
+    // Informational only for the Closure Judge; standalone files never force `pending-next`.
     standaloneFiles = listWorkspaceFiles(input.workspacePath).map((f) => f.path);
   }
 
@@ -502,98 +560,114 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
         : undefined
     : undefined;
 
-  if (!multi) shownBranch = actualBranch;
+  if (!multiGit) shownBranch = actualBranch;
+
+  const gitMeta = {
+    ...(actualBranch ? { actualBranch } : {}),
+    ...(pushState ? { pushState } : {}),
+    ...(isGitWritable ? { unpushedCommits } : {}),
+    ...(workspaceState ? { workspaceState } : {}),
+  };
 
   // Anti-noise guard: inline turns and unattended routine runs stay silent and self-settled.
   if (input.inline || !input.watched || input.origin?.kind === 'routine') {
-    return {
-      closure: null,
-      pendingNext: false,
-      ...(actualBranch ? { actualBranch } : {}),
-      ...(pushState ? { pushState } : {}),
-      ...(isGitWritable ? { unpushedCommits } : {}),
-      ...(workspaceState ? { workspaceState } : {}),
-    };
+    return { closure: null, pendingNext: false, ...gitMeta };
   }
 
-  // Signal A: Physical boundary guard (unsettled isolated deliverables).
-  const hasPhysicalUnsettled = dirty || unpushedCommits > 0 || standaloneFiles.length > 0;
-  // Signal B: Semantic goal-check from worker handoff.
-  const workerSaysIncomplete = handoff?.settled === false;
+  // Condition 1: Structural isolation trap — only isolated git worktrees with NEW unlanded
+  // dirty edits or pushable unpushed commits (first completed turn or per-turn git delta).
+  const gitDeltaApplies = !input.hasPriorCompletedTurn || turnMutatedGit;
+  const physicalTrap = isGitWritable && gitDeltaApplies && (dirty || pushableUnpushedCommits > 0);
 
-  if (!hasPhysicalUnsettled && !workerSaysIncomplete) {
-    return {
-      closure: null,
-      pendingNext: false,
-      ...(actualBranch ? { actualBranch } : {}),
-      ...(pushState ? { pushState } : {}),
-      ...(isGitWritable ? { unpushedCommits } : {}),
-      ...(workspaceState ? { workspaceState } : {}),
-    };
-  }
-
-  // Determine factual headline & reasonLabel.
-  const defaultReasonLabel =
-    dirty || unpushedCommits > 0
-      ? t('task.closure.reasonWorkspaceChanges')
-      : standaloneFiles.length > 0
-        ? t('task.closure.reasonWorkspaceFiles')
-        : t('task.closure.reasonStageIncomplete');
-
-  const defaultHeadline = dirty
-    ? t('task.closure.headlineDirty')
-    : unpushedCommits > 0
-      ? shownBranch
-        ? t('task.closure.headlineUnpushed', { branch: shownBranch })
-        : t('task.closure.headlineUnpushedShort', { count: unpushedCommits })
-      : standaloneFiles.length > 0
-        ? t('task.closure.headlineFiles', { count: standaloneFiles.length })
-        : t('task.closure.headlineStage');
-
-  // Resolve dynamic next actions: worker handoff > Rule-of-Two fallback suggester > deterministic fallback.
-  let nextActions: DynamicNextAction[] = handoff?.nextActions ?? [];
-  let fallbackHeadline: string | undefined;
-  let fallbackReasonLabel: string | undefined;
-
-  if (nextActions.length === 0 && input.suggestFallback) {
+  // Condition 2: Daemon-side Closure Judge (default-settled; runs both to enrich Condition 1
+  // next actions and to detect semantic blocking decisions / user-requested boundary actions).
+  let judgment: ClosureJudgment | undefined;
+  if (input.judgeClosure) {
+    const replyExcerpt = buildReplyExcerpt(input.replyText);
+    const workspaceKind: ClosureJudgeInput['workspaceFacts']['kind'] = isGitWritable
+      ? 'git'
+      : isInPlace
+        ? 'in-place'
+        : isStandalone
+          ? 'standalone'
+          : 'readonly';
     try {
-      const suggested = await input.suggestFallback({
+      judgment = await input.judgeClosure({
         taskId: input.taskId,
         title: input.title,
         goal: input.goal,
+        turnPrompt: input.turnPrompt?.trim() || input.goal,
+        turnNum: input.turnNum ?? 1,
+        ...(replyExcerpt ? { replyExcerpt } : {}),
         ...(input.resultSummary ? { resultSummary: input.resultSummary } : {}),
         workspaceFacts: {
-          kind: isGitWritable ? 'git' : isStandaloneWritable ? 'standalone' : 'readonly',
+          kind: workspaceKind,
           ...(shownBranch ? { branch: shownBranch } : {}),
-          ...(isGitWritable ? { unpushedCommits, dirty, hasRemote } : {}),
-          ...(standaloneFiles.length > 0 ? { outputFiles: standaloneFiles.slice(0, 8) } : {}),
+          ...(isGitWritable
+            ? { unpushedCommits: pushableUnpushedCommits, dirty, hasRemote, turnMutatedGit }
+            : {}),
+          ...(isStandalone && standaloneFiles.length > 0
+            ? { outputFiles: standaloneFiles.slice(0, 8) }
+            : {}),
         },
+        physicalTrap,
         enabledCapabilities: input.enabledCapabilities ?? [],
       });
-      if (suggested && suggested.nextActions.length > 0) {
-        nextActions = sanitizeDynamicNextActions(suggested.nextActions);
-        fallbackHeadline = cleanText(suggested.headline, 160);
-        fallbackReasonLabel = cleanText(suggested.reasonLabel, 48);
-      }
     } catch {
-      // Never block task settlement if fallback suggestion fails.
+      // Never block task settlement if the Closure Judge fails or times out.
+      judgment = undefined;
     }
   }
 
-  if (nextActions.length === 0) {
-    nextActions = buildDeterministicFallbackActions({
-      ...(shownBranch ? { branch: shownBranch } : {}),
-      unpushedCommits,
-      dirty,
-      hasRemote,
-    });
+  const sanitizedJudgeActions =
+    judgment && judgment.verdict !== 'settled'
+      ? sanitizeDynamicNextActions(judgment.nextActions)
+      : [];
+  const semanticPending =
+    Boolean(judgment) && judgment!.verdict !== 'settled' && sanitizedJudgeActions.length > 0;
+
+  if (!physicalTrap && !semanticPending) {
+    return { closure: null, pendingNext: false, ...gitMeta };
   }
+
+  // Resolve factual defaults + judge enrichments.
+  const defaultReasonLabel =
+    dirty || pushableUnpushedCommits > 0
+      ? t('task.closure.reasonWorkspaceChanges')
+      : t('task.closure.reasonStageIncomplete');
+
+  const defaultHeadline = dirty
+    ? t('task.closure.headlineDirty')
+    : pushableUnpushedCommits > 0
+      ? shownBranch
+        ? t('task.closure.headlineUnpushed', { branch: shownBranch })
+        : t('task.closure.headlineUnpushedShort', { count: pushableUnpushedCommits })
+      : t('task.closure.headlineStage');
+
+  const nextActions =
+    sanitizedJudgeActions.length > 0
+      ? sanitizedJudgeActions
+      : buildDeterministicFallbackActions({
+          ...(shownBranch ? { branch: shownBranch } : {}),
+          unpushedCommits: pushableUnpushedCommits,
+          dirty,
+          hasRemote,
+        });
+
+  const judgeHeadline =
+    judgment && judgment.verdict !== 'settled' ? cleanText(judgment.headline, 160) : undefined;
+  const judgeReasonLabel =
+    judgment && judgment.verdict !== 'settled' ? cleanText(judgment.reasonLabel, 48) : undefined;
+  const judgePendingChecks =
+    judgment && judgment.verdict !== 'settled'
+      ? sanitizePendingChecks(judgment.pendingChecks)
+      : undefined;
 
   const closure: TaskClosure = {
     stage: 'pending-next',
-    headline: handoff?.headline ?? fallbackHeadline ?? defaultHeadline,
-    reasonLabel: handoff?.reasonLabel ?? fallbackReasonLabel ?? defaultReasonLabel,
-    ...(handoff?.pendingChecks ? { pendingChecks: handoff.pendingChecks } : {}),
+    headline: judgeHeadline ?? defaultHeadline,
+    reasonLabel: judgeReasonLabel ?? defaultReasonLabel,
+    ...(judgePendingChecks ? { pendingChecks: judgePendingChecks } : {}),
     nextActions,
     reviewItemId: reviewItemId(input.taskId),
     updatedAt: nowIso,
@@ -602,10 +676,7 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
   return {
     closure,
     pendingNext: true,
-    ...(actualBranch ? { actualBranch } : {}),
-    ...(pushState ? { pushState } : {}),
-    ...(isGitWritable ? { unpushedCommits } : {}),
-    ...(workspaceState ? { workspaceState } : {}),
+    ...gitMeta,
   };
 }
 

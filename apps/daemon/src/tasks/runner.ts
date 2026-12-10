@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { RepoProvider, TaskReferenceInput } from '@quokka/plugin-sdk';
 import {
   extractStructuredConclusion,
@@ -49,14 +49,15 @@ import {
 } from './brief.ts';
 import { removeTaskWorkspace } from './cleanup.ts';
 import {
-  clearHandoffFile,
   detectActualBranch,
   detectDirectNextIntent,
   evaluateTaskClosure,
   REVIEW_ITEM_RANK,
   reviewItemId,
-  type ClosureSuggestionInput,
-  type ClosureSuggestionResult,
+  snapshotGitState,
+  type ClosureJudgeInput,
+  type ClosureJudgment,
+  type GitRepoSnapshot,
 } from './closure.ts';
 import { ResearchTracker } from './research.ts';
 import {
@@ -235,11 +236,9 @@ export interface RunnerOptions {
   mcpGateway?: QuokkaMcpGateway | undefined;
   /** Called once when a task reaches a terminal or pending-next state after a turn completes. */
   onTaskEnded?: (task: TaskRecord, meta: { inlineCompleted: boolean }) => void;
-  /** Optional Rule-of-Two-safe fallback suggester when a worker omits `.quokka/handoff.json`. */
-  suggestClosureNext?: (
-    input: ClosureSuggestionInput,
-  ) => Promise<ClosureSuggestionResult | undefined>;
-  /** Enabled plugin/capability display names passed only as names to the fallback suggester. */
+  /** Daemon-side Rule-of-Two-safe Closure Judge deciding semantic closure and next actions. */
+  judgeClosure?: (input: ClosureJudgeInput) => Promise<ClosureJudgment | undefined>;
+  /** Enabled plugin/capability display names passed only as names to the Closure Judge. */
   enabledCapabilities?: () => string[];
 }
 
@@ -1843,6 +1842,26 @@ export class TaskRunner {
       }
       if (signal.aborted) throw new Stopped();
 
+      const isInPlaceWorkspace =
+        !workspace.repos &&
+        !workspace.baseCommit &&
+        (mount?.mode === 'read-write' ||
+          resolve(workspace.path) !== resolve(join(this.options.workspaces, task.id)));
+      const hadCompletedTurnBeforeRun = tasks.hasCompletedTurn(task.id, initialTurnNum);
+      let beforeGit: GitRepoSnapshot | undefined;
+      const beforeReposGit = new Map<string, GitRepoSnapshot>();
+      if (workspace.repos) {
+        await Promise.all(
+          workspace.repos.map(async (r) => {
+            if (r.localFolder || !r.baseCommit) return;
+            beforeReposGit.set(r.dir, await snapshotGitState(join(workspace.path, r.dir)));
+          }),
+        );
+      } else if (workspace.baseCommit && existsSync(workspace.path)) {
+        beforeGit = await snapshotGitState(workspace.path);
+      }
+      if (signal.aborted) throw new Stopped();
+
       const applyTurnAttachments = async (nextAttachments?: TaskAttachmentInput[]) => {
         if (!nextAttachments || nextAttachments.length === 0) return;
         const added = await stageWorkspaceAttachments(workspace, nextAttachments);
@@ -1978,7 +1997,6 @@ export class TaskRunner {
             // Usage tracking must never disrupt worker execution.
           }
         };
-        clearHandoffFile(workspace.path);
         const beforeImages = snapshotWorkspaceImages(workspace.path);
         const builtTurn = await this.turn(
           task.id,
@@ -2099,6 +2117,7 @@ export class TaskRunner {
             workspace,
             research,
             normalizedTurnText,
+            isInPlaceWorkspace,
           );
           if (signal.aborted) throw new Stopped();
           if (control.interrupts.length > 0) {
@@ -2139,6 +2158,7 @@ export class TaskRunner {
             workspace,
             research,
             normalizedTurnText,
+            isInPlaceWorkspace,
           );
           if (signal.aborted) throw new Stopped();
           if (control.interrupts.length > 0) {
@@ -2173,7 +2193,12 @@ export class TaskRunner {
           if (await startNextQueued(replyText)) continue;
         }
 
-        const resultSummary = await this.collectResultSummary(workspace, research, replyText);
+        const resultSummary = await this.collectResultSummary(
+          workspace,
+          research,
+          replyText,
+          isInPlaceWorkspace,
+        );
         // Lazy branch promotion: detached git worktrees stay branchless while clean (zero local
         // branch pollution) and automatically attach a task branch once edits or commits appear, so
         // any task can inspect on Turn 1 and edit/commit/push on Turn 2+ in the same workspace.
@@ -2194,17 +2219,24 @@ export class TaskRunner {
         }
 
         const latestBeforeEval = tasks.get(task.id) ?? task;
+        const currentTurnPrompt = followUpPrompt?.trim() || latestBeforeEval.goal;
         const evaluated = await evaluateTaskClosure({
           taskId: task.id,
           title: latestBeforeEval.title,
           goal: latestBeforeEval.goal,
+          turnPrompt: currentTurnPrompt,
+          turnNum,
+          replyText: normalizedTurnText || replyText,
           mandate: latestBeforeEval.mandate ?? 'workspace-write',
           ...(latestBeforeEval.inline ? { inline: true } : {}),
           watched,
           ...(latestBeforeEval.origin ? { origin: latestBeforeEval.origin } : {}),
           workspacePath: workspace.path,
+          ...(isInPlaceWorkspace ? { inPlace: true } : {}),
           ...(workspace.branch ? { branch: workspace.branch } : {}),
           ...(workspace.baseCommit ? { baseCommit: workspace.baseCommit } : {}),
+          ...(hadCompletedTurnBeforeRun ? { hasPriorCompletedTurn: true } : {}),
+          ...(beforeGit ? { beforeGit } : {}),
           ...(workspace.repos
             ? {
                 repos: workspace.repos.map((r) => ({
@@ -2212,6 +2244,8 @@ export class TaskRunner {
                   baseCommit: r.baseCommit,
                   ...(r.branch ? { branch: r.branch } : {}),
                   access: r.access,
+                  ...(r.localFolder ? { localFolder: true } : {}),
+                  ...(beforeReposGit.has(r.dir) ? { beforeGit: beforeReposGit.get(r.dir)! } : {}),
                 })),
               }
             : {}),
@@ -2220,9 +2254,7 @@ export class TaskRunner {
           ...(this.options.enabledCapabilities
             ? { enabledCapabilities: this.options.enabledCapabilities() }
             : {}),
-          ...(this.options.suggestClosureNext
-            ? { suggestFallback: this.options.suggestClosureNext }
-            : {}),
+          ...(this.options.judgeClosure ? { judgeClosure: this.options.judgeClosure } : {}),
         });
         if (evaluated.actualBranch) {
           workspace.branch = evaluated.actualBranch;
@@ -2339,6 +2371,7 @@ export class TaskRunner {
     workspace: Workspace,
     research: ResearchTracker,
     replyText: string | undefined,
+    inPlace = false,
   ): Promise<TaskResultSummary | undefined> {
     const conclusion = extractStructuredConclusion({
       researchConclusion: research.getConclusion(),
@@ -2363,7 +2396,7 @@ export class TaskRunner {
           changedFilesCount = changed.length;
           outputs = changed.slice(0, TASK_SUMMARY_MAX_OUTPUTS);
         }
-      } else if (existsSync(workspace.path)) {
+      } else if (!inPlace && existsSync(workspace.path)) {
         const files = listWorkspaceFiles(workspace.path);
         if (files.length > 0) {
           outputFilesCount = files.length;

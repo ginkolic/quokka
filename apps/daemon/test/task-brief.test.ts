@@ -117,6 +117,11 @@ test('renderTaskBrief enforces 4-layer separation, tag escaping, runtime profile
   assert.match(codexPrompt, /git worktree on the branch fix-140/);
   assert.match(codexPrompt, /your native plan already tracks steps/);
   assert.match(codexPrompt, /\.quokka\/research\.json/);
+  assert.doesNotMatch(
+    codexPrompt,
+    /\.quokka\/handoff\.json/,
+    'worker prompt no longer advertises .quokka/handoff.json',
+  );
 
   // 3. Follow-up delta appends newly staged attachments cleanly and stays no-op when empty.
   assert.equal(renderFollowUpDelta('继续修测试', {}), '继续修测试');
