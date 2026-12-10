@@ -2525,15 +2525,24 @@ function PluginSetupBlock({ plugin, setup }: { plugin: PluginState; setup: Plugi
           </div>
         </div>
       ) : setup.running ? (
-        <p
-          role="status"
-          className="inline-flex items-center gap-2 text-secondary text-text-secondary"
-        >
-          <WorkingRing size="sm" tone="accent" />
-          <span>
-            {t(browser ? 'settings.plugins.setupBrowserWaiting' : 'settings.plugins.setupWaiting')}
-          </span>
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <p
+            role="status"
+            className="inline-flex items-center gap-2 text-secondary text-text-secondary"
+          >
+            <WorkingRing size="sm" tone="accent" />
+            <span>
+              {t(browser ? 'settings.plugins.setupBrowserWaiting' : 'settings.plugins.setupWaiting')}
+            </span>
+          </p>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => run(() => cancelPluginSetup(plugin.id))}
+          >
+            {t('settings.plugins.setupCancel')}
+          </Button>
+        </div>
       ) : (
         <div className="flex flex-wrap items-center gap-3">
           <Button

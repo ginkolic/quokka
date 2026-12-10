@@ -10,6 +10,12 @@ export interface FeishuConfig {
   domain: 'feishu' | 'lark';
 }
 
+/** A file attached to a Feishu message. */
+export interface IncomingFile {
+  fileKey: string;
+  fileName?: string;
+}
+
 /** A message someone sent the app's bot. */
 export interface IncomingMessage {
   /** `p2p` for a direct chat with the bot. */
@@ -18,7 +24,9 @@ export interface IncomingMessage {
   senderId: string;
   /** `user` for a person. */
   senderType: string;
-  /** Feishu message_id, required to download image resources and map native replies. */
+  /** Feishu event_id, used as fallback deduplication key when message_id is absent. */
+  eventId?: string;
+  /** Feishu message_id, required to download resources, react, deduplicate, and map replies. */
   messageId?: string;
   /** Feishu parent_id when the user natively replied to an earlier message or card. */
   parentId?: string;
@@ -26,6 +34,8 @@ export interface IncomingMessage {
   text?: string;
   /** Image keys, for an image or rich-text (post) message. */
   imageKeys?: string[];
+  /** File keys, for a file message. */
+  files?: IncomingFile[];
 }
 
 /** A button pressed on a card the bot sent. */
@@ -47,6 +57,7 @@ export interface FeishuHandlers {
 
 export interface ConnectionEvents {
   ready(): void;
+  reconnecting?(): void;
   error(err: Error): void;
 }
 
@@ -54,6 +65,12 @@ export interface FeishuConnection {
   close(): void;
   /** Resolves with the message id. */
   sendText(openId: string, text: string): Promise<string | undefined>;
+  /** Send Markdown rendered via Feishu rich text (`post` with `md` tag). */
+  sendMarkdown?(openId: string, markdown: string, title?: string): Promise<string | undefined>;
+  /** Upload and send an image message to `openId`. */
+  sendImage?(openId: string, bytes: Uint8Array, mimeType?: string): Promise<string | undefined>;
+  /** Upload and send a file message to `openId`. */
+  sendFile?(openId: string, bytes: Uint8Array, fileName: string): Promise<string | undefined>;
   sendCard(openId: string, card: object): Promise<string | undefined>;
   updateCard(messageId: string, card: object): Promise<void>;
   /** Download an image attached to `messageId`. */
@@ -61,6 +78,15 @@ export interface FeishuConnection {
     messageId: string,
     imageKey: string,
   ): Promise<{ bytes: Uint8Array; mimeType?: string }>;
+  /** Download a file attached to `messageId`. */
+  downloadFile?(
+    messageId: string,
+    fileKey: string,
+  ): Promise<{ bytes: Uint8Array; mimeType?: string }>;
+  /** Add an emoji reaction (e.g. `Typing`) to a message; returns the `reaction_id`. */
+  addReaction?(messageId: string, emojiType: string): Promise<string | undefined>;
+  /** Remove an emoji reaction previously added by the bot. */
+  removeReaction?(messageId: string, reactionId: string): Promise<void>;
 }
 
 export type Connect = (
@@ -82,12 +108,83 @@ function checked(result: ApiResult): string | undefined {
 }
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const DEDUPE_MAX = 500;
+const DEDUPE_TTL_MS = 5 * 60_000;
 
-const textOf = (content: string | undefined): string | undefined => {
+export class ResourceTooLargeError extends Error {
+  readonly code = 'too_large' as const;
+  constructor(kind: 'image' | 'file') {
+    super(`${kind} too large`);
+  }
+}
+
+/** Bounded LRU+TTL deduplication cache for at-least-once Feishu WebSocket deliveries. */
+export function createDedupeCache(maxEntries = DEDUPE_MAX, ttlMs = DEDUPE_TTL_MS) {
+  const seen = new Map<string, number>();
+  return {
+    /** Returns true if `key` was already seen within `ttlMs`; otherwise records it and returns false. */
+    hasOrAdd(key: string, now = Date.now()): boolean {
+      if (!key) return false;
+      const existing = seen.get(key);
+      if (existing !== undefined && now - existing < ttlMs) {
+        return true;
+      }
+      seen.delete(key);
+      seen.set(key, now);
+      if (seen.size > maxEntries) {
+        for (const [k, ts] of seen) {
+          if (seen.size <= maxEntries && now - ts < ttlMs) break;
+          seen.delete(k);
+        }
+      }
+      return false;
+    },
+  };
+}
+
+export interface FeishuMention {
+  key?: string;
+  name?: string;
+  mentioned_type?: string;
+  id?: { open_id?: string };
+}
+
+/**
+ * Clean Feishu `@_user_N` mention placeholders in text messages using the event's `mentions` array.
+ * In direct chats (`p2p`), app/leading bot mentions are stripped while other named mentions become
+ * `@name`. Uses literal replacement (never dynamic regex) to stay ReDoS-safe.
+ */
+export function stripMentions(
+  text: string,
+  mentions?: readonly FeishuMention[],
+  chatType = 'p2p',
+): string {
+  if (!text || !mentions || mentions.length === 0) return text;
+  let result = text;
+  const sorted = [...mentions]
+    .filter((m): m is FeishuMention & { key: string } => typeof m.key === 'string' && m.key.length > 0)
+    .sort((a, b) => b.key.length - a.key.length);
+  for (const mention of sorted) {
+    const isBot =
+      mention.mentioned_type === 'app' ||
+      (chatType === 'p2p' && !mention.id?.open_id);
+    const name = typeof mention.name === 'string' ? mention.name.trim() : '';
+    const replacement = isBot ? '' : name ? `@${name}` : '';
+    result = result.split(mention.key).join(replacement);
+  }
+  return result.replace(/[ \t]{2,}/g, ' ').trim();
+}
+
+const textOf = (
+  content: string | undefined,
+  mentions?: readonly FeishuMention[],
+  chatType = 'p2p',
+): string | undefined => {
   if (!content) return undefined;
   try {
     const text = (JSON.parse(content) as { text?: unknown }).text;
-    return typeof text === 'string' ? text : undefined;
+    return typeof text === 'string' ? stripMentions(text, mentions, chatType) : undefined;
   } catch {
     return undefined;
   }
@@ -103,13 +200,31 @@ const imageKeyOf = (content: string | undefined): string[] => {
   }
 };
 
-/** Extract plain text and embedded image keys from a Feishu rich-text (`post`) payload. */
-function parsePost(content: string | undefined): { text?: string; imageKeys: string[] } {
+/** Extract file key and optional filename from a Feishu `file` message payload. */
+export function parseFile(content: string | undefined): IncomingFile[] {
+  if (!content) return [];
+  try {
+    const parsed = JSON.parse(content) as { file_key?: unknown; file_name?: unknown };
+    const fileKey = typeof parsed.file_key === 'string' ? parsed.file_key.trim() : '';
+    if (!fileKey) return [];
+    const fileName = typeof parsed.file_name === 'string' ? parsed.file_name.trim() : '';
+    return [{ fileKey, ...(fileName ? { fileName } : {}) }];
+  } catch {
+    return [];
+  }
+}
+
+/** Extract plain text (preserving links, code blocks, markdown and mentions) and image keys from a Feishu `post` payload. */
+export function parsePost(content: string | undefined): { text?: string; imageKeys: string[] } {
   if (!content) return { imageKeys: [] };
   try {
     const parsed = JSON.parse(content) as Record<string, unknown>;
-    const body = (parsed['content'] ? parsed : Object.values(parsed)[0]) as
-      { title?: unknown; content?: unknown } | undefined;
+    const rawBody = parsed['content']
+      ? parsed
+      : (parsed['zh_cn'] ??
+        parsed['en_us'] ??
+        Object.values(parsed).find((v) => v !== null && typeof v === 'object'));
+    const body = rawBody as { title?: unknown; content?: unknown } | undefined;
     const lines: string[] = [];
     const imageKeys: string[] = [];
     if (typeof body?.title === 'string' && body.title.trim()) lines.push(body.title.trim());
@@ -118,12 +233,26 @@ function parsePost(content: string | undefined): { text?: string; imageKeys: str
         if (!Array.isArray(paragraph)) continue;
         const parts: string[] = [];
         for (const node of paragraph as Record<string, unknown>[]) {
-          if (node?.['tag'] === 'text' && typeof node['text'] === 'string')
+          const tag = node?.['tag'];
+          if ((tag === 'text' || tag === 'md') && typeof node['text'] === 'string') {
             parts.push(node['text']);
-          else if (node?.['tag'] === 'a' && typeof node['text'] === 'string')
-            parts.push(node['text']);
-          else if (node?.['tag'] === 'img' && typeof node['image_key'] === 'string')
+          } else if (tag === 'a') {
+            const label = typeof node['text'] === 'string' ? node['text'].trim() : '';
+            const href = typeof node['href'] === 'string' ? node['href'].trim() : '';
+            if (href && label && label !== href) parts.push(`[${label}](${href})`);
+            else if (label || href) parts.push(label || href);
+          } else if (tag === 'code_block' && typeof node['text'] === 'string') {
+            const lang = typeof node['language'] === 'string' ? node['language'].trim().toLowerCase() : '';
+            const code = node['text'].replace(/\n+$/, '');
+            if (code) parts.push(`\n\`\`\`${lang}\n${code}\n\`\`\`\n`);
+          } else if (tag === 'at' && typeof node['user_name'] === 'string') {
+            const userName = node['user_name'].trim();
+            if (userName) parts.push(`@${userName}`);
+          } else if (tag === 'hr') {
+            parts.push('\n---\n');
+          } else if (tag === 'img' && typeof node['image_key'] === 'string' && node['image_key']) {
             imageKeys.push(node['image_key']);
+          }
         }
         const line = parts.join('').trim();
         if (line) lines.push(line);
@@ -136,13 +265,30 @@ function parsePost(content: string | undefined): { text?: string; imageKeys: str
   }
 }
 
-async function readStreamBounded(stream: NodeJS.ReadableStream, maxBytes: number): Promise<Buffer> {
+function feishuFileType(
+  fileName: string,
+): 'opus' | 'mp4' | 'pdf' | 'doc' | 'xls' | 'ppt' | 'stream' {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.pdf')) return 'pdf';
+  if (lower.endsWith('.doc') || lower.endsWith('.docx')) return 'doc';
+  if (lower.endsWith('.xls') || lower.endsWith('.xlsx')) return 'xls';
+  if (lower.endsWith('.ppt') || lower.endsWith('.pptx')) return 'ppt';
+  if (lower.endsWith('.mp4')) return 'mp4';
+  if (lower.endsWith('.opus')) return 'opus';
+  return 'stream';
+}
+
+async function readStreamBounded(
+  stream: NodeJS.ReadableStream,
+  maxBytes: number,
+  kind: 'image' | 'file',
+): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of stream) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
-    if (total > maxBytes) throw new Error('image too large');
+    if (total > maxBytes) throw new ResourceTooLargeError(kind);
     chunks.push(buf);
   }
   return Buffer.concat(chunks);
@@ -162,8 +308,12 @@ export const connect: Connect = (config, handlers, events) => {
     ...base,
     onReady: events.ready,
     onReconnected: events.ready,
+    onReconnecting: () => events.reconnecting?.(),
     onError: events.error,
+    handshakeTimeoutMs: 15_000,
+    wsConfig: { pingTimeout: 60 },
   });
+  const dedupe = createDedupeCache();
   const dispatcher = new lark.EventDispatcher({}).register<{
     'card.action.trigger': (data: {
       operator?: { open_id?: string };
@@ -171,25 +321,36 @@ export const connect: Connect = (config, handlers, events) => {
     }) => Promise<CardReply>;
   }>({
     'im.message.receive_v1': async (data) => {
+      const dedupeKey = data.message.message_id || data.event_id || '';
+      if (dedupeKey && dedupe.hasOrAdd(dedupeKey)) return;
       const msgType = data.message.message_type;
       let text: string | undefined;
       let imageKeys: string[] = [];
-      if (msgType === 'text') text = textOf(data.message.content);
-      else if (msgType === 'image') imageKeys = imageKeyOf(data.message.content);
-      else if (msgType === 'post') {
+      let files: IncomingFile[] = [];
+      if (msgType === 'text') {
+        text = textOf(data.message.content, data.message.mentions, data.message.chat_type);
+      } else if (msgType === 'image') {
+        imageKeys = imageKeyOf(data.message.content);
+      } else if (msgType === 'file') {
+        files = parseFile(data.message.content);
+      } else if (msgType === 'post') {
         const post = parsePost(data.message.content);
         text = post.text;
         imageKeys = post.imageKeys;
       }
-      await handlers.message({
+      const incoming: IncomingMessage = {
         chatType: data.message.chat_type,
         senderId: data.sender.sender_id?.open_id ?? '',
         senderType: data.sender.sender_type,
+        ...(data.event_id ? { eventId: data.event_id } : {}),
         ...(data.message.message_id ? { messageId: data.message.message_id } : {}),
         ...(data.message.parent_id ? { parentId: data.message.parent_id } : {}),
         ...(text === undefined ? {} : { text }),
         ...(imageKeys.length > 0 ? { imageKeys } : {}),
-      });
+        ...(files.length > 0 ? { files } : {}),
+      };
+      // Ack the WebSocket event immediately so slow image/file downloads never trigger Feishu retries.
+      void handlers.message(incoming).catch(() => {});
     },
     'card.action.trigger': async (data) => {
       const value = data.action?.value;
@@ -202,16 +363,83 @@ export const connect: Connect = (config, handlers, events) => {
   void ws
     .start({ eventDispatcher: dispatcher })
     .catch((err: unknown) => events.error(err as Error));
-  const send = async (openId: string, msgType: 'text' | 'interactive', content: object) =>
+  const send = async (
+    openId: string,
+    msgType: 'text' | 'post' | 'image' | 'file' | 'interactive',
+    content: object,
+  ) =>
     checked(
       (await client.im.v1.message.create({
         params: { receive_id_type: 'open_id' },
         data: { receive_id: openId, msg_type: msgType, content: JSON.stringify(content) },
       })) as ApiResult,
     );
+  const downloadResource = async (
+    messageId: string,
+    fileKey: string,
+    type: 'image' | 'file',
+  ): Promise<{ bytes: Uint8Array; mimeType?: string }> => {
+    const res = await client.im.v1.messageResource.get({
+      params: { type },
+      path: { message_id: messageId, file_key: fileKey },
+    });
+    const maxBytes = type === 'image' ? MAX_IMAGE_BYTES : MAX_FILE_BYTES;
+    const bytes = await readStreamBounded(res.getReadableStream(), maxBytes, type);
+    const rawType = (res.headers as Record<string, unknown> | undefined)?.['content-type'];
+    const mimeType = typeof rawType === 'string' ? rawType.split(';', 1)[0]?.trim() : undefined;
+    const validMime =
+      type === 'image'
+        ? mimeType && mimeType.startsWith('image/')
+          ? mimeType
+          : undefined
+        : mimeType || undefined;
+    return {
+      bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+      ...(validMime ? { mimeType: validMime } : {}),
+    };
+  };
   return {
     close: () => ws.close({ force: true }),
     sendText: (openId, text) => send(openId, 'text', { text }),
+    sendMarkdown: async (openId, markdown, title) => {
+      const res = (await client.im.v1.message.create({
+        params: { receive_id_type: 'open_id' },
+        data: {
+          receive_id: openId,
+          msg_type: 'post',
+          content: JSON.stringify({
+            zh_cn: {
+              ...(title ? { title } : {}),
+              content: [[{ tag: 'md', text: markdown }]],
+            },
+          }),
+        },
+      })) as ApiResult;
+      if (res.code !== undefined && res.code !== 0) {
+        return send(openId, 'text', { text: title ? `${title}\n\n${markdown}` : markdown });
+      }
+      return checked(res);
+    },
+    sendImage: async (openId, bytes) => {
+      const uploaded = await client.im.v1.image.create({
+        data: { image_type: 'message', image: Buffer.from(bytes) },
+      });
+      const imageKey = uploaded?.image_key;
+      if (!imageKey) throw new Error('Feishu image upload failed');
+      return send(openId, 'image', { image_key: imageKey });
+    },
+    sendFile: async (openId, bytes, fileName) => {
+      const uploaded = await client.im.v1.file.create({
+        data: {
+          file_type: feishuFileType(fileName),
+          file_name: fileName,
+          file: Buffer.from(bytes),
+        },
+      });
+      const fileKey = uploaded?.file_key;
+      if (!fileKey) throw new Error('Feishu file upload failed');
+      return send(openId, 'file', { file_key: fileKey });
+    },
     sendCard: (openId, card) => send(openId, 'interactive', card),
     updateCard: async (messageId, card) => {
       checked(
@@ -221,18 +449,20 @@ export const connect: Connect = (config, handlers, events) => {
         })) as ApiResult,
       );
     },
-    downloadImage: async (messageId, imageKey) => {
-      const res = await client.im.v1.messageResource.get({
-        params: { type: 'image' },
-        path: { message_id: messageId, file_key: imageKey },
+    downloadImage: (messageId, imageKey) => downloadResource(messageId, imageKey, 'image'),
+    downloadFile: (messageId, fileKey) => downloadResource(messageId, fileKey, 'file'),
+    addReaction: async (messageId, emojiType) => {
+      const res = await client.im.v1.messageReaction.create({
+        path: { message_id: messageId },
+        data: { reaction_type: { emoji_type: emojiType } },
       });
-      const bytes = await readStreamBounded(res.getReadableStream(), MAX_IMAGE_BYTES);
-      const rawType = (res.headers as Record<string, unknown> | undefined)?.['content-type'];
-      const mimeType = typeof rawType === 'string' ? rawType.split(';', 1)[0]?.trim() : undefined;
-      return {
-        bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-        ...(mimeType && mimeType.startsWith('image/') ? { mimeType } : {}),
-      };
+      if (res.code !== undefined && res.code !== 0) return undefined;
+      return res.data?.reaction_id;
+    },
+    removeReaction: async (messageId, reactionId) => {
+      await client.im.v1.messageReaction.delete({
+        path: { message_id: messageId, reaction_id: reactionId },
+      });
     },
   };
 };

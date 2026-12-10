@@ -7,6 +7,7 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   fauxText,
+  fauxToolCall,
   type FauxResponseStep,
 } from '@earendil-works/pi-ai';
 import {
@@ -15,8 +16,13 @@ import {
   confirmable,
   formatOutboundText,
   OUTBOUND_TEXT_MAX,
+  parseFile,
+  parsePost,
+  ResourceTooLargeError,
   settledCard,
+  stripMentions,
   type CardReply,
+  type ConnectionEvents,
   type FeishuConfig,
   type FeishuHandlers,
   type IncomingMessage,
@@ -30,26 +36,67 @@ import { tempDir } from './helpers.ts';
 interface Sent {
   to: string;
   text?: string;
+  markdown?: { content: string; title?: string };
+  image?: { bytes: Uint8Array; mimeType?: string };
+  file?: { bytes: Uint8Array; fileName: string };
   card?: object;
   id: string;
 }
 
+interface FakeFeishuOptions {
+  downloads?: Record<string, { bytes: Uint8Array; mimeType?: string }>;
+  fileDownloads?: Record<string, { bytes: Uint8Array; mimeType?: string } | Error>;
+  imageErrors?: Record<string, Error>;
+  enableMarkdown?: boolean;
+  enableOutboundMedia?: boolean;
+  enableReactions?: boolean;
+  rejectQuokkaCardScheme?: boolean;
+  sendCardDelayMs?: number;
+}
+
 /** A fake Feishu: records what the bot sends and lets the test speak as people there. */
-function fakeFeishu(downloads: Record<string, { bytes: Uint8Array; mimeType?: string }> = {}) {
+function fakeFeishu(
+  downloadsOrOptions:
+    | Record<string, { bytes: Uint8Array; mimeType?: string }>
+    | FakeFeishuOptions = {},
+) {
+  const isOpts =
+    'downloads' in downloadsOrOptions ||
+    'fileDownloads' in downloadsOrOptions ||
+    'imageErrors' in downloadsOrOptions ||
+    'enableMarkdown' in downloadsOrOptions ||
+    'enableOutboundMedia' in downloadsOrOptions ||
+    'enableReactions' in downloadsOrOptions ||
+    'rejectQuokkaCardScheme' in downloadsOrOptions ||
+    'sendCardDelayMs' in downloadsOrOptions;
+  const opts: FakeFeishuOptions = isOpts
+    ? (downloadsOrOptions as FakeFeishuOptions)
+    : { downloads: downloadsOrOptions as Record<string, { bytes: Uint8Array; mimeType?: string }> };
+  const downloads = opts.downloads ?? {};
+  const fileDownloads = opts.fileDownloads ?? {};
+  const imageErrors = opts.imageErrors ?? {};
   const sent: Sent[] = [];
   const updated: { id: string; card: object }[] = [];
+  const reactions: { action: 'add' | 'remove'; messageId: string; emoji?: string; id: string }[] =
+    [];
   const configs: FeishuConfig[] = [];
   let handlers: FeishuHandlers | undefined;
+  let connEvents: ConnectionEvents | undefined;
   let closed = 0;
   let n = 0;
+  let rn = 0;
   return {
     sent,
     updated,
+    reactions,
     configs,
     closed: () => closed,
-    connect: (config: FeishuConfig, h: FeishuHandlers, events: { ready(): void }) => {
+    triggerReconnecting: () => connEvents?.reconnecting?.(),
+    triggerReady: () => connEvents?.ready(),
+    connect: (config: FeishuConfig, h: FeishuHandlers, events: ConnectionEvents) => {
       configs.push(config);
       handlers = h;
+      connEvents = events;
       events.ready();
       return {
         close: () => void closed++,
@@ -58,17 +105,65 @@ function fakeFeishu(downloads: Record<string, { bytes: Uint8Array; mimeType?: st
           sent.push({ to, text, id });
           return id;
         },
+        ...(opts.enableMarkdown
+          ? {
+              sendMarkdown: async (to: string, content: string, title?: string) => {
+                const id = `m${++n}`;
+                sent.push({ to, text: content, markdown: { content, ...(title ? { title } : {}) }, id });
+                return id;
+              },
+            }
+          : {}),
+        ...(opts.enableOutboundMedia
+          ? {
+              sendImage: async (to: string, bytes: Uint8Array, mimeType?: string) => {
+                const id = `m${++n}`;
+                sent.push({ to, image: { bytes, ...(mimeType ? { mimeType } : {}) }, id });
+                return id;
+              },
+              sendFile: async (to: string, bytes: Uint8Array, fileName: string) => {
+                const id = `m${++n}`;
+                sent.push({ to, file: { bytes, fileName }, id });
+                return id;
+              },
+            }
+          : {}),
         sendCard: async (to: string, card: object) => {
+          if (opts.sendCardDelayMs) {
+            await new Promise((r) => setTimeout(r, opts.sendCardDelayMs));
+          }
+          if (opts.rejectQuokkaCardScheme && JSON.stringify(card).includes('quokka://')) {
+            throw new Error('Feishu error 230099: invalid url scheme');
+          }
           const id = `m${++n}`;
           sent.push({ to, card, id });
           return id;
         },
         updateCard: async (id: string, card: object) => void updated.push({ id, card }),
         downloadImage: async (_messageId: string, imageKey: string) => {
+          if (imageErrors[imageKey]) throw imageErrors[imageKey]!;
           const found = downloads[imageKey];
           if (!found) throw new Error(`missing image ${imageKey}`);
           return found;
         },
+        downloadFile: async (_messageId: string, fileKey: string) => {
+          const found = fileDownloads[fileKey];
+          if (!found) throw new Error(`missing file ${fileKey}`);
+          if (found instanceof Error) throw found;
+          return found;
+        },
+        ...(opts.enableReactions
+          ? {
+              addReaction: async (messageId: string, emojiType: string) => {
+                const id = `r${++rn}`;
+                reactions.push({ action: 'add', messageId, emoji: emojiType, id });
+                return id;
+              },
+              removeReaction: async (messageId: string, reactionId: string) => {
+                reactions.push({ action: 'remove', messageId, id: reactionId });
+              },
+            }
+          : {}),
       };
     },
     say: (senderId: string, text: string, extra: Partial<IncomingMessage> = {}) =>
@@ -82,15 +177,19 @@ function fakeFeishu(downloads: Record<string, { bytes: Uint8Array; mimeType?: st
 async function setup(
   t: TestContext,
   register?: Register,
-  downloads: Record<string, { bytes: Uint8Array; mimeType?: string }> = {},
+  downloads:
+    | Record<string, { bytes: Uint8Array; mimeType?: string }>
+    | FakeFeishuOptions = {},
+  stateDirOverride?: string,
 ) {
   const feishu = fakeFeishu(downloads);
   const faux = fauxProvider({ provider: 'faux' });
   const models = createModels();
   models.setProvider(faux.provider);
+  const stateDir = stateDirOverride ?? join(tempDir(t), 'state');
   const running = await startDaemon({
     createBrief: false,
-    stateDir: join(tempDir(t), 'state'),
+    stateDir,
     gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => ({
       label: 'pi · faux',
@@ -120,13 +219,15 @@ async function setup(
     assert.ok(check(), 'timed out');
   };
   const script = (...steps: FauxResponseStep[]) => faux.setResponses(steps);
-  return { running, feishu, call, plugin, until, script };
+  return { running, feishu, call, plugin, until, script, stateDir };
 }
 
 /** Turn Feishu on, fill it in and bind `ou_me`. */
 async function bound(
   t: TestContext,
-  downloads: Record<string, { bytes: Uint8Array; mimeType?: string }> = {},
+  downloads:
+    | Record<string, { bytes: Uint8Array; mimeType?: string }>
+    | FakeFeishuOptions = {},
 ) {
   const s = await setup(t, undefined, downloads);
   await s.call('/settings/plugins/feishu', 'PUT', { on: true });
@@ -641,7 +742,6 @@ test('Feishu tags inbound messages with channel provenance while keeping visible
       typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content);
     return fauxAssistantMessage([fauxText('当前飞书插件不支持列出群组。')]);
   });
-
   await feishu.sendRaw({
     chatType: 'p2p',
     senderType: 'user',
@@ -658,4 +758,417 @@ test('Feishu tags inbound messages with channel provenance while keeping visible
     .find((m) => m.role === 'user' && m.text === '我有哪些群组');
   assert.ok(stored);
   assert.equal(stored.text.includes('[channel:'), false);
+});
+
+test('Feishu updates an approved card to void when stillCurrent fails after button press', async (t) => {
+  const { running, feishu, until } = await bound(t);
+  const asked = running.gate.request(push, {
+    watched: true,
+    stillCurrent: async () => false,
+  });
+  await until(() => feishu.sent.some((m) => m.card));
+  const id = running.gate.list()[0]!.id;
+
+  const reply = await feishu.press('ou_me', { approvalId: id, answer: 'once' });
+  assert.equal(reply.toast?.type, 'success');
+  assert.equal((await asked).run, false);
+  await until(() => feishu.updated.some((u) => JSON.stringify(u.card).includes('作废')));
+  assert.match(JSON.stringify(feishu.updated.at(-1)!.card), /作废/);
+});
+
+test('Feishu serializes card send and settlement updates so rapid decisions never leave zombie cards', async (t) => {
+  const { running, feishu, until } = await bound(t, { sendCardDelayMs: 60 });
+  const asked = running.gate.request(push, { watched: true });
+  const id = running.gate.list()[0]!.id;
+  // Decide immediately while sendCard is still in flight.
+  running.gate.decide(id, 'deny');
+  assert.equal((await asked).run, false);
+  await until(() => feishu.updated.length === 1);
+  assert.equal(feishu.sent.filter((m) => m.card).length, 1);
+  assert.equal(feishu.updated[0]!.id, feishu.sent.find((m) => m.card)!.id);
+  assert.match(JSON.stringify(feishu.updated[0]!.card), /已拒绝/);
+});
+
+test('Feishu reconciles voided cards after restart and sends waiting cards raised while offline', async (t) => {
+  const stateDir = join(tempDir(t), 'state-restart');
+  const first = await setup(t, undefined, {}, stateDir);
+  await first.call('/settings/plugins/feishu', 'PUT', { on: true });
+  await first.call('/settings/plugins/feishu/config', 'PUT', {
+    values: { appId: 'cli_1', appSecret: 's3cret' },
+  });
+  const code = first.plugin((await first.call('/settings/plugins/feishu/binding', 'POST')).body)
+    .binding!.code!;
+  await first.feishu.say('ou_me', code);
+  first.feishu.sent.length = 0;
+
+  // Raise a waiting approval and let Feishu send its card before stopping the daemon.
+  void first.running.gate.request(push, { watched: true });
+  await first.until(() => first.feishu.sent.some((m) => m.card));
+  const cardMsgId = first.feishu.sent.find((m) => m.card)!.id;
+  await first.running.stop();
+
+  // Start a new daemon on the same stateDir: gate.voidLeftovers() voids the card before plugins.start().
+  const second = await setup(t, undefined, {}, stateDir);
+  await second.until(() => second.feishu.updated.some((u) => u.id === cardMsgId));
+  assert.match(JSON.stringify(second.feishu.updated.find((u) => u.id === cardMsgId)!.card), /作废/);
+
+  // Turn Feishu off, raise a new waiting approval, then turn Feishu back on: reconcile sends it.
+  await second.call('/settings/plugins/feishu', 'PUT', { on: false });
+  const waitingWhileOff = second.running.gate.request(push, { watched: true });
+  const waitingId = second.running.gate.list()[0]!.id;
+  second.feishu.sent.length = 0;
+  await second.call('/settings/plugins/feishu', 'PUT', { on: true });
+  await second.until(() => second.feishu.sent.some((m) => m.card));
+  assert.match(JSON.stringify(second.feishu.sent.find((m) => m.card)!.card), /Push branch/);
+  second.running.gate.decide(waitingId, 'deny');
+  await waitingWhileOff;
+});
+
+test('Feishu falls back to http(s)-only card links when custom quokka:// scheme is rejected', async (t) => {
+  const { running, feishu, until } = await bound(t, { rejectQuokkaCardScheme: true });
+  const long = 'x'.repeat(3500);
+  const asked = running.gate.request(
+    { ...push, tool: 'github.comment', effect: 'public', what: 'Post a comment', preview: long },
+    { watched: true },
+  );
+  await until(() => feishu.sent.some((m) => m.card));
+  const cardJson = JSON.stringify(feishu.sent.find((m) => m.card)!.card);
+  assert.equal(cardJson.includes('quokka://'), false);
+  assert.match(cardJson, /飞书里放不下/);
+  running.gate.decide(running.gate.list()[0]!.id, 'deny');
+  await asked;
+});
+
+test('Feishu suppresses check-routine trigger prompt and delivers check report & missed check notice', async (t) => {
+  const { running, feishu, until, script } = await bound(t, { enableMarkdown: true });
+  // Put conversation on Web so `here` is false.
+  script(fauxAssistantMessage([fauxText('网页端收到。')]));
+  await running.assistant.send('从网页发消息');
+  await until(() => running.ledger.chat.recent().some((m) => m.text === '网页端收到。'));
+  feishu.sent.length = 0;
+
+  // Create and run a scheduled check routine: trigger prompt must NOT be sent, report MUST be sent.
+  const routine = running.ledger.routines.create({
+    title: '每小时健康巡检',
+    kind: 'check',
+    schedule: { type: 'every', minutes: 60 },
+    text: '检查所有仓库是否有失败的 CI 并总结',
+  });
+  script(fauxAssistantMessage([fauxText('## 巡检结果\n全部 CI 均通过。')]));
+  await running.assistant.runRoutine(routine);
+  await until(() => feishu.sent.some((m) => m.text?.includes('全部 CI 均通过')));
+  assert.equal(
+    feishu.sent.some((m) => m.text?.includes('检查所有仓库是否有失败的 CI')),
+    false,
+    'raw check trigger instruction is not echoed to Feishu',
+  );
+  const report = feishu.sent.find((m) => m.text?.includes('全部 CI 均通过'))!;
+  assert.equal(report.markdown?.title, '每小时健康巡检');
+
+  // Quiet-when-OK check: stays silent when OK, and delivers alert notice when an issue is found.
+  const quietRoutine = running.ledger.routines.create({
+    title: '线上异常巡检',
+    kind: 'check',
+    schedule: { type: 'every', minutes: 60 },
+    text: '检查线上是否有告警',
+    quietWhenOk: true,
+  });
+  feishu.sent.length = 0;
+  script(fauxAssistantMessage([fauxText('[QUIET] 一切正常。')]));
+  await running.assistant.runRoutine(quietRoutine);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(feishu.sent.length, 0, 'quiet-when-OK normal run stays silent in Feishu');
+
+  script(fauxAssistantMessage([fauxText('发现 1 条线上 5xx 告警。')]));
+  await running.assistant.runRoutine(quietRoutine);
+  await until(() => feishu.sent.some((m) => m.text?.includes('发现 1 条线上 5xx 告警')));
+  assert.equal(
+    feishu.sent.find((m) => m.text?.includes('发现 1 条线上 5xx 告警'))?.markdown?.title,
+    '线上异常巡检',
+  );
+
+  // Missed one-off check notice (routineKind: 'check', routineId: undefined) also reaches Feishu.
+  running.ledger.chat.append({
+    role: 'notice',
+    body: { text: '原定 09:00 的定时检查「发布检查」在离线期间错过了。', timestamp: Date.now() },
+    text: '原定 09:00 的定时检查「发布检查」在离线期间错过了。',
+    routineTitle: '发布检查',
+    routineKind: 'check',
+  });
+  await until(() => feishu.sent.some((m) => m.text?.includes('在离线期间错过了')));
+});
+
+test('Feishu deduplicates messageId, shows Typing reaction, supports file uploads, and cleans orphan attachments', async (t) => {
+  const csvBytes = Buffer.from('name,score\nalice,95\n', 'utf8');
+  const { running, feishu, until, script } = await bound(t, {
+    enableReactions: true,
+    fileDownloads: {
+      file_csv_1: { bytes: csvBytes, mimeType: 'application/octet-stream' },
+      file_big_1: new ResourceTooLargeError('file'),
+    },
+    imageErrors: {
+      img_big_1: new ResourceTooLargeError('image'),
+    },
+  });
+
+  // Duplicate message_id is ignored after first delivery.
+  script(fauxAssistantMessage([fauxText('表格已收到。')]));
+  const msg: IncomingMessage = {
+    chatType: 'p2p',
+    senderType: 'user',
+    senderId: 'ou_me',
+    messageId: 'om_csv_dup',
+    text: '分析这个文件',
+    files: [{ fileKey: 'file_csv_1', fileName: 'scores.csv' }],
+  };
+  await feishu.sendRaw(msg);
+  await feishu.sendRaw(msg);
+  await until(() => feishu.sent.some((m) => m.text === '表格已收到。'));
+  await until(() => feishu.reactions.some((r) => r.action === 'remove'));
+  assert.equal(
+    running.ledger.chat.recent().filter((m) => m.text === '分析这个文件').length,
+    1,
+    'duplicate message_id delivered only once',
+  );
+  assert.equal(running.ledger.chat.recent()[0]?.attachments?.[0]?.filename, 'scores.csv');
+  assert.equal(feishu.reactions[0]?.action, 'add');
+  assert.equal(feishu.reactions[0]?.emoji, 'Typing');
+
+  // Oversized image/file get specific size-limit messages.
+  await feishu.sendRaw({
+    chatType: 'p2p',
+    senderType: 'user',
+    senderId: 'ou_me',
+    messageId: 'om_big_img',
+    imageKeys: ['img_big_1'],
+  });
+  assert.match(feishu.sent.at(-1)!.text!, /超过 10 MB/);
+
+  await feishu.sendRaw({
+    chatType: 'p2p',
+    senderType: 'user',
+    senderId: 'ou_me',
+    messageId: 'om_big_file',
+    files: [{ fileKey: 'file_big_1', fileName: 'huge.pdf' }],
+  });
+  assert.match(feishu.sent.at(-1)!.text!, /超过 10 MB/);
+
+  // Stale parentId pointing to a deleted/non-existent Quokka message degrades gracefully instead of 400.
+  running.ledger.setSetting(
+    'plugin.feishu.data.replyMap',
+    JSON.stringify([['om_deleted_target', { messageId: 999999 }]]),
+  );
+  // Reload plugin to pick up manually injected replyMap.
+  await running.plugins.turn('feishu', false);
+  await running.plugins.turn('feishu', true);
+  feishu.sent.length = 0;
+  script(fauxAssistantMessage([fauxText('降级后正常收到。')]));
+  await feishu.sendRaw({
+    chatType: 'p2p',
+    senderType: 'user',
+    senderId: 'ou_me',
+    messageId: 'om_stale_reply',
+    parentId: 'om_deleted_target',
+    text: '旧消息回复',
+  });
+  await until(() => feishu.sent.some((m) => m.text === '降级后正常收到。'));
+
+  // Failed send (e.g. assistant 409 busy after uploadAttachment) cleans up orphan attachments immediately.
+  let releaseSlow!: () => void;
+  const slowGate = new Promise<void>((r) => (releaseSlow = r));
+  script(async () => {
+    await slowGate;
+    return fauxAssistantMessage([fauxText('慢回复完成。')]);
+  });
+  await running.assistant.send('占住回复中');
+  try {
+    const countBefore = (
+      running.ledger.db.prepare('SELECT COUNT(*) AS n FROM chat_attachment').get() as { n: number }
+    ).n;
+    await feishu.sendRaw({
+      chatType: 'p2p',
+      senderType: 'user',
+      senderId: 'ou_me',
+      messageId: 'om_busy_upload',
+      text: '分析这个文件',
+      files: [{ fileKey: 'file_csv_1', fileName: 'scores.csv' }],
+    });
+    assert.match(feishu.sent.at(-1)!.text!, /正在回复/);
+    const countAfter = (
+      running.ledger.db.prepare('SELECT COUNT(*) AS n FROM chat_attachment').get() as { n: number }
+    ).n;
+    assert.equal(countAfter, countBefore, 'uploaded orphan attachment was cleaned up on 409');
+  } finally {
+    releaseSlow();
+  }
+  await until(() => running.ledger.chat.recent().some((m) => m.text === '慢回复完成。'));
+});
+
+test('Feishu coalesces multi-turn tool preludes and forwards assistant-generated attachments', async (t) => {
+  const { running, feishu, until, script } = await bound(t, {
+    enableMarkdown: true,
+    enableOutboundMedia: true,
+  });
+  script(
+    fauxAssistantMessage([
+      fauxText('我先查一下当前状态。'),
+      fauxToolCall('get_status', {}),
+    ]),
+    fauxAssistantMessage([fauxText('状态正常，一切就绪。')]),
+  );
+  await feishu.say('ou_me', '现在状态怎么样？', { messageId: 'om_multi_1' });
+  await until(() => feishu.sent.some((m) => m.text === '状态正常，一切就绪。'));
+  assert.equal(
+    feishu.sent.some((m) => m.text?.includes('我先查一下当前状态')),
+    false,
+    'intermediate tool-prelude turn is not spammed to Feishu',
+  );
+
+  // Assistant message with an attached generated image is delivered via sendImage.
+  const uploaded = running.assistant.uploadAttachment(PNG_1X1, 'image/png', 'chart.png');
+  running.ledger.chat.append({
+    role: 'assistant',
+    body: { role: 'assistant', content: [], stopReason: 'stop' },
+    text: '图表已生成。',
+    attachmentIds: [uploaded.id],
+  });
+  await until(() => feishu.sent.some((m) => m.image !== undefined));
+  assert.equal(feishu.sent.find((m) => m.image)?.image?.mimeType, 'image/png');
+});
+
+test('Feishu persists here across restart, routes approval notices, and updates reconnecting health', async (t) => {
+  const { running, feishu, call, plugin, until, script } = await bound(t);
+  script(fauxAssistantMessage([fauxText('在飞书收到。')]));
+  await feishu.say('ou_me', '你好', { messageId: 'om_persist_1' });
+  await until(() => feishu.sent.some((m) => m.text === '在飞书收到。'));
+
+  // Turning plugin off and back on preserves `here = true`.
+  await call('/settings/plugins/feishu', 'PUT', { on: false });
+  await call('/settings/plugins/feishu', 'PUT', { on: true });
+  feishu.sent.length = 0;
+  running.ledger.chat.append({
+    role: 'notice',
+    body: { text: '后台任务已完成。', timestamp: Date.now() },
+    text: '后台任务已完成。',
+  });
+  await until(() => feishu.sent.some((m) => m.text === '后台任务已完成。'));
+
+  // Approving a card in Feishu while `here === false` still routes the outcome notice back to Feishu.
+  script(fauxAssistantMessage([fauxText('网页收到。')]));
+  await running.assistant.send('切回网页');
+  await until(() => running.ledger.chat.recent().some((m) => m.text === '网页收到。'));
+  feishu.sent.length = 0;
+  const asked = running.gate.request(push, { watched: true });
+  await until(() => feishu.sent.some((m) => m.card));
+  const approvalId = running.gate.list()[0]!.id;
+  await feishu.press('ou_me', { approvalId, answer: 'once' });
+  await asked;
+  running.ledger.chat.append({
+    role: 'notice',
+    body: { text: '推送分支 fix-ci 已完成。', timestamp: Date.now() },
+    text: '推送分支 fix-ci 已完成。',
+    taskIds: ['task-1'],
+  });
+  await until(() => feishu.sent.some((m) => m.text === '推送分支 fix-ci 已完成。'));
+
+  // Reconnecting callback updates health status and emits settings.changed.
+  let settingsChanged = 0;
+  const unsub = running.ledger.events.subscribe((ev) => {
+    if (ev.data.type === 'settings.changed') settingsChanged++;
+  });
+  t.after(unsub);
+  feishu.triggerReconnecting();
+  assert.equal(plugin((await call('/settings')).body).health?.status, 'error');
+  assert.match(plugin((await call('/settings')).body).health?.detail ?? '', /重新连接/);
+  assert.ok(settingsChanged >= 1);
+  feishu.triggerReady();
+  assert.equal(plugin((await call('/settings')).body).health?.status, 'ok');
+});
+
+test('Feishu parses rich post links/code blocks, strips mentions, and renders replyTo & proposal cards', () => {
+  const post = parsePost(
+    JSON.stringify({
+      zh_cn: {
+        title: '排查记录',
+        content: [
+          [
+            { tag: 'text', text: '请看 ' },
+            { tag: 'a', text: 'PR #42', href: 'https://github.com/org/repo/pull/42' },
+            { tag: 'at', user_name: 'Alice' },
+          ],
+          [{ tag: 'code_block', language: 'ts', text: 'const x = 1;\n' }],
+          [{ tag: 'img', image_key: 'img_k1' }],
+        ],
+      },
+    }),
+  );
+  assert.match(post.text ?? '', /排查记录/);
+  assert.match(post.text ?? '', /\[PR #42\]\(https:\/\/github\.com\/org\/repo\/pull\/42\)/);
+  assert.match(post.text ?? '', /@Alice/);
+  assert.match(post.text ?? '', /```ts\nconst x = 1;\n```/);
+  assert.deepEqual(post.imageKeys, ['img_k1']);
+
+  assert.equal(
+    stripMentions('@_user_1 帮我看一下 @_user_2 的提交', [
+      { key: '@_user_1', name: 'Quokka', mentioned_type: 'app' },
+      { key: '@_user_2', name: 'Bob', id: { open_id: 'ou_bob' } },
+    ]),
+    '帮我看一下 @Bob 的提交',
+  );
+  assert.deepEqual(parseFile(JSON.stringify({ file_key: 'fk_1', file_name: 'report.pdf' })), [
+    { fileKey: 'fk_1', fileName: 'report.pdf' },
+  ]);
+
+  const card = approvalCard(
+    {
+      id: 'a-prop',
+      taskId: 'assistant',
+      runtime: 'agy',
+      effect: 'local-write',
+      what: '开始任务：修复构建',
+      where: 'org/repo',
+      why: '需要确认启动',
+      preview: '修复 CI',
+      reversible: true,
+      confirmFloor: false,
+      answers: ['once', 'revise', 'deny'],
+      state: 'waiting',
+      createdAt: new Date().toISOString(),
+      replyTo: { author: 'reviewer', text: 'Please fix the flaky test before merging.' },
+      proposal: {
+        approvalId: 'a-prop',
+        title: '修复构建',
+        runtime: 'agy',
+        where: 'org/repo',
+        summary: '修复 CI',
+        goal: '修复 CI',
+        willAsk: [],
+        state: 'waiting',
+      },
+    },
+    undefined,
+  );
+  const cardJson = JSON.stringify(card);
+  assert.match(cardJson, /回复 reviewer/);
+  assert.match(cardJson, /Please fix the flaky test/);
+  assert.match(cardJson, /开始任务/);
+  assert.match(cardJson, /先不用/);
+
+  const revised = settledCard({
+    id: 'a-prop',
+    taskId: 'assistant',
+    runtime: 'agy',
+    effect: 'local-write',
+    what: '开始任务：修复构建',
+    where: 'org/repo',
+    why: '需要确认启动',
+    preview: '修复 CI',
+    reversible: true,
+    confirmFloor: false,
+    answers: ['once', 'revise', 'deny'],
+    state: 'void',
+    answer: 'revise',
+    createdAt: new Date().toISOString(),
+  });
+  assert.match(JSON.stringify(revised), /已要求修改/);
 });

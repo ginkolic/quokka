@@ -1,8 +1,9 @@
 // Approval cards in Feishu: the approval anatomy in a reduced form (DESIGN 3, 15). What, where, why,
-// whether it can be undone and who asks come first; then the content. Approving once and denying
-// are the only answers here; other ways to allow stay in the app. A confirm-floor card shows its
-// full content, and when that does not fit it offers no approval and links to the app instead
-// (PRODUCT 6). Every text from the card is plain text, so outside content cannot format the card.
+// whether it can be undone and who asks come first; then optional reply-to context and the content.
+// Approving once and denying are the only answers here; other ways to allow stay in the app. A
+// confirm-floor card shows its full content, and when that does not fit it offers no approval and
+// links to the app instead (PRODUCT 6). Every text from the card is plain text, so outside content
+// cannot format the card.
 import type { Approval } from '@quokka/plugin-sdk';
 import { t } from '@quokka/strings';
 
@@ -14,6 +15,8 @@ export const FLOOR_MAX = 3000;
 export const TITLE_MAX = 120;
 /** Maximum length for non-confirm-floor metadata fields (`where`, `why`). */
 export const FIELD_MAX = 300;
+/** Maximum length for plain-text `replyTo` excerpts shown on approval cards. */
+export const REPLY_TO_MAX = 400;
 /** Fields longer than this use full-width layout instead of narrow two-column `is_short`. */
 const SHORT_FIELD_THRESHOLD = 40;
 /** Safe serialized UTF-8 byte budget below Feishu's 30 KB interactive card limit. */
@@ -46,13 +49,44 @@ function jsonBytes(value: object): number {
   return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
+function safeCardUrl(raw: string | undefined, httpOnly: boolean): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return trimmed;
+    if (!httpOnly && parsed.protocol === 'quokka:') return trimmed;
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface ApprovalCardOptions {
+  /** Only emit `http://` / `https://` URLs in `multi_url` (used as fallback if Feishu rejects custom schemes). */
+  httpOnly?: boolean;
+}
+
+function replyToElements(approval: Approval): object[] {
+  const reply = approval.replyTo;
+  if (!reply?.text?.trim()) return [];
+  const label = reply.author?.trim()
+    ? t('feishu.card.replyToAuthor', { author: truncateText(reply.author.trim(), 80).text })
+    : t('feishu.card.replyTo');
+  const body = truncateText(reply.text.trim(), REPLY_TO_MAX).text;
+  return [{ tag: 'div', text: plain(`${label}\n${body}`) }];
+}
+
 function buildApprovalCard(
   approval: Approval,
   links: CardLinks | string | undefined,
   fits: boolean,
   previewLimit = PREVIEW_MAX,
+  options: ApprovalCardOptions = {},
 ): object {
   const full = approval.confirmFloor;
+  const isProposal = approval.proposal !== undefined;
   const cut = !full && approval.preview.length > previewLimit;
   const preview = cut
     ? `${sliceSafe(approval.preview, previewLimit)}…\n${t('feishu.card.rest')}`
@@ -67,6 +101,10 @@ function buildApprovalCard(
     why.length <= SHORT_FIELD_THRESHOLD &&
     !where.includes('\n') &&
     !why.includes('\n');
+  const approveLabel = isProposal
+    ? t('feishu.card.startTask')
+    : t(full ? 'feishu.card.confirm' : 'feishu.card.approve');
+  const denyLabel = isProposal ? t('feishu.card.skipTask') : t('feishu.card.deny');
   const answers = fits
     ? [
         {
@@ -74,13 +112,13 @@ function buildApprovalCard(
           actions: [
             {
               tag: 'button',
-              text: plain(t(full ? 'feishu.card.confirm' : 'feishu.card.approve')),
+              text: plain(approveLabel),
               type: 'primary',
               value: { approvalId: approval.id, answer: 'once' },
             },
             {
               tag: 'button',
-              text: plain(t('feishu.card.deny')),
+              text: plain(denyLabel),
               type: 'default',
               value: { approvalId: approval.id, answer: 'deny' },
             },
@@ -103,11 +141,12 @@ function buildApprovalCard(
         ],
       },
       { tag: 'div', text: plain(marks(approval)) },
+      ...replyToElements(approval),
       { tag: 'hr' },
       { tag: 'div', text: plain(preview) },
       { tag: 'note', elements: [plain(t('feishu.card.who', { runtime: approval.runtime }))] },
       ...answers,
-      ...(!fits || cut ? linkButton(links) : []),
+      ...(!fits || cut ? linkButton(links, options.httpOnly === true) : []),
     ],
   };
 }
@@ -129,9 +168,9 @@ export interface CardLinks {
   mobile?: string | undefined;
 }
 
-function linkButton(links: CardLinks | string | undefined) {
-  const web = typeof links === 'string' ? links : links?.web;
-  const mobile = typeof links === 'string' ? undefined : links?.mobile;
+function linkButton(links: CardLinks | string | undefined, httpOnly = false) {
+  const web = safeCardUrl(typeof links === 'string' ? links : links?.web, httpOnly);
+  const mobile = safeCardUrl(typeof links === 'string' ? undefined : links?.mobile, httpOnly);
   const fallback = web ?? mobile;
   if (!fallback) return [];
   const phone = mobile ?? fallback;
@@ -151,11 +190,15 @@ function linkButton(links: CardLinks | string | undefined) {
 }
 
 /** A card waiting on the user. */
-export function approvalCard(approval: Approval, links: CardLinks | string | undefined): object {
+export function approvalCard(
+  approval: Approval,
+  links: CardLinks | string | undefined,
+  options: ApprovalCardOptions = {},
+): object {
   const fits = confirmable(approval);
-  const card = buildApprovalCard(approval, links, fits);
+  const card = buildApprovalCard(approval, links, fits, PREVIEW_MAX, options);
   if (!approval.confirmFloor && jsonBytes(card) > CARD_MAX_BYTES) {
-    return buildApprovalCard(approval, links, fits, Math.min(PREVIEW_MAX, 600));
+    return buildApprovalCard(approval, links, fits, Math.min(PREVIEW_MAX, 600), options);
   }
   return card;
 }
@@ -169,7 +212,9 @@ export function settledCard(approval: Approval): object {
         ? t('feishu.card.denied')
         : approval.state === 'expired'
           ? t('feishu.card.expired')
-          : t('feishu.card.void');
+          : approval.answer === 'revise'
+            ? t('feishu.card.revised')
+            : t('feishu.card.void');
   const title = singleLineTitle(approval.what).text;
   const where = truncateText(approval.where, FIELD_MAX).text;
   return {

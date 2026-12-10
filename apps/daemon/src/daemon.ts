@@ -417,16 +417,33 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       startRepoTask: (task) => repoTasks.start(task),
       act: (id) => actions.act(id),
       send: async (text, sendOptions) => {
-        const ids = (sendOptions?.images ?? []).map(
-          (img) => assistant.uploadAttachment(Buffer.from(img.bytes), img.mimeType).id,
-        );
-        return assistant.send(
-          text,
-          sendOptions?.about,
-          ids.length > 0 ? ids : undefined,
-          undefined,
-          sendOptions?.channel ? { channel: sendOptions.channel } : undefined,
-        );
+        const items = [...(sendOptions?.images ?? []), ...(sendOptions?.attachments ?? [])];
+        const ids: string[] = [];
+        try {
+          for (const item of items) {
+            ids.push(
+              assistant.uploadAttachment(Buffer.from(item.bytes), item.mimeType, item.filename).id,
+            );
+          }
+          return await assistant.send(
+            text,
+            sendOptions?.about,
+            ids.length > 0 ? ids : undefined,
+            undefined,
+            sendOptions?.channel ? { channel: sendOptions.channel } : undefined,
+          );
+        } catch (err) {
+          if (ids.length > 0) assistant.deleteOrphanAttachments(ids);
+          throw err;
+        }
+      },
+      readAttachment: (id) => {
+        const found = assistant.readAttachment(id);
+        if (!found) return undefined;
+        return {
+          meta: found.meta,
+          bytes: new Uint8Array(found.bytes.buffer, found.bytes.byteOffset, found.bytes.byteLength),
+        };
       },
       appOrigins: () => devices.remoteOrigins(),
       onItemsReconciled: () => triageRef?.check(),

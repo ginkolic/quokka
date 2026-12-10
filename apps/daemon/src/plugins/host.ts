@@ -9,8 +9,10 @@ import { randomInt, timingSafeEqual } from 'node:crypto';
 import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
+  AttachmentInput,
   BoundPerson,
   ChannelUpdate,
+  ChatAttachment,
   Contributions,
   DoneAtSource,
   ImageAttachmentInput,
@@ -76,10 +78,13 @@ export interface PluginHostOptions {
     text: string,
     options?: {
       images?: ImageAttachmentInput[];
+      attachments?: AttachmentInput[];
       about?: NewChatMessage['about'];
       channel?: string;
     },
   ) => Promise<ChatMessage>;
+  /** Read a stored conversation attachment by id, for outbound channel delivery. */
+  readAttachment?: (id: string) => { meta: ChatAttachment; bytes: Uint8Array } | undefined;
   /** The https origins the user's devices reach Quokka by, for links into the app. */
   appOrigins: () => string[];
   /** Called after an event source reconciles its Needs you items. */
@@ -117,6 +122,8 @@ export class PluginHost {
   private readonly active = new Map<string, Active>();
   private readonly codes = new Map<string, OpenCode>();
   private readonly setups = new Map<string, Setup>();
+  /** Plugin id currently executing `conversation.send()`, so its own user message is tagged `fromChannel`. */
+  private sendingPlugin: string | undefined;
 
   constructor(options: PluginHostOptions) {
     this.options = options;
@@ -573,6 +580,15 @@ export class PluginHost {
             ledger.db.prepare('DELETE FROM setting WHERE key = ?').run(dataKey(id, key));
           else ledger.setSetting(dataKey(id, key), value);
         },
+        list: (prefix) => {
+          const fullPrefix = dataKey(id, prefix);
+          const escaped = fullPrefix.replace(/[\\%_]/g, '\\$&');
+          const rows = ledger.db
+            .prepare("SELECT key, value FROM setting WHERE key LIKE ? ESCAPE '\\'")
+            .all(`${escaped}%`) as unknown as { key: string; value: string }[];
+          const ns = dataKey(id, '');
+          return rows.map((row) => ({ key: row.key.slice(ns.length), value: row.value }));
+        },
       },
       binding: {
         bound: () => this.bound(id),
@@ -581,6 +597,8 @@ export class PluginHost {
       conversation: {
         send: async (text, sendOptions) => {
           if (!on()) throw new UserError(t('plugin.turnedOff'));
+          const prev = this.sendingPlugin;
+          this.sendingPlugin = id;
           try {
             return await this.options.send(text, { ...sendOptions, channel: id });
           } catch (err) {
@@ -589,16 +607,30 @@ export class PluginHost {
             const status = (err as { status?: number }).status;
             if (status === 400 || status === 409) throw new UserError((err as Error).message);
             throw err;
+          } finally {
+            if (this.sendingPlugin === id) this.sendingPlugin = prev;
           }
         },
+        ...(this.options.readAttachment
+          ? { readAttachment: (attachmentId: string) => this.options.readAttachment?.(attachmentId) }
+          : {}),
         subscribe: (listener) => {
           const stop = ledger.events.subscribe((event) => {
             if (!on()) return;
             let update: ChannelUpdate | undefined;
-            if (event.data.type === 'assistant.message')
-              update = { kind: 'message', message: event.data.message };
-            else if (event.data.type === 'approval.updated')
+            if (event.data.type === 'assistant.message') {
+              const fromChannel =
+                event.data.message.role === 'user' && this.sendingPlugin === id;
+              update = {
+                kind: 'message',
+                message: event.data.message,
+                ...(event.data.message.role === 'user' ? { fromChannel } : {}),
+              };
+            } else if (event.data.type === 'approval.updated') {
               update = { kind: 'approval', approval: event.data.approval };
+            } else if (event.data.type === 'assistant.replying') {
+              update = { kind: 'replying', replying: event.data.replying };
+            }
             if (!update) return;
             try {
               listener(update);
@@ -615,6 +647,7 @@ export class PluginHost {
       },
       approvals: {
         get: (approvalId) => gate.read(approvalId),
+        list: () => gate.list(),
         decide: (approvalId, answer) => {
           if (!on()) throw new UserError(t('plugin.turnedOff'));
           if (answer !== 'once' && answer !== 'deny') throw new UserError(t('api.badBody'));
@@ -631,6 +664,9 @@ export class PluginHost {
         return origin ? origin + path : undefined;
       },
       mobileLink: (path) => `quokka://${path.replace(/^\//, '')}`,
+      onHealthChange: () => {
+        if (on()) this.changed();
+      },
       run: (program, args) =>
         manifest.programs.includes(program)
           ? run(program, args)

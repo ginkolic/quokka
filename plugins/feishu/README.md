@@ -14,7 +14,7 @@ Only in the rare case where Feishu's rollout of one-scan setup hasn't fully reac
 
 1. On the Feishu open platform, turn on the app's bot.
 2. Under events and callbacks, choose the long connection, and subscribe to `im.message.receive_v1` and the `card.action.trigger` callback.
-3. Give it permission to read direct messages sent to the bot and to send messages as the app.
+3. Give it permissions to read direct messages (`im:message.p2p_msg:readonly`), send messages as the bot (`im:message`, `im:message:send_as_bot`), and read/upload message images and files (`im:resource`).
 4. In 已经有应用？手动填写, enter the App ID and App Secret and save, then turn the plugin on.
 5. Press 获取绑定码 and send the six digits to the bot from your own Feishu account.
 

@@ -6,6 +6,7 @@
 import type {
   Approval,
   ApprovalReplyTo,
+  ChatAttachment,
   ChatMessage,
   EffectKind,
   NeedsYouItem,
@@ -13,7 +14,15 @@ import type {
   SourceStatus,
 } from '@quokka/protocol';
 
-export type { Approval, ApprovalReplyTo, ChatMessage, EffectKind, NeedsYouItem, NewChatMessage };
+export type {
+  Approval,
+  ApprovalReplyTo,
+  ChatAttachment,
+  ChatMessage,
+  EffectKind,
+  NeedsYouItem,
+  NewChatMessage,
+};
 
 /** One thing the user fills in on the plugin's row in Settings, such as an app id. */
 export interface SettingField {
@@ -178,32 +187,45 @@ export interface PluginBinding {
 
 /** What happens in the conversation and on approval cards, for a chat channel. */
 export type ChannelUpdate =
-  { kind: 'message'; message: ChatMessage } | { kind: 'approval'; approval: Approval };
+  | { kind: 'message'; message: ChatMessage; fromChannel?: boolean }
+  | { kind: 'approval'; approval: Approval }
+  | { kind: 'replying'; replying: boolean };
 
-/** Raw image bytes a chat channel passes into the main assistant's conversation. */
+/** Raw image or file bytes a chat channel passes into the main assistant's conversation. */
 export interface ImageAttachmentInput {
   bytes: Uint8Array;
   mimeType?: string;
+  filename?: string;
 }
+
+export type AttachmentInput = ImageAttachmentInput;
 
 /** The main assistant's conversation, for a plugin that is a chat channel. */
 export interface Conversation {
   /**
-   * Say `text` (and/or attach images, or reference an earlier message/approval via `about`) to the
-   * main assistant as the user. Throws a UserError, meant for them, when it cannot be taken now,
-   * such as while the assistant is still replying.
+   * Say `text` (and/or attach images/files, or reference an earlier message/approval via `about`)
+   * to the main assistant as the user. Throws a UserError, meant for them, when it cannot be taken
+   * now, such as while the assistant is still replying.
    */
   send(
     text: string,
-    options?: { images?: ImageAttachmentInput[]; about?: NewChatMessage['about'] },
+    options?: {
+      images?: ImageAttachmentInput[];
+      attachments?: AttachmentInput[];
+      about?: NewChatMessage['about'];
+    },
   ): Promise<ChatMessage>;
-  /** Hear every new message and every card change from now on. Returns the function that stops. */
+  /** Read a stored conversation attachment (e.g. an assistant-generated image or file) by id. */
+  readAttachment?(id: string): { meta: ChatAttachment; bytes: Uint8Array } | undefined;
+  /** Hear every new message, replying state change, and card change from now on. Returns the function that stops. */
   subscribe(listener: (update: ChannelUpdate) => void): () => void;
 }
 
 /** Approval cards, for a chat channel that lets the user answer them. */
 export interface PluginApprovals {
   get(id: string): Approval | undefined;
+  /** Approvals currently waiting on the user, oldest first. */
+  list?(): Approval[];
   /**
    * The bound person's answer, which is the user's. Only once or deny: other ways to allow stay in
    * the app. Throws a UserError when the card is gone or already answered.
@@ -221,6 +243,8 @@ export interface PluginContext {
     get(key: string): string | undefined;
     /** Without a value, forgets it. */
     set(key: string, value?: string): void;
+    /** Every stored key starting with `prefix` (keys returned without plugin namespace prefix). */
+    list?(prefix: string): { key: string; value: string }[];
   };
   readonly binding: PluginBinding;
   readonly conversation: Conversation;
@@ -229,6 +253,8 @@ export interface PluginContext {
   appLink(path: string): string | undefined;
   /** Direct deep link into the native mobile app (`quokka://...`). */
   mobileLink?(path: string): string | undefined;
+  /** Tell Settings that the plugin's health status changed. */
+  onHealthChange?(): void;
   /**
    * Run a program from the manifest's `programs` and resolve with what it printed; rejects when it
    * fails, or for a program the manifest does not name.
