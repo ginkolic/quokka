@@ -39,6 +39,13 @@ export interface FeishuOptions {
   register?: Register;
 }
 
+const PROMPT = [
+  'Feishu channel:',
+  '- Feishu is connected as a 1:1 direct-message channel for the bound user (replies, briefs,',
+  '  reminders, and approval cards sync there). This plugin does not provide tools to list Feishu',
+  '  group chats, contacts, or Feishu docs.',
+].join('\n');
+
 export function feishuPlugin(options: FeishuOptions = {}): Plugin {
   return definePlugin({
     manifest: {
@@ -91,7 +98,10 @@ export function feishuPlugin(options: FeishuOptions = {}): Plugin {
       }
     },
     activate(ctx) {
-      return { channels: [new FeishuChannel(ctx, options.connect ?? connect)] };
+      return {
+        channels: [new FeishuChannel(ctx, options.connect ?? connect)],
+        prompt: PROMPT,
+      };
     },
   });
 }

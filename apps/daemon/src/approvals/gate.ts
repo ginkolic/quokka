@@ -1168,6 +1168,68 @@ export class ApprovalGate {
     ).map((row) => toApproval(row, this.proposal(row.id)));
   }
 
+  /** Recent approval/denial history for a task (newest up to `limit`, returned chronologically). */
+  forTask(
+    taskId: string,
+    limit = 10,
+  ): {
+    total: number;
+    approved: number;
+    denied: number;
+    waiting: number;
+    expired: number;
+    void: number;
+    recent: {
+      id: string;
+      tool: string;
+      what: string;
+      state: Approval['state'];
+      answer?: Approval['answer'];
+      decidedBy?: string;
+      reasonCode?: ApprovalReasonCode;
+      onceOnly: boolean;
+      createdAt: string;
+      decidedAt?: string;
+    }[];
+  } {
+    const counts = this.ledger.db
+      .prepare('SELECT state, COUNT(*) AS n FROM approval WHERE task_id = ? GROUP BY state')
+      .all(taskId) as unknown as { state: Approval['state']; n: number }[];
+    const tally = { approved: 0, denied: 0, waiting: 0, expired: 0, void: 0 };
+    let total = 0;
+    for (const c of counts) {
+      total += c.n;
+      if (c.state in tally) tally[c.state] = c.n;
+    }
+    if (total === 0) return { total: 0, ...tally, recent: [] };
+    const rows = (
+      this.ledger.db
+        .prepare(
+          'SELECT * FROM approval WHERE task_id = ? ORDER BY created_at DESC, id DESC LIMIT ?',
+        )
+        .all(taskId, limit) as unknown as Row[]
+    ).reverse();
+    return {
+      total,
+      ...tally,
+      recent: rows.map((row) => {
+        const reasonCode = isApprovalReasonCode(row.reason_code) ? row.reason_code : undefined;
+        return {
+          id: row.id,
+          tool: row.tool,
+          what: row.what,
+          state: row.state,
+          ...(row.answer === null ? {} : { answer: row.answer }),
+          ...(row.decided_by === null ? {} : { decidedBy: row.decided_by }),
+          ...(reasonCode ? { reasonCode } : {}),
+          onceOnly: row.once_only === 1,
+          createdAt: iso(row.created_at),
+          ...(row.decided_at === null ? {} : { decidedAt: iso(row.decided_at) }),
+        };
+      }),
+    };
+  }
+
   /** True when another active (`queued` / `running` / `waiting`) task targets the same repository. */
   private hasActiveTaskForRepo(repository: string): boolean {
     const wanted = repository.trim().toLowerCase();

@@ -406,7 +406,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const ids = (sendOptions?.images ?? []).map(
           (img) => assistant.uploadAttachment(Buffer.from(img.bytes), img.mimeType).id,
         );
-        return assistant.send(text, sendOptions?.about, ids.length > 0 ? ids : undefined);
+        return assistant.send(
+          text,
+          sendOptions?.about,
+          ids.length > 0 ? ids : undefined,
+          undefined,
+          sendOptions?.channel ? { channel: sendOptions.channel } : undefined,
+        );
       },
       appOrigins: () => devices.remoteOrigins(),
       onItemsReconciled: () => triageRef?.check(),
@@ -580,6 +586,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...options.watchdog,
     });
     watchdogRef = watchdog;
+    const stopWatchdogEvents = ledger.events.subscribe((event) => {
+      if (
+        event.data.type === 'approval.updated' &&
+        event.data.approval.state === 'waiting' &&
+        event.data.approval.taskId !== 'assistant'
+      ) {
+        watchdogRef?.check();
+      }
+    });
     const watchReconciler = new TaskWatchReconciler({
       ledger,
       repoProvider: () => plugins.repositories(),
@@ -599,6 +614,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         mcpGateway.close();
         await triage.stop();
         await watchReconciler.stop();
+        stopWatchdogEvents();
         await watchdog.stop();
         await housekeeping.stop();
         await dreamer.stop();

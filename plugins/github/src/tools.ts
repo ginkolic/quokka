@@ -1,7 +1,7 @@
 // The main assistant's GitHub tools. Read-only queries (repositories, issues/PRs, threads and CI
 // runs) go ahead and are recorded. Replying is public posting, on the confirm floor: the user
 // confirms the exact text. Fixing a failed CI run starts a repo task, after asking.
-import { bool, int, obj, opt, str } from '@earendil-works/pi-schema';
+import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { UserError, type PluginItems, type PluginTool, type StartedTask } from '@quokka/plugin-sdk';
 import { t } from '@quokka/strings';
 import {
@@ -17,6 +17,7 @@ import type { RunGh } from './notifications.ts';
 import {
   clampLimit,
   listRepos,
+  parseLabels,
   parseLanguage,
   parseOwner,
   parseQuery,
@@ -84,6 +85,12 @@ const searchIssuesParams = obj({
     }),
   ),
   query: opt(str({ description: 'Optional search keywords.' })),
+  labels: opt(
+    arr(str(), {
+      description:
+        'Optional label names to filter by (for example ["good first issue", "bug"]). Prefer this over putting label:... in query.',
+    }),
+  ),
   state: opt(
     str({ description: 'One of "open" (default), "closed", "merged" (PRs only), or "all".' }),
   ),
@@ -384,6 +391,7 @@ export function githubTools({ run, items, startFixCi, redact }: ToolDeps): Plugi
           : undefined;
         const owner = !repository && optStr(args['owner']) ? parseOwner(args['owner']) : undefined;
         const query = optStr(args['query']) ? parseQuery(args['query']) : undefined;
+        const labels = parseLabels(args['labels']);
         const author = optStr(args['author']) ? parseUserFilter(args['author']) : undefined;
         const assignee = optStr(args['assignee']) ? parseUserFilter(args['assignee']) : undefined;
         const limit = clampLimit(args['limit'], 15, 30);
@@ -397,7 +405,8 @@ export function githubTools({ run, items, startFixCi, redact }: ToolDeps): Plugi
             effect: 'read-only',
             what,
             where: target ?? 'github.com',
-            preview: query ?? target ?? `${kind} (${state})`,
+            preview:
+              query ?? (labels.length > 0 ? labels.join(', ') : (target ?? `${kind} (${state})`)),
             reversible: true,
           },
           read: async () => {
@@ -411,6 +420,7 @@ export function githubTools({ run, items, startFixCi, redact }: ToolDeps): Plugi
                   ...(repository ? { repository } : {}),
                   ...(owner ? { owner } : {}),
                   ...(query ? { query } : {}),
+                  ...(labels.length > 0 ? { labels } : {}),
                   ...(author ? { author } : {}),
                   ...(assignee ? { assignee } : {}),
                 },

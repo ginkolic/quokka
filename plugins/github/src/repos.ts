@@ -267,10 +267,82 @@ export interface SearchIssuesOptions {
   repository?: string;
   owner?: string;
   query?: string;
+  labels?: string[];
   state?: 'open' | 'closed' | 'merged' | 'all';
   author?: string;
   assignee?: string;
   limit?: number;
+}
+
+const LABEL_MAX = 100;
+const LABELS_MAX = 5;
+
+export function parseLabels(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const value = entry.trim();
+    if (!value || value.length > LABEL_MAX || CONTROL.test(value)) continue;
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(value);
+    if (out.length >= LABELS_MAX) break;
+  }
+  return out;
+}
+
+/**
+ * Extract inline `label:"..."` or `label:word` qualifiers out of a free-text query so `gh search`
+ * receives them via `--label` instead of double-escaping quotes inside a positional query string.
+ */
+function extractInlineLabels(rawQuery: string | undefined): {
+  query?: string;
+  labels: string[];
+} {
+  if (!rawQuery) return { labels: [] };
+  const labels: string[] = [];
+  const stripped = rawQuery
+    .replace(/(?:^|\s)label:(?:"([^"]+)"|'([^']+)'|(\S+))/gi, (_m, dq, sq, bare) => {
+      const found = String(dq ?? sq ?? bare ?? '').trim();
+      if (found && found.length <= LABEL_MAX && !CONTROL.test(found)) labels.push(found);
+      return ' ';
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { ...(stripped ? { query: stripped } : {}), labels };
+}
+
+function mergeLabels(explicit: readonly string[], extracted: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const label of [...explicit, ...extracted]) {
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(label);
+    if (out.length >= LABELS_MAX) break;
+  }
+  return out;
+}
+
+async function resolveRedirectedRepo(
+  run: RunGh,
+  repository: string,
+): Promise<{ status: 'renamed'; fullName: string } | { status: 'same' } | { status: 'missing' }> {
+  try {
+    const raw = (await run(['api', `repos/${repository}`, '--jq', '.full_name'])).trim();
+    if (!raw) return { status: 'missing' };
+    const canonical = parseRepository(raw);
+    if (canonical.toLowerCase() !== repository.toLowerCase()) {
+      return { status: 'renamed', fullName: canonical };
+    }
+    return { status: 'same' };
+  } catch {
+    return { status: 'missing' };
+  }
 }
 
 interface RawSearchItem {
@@ -331,6 +403,7 @@ export async function searchIssues(
   run: RunGh,
   options: SearchIssuesOptions,
   redact: (text: string) => string,
+  allowRedirectRetry = true,
 ): Promise<IssueSummary[]> {
   const kind = options.kind ?? 'all';
   const state = options.state ?? 'open';
@@ -338,7 +411,11 @@ export async function searchIssues(
   const limit = clampLimit(options.limit, ISSUE_LIMIT_DEFAULT, ISSUE_LIMIT_MAX);
   const repository = options.repository ? parseRepository(options.repository) : undefined;
   const owner = !repository && options.owner ? parseOwner(options.owner) : undefined;
-  const query = options.query ? parseQuery(options.query) : undefined;
+  const rawQuery = options.query ? parseQuery(options.query) : undefined;
+  const explicitLabels = parseLabels(options.labels);
+  const inline = extractInlineLabels(rawQuery);
+  const query = inline.query;
+  const labels = mergeLabels(explicitLabels, inline.labels);
   const author = options.author ? parseUserFilter(options.author) : undefined;
   const assignee = options.assignee ? parseUserFilter(options.assignee) : undefined;
 
@@ -357,6 +434,7 @@ export async function searchIssues(
     ];
     if (author) args.push(`--author=${author}`);
     if (assignee) args.push(`--assignee=${assignee}`);
+    for (const label of labels) args.push('--label', label);
     if (query) args.push(`--search=${query}`);
     const raw = JSON.parse(await run(args)) as unknown;
     if (!Array.isArray(raw)) return [];
@@ -381,6 +459,7 @@ export async function searchIssues(
     ];
     if (author) args.push(`--author=${author}`);
     if (assignee) args.push(`--assignee=${assignee}`);
+    for (const label of labels) args.push('--label', label);
     if (query) args.push(`--search=${query}`);
     const raw = JSON.parse(await run(args)) as unknown;
     if (!Array.isArray(raw)) return [];
@@ -399,9 +478,28 @@ export async function searchIssues(
   else if (state === 'merged') args.push('--merged');
   if (author) args.push('--author', author);
   if (assignee) args.push('--assignee', assignee);
-  if (!repository && !owner && !query && !author && !assignee) args.push('--involves', '@me');
+  for (const label of labels) args.push('--label', label);
+  if (!repository && !owner && !query && !author && !assignee && labels.length === 0) {
+    args.push('--involves', '@me');
+  }
   if (query) args.push('--', query);
-  const raw = JSON.parse(await run(args)) as unknown;
+  let rawText: string;
+  try {
+    rawText = await run(args);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (repository && allowRedirectRetry && /invalid search query|422|not found/i.test(msg)) {
+      const resolved = await resolveRedirectedRepo(run, repository);
+      if (resolved.status === 'renamed') {
+        return searchIssues(run, { ...options, repository: resolved.fullName }, redact, false);
+      }
+      if (resolved.status === 'missing') {
+        throw new UserError(t('github.repoNotFoundOrRenamed', { repository }), { cause: err });
+      }
+    }
+    throw err;
+  }
+  const raw = JSON.parse(rawText) as unknown;
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((item) => {
     const entry = item as RawSearchItem;
