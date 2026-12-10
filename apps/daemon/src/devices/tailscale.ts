@@ -4,16 +4,139 @@
 // user's `tailscale` CLI: what it reports, and turning Serve on or off for port 443 when the user
 // presses the button. Port 443 serving something else is left alone.
 import { execFile } from 'node:child_process';
+import { accessSync, constants, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { posix, win32 } from 'node:path';
 import type { Connector } from '@quokka/protocol';
 import { t } from '@quokka/strings';
+import { findCommand } from '../tasks/cli.ts';
 
 /** Runs the tailscale CLI; rejects with code ENOENT when it is not installed. */
 export type RunTailscale = (args: string[]) => Promise<string>;
 
+export interface TailscaleCommand {
+  /** Executable path to run via execFile. */
+  file: string;
+  /** Command prefix suitable for telling the user to run in their terminal. */
+  display: string;
+}
+
+export interface ResolveTailscaleOptions {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  /** Override filesystem executability check (for tests). */
+  isExecutable?: (file: string) => boolean;
+}
+
+function isExecutableFile(file: string, platform: NodeJS.Platform): boolean {
+  try {
+    if (!statSync(file).isFile()) return false;
+    if (platform === 'win32') return true;
+    accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function formatExecutableForShell(file: string): string {
+  return /\s/.test(file) ? `"${file}"` : file;
+}
+
+/** Platform-native Tailscale CLI locations outside PATH (e.g. macOS Tailscale.app bundle). */
+export function tailscaleFallbackPaths(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  homeDir?: string,
+): string[] {
+  const paths: string[] = [];
+  const add = (candidate: string | undefined) => {
+    const trimmed = candidate?.trim();
+    if (trimmed && !paths.includes(trimmed)) paths.push(trimmed);
+  };
+  const home =
+    homeDir ??
+    (platform === 'win32'
+      ? env['USERPROFILE'] || env['HOME']
+      : env['HOME'] || env['USERPROFILE']) ??
+    (env === process.env ? homedir() : undefined);
+
+  if (platform === 'darwin') {
+    add('/Applications/Tailscale.app/Contents/MacOS/Tailscale');
+    if (home) {
+      add(posix.join(home, 'Applications', 'Tailscale.app', 'Contents', 'MacOS', 'Tailscale'));
+    }
+    return paths;
+  }
+
+  if (platform === 'win32') {
+    const programFiles = env['ProgramFiles'] || 'C:\\Program Files';
+    const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    add(win32.join(programFiles, 'Tailscale', 'tailscale.exe'));
+    add(win32.join(programFilesX86, 'Tailscale', 'tailscale.exe'));
+    if (env['LOCALAPPDATA']) {
+      add(win32.join(env['LOCALAPPDATA'], 'Tailscale', 'tailscale.exe'));
+    }
+    return paths;
+  }
+
+  add('/usr/bin/tailscale');
+  add('/usr/sbin/tailscale');
+  add('/usr/local/bin/tailscale');
+  add('/snap/bin/tailscale');
+  return paths;
+}
+
+/**
+ * Locate the user's Tailscale CLI: PATH first, then common CLI directories (e.g. Homebrew when
+ * launched from a GUI app), then platform-native app/installer paths such as macOS Tailscale.app.
+ */
+export function resolveTailscaleCommand(
+  options: ResolveTailscaleOptions = {},
+): TailscaleCommand | undefined {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const checkExecutable =
+    options.isExecutable ?? ((file: string) => isExecutableFile(file, platform));
+  const home =
+    options.homeDir ??
+    (platform === 'win32'
+      ? env['USERPROFILE'] || env['HOME']
+      : env['HOME'] || env['USERPROFILE']) ??
+    (env === process.env ? homedir() : undefined);
+
+  if (!options.isExecutable) {
+    // Pass a shallow copy when inspecting process.env so newly installed Tailscale binaries are
+    // picked up immediately on "Check again" instead of hitting findCommand's negative cache.
+    const searchEnv: NodeJS.ProcessEnv =
+      env === process.env
+        ? {
+            ...env,
+            ...(home && !env['HOME'] && !env['USERPROFILE']
+              ? { [platform === 'win32' ? 'USERPROFILE' : 'HOME']: home }
+              : {}),
+          }
+        : env;
+    const onPath = findCommand('tailscale', searchEnv, { includeCommonDirs: false, platform });
+    if (onPath) return { file: onPath, display: 'tailscale' };
+    const inCommon = findCommand('tailscale', searchEnv, { includeCommonDirs: true, platform });
+    if (inCommon) return { file: inCommon, display: formatExecutableForShell(inCommon) };
+  }
+
+  for (const candidate of tailscaleFallbackPaths(env, platform, home)) {
+    if (checkExecutable(candidate)) {
+      return { file: candidate, display: formatExecutableForShell(candidate) };
+    }
+  }
+  return undefined;
+}
+
 export const runTailscale: RunTailscale = (args) =>
   new Promise((resolve, reject) => {
+    const command = resolveTailscaleCommand()?.file ?? 'tailscale';
     execFile(
-      'tailscale',
+      command,
       args,
       { timeout: 15_000, windowsHide: true, maxBuffer: 1 << 20 },
       (err, stdout, stderr) => {
@@ -82,6 +205,7 @@ export interface RemoteConnector {
 export class TailscaleServe implements RemoteConnector {
   readonly name = 'tailscale';
   private readonly run: RunTailscale;
+  private readonly commandForError: () => string;
   private readonly check: CheckReach;
   private readonly port: () => number;
   private readonly instance: string;
@@ -98,6 +222,9 @@ export class TailscaleServe implements RemoteConnector {
     this.port = options.port;
     this.instance = options.instance;
     this.run = options.run ?? runTailscale;
+    this.commandForError = options.run
+      ? () => 'tailscale'
+      : () => resolveTailscaleCommand()?.display ?? 'tailscale';
     this.check = options.check ?? checkReach;
   }
 
@@ -141,7 +268,9 @@ export class TailscaleServe implements RemoteConnector {
       this.current = {
         ...this.current,
         status: 'failed',
-        reason: t('devices.tailscale.commandFailed', { command: `tailscale ${args.join(' ')}` }),
+        reason: t('devices.tailscale.commandFailed', {
+          command: `${this.commandForError()} ${args.join(' ')}`,
+        }),
       };
       return false;
     }
