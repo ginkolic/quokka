@@ -142,8 +142,8 @@ test('stopping a task keeps its workspace and session, resists immediate cleanup
   assert.equal(resumedTask.canResume, false);
 
   const done = (await running.tasks.settled(started.id))!;
-  assert.equal(done.status, 'waiting', done.error ?? 'expected pending-next');
-  assert.equal(done.closure?.stage, 'pending-next');
+  assert.equal(done.status, 'done', done.error ?? 'expected done');
+  assert.equal(done.closure, undefined);
   assert.equal(done.summary, '已接着完成剩余数据库的调研并输出报告。');
   assert.equal(done.canResume, false);
   assert.equal(recorded.length, 2);

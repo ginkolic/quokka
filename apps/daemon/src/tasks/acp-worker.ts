@@ -24,7 +24,7 @@ import type { WorkerMcpGatewayInfo } from '../mcp/gateway.ts';
 import { killTree } from '../platform/process.ts';
 import { findCommand, probeCliVersion, runCliUpdate, spawnCli } from './cli.ts';
 import { normalizeAcpUsage } from '../usage/store.ts';
-import { answerOption, autonomousAudit, toOperation } from './permissions.ts';
+import { answerOption, autonomousAudit, mcpToolInfo, toOperation } from './permissions.ts';
 import {
   extractObservedSourcesFromTool,
   type ObservedSource,
@@ -400,6 +400,12 @@ export async function runAcpTurn(
     thinking?: string;
     mode?: string;
     onRuntimeMeta?: (meta: { model?: string; thinking?: string }) => void;
+    onModeReconciled?: (info: {
+      requested: string;
+      effective: string;
+      degraded: boolean;
+      available: string[];
+    }) => void;
     onUsage?: WorkerTurn['onUsage'];
     mcpGateway?: WorkerMcpGatewayInfo;
     signal: AbortSignal;
@@ -612,21 +618,51 @@ export async function runAcpTurn(
           options.onSessionState?.('resumed');
           options.onSessionId?.(sid);
           const loadModes = loadResult?.modes?.availableModes;
+          const loadCurrentMode =
+            (loadResult?.modes as { currentModeId?: string } | undefined)?.currentModeId ??
+            'default';
           const hasModeLaunchOverride = Boolean(
             targetMode && runtime.modeConfig?.[targetMode]?.args?.length,
           );
-          if (
-            targetMode &&
-            (Array.isArray(loadModes)
-              ? loadModes.some((m) => m.id === targetMode)
-              : !hasModeLaunchOverride)
-          ) {
-            await ctx
-              .request('session/set_mode', {
-                sessionId: sid,
-                modeId: targetMode,
-              })
-              .catch(() => {});
+          if (targetMode) {
+            const availIds = Array.isArray(loadModes)
+              ? loadModes.map((m) => m.id).filter((id): id is string => Boolean(id))
+              : [];
+            if (Array.isArray(loadModes) ? availIds.includes(targetMode) : !hasModeLaunchOverride) {
+              try {
+                await ctx.request('session/set_mode', {
+                  sessionId: sid,
+                  modeId: targetMode,
+                });
+                options.onModeReconciled?.({
+                  requested: targetMode,
+                  effective: targetMode,
+                  degraded: false,
+                  available: availIds,
+                });
+              } catch {
+                options.onModeReconciled?.({
+                  requested: targetMode,
+                  effective: loadCurrentMode,
+                  degraded: !hasModeLaunchOverride && loadCurrentMode !== targetMode,
+                  available: availIds,
+                });
+              }
+            } else if (hasModeLaunchOverride) {
+              options.onModeReconciled?.({
+                requested: targetMode,
+                effective: targetMode,
+                degraded: false,
+                available: availIds,
+              });
+            } else if (availIds.length > 0) {
+              options.onModeReconciled?.({
+                requested: targetMode,
+                effective: loadCurrentMode,
+                degraded: loadCurrentMode !== targetMode,
+                available: availIds,
+              });
+            }
           }
           await applyConfig(sid, loadResult?.configOptions, loadResult?.models);
           const cancel = () => {
@@ -658,7 +694,7 @@ export async function runAcpTurn(
           mcpServers: acpMcpServers,
         })) as unknown as {
           sessionId: string;
-          modes?: { availableModes?: { id?: string }[] };
+          modes?: { currentModeId?: string; availableModes?: { id?: string }[] };
           configOptions?: AcpConfigOption[];
           models?: { currentModelId?: string; availableModels?: { modelId?: string }[] };
         };
@@ -666,11 +702,39 @@ export async function runAcpTurn(
         options.onSessionState?.('fresh');
         options.onSessionId?.(sid);
         const modes = created.modes?.availableModes ?? [];
-        if (targetMode && modes.some((m) => m.id === targetMode))
-          await ctx.request('session/set_mode', {
-            sessionId: sid,
-            modeId: targetMode,
-          });
+        const createdCurrentMode = created.modes?.currentModeId ?? 'default';
+        const hasModeLaunchOverride = Boolean(
+          targetMode && runtime.modeConfig?.[targetMode]?.args?.length,
+        );
+        if (targetMode) {
+          const availIds = modes.map((m) => m.id).filter((id): id is string => Boolean(id));
+          if (availIds.includes(targetMode)) {
+            await ctx.request('session/set_mode', {
+              sessionId: sid,
+              modeId: targetMode,
+            });
+            options.onModeReconciled?.({
+              requested: targetMode,
+              effective: targetMode,
+              degraded: false,
+              available: availIds,
+            });
+          } else if (hasModeLaunchOverride) {
+            options.onModeReconciled?.({
+              requested: targetMode,
+              effective: targetMode,
+              degraded: false,
+              available: availIds,
+            });
+          } else if (availIds.length > 0) {
+            options.onModeReconciled?.({
+              requested: targetMode,
+              effective: createdCurrentMode,
+              degraded: createdCurrentMode !== targetMode,
+              available: availIds,
+            });
+          }
+        }
         await applyConfig(sid, created.configOptions, created.models);
         const cancel = () => {
           void ctx.notify('session/cancel', { sessionId: sid }).catch(() => {});
@@ -782,6 +846,25 @@ export function acpRuntime(
         ...(turn.thinking ? { thinking: turn.thinking } : {}),
         ...(resolvedMode ? { mode: resolvedMode } : {}),
         ...(turn.onRuntimeMeta ? { onRuntimeMeta: turn.onRuntimeMeta } : {}),
+        onModeReconciled: (info) => {
+          if (!info.degraded) return;
+          recordState.autonomous = info.effective !== 'default';
+          const detail = `requested=${info.requested}, effective=${info.effective}, available=[${info.available.join(', ')}]`;
+          console.warn(`[quokka] ${config.name} mode degraded: ${detail}`);
+          turn.recordWorkspaceAudit?.({
+            tool: 'acp.mode_degraded',
+            effect: 'read-only',
+            what: t('worker.modeDegraded', {
+              runtime: config.name,
+              requested: info.requested,
+              effective: info.effective,
+            }),
+            where: config.name,
+            outcome: 'failed',
+            detail,
+            approvalMode: turn.approvalMode ?? 'ask',
+          });
+        },
         ...(turn.onUsage ? { onUsage: turn.onUsage } : {}),
         ...(turn.mcpGateway ? { mcpGateway: turn.mcpGateway } : {}),
         signal: turn.signal,
@@ -861,7 +944,13 @@ const STEP_BARE = {
 export function formatAcpStepTitle(
   rawTitle: string | undefined,
   kind: ToolKind | undefined,
+  rawInput?: unknown,
 ): string {
+  const mcp = mcpToolInfo({ title: rawTitle, rawInput });
+  if (mcp) {
+    const label = cleanTitle(mcp.label);
+    return t('worker.step.mcp', { title: label });
+  }
   const cleaned = rawTitle ? cleanTitle(rawTitle) : '';
   const k = kind && kind in STEP_WITH_TITLE ? (kind as keyof typeof STEP_WITH_TITLE) : undefined;
   if (!k) return cleaned;
@@ -931,7 +1020,12 @@ interface RecordState {
   thoughtSeq: number;
 }
 
-function acpCategory(kind: ToolKind | undefined): TaskStepCategory | undefined {
+function acpCategory(
+  kind: ToolKind | undefined,
+  title?: string | null,
+  rawInput?: unknown,
+): TaskStepCategory | undefined {
+  if (mcpToolInfo({ title, rawInput })) return 'mcp';
   if (kind === 'read') return 'read';
   if (kind === 'search') return 'search';
   if (kind === 'edit' || kind === 'delete' || kind === 'move') return 'edit';
@@ -1081,8 +1175,8 @@ function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): vo
     flushAcpStreams(turn, state);
     kinds.set(update.toolCallId, update.kind);
     rememberInput(state.inputs, update.toolCallId, update);
-    const formattedTitle = formatAcpStepTitle(update.title, update.kind);
-    const category = acpCategory(update.kind);
+    const formattedTitle = formatAcpStepTitle(update.title, update.kind, update.rawInput);
+    const category = acpCategory(update.kind, update.title, update.rawInput);
     const sources = extractAcpSources(update, update.kind, turn.cwd);
     if (update.status === 'completed') {
       if (sources.length > 0) turn.onSources?.(sources);
@@ -1130,9 +1224,16 @@ function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): vo
     const output = (update.content ?? []).flatMap((c) =>
       c.type === 'content' && c.content.type === 'text' ? [c.content.text] : [],
     );
-    const title = update.title ? formatAcpStepTitle(update.title, kind) : '';
+    const remembered = state.inputs.get(update.toolCallId);
+    const title = update.title
+      ? formatAcpStepTitle(update.title, kind, update.rawInput ?? remembered?.rawInput)
+      : '';
     const detail = output.length ? output.join('\n') : undefined;
-    const category = acpCategory(kind ?? undefined);
+    const category = acpCategory(
+      kind ?? undefined,
+      update.title ?? remembered?.title,
+      update.rawInput ?? remembered?.rawInput,
+    );
     turn.step({
       id: update.toolCallId,
       kind: 'tool',

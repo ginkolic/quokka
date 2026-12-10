@@ -1,13 +1,29 @@
-// Minimal, dependency-free Model Context Protocol (MCP) JSON-RPC 2.0 client supporting both:
-// 1. Local separate-process stdio servers (with minimal env allowlist and optional sandbox wrap).
-// 2. Remote Streamable HTTP servers (JSON and SSE responses, Mcp-Session-Id, Bearer auth, 401 refresh).
-import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
+// Model Context Protocol (MCP) client adapter powered by `@earendil-works/pi-mcp`.
+// Supports both:
+// 1. Local separate-process stdio servers (cross-spawn, process-group cleanup, minimal env allowlist, stderr capture).
+// 2. Remote Streamable HTTP servers (JSON & streaming SSE with Last-Event-ID resume, Mcp-Session-Id, Bearer auth, 401 refresh).
+import type { ChildProcess } from 'node:child_process';
+import {
+  McpAuthRequiredError,
+  McpClient as PiMcpClient,
+  McpError as PiMcpError,
+  PipeTransport,
+  StdioTransport,
+  StreamableHttpTransport,
+  isMcpInputSchemaDeclarable,
+  normalizeMcpInputSchema,
+  type AuthProvider,
+  type CallToolResult,
+  type McpTransport,
+  type Tool,
+} from '@earendil-works/pi-mcp';
 import { shellEnvironment } from '../platform/process.ts';
 import type { McpToolAnnotations } from './effects.ts';
 
+export { isMcpInputSchemaDeclarable, normalizeMcpInputSchema };
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 const DEFAULT_TIMEOUT_MS = 30_000;
-const MAX_TOOL_PAGES = 20;
+const STDERR_SNIPPET_CHARS = 280;
 
 export interface McpToolDef {
   name: string;
@@ -82,372 +98,228 @@ export interface HttpMcpOptions {
   refreshToken?: () => Promise<string | undefined>;
   headers?: Record<string, string>;
   timeoutMs?: number;
+  /** Open the unsolicited server-to-client GET SSE stream after initialize. Defaults to false. */
+  openGetStream?: boolean;
   fetch?: FetchLike;
 }
 
 export type McpClientOptions = StdioMcpOptions | HttpMcpOptions;
 
-interface JsonRpcRequest {
-  jsonrpc: '2.0';
-  id?: number;
-  method: string;
-  params?: Record<string, unknown>;
-}
-
-interface JsonRpcResponse {
-  jsonrpc?: string;
-  id?: number | string | null;
-  result?: unknown;
-  error?: { code?: number; message?: string; data?: unknown };
-}
-
-/** Parse the JSON-RPC response matching `id` (or the first response) out of an SSE stream body. */
-export function parseSseJsonRpc(body: string, id: number): JsonRpcResponse | undefined {
-  let fallback: JsonRpcResponse | undefined;
-  const events = body.split(/\r?\n\r?\n/);
-  for (const event of events) {
-    const dataLines: string[] = [];
-    for (const line of event.split(/\r?\n/)) {
-      if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
-    if (dataLines.length === 0) continue;
-    const payload = dataLines.join('\n').trim();
-    if (!payload || payload === '[DONE]') continue;
-    try {
-      const parsed = JSON.parse(payload) as JsonRpcResponse;
-      if (parsed && typeof parsed === 'object' && ('result' in parsed || 'error' in parsed)) {
-        if (parsed.id === id) return parsed;
-        fallback ??= parsed;
-      }
-    } catch {
-      // Ignore non-JSON SSE comments or keepalive frames.
-    }
+function toStringEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value === 'string') out[key] = value;
   }
-  return fallback;
+  return out;
+}
+
+function createSpawnPipeTransport(
+  opts: StdioMcpOptions,
+  env: Record<string, string>,
+): PipeTransport {
+  const spawnFn = opts.spawn!;
+  return new PipeTransport({
+    open: async (handlers) => {
+      const child = spawnFn(opts.command, opts.args ?? [], {
+        env,
+        ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      });
+      child.stdout?.on('data', (chunk: Buffer | string) => {
+        handlers.onStdout(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+      });
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        handlers.onStderr(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+      });
+      await new Promise<void>((resolve, reject) => {
+        const onSpawn = () => {
+          child.off('error', onError);
+          resolve();
+        };
+        const onError = (err: Error) => {
+          child.off('spawn', onSpawn);
+          reject(err);
+        };
+        child.once('spawn', onSpawn);
+        child.once('error', onError);
+      });
+      const exited = new Promise<void>((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', () => resolve());
+      });
+      return {
+        write(data) {
+          child.stdin?.write(data);
+        },
+        closeStdin() {
+          try {
+            child.stdin?.end();
+          } catch {
+            // ignore
+          }
+        },
+        close() {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+        },
+        exited,
+      };
+    },
+  });
+}
+
+function adaptTool(tool: Tool): McpToolDef {
+  return {
+    name: tool.name,
+    ...(tool.description !== undefined ? { description: tool.description } : {}),
+    inputSchema: normalizeMcpInputSchema(tool.inputSchema),
+    ...(tool.annotations ? { annotations: tool.annotations as McpToolAnnotations } : {}),
+  };
+}
+
+function adaptCallResult(result: CallToolResult): McpCallResult {
+  return {
+    content: (result.content ?? []) as unknown as McpContentItem[],
+    ...(result.structuredContent !== undefined
+      ? { structuredContent: result.structuredContent }
+      : {}),
+    ...(result.isError !== undefined ? { isError: result.isError } : {}),
+  };
+}
+
+function stderrSnippet(stderr: string | undefined): string | undefined {
+  if (!stderr) return undefined;
+  const trimmed = stderr.trim();
+  if (!trimmed) return undefined;
+  return trimmed.length > STDERR_SNIPPET_CHARS
+    ? `…${trimmed.slice(-STDERR_SNIPPET_CHARS)}`
+    : trimmed;
 }
 
 export class McpClient {
   private readonly options: McpClientOptions;
-  private nextId = 1;
+  private readonly inner: PiMcpClient;
+  private transport?: McpTransport;
+  private stdioLike?: StdioTransport | PipeTransport;
   private closed = false;
-  private serverInfo: McpServerInfo | undefined;
-
-  // HTTP state
-  private sessionId: string | undefined;
-
-  // Stdio state
-  private child: ChildProcess | undefined;
-  private stdoutBuf = '';
-  private readonly pending = new Map<
-    number,
-    { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }
-  >();
 
   constructor(options: McpClientOptions) {
     this.options = options;
+    this.inner = new PiMcpClient({
+      name: 'quokka',
+      version: '0.1.0',
+      requestTimeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    });
+    // Prevent unhandled transport errors from surfacing without crashing the daemon.
+    this.inner.onError(() => {});
   }
 
-  info(): McpServerInfo | undefined {
-    return this.serverInfo;
+  /** Subscribe to server-pushed `notifications/tools/list_changed` events. */
+  onToolsChanged(listener: () => void): () => void {
+    return this.inner.onNotification('notifications/tools/list_changed', () => listener());
   }
 
-  /** Perform the MCP initialize handshake and send notifications/initialized. */
+  /** Subscribe to connection close (including unexpected stdio process exit). */
+  onClose(listener: () => void): () => void {
+    return this.inner.onClose(listener);
+  }
+
+  /** Latest captured stderr tail for stdio servers, if any. */
+  stderrTail(): string | undefined {
+    return stderrSnippet(this.stdioLike?.stderr);
+  }
+
+  private wrapError(err: unknown): Error {
+    if (err instanceof McpAuthError || err instanceof McpError) return err;
+    if (err instanceof McpAuthRequiredError) {
+      return new McpAuthError(err.message, err.wwwAuthenticate ?? undefined);
+    }
+    const base = err instanceof Error ? err.message : String(err);
+    const tail = this.stderrTail();
+    const message = tail && !base.includes(tail) ? `${base} (${tail})` : base;
+    const code = err instanceof PiMcpError ? err.code : undefined;
+    return new McpError(message, code, err instanceof Error ? { cause: err } : undefined);
+  }
+
   async connect(): Promise<McpServerInfo> {
     if (this.closed) throw new McpError('MCP client is closed');
-    if (this.options.transport === 'stdio' && !this.child) {
-      this.startStdio(this.options);
+    if (this.options.transport === 'stdio') {
+      const env = toStringEnv({
+        ...shellEnvironment(),
+        ...(this.options.env ?? {}),
+      });
+      const transport = this.options.spawn
+        ? createSpawnPipeTransport(this.options, env)
+        : new StdioTransport({
+            command: this.options.command,
+            ...(this.options.args ? { args: this.options.args } : {}),
+            ...(this.options.cwd ? { cwd: this.options.cwd } : {}),
+            env,
+            inheritEnv: false,
+          });
+      this.transport = transport;
+      this.stdioLike = transport;
+    } else {
+      const httpOpts = this.options;
+      const authProvider: AuthProvider | undefined =
+        httpOpts.getToken || httpOpts.refreshToken
+          ? {
+              token: async () => httpOpts.getToken?.(),
+              ...(httpOpts.refreshToken
+                ? {
+                    onUnauthorized: async (ctx) => {
+                      const refreshed = await httpOpts.refreshToken?.();
+                      if (!refreshed) {
+                        throw new McpAuthError(
+                          'Unauthorized',
+                          ctx.response.headers.get('www-authenticate') ?? undefined,
+                        );
+                      }
+                    },
+                  }
+                : {}),
+            }
+          : undefined;
+      this.transport = new StreamableHttpTransport({
+        url: httpOpts.url,
+        ...(httpOpts.headers ? { headers: httpOpts.headers } : {}),
+        ...(httpOpts.fetch ? { fetch: httpOpts.fetch } : {}),
+        ...(authProvider ? { authProvider } : {}),
+        openGetStream: httpOpts.openGetStream ?? false,
+      });
     }
-    const result = (await this.request('initialize', {
-      protocolVersion: MCP_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: 'quokka', version: '0.1.0' },
-    })) as { serverInfo?: McpServerInfo } | undefined;
-    this.serverInfo = result?.serverInfo ?? {};
-    await this.notify('notifications/initialized');
-    return this.serverInfo;
+
+    try {
+      const result = await this.inner.connect(this.transport);
+      return result.serverInfo ?? {};
+    } catch (err) {
+      throw this.wrapError(err);
+    }
   }
 
-  /** List all tools exposed by the server, following cursor pagination. */
   async listTools(): Promise<McpToolDef[]> {
-    const all: McpToolDef[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < MAX_TOOL_PAGES; page++) {
-      const result = (await this.request('tools/list', cursor ? { cursor } : {})) as
-        { tools?: unknown[]; nextCursor?: string } | undefined;
-      for (const raw of result?.tools ?? []) {
-        if (!raw || typeof raw !== 'object') continue;
-        const entry = raw as Record<string, unknown>;
-        if (typeof entry['name'] !== 'string' || !entry['name']) continue;
-        const inputSchema =
-          entry['inputSchema'] && typeof entry['inputSchema'] === 'object'
-            ? (entry['inputSchema'] as Record<string, unknown>)
-            : { type: 'object', properties: {} };
-        const annotations =
-          entry['annotations'] && typeof entry['annotations'] === 'object'
-            ? (entry['annotations'] as McpToolAnnotations)
-            : undefined;
-        all.push({
-          name: entry['name'],
-          ...(typeof entry['description'] === 'string'
-            ? { description: entry['description'] }
-            : {}),
-          inputSchema,
-          ...(annotations ? { annotations } : {}),
-        });
-      }
-      if (!result?.nextCursor) break;
-      cursor = result.nextCursor;
+    try {
+      const tools = await this.inner.listTools();
+      return tools.map(adaptTool);
+    } catch (err) {
+      throw this.wrapError(err);
     }
-    return all;
   }
 
-  /** Invoke a tool by name with JSON arguments. */
-  async callTool(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
-    const result = (await this.request('tools/call', {
-      name,
-      arguments: args,
-    })) as McpCallResult | undefined;
-    return {
-      content: Array.isArray(result?.content) ? result.content : [],
-      ...(result?.structuredContent !== undefined
-        ? { structuredContent: result.structuredContent }
-        : {}),
-      ...(result?.isError ? { isError: true } : {}),
-    };
+  async callTool(name: string, args: Record<string, unknown> = {}): Promise<McpCallResult> {
+    try {
+      const result = await this.inner.callTool(name, args);
+      return adaptCallResult(result);
+    } catch (err) {
+      throw this.wrapError(err);
+    }
   }
 
-  /** Close the transport cleanly. Safe to call multiple times. */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    for (const [, waiter] of this.pending) {
-      clearTimeout(waiter.timer);
-      waiter.reject(new McpError('MCP client closed'));
-    }
-    this.pending.clear();
-
-    if (this.options.transport === 'stdio') {
-      const child = this.child;
-      this.child = undefined;
-      if (child && !child.killed) {
-        try {
-          child.stdin?.end();
-        } catch {
-          // ignore
-        }
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => {
-            try {
-              child.kill('SIGKILL');
-            } catch {
-              // ignore
-            }
-            resolve();
-          }, 1500);
-          child.once('exit', () => {
-            clearTimeout(timer);
-            resolve();
-          });
-          try {
-            child.kill('SIGTERM');
-          } catch {
-            clearTimeout(timer);
-            resolve();
-          }
-        });
-      }
-      return;
-    }
-
-    if (this.sessionId) {
-      const sessionId = this.sessionId;
-      this.sessionId = undefined;
-      try {
-        const fetchImpl = this.options.fetch ?? globalThis.fetch;
-        const token = await this.options.getToken?.();
-        await fetchImpl(this.options.url, {
-          method: 'DELETE',
-          headers: {
-            'Mcp-Session-Id': sessionId,
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          signal: AbortSignal.timeout(3000),
-        });
-      } catch {
-        // Best-effort session teardown.
-      }
-    }
-  }
-
-  private async request(method: string, params?: Record<string, unknown>): Promise<unknown> {
-    if (this.closed) throw new McpError('MCP client is closed');
-    const id = this.nextId++;
-    const payload: JsonRpcRequest = {
-      jsonrpc: '2.0',
-      id,
-      method,
-      ...(params !== undefined ? { params } : {}),
-    };
-    if (this.options.transport === 'stdio') {
-      return this.sendStdio(id, payload);
-    }
-    return this.sendHttp(this.options, id, payload, false);
-  }
-
-  private async notify(method: string, params?: Record<string, unknown>): Promise<void> {
-    if (this.closed) return;
-    const payload: JsonRpcRequest = {
-      jsonrpc: '2.0',
-      method,
-      ...(params !== undefined ? { params } : {}),
-    };
-    if (this.options.transport === 'stdio') {
-      this.child?.stdin?.write(`${JSON.stringify(payload)}\n`);
-      return;
-    }
-    await this.sendHttp(this.options, undefined, payload, false).catch(() => {});
-  }
-
-  private startStdio(opts: StdioMcpOptions): void {
-    const env: NodeJS.ProcessEnv = {
-      ...shellEnvironment(),
-      ...(opts.env ?? {}),
-    };
-    const spawnFn: SpawnLike =
-      opts.spawn ??
-      ((command, args, spawnOpts) =>
-        nodeSpawn(command, args, {
-          stdio: ['pipe', 'pipe', 'pipe'],
-          windowsHide: true,
-          env: spawnOpts.env,
-          ...(spawnOpts.cwd ? { cwd: spawnOpts.cwd } : {}),
-        }));
-    const child = spawnFn(opts.command, opts.args ?? [], {
-      env,
-      ...(opts.cwd ? { cwd: opts.cwd } : {}),
-    });
-    this.child = child;
-    child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => {
-      this.stdoutBuf += chunk;
-      let idx: number;
-      while ((idx = this.stdoutBuf.indexOf('\n')) !== -1) {
-        const line = this.stdoutBuf.slice(0, idx).trim();
-        this.stdoutBuf = this.stdoutBuf.slice(idx + 1);
-        if (!line) continue;
-        try {
-          const msg = JSON.parse(line) as JsonRpcResponse;
-          if (typeof msg.id === 'number') {
-            const waiter = this.pending.get(msg.id);
-            if (!waiter) continue;
-            this.pending.delete(msg.id);
-            clearTimeout(waiter.timer);
-            if (msg.error) {
-              waiter.reject(new McpError(msg.error.message ?? 'MCP error', msg.error.code));
-            } else {
-              waiter.resolve(msg.result);
-            }
-          }
-        } catch {
-          // Ignore non-JSON log lines printed to stdout.
-        }
-      }
-    });
-    const failAll = (reason: string) => {
-      for (const [, waiter] of this.pending) {
-        clearTimeout(waiter.timer);
-        waiter.reject(new McpError(reason));
-      }
-      this.pending.clear();
-      this.child = undefined;
-    };
-    child.on('error', (err) => failAll(err.message));
-    child.on('exit', (code, signal) =>
-      failAll(`MCP server exited (${code ?? signal ?? 'unknown'})`),
-    );
-  }
-
-  private sendStdio(id: number, payload: JsonRpcRequest): Promise<unknown> {
-    if (!this.child?.stdin) return Promise.reject(new McpError('MCP stdio process is not running'));
-    const timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new McpError(`MCP request timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      try {
-        this.child!.stdin!.write(`${JSON.stringify(payload)}\n`);
-      } catch (err) {
-        this.pending.delete(id);
-        clearTimeout(timer);
-        reject(new McpError((err as Error).message, undefined, { cause: err }));
-      }
-    });
-  }
-
-  private async sendHttp(
-    opts: HttpMcpOptions,
-    id: number | undefined,
-    payload: JsonRpcRequest,
-    retried: boolean,
-  ): Promise<unknown> {
-    const fetchImpl = opts.fetch ?? globalThis.fetch;
-    const token = await opts.getToken?.();
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-      'MCP-Protocol-Version': MCP_PROTOCOL_VERSION,
-      ...(opts.headers ?? {}),
-      ...(this.sessionId ? { 'Mcp-Session-Id': this.sessionId } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    };
-    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const response = await fetchImpl(opts.url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-
-    const returnedSession = response.headers.get('mcp-session-id');
-    if (returnedSession) this.sessionId = returnedSession;
-
-    if (response.status === 401) {
-      const wwwAuth = response.headers.get('www-authenticate') ?? undefined;
-      if (!retried && opts.refreshToken) {
-        const refreshed = await opts.refreshToken();
-        if (refreshed) return this.sendHttp(opts, id, payload, true);
-      }
-      throw new McpAuthError('Unauthorized', wwwAuth);
-    }
-
-    if (response.status === 202 || response.status === 204 || id === undefined) {
-      return undefined;
-    }
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      throw new McpError(
-        `HTTP ${response.status}${text ? `: ${text.slice(0, 200)}` : ''}`,
-        response.status,
-      );
-    }
-
-    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
-    let rpc: JsonRpcResponse | undefined;
-    if (contentType.includes('text/event-stream')) {
-      const body = await response.text();
-      rpc = parseSseJsonRpc(body, id);
-    } else {
-      rpc = (await response.json()) as JsonRpcResponse;
-    }
-    if (!rpc) throw new McpError('Empty MCP response');
-    if (rpc.error) {
-      throw new McpError(rpc.error.message ?? 'MCP error', rpc.error.code);
-    }
-    return rpc.result;
+    await this.inner.close().catch(() => {});
   }
 }

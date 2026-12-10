@@ -1,23 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { McpAuthError, McpClient, parseSseJsonRpc } from '../src/mcp/client.ts';
+import {
+  McpAuthError,
+  McpClient,
+  isMcpInputSchemaDeclarable,
+  normalizeMcpInputSchema,
+} from '../src/mcp/client.ts';
 
-test('parseSseJsonRpc extracts the matching JSON-RPC id from an SSE stream', () => {
-  const sse = [
-    ': keepalive',
-    '',
-    'event: message',
-    'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}',
-    '',
-    'event: message',
-    'data: {"jsonrpc":"2.0","id":2,"result":{"ok":true}}',
-    '',
-  ].join('\n');
-  const parsed = parseSseJsonRpc(sse, 2);
-  assert.deepEqual(parsed, { jsonrpc: '2.0', id: 2, result: { ok: true } });
+test('normalizeMcpInputSchema and isMcpInputSchemaDeclarable sanitize MCP tool schemas', () => {
+  const normalized = normalizeMcpInputSchema({ type: 'object' });
+  assert.deepEqual(normalized, { type: 'object', properties: {} });
+  assert.equal(isMcpInputSchemaDeclarable(normalized), true);
+  assert.equal(
+    isMcpInputSchemaDeclarable({
+      type: 'object',
+      properties: { $vectorSearch: { type: 'string' } },
+    }),
+    false,
+  );
 });
 
-test('stdio MCP client handshakes, paginates tools/list, calls tools, and isolates env', async () => {
+test('stdio MCP client handshakes, paginates tools/list, calls tools, isolates env, and tracks notifications', async () => {
   const script = `
     const readline = require('node:readline');
     const rl = readline.createInterface({ input: process.stdin });
@@ -28,16 +31,23 @@ test('stdio MCP client handshakes, paginates tools/list, calls tools, and isolat
         process.stdout.write(JSON.stringify({
           jsonrpc: '2.0',
           id: msg.id,
-          result: { protocolVersion: '2025-06-18', serverInfo: { name: 'mock-stdio', version: '1.0' } }
+          result: {
+            protocolVersion: '2025-06-18',
+            capabilities: { tools: { listChanged: true } },
+            serverInfo: { name: 'mock-stdio', version: '1.0' }
+          }
         }) + '\\n');
       } else if (msg.method === 'tools/list') {
         const cursor = msg.params && msg.params.cursor;
         const result = !cursor
-          ? { tools: [{ name: 'list_items', description: 'List items', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } }], nextCursor: 'p2' }
+          ? { tools: [{ name: 'list_items', description: 'List items', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }], nextCursor: 'p2' }
           : { tools: [{ name: 'echo_env', description: 'Echo env', inputSchema: { type: 'object', properties: { key: { type: 'string' } } } }] };
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n');
       } else if (msg.method === 'tools/call') {
         const key = msg.params.arguments && msg.params.arguments.key;
+        if (key === '__notify__') {
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }) + '\\n');
+        }
         const val = key ? (process.env[key] || '<unset>') : 'ok';
         process.stdout.write(JSON.stringify({
           jsonrpc: '2.0',
@@ -54,6 +64,10 @@ test('stdio MCP client handshakes, paginates tools/list, calls tools, and isolat
     args: ['-e', script],
     env: { DECLARED_VAR: 'hello-mcp' },
   });
+  let toolsChanged = 0;
+  client.onToolsChanged(() => {
+    toolsChanged++;
+  });
   try {
     const info = await client.connect();
     assert.equal(info.name, 'mock-stdio');
@@ -63,6 +77,8 @@ test('stdio MCP client handshakes, paginates tools/list, calls tools, and isolat
       tools.map((t) => t.name),
       ['list_items', 'echo_env'],
     );
+    // Schema missing `properties` is normalized automatically.
+    assert.deepEqual(tools[0]!.inputSchema, { type: 'object', properties: {} });
     assert.equal(tools[0]!.annotations?.readOnlyHint, true);
 
     const declared = await client.callTool('echo_env', { key: 'DECLARED_VAR' });
@@ -70,10 +86,26 @@ test('stdio MCP client handshakes, paginates tools/list, calls tools, and isolat
 
     const leaked = await client.callTool('echo_env', { key: 'QUOKKA_SECRET_SHOULD_NOT_LEAK' });
     assert.equal(leaked.content[0]?.text, '<unset>');
+
+    await client.callTool('echo_env', { key: '__notify__' });
+    assert.equal(toolsChanged, 1);
   } finally {
     delete process.env['QUOKKA_SECRET_SHOULD_NOT_LEAK'];
     await client.close();
   }
+});
+
+test('stdio MCP client surfaces stderr tail when server exits before handshake', async () => {
+  const client = new McpClient({
+    transport: 'stdio',
+    command: process.execPath,
+    args: ['-e', 'process.stderr.write("missing-config-file\\n"); process.exit(1);'],
+  });
+  await assert.rejects(
+    () => client.connect(),
+    (err: unknown) => err instanceof Error && err.message.includes('missing-config-file'),
+  );
+  await client.close();
 });
 
 test('Streamable HTTP MCP client supports JSON, SSE, Mcp-Session-Id, DELETE teardown, and 401 token refresh', async () => {
@@ -112,7 +144,11 @@ test('Streamable HTTP MCP client supports JSON, SSE, Mcp-Session-Id, DELETE tear
           JSON.stringify({
             jsonrpc: '2.0',
             id: body.id,
-            result: { serverInfo: { name: 'mock-http', version: '2.0' } },
+            result: {
+              protocolVersion: '2025-06-18',
+              capabilities: {},
+              serverInfo: { name: 'mock-http', version: '2.0' },
+            },
           }),
           {
             status: 200,
@@ -126,19 +162,27 @@ test('Streamable HTTP MCP client supports JSON, SSE, Mcp-Session-Id, DELETE tear
       }
       if (body.method === 'tools/list') {
         seenSession = headers.get('mcp-session-id');
-        const sse = `event: message\ndata: ${JSON.stringify({
-          jsonrpc: '2.0',
-          id: body.id,
-          result: {
-            tools: [
-              {
-                name: 'search_docs',
-                description: 'Search docs',
-                inputSchema: { type: 'object', properties: {} },
-              },
-            ],
-          },
-        })}\n\n`;
+        const sse = [
+          ': keepalive',
+          '',
+          'event: message',
+          'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}',
+          '',
+          `event: message\ndata: ${JSON.stringify({
+            jsonrpc: '2.0',
+            id: body.id,
+            result: {
+              tools: [
+                {
+                  name: 'search_docs',
+                  description: 'Search docs',
+                  inputSchema: { type: 'object', properties: {} },
+                },
+              ],
+            },
+          })}`,
+          '',
+        ].join('\n');
         return new Response(sse, {
           status: 200,
           headers: { 'Content-Type': 'text/event-stream' },

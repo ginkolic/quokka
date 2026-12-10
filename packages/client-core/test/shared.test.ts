@@ -2399,6 +2399,26 @@ test('taskTurnView scopes per-turn steps and task detail helpers handle watchdog
     selectTaskWatchdogAlert({ id: task.id, status: 'running' }, [watchdogItem])?.id,
     watchdogItem.id,
   );
+  assert.equal(
+    selectTaskWatchdogAlert({ id: task.id, status: 'waiting' }, [watchdogItem])?.id,
+    watchdogItem.id,
+  );
+  assert.equal(
+    selectTaskWatchdogAlert(
+      {
+        id: task.id,
+        status: 'waiting',
+        closure: {
+          stage: 'pending-next',
+          headline: 'h',
+          nextActions: [],
+          updatedAt: '2026-12-03T10:20:00Z',
+        },
+      },
+      [watchdogItem],
+    ),
+    undefined,
+  );
 
   // Repository vs standalone boundary messages.
   assert.equal(taskBoundaryMessage({ repository: 'acme/web' }), t('task.p4.boundaryRepo'));

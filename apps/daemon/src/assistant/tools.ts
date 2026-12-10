@@ -143,16 +143,34 @@ function clampText(value: string, max: number): string {
   return `${trimmed.slice(0, max - 1).trimEnd()}…`;
 }
 
+function extractUserAboutBlock(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  const content = (body as { content?: unknown }).content;
+  if (typeof content !== 'string') return undefined;
+  const marker = content.startsWith('[about] ') ? 0 : content.indexOf('\n\n[about] ');
+  if (marker < 0) return undefined;
+  const raw = (marker === 0 ? content : content.slice(marker + 2)).trim();
+  return raw || undefined;
+}
+
+function extractUserAttachmentIds(body: unknown): string[] {
+  if (!body || typeof body !== 'object') return [];
+  const raw = (body as { attachments?: unknown }).attachments;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+}
+
 /**
  * Mechanically fetch the selected prior conversation turns by message id (cherry-picking relevant
  * turns across interleaved topics in the single main conversation, skipping unrelated topics and
- * avoiding lossy paraphrasing by the main assistant).
+ * avoiding lossy paraphrasing by the main assistant). Preserves quoted `[about]` context and
+ * collects attachment ids from the selected user turns so multi-turn evidence is not dropped.
  */
 function collectSelectedConversation(
   ledger: Ledger,
   triggerMessageId: number | undefined,
   requestedIds: readonly number[] | undefined,
-): { count: number; ids: number[]; transcript: string } | undefined {
+): { count: number; ids: number[]; transcript: string; attachmentIds: string[] } | undefined {
   if (triggerMessageId === undefined || !requestedIds || requestedIds.length === 0) {
     return undefined;
   }
@@ -167,25 +185,42 @@ function collectSelectedConversation(
 
   // Map each requested id to its owning main-scope user turn (tolerant of assistant message ids;
   // silently ignores missing, routine-scope, notice, or toolResult ids).
-  const userTurnById = new Map<number, { id: number; at: number; text: string }>();
+  const userTurnById = new Map<
+    number,
+    { id: number; at: number; text: string; aboutBlock?: string; attachmentIds: string[] }
+  >();
   for (const id of uniqueRequested) {
     const row = ledger.chat.getStored(id);
     if (!row || row.contextScope !== 'main') continue;
     if (row.role === 'user') {
-      userTurnById.set(row.id, { id: row.id, at: row.at, text: row.text.trim() });
+      const aboutBlock = extractUserAboutBlock(row.body);
+      const attachmentIds = extractUserAttachmentIds(row.body);
+      userTurnById.set(row.id, {
+        id: row.id,
+        at: row.at,
+        text: row.text.trim(),
+        ...(aboutBlock ? { aboutBlock } : {}),
+        attachmentIds,
+      });
     } else if (row.role === 'assistant') {
       const owner = ledger.db
         .prepare(
-          `SELECT id, at, text FROM chat_message
+          `SELECT id FROM chat_message
            WHERE context_scope = 'main' AND role = 'user' AND id <= ?
            ORDER BY id DESC LIMIT 1`,
         )
-        .get(row.id) as { id: number; at: number; text: string } | undefined;
-      if (owner && owner.id < triggerMessageId) {
-        userTurnById.set(owner.id, {
-          id: owner.id,
-          at: owner.at,
-          text: owner.text.trim(),
+        .get(row.id) as { id: number } | undefined;
+      const ownerRow =
+        owner && owner.id < triggerMessageId ? ledger.chat.getStored(owner.id) : undefined;
+      if (ownerRow && ownerRow.role === 'user') {
+        const aboutBlock = extractUserAboutBlock(ownerRow.body);
+        const attachmentIds = extractUserAttachmentIds(ownerRow.body);
+        userTurnById.set(ownerRow.id, {
+          id: ownerRow.id,
+          at: ownerRow.at,
+          text: ownerRow.text.trim(),
+          ...(aboutBlock ? { aboutBlock } : {}),
+          attachmentIds,
         });
       }
     }
@@ -198,6 +233,8 @@ function collectSelectedConversation(
 
   const sections: string[] = [];
   const includedIds: number[] = [];
+  const collectedAttachmentIds: string[] = [];
+  const seenAttachmentIds = new Set<string>();
   for (const turn of resolvedTurns) {
     const nextUser = ledger.db
       .prepare(
@@ -227,11 +264,23 @@ function collectSelectedConversation(
         // Ignore malformed row.
       }
     }
-    if (!turn.text && assistantTexts.length === 0) continue;
+    const hasUserContent = Boolean(turn.text || turn.aboutBlock || turn.attachmentIds.length > 0);
+    if (!hasUserContent && assistantTexts.length === 0) continue;
     includedIds.push(turn.id);
-    if (turn.text) {
+    for (const aid of turn.attachmentIds) {
+      if (seenAttachmentIds.has(aid)) continue;
+      seenAttachmentIds.add(aid);
+      collectedAttachmentIds.push(aid);
+    }
+    if (hasUserContent) {
+      const userParts: string[] = [];
+      if (turn.text) userParts.push(turn.text);
+      if (turn.attachmentIds.length > 0) {
+        userParts.push(`[attachments: ${turn.attachmentIds.join(', ')}]`);
+      }
+      if (turn.aboutBlock) userParts.push(turn.aboutBlock);
       sections.push(
-        `### User (#${turn.id} · ${formatClockHm(turn.at)})\n${clampText(turn.text, RECENT_TURN_PART_MAX)}`,
+        `### User (#${turn.id} · ${formatClockHm(turn.at)})\n${clampText(userParts.join('\n\n'), RECENT_TURN_PART_MAX)}`,
       );
     }
     if (assistantTexts.length > 0) {
@@ -255,7 +304,12 @@ function collectSelectedConversation(
     raw.length > RECENT_TRANSCRIPT_MAX
       ? `…\n${raw.slice(-(RECENT_TRANSCRIPT_MAX - 2)).trimStart()}`
       : raw;
-  return { count: includedIds.length, ids: includedIds, transcript };
+  return {
+    count: includedIds.length,
+    ids: includedIds,
+    transcript,
+    attachmentIds: collectedAttachmentIds,
+  };
 }
 
 export interface ToolActivityMeta {
@@ -335,6 +389,66 @@ function brief(task: TaskRecord) {
       : {}),
     currentStep: task.currentStep,
     updatedAt: task.updatedAt,
+  };
+}
+
+const STEP_FAILURE_DETAIL_MAX = 300;
+
+/** Authoritative Policy-as-Data description of how a worker runtime's approvals are governed. */
+function workerApprovalPolicy(
+  runtime: {
+    name: string;
+    approvalModes?: readonly { id: string }[];
+    defaultApprovalMode?: string;
+  },
+  configuredMode: string | undefined,
+) {
+  const hasNativeModes = Boolean(runtime.approvalModes && runtime.approvalModes.length > 0);
+  const effectiveConfigured = configuredMode ?? runtime.defaultApprovalMode;
+  return {
+    governedBy: hasNativeModes ? ('worker-native' as const) : ('worker-unmanaged' as const),
+    ...(effectiveConfigured ? { approvalMode: effectiveConfigured } : {}),
+    ...(runtime.defaultApprovalMode ? { defaultApprovalMode: runtime.defaultApprovalMode } : {}),
+    ...(configuredMode ? { configuredApprovalMode: configuredMode } : {}),
+    standingGrantsApplicable: false,
+    quokkaGlobalModeApplies: false,
+    configSurface: 'Settings → Workers',
+    note: hasNativeModes
+      ? `${runtime.name} follows its own native sandbox and approval mode in Settings → Workers; Quokka's global approval mode and standing grants do not govern ${runtime.name}'s native tools, and any permission request it emits surfaces as a once-only card (once/deny).`
+      : `${runtime.name} has no built-in native approval mode and executes its own tools directly; bridged Quokka plugin/MCP tools still follow Quokka's global approval mode and confirm floor.`,
+  };
+}
+
+function isExternalWorkerNativeCard(card: {
+  runtime: string;
+  proposal?: unknown;
+  confirmFloor: boolean;
+  answers: readonly string[];
+}): boolean {
+  return (
+    card.runtime !== ASSISTANT_RUNTIME &&
+    !card.proposal &&
+    !card.confirmFloor &&
+    !card.answers.includes('always') &&
+    !card.answers.includes('task')
+  );
+}
+
+function formatTaskStepForAssistant(step: {
+  title: string;
+  status: string;
+  detail?: string;
+  outsideWorkspace?: boolean;
+}) {
+  const failedDetail =
+    step.status === 'failed' && step.detail?.trim()
+      ? cut(step.detail.trim(), STEP_FAILURE_DETAIL_MAX)
+      : undefined;
+  return {
+    title: step.title,
+    status: step.status,
+    ...(step.outsideWorkspace ? { outsideWorkspace: true } : {}),
+    ...(failedDetail ? { detail: failedDetail } : {}),
   };
 }
 
@@ -581,7 +695,7 @@ const startParams = obj({
   contextMessageIds: opt(
     arr(int(), {
       description:
-        'Optional up to 6 prior user message ids (from [#id] tags in the conversation, or from search_history) on this same topic. Quokka attaches those exact verbatim turns automatically—skipping unrelated interleaved topics—so you do not need to paraphrase prior discussion into goal or context.',
+        'Optional up to 6 prior user message ids (from [#id] tags in the conversation, or from search_history) on this same topic. Quokka attaches those exact verbatim turns—including any quoted [about] cards and attachments on those turns—automatically, skipping unrelated interleaved topics, so you do not need to paraphrase prior discussion into goal or context.',
     }),
   ),
   context: opt(
@@ -674,6 +788,12 @@ const routineParams = obj({
     description: 'reminder: says text at the time. check: you carry out text as an instruction.',
   }),
   text: str({ description: 'What the reminder says, or the instruction for the check.' }),
+  quietWhenOk: opt(
+    bool({
+      description:
+        'For checks only: when true, stay quiet in Conversation and unread badges whenever nothing notable changed.',
+    }),
+  ),
   at: opt(str({ description: 'Once, at this local date-time, ISO 8601 with offset.' })),
   daily: opt(str({ description: 'Every day at this local time, HH:MM.' })),
   weekdaysOnly: opt(bool({ description: 'With daily: Monday to Friday only.' })),
@@ -683,6 +803,12 @@ const routineIdParams = obj({ id: str({ description: 'The routine id, from list_
 const updateRoutineParams = obj({
   id: str({ description: 'The routine id, from list_routines.' }),
   enabled: opt(bool({ description: 'Set false to pause or true to resume the routine.' })),
+  quietWhenOk: opt(
+    bool({
+      description:
+        'For checks only: set true to stay quiet when nothing notable changed, or false to always report.',
+    }),
+  ),
   at: opt(str({ description: 'New one-off local date-time, ISO 8601 with offset.' })),
   daily: opt(str({ description: 'New daily local time, HH:MM.' })),
   weekdaysOnly: opt(bool({ description: 'With daily: Monday to Friday only.' })),
@@ -845,14 +971,21 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           summary: p.summary,
           ...(p.health ? { health: p.health } : {}),
         }));
+        const runtimeMap = new Map(tasks.runtimes().map((r) => [r.name, r]));
         const workerRuntimes = tasks.runtimes().map((r) => {
           const cfg = readWorkerConfig(ledger, r.name);
+          const policy = workerApprovalPolicy(r, cfg.approvalMode);
           return {
             name: r.name,
             available: !r.unavailable,
             ...(r.unavailable ? { unavailableReason: r.unavailable } : {}),
             ...(cfg.model ? { defaultModel: cfg.model } : {}),
             ...(cfg.thinking ? { defaultThinking: cfg.thinking } : {}),
+            ...(policy.approvalMode ? { approvalMode: policy.approvalMode } : {}),
+            ...(policy.defaultApprovalMode
+              ? { defaultApprovalMode: policy.defaultApprovalMode }
+              : {}),
+            approvalPolicy: policy,
           };
         });
         const activeTasks = ledger.tasks
@@ -879,12 +1012,26 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                 card.reasonCode,
                 card.proposal ? card.proposal.reason : card.why,
               ) ?? card.why;
+            const workerNative = isExternalWorkerNativeCard(card);
+            const runtimeInfo = runtimeMap.get(card.runtime);
+            const workerMode = workerNative
+              ? (readWorkerConfig(ledger, card.runtime).approvalMode ??
+                runtimeInfo?.defaultApprovalMode)
+              : undefined;
             return {
               id: card.id,
               kind: card.proposal ? ('proposal' as const) : ('approval' as const),
+              runtime: card.runtime,
               what: card.what,
               where: card.where,
               taskId: card.taskId,
+              governedBy: workerNative ? ('worker-native' as const) : ('quokka-gate' as const),
+              onceOnly:
+                !card.proposal &&
+                !card.answers.includes('always') &&
+                !card.answers.includes('task'),
+              standingGrantsApplicable: !workerNative && !card.confirmFloor && !card.proposal,
+              ...(workerMode ? { workerApprovalMode: workerMode } : {}),
               ...(card.reasonCode ? { reasonCode: card.reasonCode } : {}),
               reason,
               ...(card.approvalMode ? { approvalMode: card.approvalMode } : {}),
@@ -904,6 +1051,16 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           },
           ...(deps.runtimeInfo ? { assistant: deps.runtimeInfo } : {}),
           approvalMode: deps.gate.mode(),
+          approvalPolicy: {
+            globalMode: deps.gate.mode(),
+            governs: ['main-assistant', 'plugins-and-mcp', 'builtin-worker'],
+            externalWorkersGovernedSeparately: true,
+            standingGrantsApplyToExternalWorkers: false,
+            configSurface: {
+              globalAndGrants: 'Settings → Approvals',
+              externalWorkers: 'Settings → Workers',
+            },
+          },
           pendingApprovals,
           workers: {
             defaultRuntime: tasks.defaultRuntime(),
@@ -948,12 +1105,21 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                   card.proposal ? card.proposal.reason : card.why,
                 ) ?? card.why)
               : undefined;
+            const workerNative = card ? isExternalWorkerNativeCard(card) : false;
             return {
               id: item.id,
               kind: item.kind,
               title: item.title,
               why: item.why,
               ...(item.approvalId ? { approvalId: item.approvalId } : {}),
+              ...(card ? { runtime: card.runtime } : {}),
+              ...(card
+                ? {
+                    governedBy: workerNative
+                      ? ('worker-native' as const)
+                      : ('quokka-gate' as const),
+                  }
+                : {}),
               ...(card?.reasonCode ? { reasonCode: card.reasonCode } : {}),
               ...(reason ? { reason } : {}),
               ...(card?.approvalMode ? { approvalMode: card.approvalMode } : {}),
@@ -1003,15 +1169,33 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             ? `${head}\n${t('assistant.activity.taskDetailSteps', { count: steps.length })}`
             : head;
         const watchdogAlert = deps.watchdogAlerts?.().find((a) => a.taskId === found.id);
+        const taskApprovals = deps.gate.forTask(found.id, 10);
+        const runtimeMeta = tasks.runtimes().find((r) => r.name === found.runtime);
+        const workerMode =
+          readWorkerConfig(ledger, found.runtime).approvalMode ?? runtimeMeta?.defaultApprovalMode;
         return data(
           {
             ...brief(found),
+            ...(workerMode ? { workerApprovalMode: workerMode } : {}),
             goal: found.goal,
             branch: found.branch,
             summary: found.summary,
             error: found.error,
             ...(watchdogAlert ? { watchdogAlert } : {}),
-            steps: steps.map((s) => ({ title: s.title, status: s.status })),
+            ...(taskApprovals.total > 0
+              ? {
+                  approvalSummary: {
+                    total: taskApprovals.total,
+                    approved: taskApprovals.approved,
+                    denied: taskApprovals.denied,
+                    waiting: taskApprovals.waiting,
+                    expired: taskApprovals.expired,
+                    void: taskApprovals.void,
+                  },
+                  approvals: taskApprovals.recent,
+                }
+              : {}),
+            steps: steps.map(formatTaskStepForAssistant),
           },
           {
             activity: {
@@ -1202,6 +1386,11 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         }
         if (repository && mountAlias) throw new Error(t('task.badInput'));
         const resolvedMount = mountAlias ? ledger.mounts.resolveForWorker(mountAlias) : undefined;
+        const selectedConversation = collectSelectedConversation(
+          ledger,
+          deps.triggerMessageId,
+          p.contextMessageIds,
+        );
         const explicitIds = [
           ...new Set((p.attachmentIds ?? []).map((id) => id.trim()).filter(Boolean)),
         ];
@@ -1210,14 +1399,34 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const autoTriggerIds = (deps.triggerAttachmentIds ?? [])
           .map((id) => id.trim())
           .filter(Boolean);
-        const rawIds = [...new Set([...explicitIds, ...autoTriggerIds])].slice(
+        const requiredIds = [...new Set([...explicitIds, ...autoTriggerIds])].slice(
           0,
           ATTACHMENTS_PER_MESSAGE,
         );
+        const seenAttachmentIds = new Set(requiredIds);
+        const resolvedAttachmentIds: string[] = [];
         const taskAttachments: TaskAttachmentInput[] = [];
-        for (const id of rawIds) {
+        for (const id of requiredIds) {
           const loaded = deps.attachments?.readFile(id);
           if (!loaded) throw new Error(t('assistant.attachmentMissing'));
+          resolvedAttachmentIds.push(id);
+          taskAttachments.push({
+            meta: loaded.meta,
+            ...(loaded.meta.kind ? { kind: loaded.meta.kind } : {}),
+            ...(loaded.meta.filename ? { filename: loaded.meta.filename } : {}),
+            mimeType: loaded.meta.mimeType,
+            bytes: loaded.bytes,
+          });
+        }
+        // Best-effort carry-over of attachments from selected prior conversation turns (skipping
+        // missing/pruned files so older turns never break task startup).
+        for (const id of selectedConversation?.attachmentIds ?? []) {
+          if (taskAttachments.length >= ATTACHMENTS_PER_MESSAGE) break;
+          if (seenAttachmentIds.has(id)) continue;
+          seenAttachmentIds.add(id);
+          const loaded = deps.attachments?.readFile(id);
+          if (!loaded) continue;
+          resolvedAttachmentIds.push(id);
           taskAttachments.push({
             meta: loaded.meta,
             ...(loaded.meta.kind ? { kind: loaded.meta.kind } : {}),
@@ -1237,11 +1446,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const skillIds = [
           ...new Set((p.skillIds ?? []).map((id) => id.trim()).filter(Boolean)),
         ].filter((id) => enabledSkillSet.has(id));
-        const selectedConversation = collectSelectedConversation(
-          ledger,
-          deps.triggerMessageId,
-          p.contextMessageIds,
-        );
         const quotedContext = deps.triggerAboutContext?.trim() || undefined;
         const references: TaskReferenceInput[] = [
           ...(selectedConversation
@@ -1409,7 +1613,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             ...(inPlaceWrite ? { inPlaceWrite: true } : {}),
             ...(resolvedMount ? { mount: resolvedMount.alias } : {}),
             ...(skillIds.length > 0 ? { skillIds } : {}),
-            ...(rawIds.length > 0 ? { attachmentIds: rawIds } : {}),
+            ...(resolvedAttachmentIds.length > 0 ? { attachmentIds: resolvedAttachmentIds } : {}),
             ...(contextTaskIds.length > 0 ? { contextTaskIds } : {}),
             ...(selectedConversation ? { contextMessageIds: selectedConversation.ids } : {}),
           },
@@ -1904,6 +2108,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           title: string;
           kind: 'reminder' | 'check';
           text: string;
+          quietWhenOk?: boolean;
           at?: string;
           daily?: string;
           weekdaysOnly?: boolean;
@@ -1924,6 +2129,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const text = cut(p.text, TEXT_MAX);
         if (!title || !text) throw new Error(t('routine.badInput'));
         const when = describeSchedule(schedule);
+        const quietWhenOk = p.kind === 'check' && p.quietWhenOk === true;
         return gated(
           deps,
           {
@@ -1931,13 +2137,21 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             effect: 'local-write',
             what: t('routine.op.create', { title, when }),
             where: t(p.kind === 'check' ? 'routine.kind.check' : 'routine.kind.reminder'),
-            preview: `${when}\n${text}`,
+            preview: quietWhenOk
+              ? `${when} · ${t('routines.quietWhenOk')}\n${text}`
+              : `${when}\n${text}`,
             reversible: true,
             why: t(p.kind === 'check' ? 'routine.why.check' : 'routine.why.reminder'),
             scope: `routine.create:${p.kind}`,
           },
           () => {
-            ledger.routines.create({ title, kind: p.kind, schedule, text });
+            ledger.routines.create({
+              title,
+              kind: p.kind,
+              schedule,
+              text,
+              ...(quietWhenOk ? { quietWhenOk: true } : {}),
+            });
             return { said: t('routine.notice.created', { title, when }) };
           },
         );
@@ -1953,6 +2167,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const p = params as {
           id: string;
           enabled?: boolean;
+          quietWhenOk?: boolean;
           at?: string;
           daily?: string;
           weekdaysOnly?: boolean;
@@ -1979,12 +2194,15 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           throw new Error(t('routine.inThePast'));
         if (routine.kind === 'brief' && (p.title !== undefined || p.text !== undefined))
           throw new Error(t('routine.briefFixedContent'));
+        if (routine.kind !== 'check' && p.quietWhenOk !== undefined)
+          throw new Error(t('api.badBody'));
         const title = p.title === undefined ? undefined : cut(p.title, TITLE_MAX);
         const text = p.text === undefined ? undefined : cut(p.text, TEXT_MAX);
         if ((p.title !== undefined && !title) || (p.text !== undefined && !text))
           throw new Error(t('routine.badInput'));
         if (
           p.enabled === undefined &&
+          p.quietWhenOk === undefined &&
           schedule === undefined &&
           title === undefined &&
           text === undefined
@@ -1995,6 +2213,8 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         if (schedule) changes.push(describeSchedule(schedule));
         if (p.enabled !== undefined)
           changes.push(t(p.enabled ? 'routine.stateEnabled' : 'routine.statePaused'));
+        if (p.quietWhenOk !== undefined)
+          changes.push(t(p.quietWhenOk ? 'routine.quiet.stateOn' : 'routine.quiet.stateOff'));
         if (title !== undefined) changes.push(title);
         if (text !== undefined) changes.push(text);
         const kindLabel = t(
@@ -2020,6 +2240,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             const updated = ledger.atomic(() => {
               const next = ledger.routines.update(id, {
                 ...(p.enabled === undefined ? {} : { enabled: p.enabled }),
+                ...(p.quietWhenOk === undefined ? {} : { quietWhenOk: p.quietWhenOk }),
                 ...(schedule ? { schedule } : {}),
                 ...(title === undefined ? {} : { title }),
                 ...(text === undefined ? {} : { text }),

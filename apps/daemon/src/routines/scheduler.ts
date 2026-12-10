@@ -22,6 +22,8 @@ export type RoutineOutcome =
       content?: string;
       /** Failure reason when `status === 'failed'`; defaults to `result` when omitted. */
       error?: string;
+      /** True when a quiet-when-OK check found nothing notable to alert the user about. */
+      quiet?: boolean;
     }
   | 'busy';
 
@@ -295,6 +297,8 @@ export class Scheduler {
           role: 'notice',
           body: { text: notice, timestamp: now },
           text: notice,
+          routineTitle: routine.title,
+          routineKind: routine.kind,
         });
         ledger.needsYou.put(
           {

@@ -12,10 +12,17 @@ import {
   revokeGrant,
   setApprovalMode,
   setAssistant,
+  setFastModel,
   setCleanup,
   cancelPluginSetup,
   addCustomMcpPlugin,
+  formatArgsText,
+  formatEnvText,
+  parseArgsText,
+  parseEnvText,
+  parseMcpServersJson,
   removePlugin,
+  STDIO_MCP_TEMPLATES,
   openPluginBinding,
   removePluginBinding,
   startPluginSetup,
@@ -77,6 +84,7 @@ import {
   Button,
   buttonClass,
   cardClass,
+  Chip,
   ConfirmDialog,
   fieldClass,
   IndeterminateProgressBar,
@@ -299,6 +307,8 @@ function AssistantSetup({
         </div>
       )}
 
+      <FastModelCard setup={setup} />
+
       <p className="text-secondary text-text-secondary">
         {t('settings.assistant.autoApprovalNote')}
       </p>
@@ -306,15 +316,95 @@ function AssistantSetup({
   );
 }
 
+const FAST_MODEL_FOLLOW = '__follow__';
+const savedModelKey = (entry: SavedModel) => `${authOf(entry)}:${entry.provider}/${entry.model}`;
+
+function paidByLabel(entry: SavedModel): string {
+  const auth = authOf(entry);
+  return auth === 'subscription'
+    ? t('settings.assistant.subscriptionOf', { name: subscriptionName(entry.provider) })
+    : auth === 'gateway'
+      ? gatewayName(entry.provider)
+      : entry.provider;
+}
+
+/** Optional fast background model selector (approval judge, triage, closure, history summaries). */
+function FastModelCard({ setup }: { setup: Settings['assistant'] }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const selectId = useId();
+  const canPick = setup.saved.length > 1 || Boolean(setup.fastModel);
+  const selectedValue = setup.fastModel ? savedModelKey(setup.fastModel) : FAST_MODEL_FOLLOW;
+  const options = [
+    { value: FAST_MODEL_FOLLOW, label: t('settings.assistant.fastModelFollow') },
+    ...setup.saved.map((entry) => ({
+      value: savedModelKey(entry),
+      label: `${entry.model} (${paidByLabel(entry)})`,
+    })),
+  ];
+
+  const onSelect = (next: string) => {
+    if (busy || next === selectedValue) return;
+    setBusy(true);
+    setError(undefined);
+    const req =
+      next === FAST_MODEL_FOLLOW
+        ? setFastModel({})
+        : (() => {
+            const matched = setup.saved.find((entry) => savedModelKey(entry) === next);
+            if (!matched) return undefined;
+            return setFastModel({
+              provider: matched.provider,
+              model: matched.model,
+              auth: authOf(matched),
+            });
+          })();
+    if (!req) {
+      setBusy(false);
+      return;
+    }
+    void req.then((result) => {
+      setBusy(false);
+      setError(problem(result));
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <h3 className="text-secondary font-semibold text-text-secondary">
+        {t('settings.assistant.fastModelTitle')}
+      </h3>
+      <div className={`${cardClass} flex flex-col gap-3 px-4 py-4 tablet:px-6`}>
+        <p className="text-secondary text-text-secondary">
+          {t('settings.assistant.fastModelBody')}
+        </p>
+        {canPick ? (
+          <SelectField
+            id={selectId}
+            value={selectedValue}
+            onValueChange={onSelect}
+            options={options}
+            disabled={busy}
+            ariaLabel={t('settings.assistant.fastModelTitle')}
+            mono={selectedValue !== FAST_MODEL_FOLLOW}
+          />
+        ) : (
+          <div className="flex flex-col gap-1">
+            <span className="text-body font-medium text-text-primary">
+              {t('settings.assistant.fastModelFollow')}
+            </span>
+            <span className={noteClass}>{t('settings.assistant.fastModelHint')}</span>
+          </div>
+        )}
+        <Alert message={error} />
+      </div>
+    </div>
+  );
+}
+
 /** A model's name in the code face, and what pays for it and its thinking level beneath. */
 function ModelSummary({ entry, current = false }: { entry: SavedModel; current?: boolean }) {
-  const auth = authOf(entry);
-  const paidBy =
-    auth === 'subscription'
-      ? t('settings.assistant.subscriptionOf', { name: subscriptionName(entry.provider) })
-      : auth === 'gateway'
-        ? gatewayName(entry.provider)
-        : entry.provider;
+  const paidBy = paidByLabel(entry);
   return (
     <div className="flex min-w-0 flex-1 basis-48 flex-col gap-1">
       <span className={`font-mono break-words ${current ? 'font-medium' : ''}`}>{entry.model}</span>
@@ -2260,15 +2350,26 @@ function PluginSetupBlock({ plugin, setup }: { plugin: PluginState; setup: Plugi
           </div>
         </div>
       ) : setup.running ? (
-        <p
-          role="status"
-          className="inline-flex items-center gap-2 text-secondary text-text-secondary"
-        >
-          <WorkingRing size="sm" tone="accent" />
-          <span>
-            {t(browser ? 'settings.plugins.setupBrowserWaiting' : 'settings.plugins.setupWaiting')}
-          </span>
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <p
+            role="status"
+            className="inline-flex items-center gap-2 text-secondary text-text-secondary"
+          >
+            <WorkingRing size="sm" tone="accent" />
+            <span>
+              {t(
+                browser ? 'settings.plugins.setupBrowserWaiting' : 'settings.plugins.setupWaiting',
+              )}
+            </span>
+          </p>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => run(() => cancelPluginSetup(plugin.id))}
+          >
+            {t('settings.plugins.setupCancel')}
+          </Button>
+        </div>
       ) : (
         <div className="flex flex-wrap items-center gap-3">
           <Button
@@ -2474,18 +2575,45 @@ function PluginRow({ plugin }: { plugin: PluginState }) {
 }
 
 /**
- * Add a user-supplied remote MCP server by HTTPS URL (PRODUCT 7). Collapsed to one quiet button at
- * rest (DESIGN 1.1: calm by default) and shows the non-official approval boundary up front
- * (DESIGN 1.3).
+ * Add a user-supplied remote HTTP or local stdio MCP server (PRODUCT 7). Collapsed to one quiet
+ * button at rest (DESIGN 1.1: calm by default) and shows the non-official approval boundary up
+ * front (DESIGN 1.3).
  */
 function AddCustomMcpBlock() {
   const [open, setOpen] = useState(false);
+  const [transport, setTransport] = useState<'http' | 'stdio'>('http');
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [auth, setAuth] = useState<'oauth' | 'bearer' | 'none'>('oauth');
+  const [command, setCommand] = useState('');
+  const [argsText, setArgsText] = useState('');
+  const [cwd, setCwd] = useState('');
+  const [envText, setEnvText] = useState('');
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [pasteNotice, setPasteNotice] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | undefined>();
-  const ids = { name: useId(), url: useId(), auth: useId() };
+  const ids = {
+    name: useId(),
+    url: useId(),
+    auth: useId(),
+    command: useId(),
+    args: useId(),
+    argsHint: useId(),
+    cwd: useId(),
+    env: useId(),
+    envHint: useId(),
+    pastePanel: useId(),
+    pasteInput: useId(),
+  };
+  const transportOptions = useMemo(
+    () => [
+      { value: 'http' as const, label: t('settings.plugins.customTransportHttp') },
+      { value: 'stdio' as const, label: t('settings.plugins.customTransportStdio') },
+    ],
+    [],
+  );
   const authOptions = useMemo(
     () => [
       { value: 'oauth', label: t('settings.plugins.customAuthOAuth') },
@@ -2494,6 +2622,54 @@ function AddCustomMcpBlock() {
     ],
     [],
   );
+
+  const resetForm = () => {
+    setTransport('http');
+    setName('');
+    setUrl('');
+    setAuth('oauth');
+    setCommand('');
+    setArgsText('');
+    setCwd('');
+    setEnvText('');
+    setPasteOpen(false);
+    setPasteText('');
+    setPasteNotice(undefined);
+    setError(undefined);
+  };
+
+  const applyPastedJson = () => {
+    const parsed = parseMcpServersJson(pasteText);
+    if (!parsed.ok) {
+      setError(t('settings.plugins.customPasteBad'));
+      setPasteNotice(undefined);
+      return;
+    }
+    const first = parsed.entries[0]!;
+    setError(undefined);
+    if (first.name) setName(first.name);
+    if (first.transport === 'stdio') {
+      setTransport('stdio');
+      setCommand(first.command);
+      setArgsText(formatArgsText(first.args));
+      setCwd(first.cwd ?? '');
+      setEnvText(formatEnvText(first.env));
+    } else {
+      setTransport('http');
+      setUrl(first.url);
+      setAuth(first.auth);
+    }
+    setPasteOpen(false);
+    setPasteText('');
+    setPasteNotice(
+      parsed.entries.length > 1
+        ? t('settings.plugins.customPasteMulti', {
+            count: parsed.entries.length,
+            name: first.name || (first.transport === 'stdio' ? first.command : first.url),
+          })
+        : undefined,
+    );
+  };
 
   if (!open) {
     return (
@@ -2512,12 +2688,23 @@ function AddCustomMcpBlock() {
         event.preventDefault();
         setSaving(true);
         setError(undefined);
-        void addCustomMcpPlugin({ name, url, auth }).then((result) => {
+        const env = parseEnvText(envText);
+        const args = parseArgsText(argsText);
+        const payload =
+          transport === 'stdio'
+            ? {
+                name,
+                transport: 'stdio' as const,
+                command,
+                ...(args.length > 0 ? { args } : {}),
+                ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
+                ...(Object.keys(env).length > 0 ? { env } : {}),
+              }
+            : { name, transport: 'http' as const, url, auth };
+        void addCustomMcpPlugin(payload).then((result) => {
           setSaving(false);
           if (result.ok) {
-            setName('');
-            setUrl('');
-            setAuth('oauth');
+            resetForm();
             setOpen(false);
           } else {
             setError(problem(result));
@@ -2526,63 +2713,267 @@ function AddCustomMcpBlock() {
       }}
       className={`${cardClass} flex flex-col gap-4 px-4 py-4`}
     >
-      <p className={noteClass}>{t('settings.plugins.customNote')}</p>
-      <div className="grid gap-3 tablet:grid-cols-2">
-        <div className="flex min-w-0 flex-col gap-1">
-          <label htmlFor={ids.name} className="text-secondary font-medium">
-            {t('settings.plugins.customName')}
-          </label>
-          <input
-            id={ids.name}
-            type="text"
-            required
-            maxLength={60}
-            value={name}
-            placeholder={t('settings.plugins.customNamePlaceholder')}
-            onChange={(event) => setName(event.target.value)}
-            className={fieldClass}
-          />
-        </div>
-        <div className="flex min-w-0 flex-col gap-1">
-          <label htmlFor={ids.url} className="text-secondary font-medium">
-            {t('settings.plugins.customUrl')}
-          </label>
-          <input
-            id={ids.url}
-            type="url"
-            required
-            value={url}
-            placeholder={t('settings.plugins.customUrlPlaceholder')}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoComplete="off"
-            onChange={(event) => setUrl(event.target.value)}
-            className={`${fieldClass} font-mono`}
-          />
-        </div>
-      </div>
-      <div className="flex min-w-0 flex-col gap-1">
-        <label htmlFor={ids.auth} className="text-secondary font-medium">
-          {t('settings.plugins.customAuth')}
-        </label>
-        <SelectField
-          id={ids.auth}
-          value={auth}
-          options={authOptions}
-          className="w-full tablet:max-w-md"
-          onValueChange={(next) => setAuth(next === 'bearer' || next === 'none' ? next : 'oauth')}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl
+          value={transport}
+          options={transportOptions}
+          aria-label={t('settings.plugins.customTransport')}
+          onChange={(next) => {
+            setTransport(next);
+            setError(undefined);
+          }}
         />
+        <Button
+          type="button"
+          variant="ghost"
+          aria-expanded={pasteOpen}
+          aria-controls={ids.pastePanel}
+          onClick={() => {
+            setPasteOpen((was) => !was);
+            setError(undefined);
+          }}
+        >
+          {t('settings.plugins.customPasteToggle')}
+        </Button>
       </div>
+
+      {pasteOpen && (
+        <div
+          id={ids.pastePanel}
+          className="flex flex-col gap-2 rounded-row border border-line bg-surface-sunken p-3"
+        >
+          <label htmlFor={ids.pasteInput} className="text-secondary font-medium">
+            {t('settings.plugins.customPasteToggle')}
+          </label>
+          <textarea
+            id={ids.pasteInput}
+            rows={4}
+            value={pasteText}
+            placeholder={t('settings.plugins.customPastePlaceholder')}
+            spellCheck={false}
+            autoCapitalize="none"
+            autoCorrect="off"
+            autoComplete="off"
+            onChange={(event) => setPasteText(event.target.value)}
+            className="min-h-24 w-full resize-y rounded-button border border-line bg-surface-card px-3 py-2 font-mono text-secondary text-text-primary placeholder:text-text-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="secondary" onClick={applyPastedJson}>
+              {t('settings.plugins.customPasteApply')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <p className={noteClass}>
+        {t(
+          transport === 'stdio'
+            ? 'settings.plugins.customStdioNote'
+            : 'settings.plugins.customNote',
+        )}
+      </p>
+
+      {pasteNotice && (
+        <p role="status" className="text-caption text-text-secondary">
+          {pasteNotice}
+        </p>
+      )}
+
+      {transport === 'stdio' && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-caption text-text-muted">
+            {t('settings.plugins.customTemplates')}
+          </span>
+          {STDIO_MCP_TEMPLATES.map((tpl) => (
+            <Chip
+              key={tpl.id}
+              onClick={() => {
+                setName(t(tpl.labelKey));
+                setCommand(tpl.command);
+                setArgsText(formatArgsText(tpl.args));
+                setError(undefined);
+                setPasteNotice(undefined);
+              }}
+            >
+              {t(tpl.labelKey)}
+            </Chip>
+          ))}
+        </div>
+      )}
+
+      {transport === 'http' ? (
+        <>
+          <div className="grid gap-3 tablet:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-1">
+              <label htmlFor={ids.name} className="text-secondary font-medium">
+                {t('settings.plugins.customName')}
+              </label>
+              <input
+                id={ids.name}
+                name="name"
+                type="text"
+                required
+                maxLength={60}
+                value={name}
+                placeholder={t('settings.plugins.customNamePlaceholder')}
+                onChange={(event) => setName(event.target.value)}
+                className={fieldClass}
+              />
+            </div>
+            <div className="flex min-w-0 flex-col gap-1">
+              <label htmlFor={ids.url} className="text-secondary font-medium">
+                {t('settings.plugins.customUrl')}
+              </label>
+              <input
+                id={ids.url}
+                name="url"
+                type="url"
+                required
+                value={url}
+                placeholder={t('settings.plugins.customUrlPlaceholder')}
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="off"
+                onChange={(event) => setUrl(event.target.value)}
+                className={`${fieldClass} font-mono`}
+              />
+            </div>
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <label htmlFor={ids.auth} className="text-secondary font-medium">
+              {t('settings.plugins.customAuth')}
+            </label>
+            <SelectField
+              id={ids.auth}
+              value={auth}
+              options={authOptions}
+              className="w-full tablet:max-w-md"
+              onValueChange={(next) =>
+                setAuth(next === 'bearer' || next === 'none' ? next : 'oauth')
+              }
+            />
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="grid gap-3 tablet:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-1">
+              <label htmlFor={ids.name} className="text-secondary font-medium">
+                {t('settings.plugins.customName')}
+              </label>
+              <input
+                id={ids.name}
+                name="name"
+                type="text"
+                required
+                maxLength={60}
+                value={name}
+                placeholder={t('settings.plugins.customNameStdioPlaceholder')}
+                onChange={(event) => setName(event.target.value)}
+                className={fieldClass}
+              />
+            </div>
+            <div className="flex min-w-0 flex-col gap-1">
+              <label htmlFor={ids.command} className="text-secondary font-medium">
+                {t('settings.plugins.customCommand')}
+              </label>
+              <input
+                id={ids.command}
+                name="command"
+                type="text"
+                required
+                maxLength={512}
+                value={command}
+                placeholder={t('settings.plugins.customCommandPlaceholder')}
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="off"
+                onChange={(event) => setCommand(event.target.value)}
+                className={`${fieldClass} font-mono`}
+              />
+            </div>
+          </div>
+          <div className="grid gap-3 tablet:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-1">
+              <label htmlFor={ids.args} className="text-secondary font-medium">
+                {t('settings.plugins.customArgs')}
+              </label>
+              <input
+                id={ids.args}
+                name="args"
+                type="text"
+                value={argsText}
+                placeholder={t('settings.plugins.customArgsPlaceholder')}
+                aria-describedby={ids.argsHint}
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="off"
+                onChange={(event) => setArgsText(event.target.value)}
+                className={`${fieldClass} font-mono`}
+              />
+              <p id={ids.argsHint} className="text-caption text-text-muted">
+                {t('settings.plugins.customArgsHint')}
+              </p>
+            </div>
+            <div className="flex min-w-0 flex-col gap-1">
+              <label htmlFor={ids.cwd} className="text-secondary font-medium">
+                {t('settings.plugins.customCwd')}
+              </label>
+              <input
+                id={ids.cwd}
+                name="cwd"
+                type="text"
+                maxLength={1024}
+                value={cwd}
+                placeholder={t('settings.plugins.customCwdPlaceholder')}
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="off"
+                onChange={(event) => setCwd(event.target.value)}
+                className={`${fieldClass} font-mono`}
+              />
+            </div>
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <label htmlFor={ids.env} className="text-secondary font-medium">
+              {t('settings.plugins.customEnv')}
+            </label>
+            <textarea
+              id={ids.env}
+              name="env"
+              rows={3}
+              value={envText}
+              placeholder={t('settings.plugins.customEnvPlaceholder')}
+              aria-describedby={ids.envHint}
+              spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
+              autoComplete="off"
+              onChange={(event) => setEnvText(event.target.value)}
+              className="min-h-20 w-full resize-y rounded-button border border-line bg-surface-card px-3 py-2 font-mono text-secondary text-text-primary placeholder:text-text-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+            />
+            <p id={ids.envHint} className="text-caption text-text-muted">
+              {t('settings.plugins.customEnvHint')}
+            </p>
+          </div>
+        </>
+      )}
+
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" variant="primary" loading={saving} loadingLabel={t('common.adding')}>
           {t('settings.plugins.customSubmit')}
         </Button>
         <Button
+          type="button"
           variant="secondary"
           disabled={saving}
           onClick={() => {
+            resetForm();
             setOpen(false);
-            setError(undefined);
           }}
         >
           {t('common.cancel')}

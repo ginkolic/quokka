@@ -405,6 +405,15 @@ export class AttachmentStore {
     return { meta, bytes: readFileSync(path) };
   }
 
+  /** Remove specific unbound uploads immediately (e.g. when a send fails after upload). */
+  removeOrphans(ids: readonly string[]): number {
+    const removed = this.ledger.chat.deleteUnboundAttachments(ids);
+    for (const id of removed) {
+      if (UUID_RE.test(id)) rmSync(this.filePath(id), { force: true });
+    }
+    return removed.length;
+  }
+
   /** Remove unbound uploads older than `beforeMs` from both SQLite and disk. */
   pruneOrphans(beforeMs: number): number {
     const removed = this.ledger.chat.pruneOrphanAttachments(beforeMs);

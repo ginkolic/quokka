@@ -254,3 +254,89 @@ test('daemon wires watchdog alerts into Needs you, main conversation notices, ge
   assert.match(taskOut, /"watchdogAlert"/);
   assert.match(taskOut, /等待远端构建/);
 });
+
+test('watchdog detects approval bursts in autonomous modes, skips default mode and pending-next, and clears on task end', (t) => {
+  const ledger = setupLedger(t);
+  const alerts: WatchdogAlert[] = [];
+  const watchdog = new TaskWatchdog({
+    ledger,
+    approvalBurstThreshold: 5,
+    approvalBurstWindowMs: 10 * 60_000,
+    onAlert: (alert) => alerts.push(alert),
+  });
+
+  const t0 = 1_700_000_000_000;
+  const insertApproval = (taskId: string, id: string, at: number, runtime = 'agy') => {
+    ledger.db
+      .prepare(
+        `INSERT INTO approval
+           (id, task_id, runtime, actor, tool, effect, what, target, preview, why,
+            reversible, confirm_floor, scope, state, created_at, once_only)
+         VALUES (?, ?, ?, ?, 'acp.execute', 'external-write', '运行命令', '工作区', 'cmd', 'why',
+                 0, 0, 'acp.execute:cmd', 'approved', ?, 1)`,
+      )
+      .run(id, taskId, runtime, `worker:${runtime}`, at);
+  };
+
+  // Autonomous agy task (default mode is `auto`) waiting on its 5th approval card.
+  const burstTask = ledger.tasks.create(
+    { title: '频繁弹卡任务', goal: '查代码', runtime: 'agy', repository: 'owner/repo' },
+    t0,
+  );
+  ledger.tasks.startTurn(burstTask.id, '查代码', {}, t0);
+  ledger.tasks.update(burstTask.id, { status: 'waiting', startedAt: t0 }, t0);
+
+  // Task with agy configured to `default` (explicit ask mode) should NOT trigger approval-burst.
+  const askTask = ledger.tasks.create(
+    { title: '显式询问任务', goal: '查代码', runtime: 'codex', repository: 'owner/repo' },
+    t0,
+  );
+  ledger.tasks.startTurn(askTask.id, '查代码', {}, t0);
+  ledger.tasks.update(askTask.id, { status: 'waiting', startedAt: t0 }, t0);
+
+  // Task paused in closure pending-next should NOT trigger approval-burst.
+  const pendingNextTask = ledger.tasks.create(
+    { title: '待决定下一步任务', goal: '改代码', runtime: 'agy', repository: 'owner/repo' },
+    t0,
+  );
+  ledger.tasks.startTurn(pendingNextTask.id, '改代码', {}, t0);
+  ledger.tasks.update(
+    pendingNextTask.id,
+    {
+      status: 'waiting',
+      startedAt: t0,
+      closure: {
+        stage: 'pending-next',
+        headline: '已有未推送改动',
+        nextActions: [],
+        updatedAt: new Date(t0).toISOString(),
+      },
+    },
+    t0,
+  );
+
+  for (let i = 1; i <= 5; i++) {
+    insertApproval(askTask.id, `ask-${i}`, t0 + i * 1_000, 'codex');
+    insertApproval(pendingNextTask.id, `pn-${i}`, t0 + i * 1_000, 'agy');
+  }
+  for (let i = 1; i <= 4; i++) {
+    insertApproval(burstTask.id, `b-${i}`, t0 + i * 1_000, 'agy');
+  }
+  assert.deepEqual(watchdog.check(t0 + 10_000), []);
+
+  // 5th worker approval triggers a single approval-burst alert.
+  insertApproval(burstTask.id, 'b-5', t0 + 11_000, 'agy');
+  const raised = watchdog.check(t0 + 12_000);
+  assert.equal(raised.length, 1);
+  assert.equal(raised[0]!.taskId, burstTask.id);
+  assert.equal(raised[0]!.kind, 'approval-burst');
+  assert.equal(raised[0]!.approvalBurstCount, 5);
+  assert.match(raised[0]!.reason, /连续触发 5 次审批/);
+  assert.equal(alerts.length, 1);
+
+  // Ending the task clears the alert.
+  ledger.tasks.update(burstTask.id, { status: 'done', summary: 'done' }, t0 + 20_000);
+  watchdog.check(t0 + 21_000);
+  assert.equal(watchdog.alertFor(burstTask.id), undefined);
+  assert.deepEqual(ledger.needsYou.list(), []);
+});

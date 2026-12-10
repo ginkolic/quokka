@@ -5,7 +5,6 @@
 // 3. Capabilities & memory (<quokka-memory>, <quokka-skills>): bounded and on-demand.
 // 4. Continuation & workspace policy (<task-continuation>, <workspace-rules>): tailored to each
 //    worker runtime's native capabilities so systemPrompt rules are never duplicated.
-import { HANDOFF_FILE_REL } from './closure.ts';
 import { RESEARCH_FILE_REL } from './research.ts';
 import type { WorkerFileAttachment, WorkerImage } from './worker.ts';
 import type { StagedSkill, WorkspaceRepo } from './workspace.ts';
@@ -332,7 +331,7 @@ export function renderTaskBrief(
     }
   }
 
-  // Advertise `.quokka/research.json` and `.quokka/handoff.json` on worker workspaces.
+  // Advertise `.quokka/research.json` on worker workspaces.
   if (ruleLines.length > 0) ruleLines.push('');
   if (profile.hasNativePlan) {
     ruleLines.push(
@@ -347,12 +346,6 @@ export function renderTaskBrief(
       'Keep it under 64 KB (max 12 plan items, 8 findings, 30 sources, 200 chars per text, 120 chars for caveat) and omit fields you do not have yet.',
     );
   }
-  ruleLines.push(
-    '',
-    `Optional handoff file (${HANDOFF_FILE_REL}${branch ? ', excluded from git; do not commit it' : ''}): if the user's goal still needs a decision or follow-up step after this turn (for example unpushed commits, exported drafts, or choosing between options), write concise JSON:`,
-    '{"settled":false,"headline":"one-line factual status","reasonLabel":"short tag","pendingChecks":["optional verification item"],"nextActions":[{"id":"a1","label":"short verb","summary":"what happens if clicked","executor":"worker","instruction":"concrete follow-up instruction for the next turn in this task","crossesBoundary":false,"primary":true}]}',
-    'Every nextAction continues inside this task (including external plugin/MCP calls via the task gateway, with crossesBoundary:true); at most 3 pendingChecks and 3 nextActions; omit when the goal is completely finished with nothing pending.',
-  );
 
   if (ruleLines.length > 0) {
     blocks.push(['<workspace-rules>', ...ruleLines, '</workspace-rules>'].join('\n'));

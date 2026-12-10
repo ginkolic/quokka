@@ -334,8 +334,8 @@ test('pi CLI native tools bypass Quokka approval judge even when judge would rej
 
   const task = running.tasks.start({ title: '直接执行任务', goal: 'Create auto.txt' });
   const done = await running.tasks.settled(task.id);
-  assert.equal(done?.status, 'waiting');
-  assert.equal(done?.closure?.stage, 'pending-next');
+  assert.equal(done?.status, 'done');
+  assert.equal(done?.closure, undefined);
   assert.equal(existsSync(join(done!.workspace!, 'auto.txt')), true);
   assert.equal(judgeCalls, 0);
 });

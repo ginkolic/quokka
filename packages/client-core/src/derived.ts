@@ -1760,13 +1760,17 @@ export function selectVisibleTaskSteps(options: {
   };
 }
 
-/** Active watchdog NeedsYou alert targeting this task while it is running or queued. */
+/** Active watchdog NeedsYou alert targeting this task while it is active (running, queued, or waiting on an approval). */
 export function selectTaskWatchdogAlert(
-  task: Pick<Task, 'id' | 'status'> | undefined,
+  task: Pick<Task, 'id' | 'status' | 'closure'> | undefined,
   items: readonly NeedsYouItem[] | undefined,
 ): NeedsYouItem | undefined {
   if (!task || !items) return undefined;
-  if (task.status !== 'running' && task.status !== 'queued') return undefined;
+  const activeWaiting =
+    task.status === 'waiting' &&
+    task.closure?.stage !== 'pending-next' &&
+    task.closure?.stage !== 'watching';
+  if (task.status !== 'running' && task.status !== 'queued' && !activeWaiting) return undefined;
   return items.find((item) => item.source === 'watchdog' && item.taskId === task.id);
 }
 

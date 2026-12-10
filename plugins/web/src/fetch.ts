@@ -403,6 +403,18 @@ export interface FetchedPage {
   contentType: string;
   content: string;
   truncated: boolean;
+  /** True when an HTML response had no meaningful readable body (typically a JS-rendered SPA shell). */
+  emptyShell?: boolean;
+  /** Actionable recovery hint for the assistant when the page could not yield static text. */
+  hint?: string;
+}
+
+const SPA_SHELL_MARKERS =
+  /<script\b|<noscript\b|id\s*=\s*["'](?:root|app|__next|__nuxt|svelte)["']/i;
+
+function isLikelyEmptyHtmlShell(rawHtml: string, extractedText: string): boolean {
+  if (extractedText.length === 0) return true;
+  return extractedText.length < 80 && rawHtml.length > 200 && SPA_SHELL_MARKERS.test(rawHtml);
 }
 
 const TEXT_TYPES =
@@ -479,6 +491,7 @@ export async function fetchPage(
   const extracted = isHtml ? htmlToText(raw) : { text: raw.trim() };
   const cut = extracted.text.length > maxChars;
   const content = cut ? extracted.text.slice(0, maxChars) : extracted.text;
+  const emptyShell = isHtml && isLikelyEmptyHtmlShell(raw, content);
 
   return {
     url: current.toString(),
@@ -486,5 +499,11 @@ export async function fetchPage(
     contentType,
     content,
     truncated: cut || truncatedBytes,
+    ...(emptyShell
+      ? {
+          emptyShell: true,
+          hint: 'This page returned an empty or JS-only HTML shell (web_fetch does not execute JavaScript). Use web_search to look up indexed snippets or ask the user instead of guessing undocumented API endpoints.',
+        }
+      : {}),
   };
 }

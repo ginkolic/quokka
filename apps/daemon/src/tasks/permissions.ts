@@ -77,11 +77,44 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+/**
+ * Identify an ACP-proxied MCP tool call (which some ACP agents such as `agy` report with
+ * `kind: 'execute'` and `rawInput: { ServerName, ToolName, Arguments }` or title `MCP Tool ...`)
+ * so it is classified truthfully as an MCP tool rather than a shell command.
+ */
+export function mcpToolInfo(call: {
+  title?: string | null | undefined;
+  rawInput?: unknown;
+}): { server?: string; tool: string; label: string } | undefined {
+  const raw =
+    call.rawInput && typeof call.rawInput === 'object' && !Array.isArray(call.rawInput)
+      ? (call.rawInput as Record<string, unknown>)
+      : undefined;
+  if (raw) {
+    const tool = text(raw['ToolName']) ?? text(raw['toolName']) ?? text(raw['tool_name']);
+    const server = text(raw['ServerName']) ?? text(raw['serverName']) ?? text(raw['server_name']);
+    if (tool) {
+      return {
+        ...(server ? { server } : {}),
+        tool,
+        label: server ? `${server}/${tool}` : tool,
+      };
+    }
+  }
+  const title = text(call.title);
+  const match = title ? /^MCP\s+Tool\s+(.+)$/i.exec(title.trim()) : null;
+  if (match?.[1]) {
+    const tool = match[1].trim();
+    return { tool, label: tool };
+  }
+  return undefined;
+}
+
 /** The exact command, change or input the tool will use. */
 function preview(call: RequestPermissionRequest['toolCall']): string {
   const raw = (call.rawInput ?? {}) as Record<string, unknown>;
   const command = text(raw['CommandLine']) ?? text(raw['command']) ?? text(raw['cmd']);
-  if (call.kind === 'execute' && command) return command;
+  if (call.kind === 'execute' && command && !mcpToolInfo(call)) return command;
   const diffs = (call.content ?? []).flatMap((c) =>
     c.type === 'diff' ? [`${c.path}\n${c.newText}`] : [],
   );
@@ -138,10 +171,16 @@ export function toOperation(request: RequestPermissionRequest, ctx: WorkerContex
   const title = full.length > TITLE_MAX ? `${full.slice(0, TITLE_MAX)}…` : full;
   const paths = (call.locations ?? []).map((l) => l.path);
   const raw = (call.rawInput ?? {}) as Record<string, unknown>;
+  const mcp = mcpToolInfo(call);
+  const isShellExecute = kind === 'execute' && !mcp;
   const command = text(raw['CommandLine']) ?? text(raw['command']) ?? full;
-  const readOnlyGhApi = kind === 'execute' && isReadOnlyGhApiCommand(command);
-  const effect: EffectKind = readOnlyGhApi ? 'read-only' : (EFFECT[kind] ?? 'external-write');
-  const outsideSandbox = kind === 'execute' && !readOnlyGhApi && bypassesSandbox(raw);
+  const readOnlyGhApi = isShellExecute && isReadOnlyGhApiCommand(command);
+  const effect: EffectKind = readOnlyGhApi
+    ? 'read-only'
+    : mcp
+      ? 'external-write'
+      : (EFFECT[kind] ?? 'external-write');
+  const outsideSandbox = isShellExecute && !readOnlyGhApi && bypassesSandbox(raw);
   let boundary: Operation['boundary'];
   const touchesProtected =
     effect === 'local-write' && paths.some((p) => isProtectedPath(ctx.workspace, p));
@@ -162,8 +201,14 @@ export function toOperation(request: RequestPermissionRequest, ctx: WorkerContex
       : inside(ctx.workspace, one)
         ? `${workspaceName} · ${relative(canonical(resolve(ctx.workspace)), canonical(one)).replaceAll('\\', '/')}`
         : one;
-  const what =
-    kind === 'execute'
+  const mcpTitle = mcp
+    ? mcp.label.length > TITLE_MAX
+      ? `${mcp.label.slice(0, TITLE_MAX)}…`
+      : mcp.label
+    : undefined;
+  const what = mcp
+    ? t('worker.what.mcp', { title: mcpTitle! })
+    : isShellExecute
       ? outsideSandbox
         ? t('worker.what.executeOutsideSandbox', { title })
         : t('worker.what.execute', { title })
@@ -182,10 +227,13 @@ export function toOperation(request: RequestPermissionRequest, ctx: WorkerContex
                   : t('worker.what.other', { title });
   let reasonCode: ApprovalReasonCode | undefined;
   let why: string | undefined;
-  if (outsideSandbox) {
+  if (mcp) {
+    reasonCode = 'worker_external_tool';
+    why = t('worker.why.mcp');
+  } else if (outsideSandbox) {
     reasonCode = 'worker_extra_permissions';
     why = t('worker.why.executeOutsideSandbox');
-  } else if (kind === 'execute') {
+  } else if (isShellExecute) {
     reasonCode = 'worker_shell_command';
     why = t('worker.why.execute');
   } else if (kind === 'switch_mode') {
@@ -214,7 +262,7 @@ export function toOperation(request: RequestPermissionRequest, ctx: WorkerContex
     taskId: ctx.taskId,
     runtime: ctx.runtime,
     actor: `worker:${ctx.runtime}`,
-    tool: `acp.${kind}`,
+    tool: mcp ? 'acp.mcp' : `acp.${kind}`,
     effect,
     what,
     where,
@@ -223,8 +271,9 @@ export function toOperation(request: RequestPermissionRequest, ctx: WorkerContex
     // proven read-only commands (such as `gh api` GET) can.
     reversible: kind === 'edit' || kind === 'move' || readOnlyGhApi,
     // "For this task" covers the same command run the same way, or the same files.
-    scope:
-      kind === 'execute'
+    scope: mcp
+      ? `acp.mcp:${mcp.label}`
+      : isShellExecute
         ? executeScope(command, raw, ctx.workspace)
         : `acp.${kind}:${paths.map(localPath).join('|') || title}`,
     // A command outside the sandbox gets the approval model's outbound scrutiny, not the
@@ -234,7 +283,7 @@ export function toOperation(request: RequestPermissionRequest, ctx: WorkerContex
       : boundary === undefined
         ? {}
         : { boundary }),
-    ...(kind === 'execute' && !outsideSandbox ? { shellCommand: true } : {}),
+    ...(isShellExecute && !outsideSandbox ? { shellCommand: true } : {}),
     ...(reasonCode === undefined ? {} : { reasonCode }),
     ...(why === undefined ? {} : { why }),
   };
@@ -315,11 +364,12 @@ export function autonomousAudit(
     },
     ctx,
   );
+  const isMcp = mcpToolInfo(call) !== undefined;
   const sandboxed =
-    ctx.sandboxed !== false && call.kind === 'execute' && !bypassesSandbox(call.rawInput);
+    !isMcp && ctx.sandboxed !== false && call.kind === 'execute' && !bypassesSandbox(call.rawInput);
   const effect: EffectKind = sandboxed ? 'local-write' : op.effect;
   // agy reports a command that exited non-zero as a completed tool call; it still failed.
-  const exit = /Command exited with code (-?\d+)/.exec(output ?? '');
+  const exit = isMcp ? null : /Command exited with code (-?\d+)/.exec(output ?? '');
   const failed = outcome === 'failed' || (exit !== null && exit[1] !== '0');
   return {
     tool: op.tool,

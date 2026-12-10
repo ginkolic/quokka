@@ -214,11 +214,12 @@ export function NeedsYouRow({
   const showAskInMenu = github && canAsk && action !== 'ask';
   const canSwipe = Boolean(swipeable && !selectable && item.source && client && !offline);
 
-  const askAssistant = () => {
+  const askAssistant = (customPrompt?: string) => {
     setMenuOpen(false);
     swipeableRef.current?.close();
     setAssistantPrefill(
-      t(isReplyPromptItem(item) ? 'needsYou.promptDraftReply' : 'needsYou.promptHandle'),
+      customPrompt ??
+        t(isReplyPromptItem(item) ? 'needsYou.promptDraftReply' : 'needsYou.promptHandle'),
       { kind: 'item', id: item.id, title: item.title },
     );
     router.push('/chat');

@@ -208,6 +208,21 @@ export class ChatStore {
     for (const id of ids) stmt.run(id);
   }
 
+  /** Delete specific unbound attachments by id and return those that were removed. */
+  deleteUnboundAttachments(ids: readonly string[]): string[] {
+    if (ids.length === 0) return [];
+    return this.ledger.atomic(() => {
+      const stmt = this.ledger.db.prepare(
+        'DELETE FROM chat_attachment WHERE id = ? AND message_id IS NULL AND bound_to_task = 0',
+      );
+      const removed: string[] = [];
+      for (const id of ids) {
+        if (Number(stmt.run(id).changes) > 0) removed.push(id);
+      }
+      return removed;
+    });
+  }
+
   /** Delete unbound attachments older than `beforeMs` and return their ids for file removal. */
   pruneOrphanAttachments(beforeMs: number): string[] {
     return this.ledger.atomic(() => {

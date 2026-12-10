@@ -1464,3 +1464,61 @@ test('POST /api/tasks/:id/pr creates PR directly without raising a Needs you car
   assert.equal(auditRow.decidedBy, 'user');
   assert.equal(auditRow.outcome, 'done');
 });
+
+test('searchIssues supports structured labels, extracts inline label qualifiers, and resolves renamed repos', async () => {
+  const asked: string[][] = [];
+  const run: RunGh = async (args) => {
+    asked.push(args);
+    // Simulate renamed repo: sst/opencode -> anomalyco/opencode
+    if (args[0] === 'search' && args.includes('sst/opencode')) {
+      throw new Error('Invalid search query "repo:sst/opencode state:open".');
+    }
+    if (args[0] === 'api' && args[1] === 'repos/sst/opencode') {
+      return 'anomalyco/opencode\n';
+    }
+    if (args[0] === 'search' && args.includes('anomalyco/opencode')) {
+      return JSON.stringify([
+        {
+          number: 99,
+          title: 'Good first task',
+          state: 'OPEN',
+          repository: { nameWithOwner: 'anomalyco/opencode' },
+          isPullRequest: false,
+        },
+      ]);
+    }
+    if (args[0] === 'search' && args.includes('ghost/missing')) {
+      throw new Error('Invalid search query "repo:ghost/missing state:open".');
+    }
+    if (args[0] === 'api' && args[1] === 'repos/ghost/missing') {
+      throw new Error('gh: Not Found (HTTP 404)');
+    }
+    throw new Error(`unexpected gh ${args.join(' ')}`);
+  };
+
+  // Inline `label:"good first issue"` is extracted to `--label`, and renamed repo auto-retries.
+  const found = await searchIssues(
+    run,
+    {
+      repository: 'sst/opencode',
+      query: 'label:"good first issue" memory',
+      labels: ['bug'],
+    },
+    redact,
+  );
+  assert.equal(found.length, 1);
+  assert.equal(found[0]!.repository, 'anomalyco/opencode');
+  const finalSearch = asked.at(-1)!;
+  assert.ok(finalSearch.includes('--repo'));
+  assert.ok(finalSearch.includes('anomalyco/opencode'));
+  assert.ok(finalSearch.includes('--label'));
+  assert.ok(finalSearch.includes('bug'));
+  assert.ok(finalSearch.includes('good first issue'));
+  assert.equal(finalSearch.at(-1), 'memory');
+
+  // Non-existent repo throws a plain renamed/not-found UserError.
+  await assert.rejects(
+    searchIssues(run, { repository: 'ghost/missing' }, redact),
+    /未找到仓库 ghost\/missing/,
+  );
+});

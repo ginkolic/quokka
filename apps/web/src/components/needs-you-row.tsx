@@ -52,9 +52,10 @@ export function isReplyPromptItem(item: NeedsYouItem): boolean {
 }
 
 /** Hand the item to the assistant, with a draft that names it but carries no internal id. */
-function askAssistant(item: NeedsYouItem) {
+function askAssistant(item: NeedsYouItem, customPrompt?: string) {
   setAssistantPrefill(
-    t(isReplyPromptItem(item) ? 'needsYou.promptDraftReply' : 'needsYou.promptHandle'),
+    customPrompt ??
+      t(isReplyPromptItem(item) ? 'needsYou.promptDraftReply' : 'needsYou.promptHandle'),
     {
       kind: 'item',
       id: item.id,

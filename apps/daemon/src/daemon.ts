@@ -16,7 +16,7 @@ import { detectExternalAgents } from './tasks/detect.ts';
 import { piCliRuntime } from './tasks/pi-cli-worker.ts';
 import type { WorkerRuntime } from './tasks/worker.ts';
 import { TaskRunner, type RunnerOptions } from './tasks/runner.ts';
-import { createClosureSuggester } from './tasks/closure-suggester.ts';
+import { createClosureJudge } from './tasks/closure-suggester.ts';
 import { TaskWatchReconciler } from './tasks/watch-reconciler.ts';
 import { TaskWatchdog, type WatchdogOptions } from './tasks/watchdog.ts';
 import { NeedsYouActions } from './needs-you/actions.ts';
@@ -37,7 +37,15 @@ import { lockState, type StateLock } from './platform/state-lock.ts';
 import { ensureApiToken, ensureStopToken, statePaths, type StatePaths } from './platform/state.ts';
 import { MainAssistant } from './assistant/assistant.ts';
 import { AttachmentStore } from './assistant/attachments.ts';
-import { loadRuntime, readyLabel, readyVision, type AssistantRuntime } from './assistant/config.ts';
+import {
+  fastModelSpec,
+  loadFastRuntime,
+  loadRuntime,
+  readyFastLabel,
+  readyLabel,
+  readyVision,
+  type AssistantRuntime,
+} from './assistant/config.ts';
 import { RepoTasks } from './tasks/repo-tasks.ts';
 import { ensureBrief, Scheduler } from './routines/scheduler.ts';
 import { RoutineControl } from './routines/control.ts';
@@ -116,6 +124,8 @@ export interface DaemonOptions {
   runTurn?: typeof runAcpTurn;
   /** Replaces the model set up with `quokka assistant`, for tests. */
   assistantRuntime?: () => Promise<AssistantRuntime | undefined>;
+  /** Replaces the optional background fast model (judge, closure, triage, summaries), for tests. */
+  fastRuntime?: () => Promise<AssistantRuntime | undefined>;
   /**
    * The approval model for Auto; by default the main assistant's model. null leaves Auto
    * unavailable, for tests.
@@ -133,8 +143,8 @@ export interface DaemonOptions {
   dream?: Omit<DreamerOptions, 'ledger' | 'runtime' | 'isBusy'>;
   /** Overrides for the background Task Watchdog schedule/thresholds (used in tests). */
   watchdog?: Omit<WatchdogOptions, 'ledger' | 'onAlert'>;
-  /** Override isolated model fallback for dynamic next-action suggestions; null disables. */
-  suggestClosureNext?: RunnerOptions['suggestClosureNext'] | null;
+  /** Override daemon-side Closure Judge; null disables it in tests. */
+  judgeClosure?: RunnerOptions['judgeClosure'] | null;
   /** Overrides for external read-only skill discovery directories (pass `[]` in tests). */
   skills?: { externalDirs?: string[] };
   /** Replace the tailscale CLI and the end-to-end check, for tests. */
@@ -226,16 +236,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const apiToken = ensureApiToken(paths);
     const opened = ledger;
     const assistantRuntime = options.assistantRuntime ?? (() => loadRuntime(opened, paths.secrets));
+    const fastRuntime =
+      options.fastRuntime ??
+      options.assistantRuntime ??
+      (() => loadFastRuntime(opened, paths.secrets));
     // A model is set up: always so when tests replace it.
     const assistantReady = () =>
       options.assistantRuntime !== undefined || readyLabel(opened, paths.secrets) !== undefined;
+    const fastReady = () =>
+      options.fastRuntime !== undefined ||
+      options.assistantRuntime !== undefined ||
+      readyFastLabel(opened, paths.secrets) !== undefined;
     const judge =
       options.judge === null
         ? undefined
         : (options.judge ??
           piJudge({
-            runtime: assistantRuntime,
-            ready: assistantReady,
+            runtime: fastRuntime,
+            ready: fastReady,
             failed: t('approval.why.judgeFailed'),
             onUsage: ({ provider, model, usage: rawUsage }) => {
               const usage = normalizePiUsage(rawUsage);
@@ -282,15 +300,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     let watchdogRef: TaskWatchdog | undefined;
     let mcpGatewayRef: QuokkaMcpGateway | undefined;
     let apiUrl: string | undefined;
-    const closureSuggester =
-      options.suggestClosureNext === null
+    const closureJudge =
+      options.judgeClosure === null
         ? undefined
-        : (options.suggestClosureNext ??
-          createClosureSuggester({
-            runtime: assistantRuntime,
+        : (options.judgeClosure ??
+          createClosureJudge({
+            runtime: fastRuntime,
             ready: () =>
-              options.assistantRuntime === undefined &&
-              readyLabel(opened, paths.secrets) !== undefined,
+              options.fastRuntime !== undefined ||
+              (options.assistantRuntime === undefined &&
+                readyFastLabel(opened, paths.secrets) !== undefined),
             onUsage: ({ provider, model, usage: rawUsage }) => {
               const sample = normalizePiUsage(rawUsage);
               if (!sample) return;
@@ -335,7 +354,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       enabledCapabilities: () =>
         (pluginsRef?.list() ?? []).filter((p) => p.on).map((p) => p.name || p.id),
-      ...(closureSuggester ? { suggestClosureNext: closureSuggester } : {}),
+      ...(closureJudge ? { judgeClosure: closureJudge } : {}),
     });
     const github = options.github;
     const mcpOptions: McpPluginOptions = {
@@ -362,10 +381,33 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       startRepoTask: (task) => repoTasks.start(task),
       act: (id) => actions.act(id),
       send: async (text, sendOptions) => {
-        const ids = (sendOptions?.images ?? []).map(
-          (img) => assistant.uploadAttachment(Buffer.from(img.bytes), img.mimeType).id,
-        );
-        return assistant.send(text, sendOptions?.about, ids.length > 0 ? ids : undefined);
+        const items = [...(sendOptions?.images ?? []), ...(sendOptions?.attachments ?? [])];
+        const ids: string[] = [];
+        try {
+          for (const item of items) {
+            ids.push(
+              assistant.uploadAttachment(Buffer.from(item.bytes), item.mimeType, item.filename).id,
+            );
+          }
+          return await assistant.send(
+            text,
+            sendOptions?.about,
+            ids.length > 0 ? ids : undefined,
+            undefined,
+            sendOptions?.channel ? { channel: sendOptions.channel } : undefined,
+          );
+        } catch (err) {
+          if (ids.length > 0) assistant.deleteOrphanAttachments(ids);
+          throw err;
+        }
+      },
+      readAttachment: (id) => {
+        const found = assistant.readAttachment(id);
+        if (!found) return undefined;
+        return {
+          meta: found.meta,
+          bytes: new Uint8Array(found.bytes.buffer, found.bytes.byteOffset, found.bytes.byteLength),
+        };
       },
       appOrigins: () => devices.remoteOrigins(),
       ...(options.runProgram ? { run: options.runProgram } : {}),
@@ -410,6 +452,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
       },
       runtime: assistantRuntime,
+      fastRuntime,
       label: () => readyLabel(open, paths.secrets),
       vision: () => readyVision(open, paths.secrets),
     });
@@ -534,6 +577,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...options.watchdog,
     });
     watchdogRef = watchdog;
+    const stopWatchdogEvents = ledger.events.subscribe((event) => {
+      if (
+        event.data.type === 'approval.updated' &&
+        event.data.approval.state === 'waiting' &&
+        event.data.approval.taskId !== 'assistant'
+      ) {
+        watchdogRef?.check();
+      }
+    });
     const watchReconciler = new TaskWatchReconciler({
       ledger,
       repoProvider: () => plugins.repositories(),
@@ -550,6 +602,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         await plugins.stop();
         mcpGateway.close();
         await watchReconciler.stop();
+        stopWatchdogEvents();
         await watchdog.stop();
         await housekeeping.stop();
         await dreamer.stop();

@@ -686,4 +686,131 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.ok(pluginsHtml.includes(`>${t('settings.plugins.on')}</h3>`));
     assert.ok(pluginsHtml.includes(`>${t('settings.plugins.off')}</h3>`));
   });
+
+  test('assistant settings renders background fast model hint for one model and selector for multiple saved models', () => {
+    const baseAssistant: Settings['assistant'] = {
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      thinking: 'high',
+      hasKey: true,
+      keys: ['anthropic'],
+      signedIn: [],
+      saved: [{ provider: 'anthropic', model: 'claude-sonnet-4-6', thinking: 'high' }],
+      providers: ['anthropic', 'deepseek'],
+      subscriptions: [],
+      gateways: [],
+      gatewayUrls: {},
+      gatewayKeys: [],
+    };
+    const makeState = (assistant: Settings['assistant']) => ({
+      items: [],
+      approvals: {},
+      settled: {},
+      tasks: [],
+      assistant: undefined,
+      routines: undefined,
+      settings: {
+        assistant,
+        workers: { runtime: 'codex', runtimes: [] },
+        mounts: [],
+        triage: { enabled: false },
+        approvals: makeApprovals('auto'),
+        grants: [],
+        askRules: [],
+        plugins: [],
+        cleanup: {},
+        devices: { connections: [], devices: [] },
+      },
+      connection: 'live' as const,
+    });
+
+    const oneModelHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'assistant',
+        pathname: '/settings/assistant',
+        search: '',
+        state: makeState(baseAssistant),
+      }),
+    );
+    assert.ok(oneModelHtml.includes(t('settings.assistant.fastModelTitle')));
+    assert.ok(oneModelHtml.includes(t('settings.assistant.fastModelFollow')));
+    assert.ok(oneModelHtml.includes(t('settings.assistant.fastModelHint')));
+
+    const multiModelHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'assistant',
+        pathname: '/settings/assistant',
+        search: '',
+        state: makeState({
+          ...baseAssistant,
+          keys: ['anthropic', 'deepseek'],
+          saved: [
+            { provider: 'anthropic', model: 'claude-sonnet-4-6', thinking: 'high' },
+            { provider: 'deepseek', model: 'deepseek-chat', thinking: 'off' },
+          ],
+          fastModel: { provider: 'deepseek', model: 'deepseek-chat' },
+        }),
+      }),
+    );
+    assert.ok(multiModelHtml.includes(t('settings.assistant.fastModelTitle')));
+    assert.ok(multiModelHtml.includes('deepseek-chat'));
+    assert.equal(multiModelHtml.includes(t('settings.assistant.fastModelHint')), false);
+  });
+
+  test('Settings → Plugins renders custom stdio MCP plugins and collapsed Add Custom MCP button', () => {
+    const html = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'plugins',
+        pathname: '/settings/plugins',
+        search: '',
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: {
+            assistant: {
+              thinking: 'low',
+              hasKey: false,
+              keys: [],
+              signedIn: [],
+              saved: [],
+              providers: [],
+              subscriptions: [],
+              gateways: [],
+              gatewayUrls: {},
+              gatewayKeys: [],
+            },
+            workers: { runtime: 'codex', runtimes: [] },
+            mounts: [],
+            approvals: makeApprovals('auto'),
+            grants: [],
+            askRules: [],
+            plugins: [
+              {
+                id: 'custom-playwright-1a2b',
+                name: 'Playwright 浏览器',
+                summary: t('plugin.custom.stdioSummary', {
+                  command: 'npx -y @playwright/mcp@latest',
+                }),
+                on: true,
+                programs: ['npx'],
+                services: [],
+                effects: ['external-write'],
+                removable: true,
+              },
+            ],
+            cleanup: {},
+            devices: { connections: [], devices: [] },
+          },
+          connection: 'live' as const,
+        },
+      }),
+    );
+    assert.ok(html.includes(t('settings.plugins.addCustom')));
+    assert.ok(html.includes('Playwright 浏览器'));
+    assert.ok(html.includes('npx -y @playwright/mcp@latest'));
+  });
 });

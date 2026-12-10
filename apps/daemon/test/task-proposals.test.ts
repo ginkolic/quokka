@@ -651,3 +651,261 @@ test('local projects disclose git-worktree branch, in-place write risk, multi-re
   assert.ok(multiWillAsk.includes('推送分支'));
   assert.ok(multiWillAsk.includes('创建 PR'));
 });
+
+test('get_status, read_task, and [about] expose Policy-as-Data, task approvals, failed step details, and turn failed tools', async (t) => {
+  const base = tempDir(t);
+  const faux = fauxProvider({ provider: 'faux' });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const running = await startDaemon({
+    createBrief: false,
+    stateDir: join(base, 'state'),
+    assistantRuntime: async () => ({
+      label: 'pi · faux',
+      thinking: 'off' as const,
+      models,
+      model: faux.getModel(),
+      apiKey: 'test-key',
+    }),
+    runtimes: {
+      agy: {
+        name: 'agy',
+        defaultApprovalMode: 'auto',
+        approvalModes: () => [
+          { id: 'default', label: 'Default', description: '' },
+          { id: 'auto', label: 'Auto', description: '' },
+          { id: 'full-access', label: 'Full', description: '' },
+        ],
+        async run(turn) {
+          turn.step({
+            id: 's-1',
+            kind: 'tool',
+            title: '运行 · rg foo',
+            status: 'failed',
+            detail: 'permission denied by user on rg foo',
+          });
+          await turn.ask({
+            tool: 'acp.execute',
+            effect: 'external-write',
+            what: '运行命令：rg foo',
+            where: '任务工作区',
+            preview: 'rg foo',
+            reversible: false,
+            reasonCode: 'worker_shell_command',
+            why: '命令可能改动工作区以外的东西',
+            nativeApproval: true,
+          });
+          return { stopReason: 'end_turn', text: '' };
+        },
+      },
+    },
+    defaultRuntime: 'agy',
+  });
+  t.after(() => running.stop());
+  running.gate.setMode('full');
+  running.ledger.setSetting('worker.config.agy', JSON.stringify({ approvalMode: 'full-access' }));
+
+  const task = running.tasks.start({ title: '定位审批链', goal: '查源码' });
+  let pendingCardId: string | undefined;
+  for (let i = 0; i < 200; i++) {
+    const found = running.gate.list().find((c) => c.taskId === task.id);
+    if (found) {
+      pendingCardId = found.id;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(pendingCardId);
+
+  const toolText = (msg: { content?: unknown } | undefined): string =>
+    Array.isArray(msg?.content)
+      ? msg.content
+          .flatMap((b) =>
+            b && typeof b === 'object' && (b as { type?: unknown }).type === 'text'
+              ? [String((b as { text?: unknown }).text ?? '')]
+              : [],
+          )
+          .join('\n')
+      : '';
+
+  let aboutSeen = '';
+  let statusSeen = '';
+  let taskSeen = '';
+  faux.setResponses([
+    (ctx) => {
+      aboutSeen = JSON.stringify(ctx.messages.at(-1));
+      return fauxAssistantMessage([fauxToolCall('get_status', {})], { stopReason: 'toolUse' });
+    },
+    (ctx) => {
+      statusSeen = toolText(ctx.messages.at(-1));
+      return fauxAssistantMessage([fauxToolCall('read_task', { id: task.id })], {
+        stopReason: 'toolUse',
+      });
+    },
+    (ctx) => {
+      taskSeen = toolText(ctx.messages.at(-1));
+      return fauxAssistantMessage([fauxText('已核实这是 agy 原生审批卡。')]);
+    },
+  ]);
+
+  await running.assistant.send('为什么还弹审批', { approvalId: pendingCardId! });
+  for (let i = 0; i < 400 && running.assistant.view().replying; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.match(aboutSeen, /Runtime: agy/);
+  assert.match(aboutSeen, /external worker native permission request/);
+  assert.match(aboutSeen, /Worker configured approval mode: full-access/);
+  assert.match(statusSeen, /"approvalPolicy"/);
+  assert.match(statusSeen, /"standingGrantsApplicable": false/);
+  assert.match(statusSeen, /"approvalMode": "full-access"/);
+  assert.match(statusSeen, /"governedBy": "worker-native"/);
+  assert.match(taskSeen, /"workerApprovalMode": "full-access"/);
+  assert.match(taskSeen, /"approvalSummary"/);
+  assert.match(taskSeen, /permission denied by user on rg foo/);
+
+  // Denying the pending card settles the task as failed and exposes the denial in read_task.
+  running.gate.decide(pendingCardId!, 'deny');
+  const settled = (await running.tasks.settled(task.id))!;
+  assert.equal(settled.status, 'failed');
+
+  // Quoting an assistant message whose earlier tool step in the same turn failed attaches failed-tool diagnostics.
+  const uMsg = running.ledger.chat.append({
+    role: 'user',
+    body: { role: 'user', content: '查一下仓库', timestamp: Date.now() },
+    text: '查一下仓库',
+  });
+  running.ledger.chat.append({
+    role: 'assistant',
+    body: { role: 'assistant', content: [], stopReason: 'toolUse', timestamp: Date.now() },
+    text: '',
+    activity: [
+      {
+        tool: 'search_github_issues',
+        label: '查询了 sst/opencode 的 issue 和 PR',
+        status: 'failed',
+        detail: 'Invalid search query',
+      },
+    ],
+  });
+  const finalMsg = running.ledger.chat.append({
+    role: 'assistant',
+    body: {
+      role: 'assistant',
+      content: [{ type: 'text', text: '结论如下。' }],
+      stopReason: 'stop',
+      timestamp: Date.now(),
+    },
+    text: '结论如下。',
+  });
+  assert.ok(uMsg.id < finalMsg.id);
+  let quotedMsgSeen = '';
+  faux.setResponses([
+    (ctx) => {
+      quotedMsgSeen = JSON.stringify(ctx.messages.at(-1));
+      return fauxAssistantMessage([fauxText('是仓库更名导致上次查询失败。')]);
+    },
+  ]);
+  await running.assistant.send('这次的为什么失败', { messageId: finalMsg.id });
+  for (let i = 0; i < 400 && running.assistant.view().replying; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.match(quotedMsgSeen, /Turn failed tool calls/);
+  assert.match(quotedMsgSeen, /sst\/opencode/);
+});
+
+test('contextMessageIds preserves [about] card context and stages attachments from selected prior turns', async (t) => {
+  const base = tempDir(t);
+  let capturedPrompt = '';
+  let capturedImageCount = 0;
+  const faux = fauxProvider({ provider: 'faux' });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const running = await startDaemon({
+    createBrief: false,
+    stateDir: join(base, 'state'),
+    assistantRuntime: async () => ({
+      label: 'pi · faux',
+      thinking: 'off' as const,
+      models,
+      model: { ...faux.getModel(), input: ['text', 'image'] },
+      apiKey: 'test-key',
+    }),
+    runtimes: {
+      codex: {
+        name: 'codex',
+        async run(turn) {
+          capturedPrompt = turn.prompt;
+          capturedImageCount = turn.images?.length ?? 0;
+          return { stopReason: 'end_turn', text: '已分析。' };
+        },
+      },
+    },
+    defaultRuntime: 'codex',
+  });
+  t.after(() => running.stop());
+  running.gate.setMode('full');
+
+  // Create a real waiting task/approval so turn 1 can carry a genuine [about] approval card.
+  const dummyTask = running.ledger.tasks.create({
+    title: '前置任务',
+    goal: '测试',
+    runtime: 'codex',
+    repository: '',
+  });
+  running.ledger.db
+    .prepare(
+      `INSERT INTO approval
+         (id, task_id, runtime, actor, tool, effect, what, target, preview, why,
+          reversible, confirm_floor, scope, state, created_at, once_only)
+       VALUES ('a-card-1', ?, 'codex', 'worker:codex', 'acp.execute', 'external-write',
+               '运行命令：find .', '任务工作区', 'find . -maxdepth 3', '命令可能改动工作区以外的东西',
+               0, 0, 'acp.execute:find .', 'waiting', ?, 1)`,
+    )
+    .run(dummyTask.id, Date.now());
+
+  const png1x1 = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64',
+  );
+  const shot = running.assistant.uploadAttachment(png1x1, 'image/png', 'settings.png');
+
+  const waitIdle = async () => {
+    for (let i = 0; i < 400 && running.assistant.view().replying; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+
+  // Turn 1: user asks about approval card.
+  faux.setResponses([fauxAssistantMessage([fauxText('先看看你的设置。')])]);
+  const turn1 = await running.assistant.send('为什么弹审批', { approvalId: 'a-card-1' });
+  await waitIdle();
+
+  // Turn 2: user uploads a settings screenshot.
+  faux.setResponses([fauxAssistantMessage([fauxText('看到截图了，我需要查源码。')])]);
+  const turn2 = await running.assistant.send('设置也是完全放行', undefined, [shot.id]);
+  await waitIdle();
+
+  // Turn 3: short trigger with NO [about] and NO attachments; assistant references turn1 + turn2 via contextMessageIds.
+  faux.setResponses([
+    fauxAssistantMessage(
+      [
+        fauxToolCall('start_task', {
+          title: '查审批原因',
+          goal: '排查为何完全放行仍弹出 find 审批卡。',
+          contextMessageIds: [turn1.id, turn2.id],
+        }),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage([fauxText('已开始排查任务。')]),
+  ]);
+  await running.assistant.send('你帮我实际查下吧');
+  await waitIdle();
+
+  const started = running.ledger.tasks.list().find((item) => item.title === '查审批原因');
+  assert.ok(started);
+  await running.tasks.settled(started.id);
+  assert.match(capturedPrompt, /a-card-1/);
+  assert.match(capturedPrompt, /find \. -maxdepth 3/);
+  assert.equal(capturedImageCount, 1);
+});

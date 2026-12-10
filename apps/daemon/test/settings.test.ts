@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { AssistantState, AuditPage, Event, ModelChoice, Settings } from '@quokka/protocol';
 import type { Operation } from '../src/approvals/gate.ts';
-import { keyPath } from '../src/assistant/config.ts';
+import { fastModelSpec, keyPath, loadFastRuntime } from '../src/assistant/config.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { tempDir } from './helpers.ts';
 
@@ -343,4 +343,74 @@ test('models are saved to switch back to, each provider with its own key', async
   assert.equal(entry.what, `从已保存的模型里删掉 pi · deepseek/${direct}`);
   const audit = JSON.stringify((await (await call('/audit')).json()) as AuditPage);
   assert.ok(!audit.includes('sk-ds-2') && !audit.includes('sk-or-1'));
+});
+
+test('background fast model picks a saved model, forces thinking off, audits changes, and clears when forgotten', async (t) => {
+  const { running, call } = await daemon(t);
+  const flash = 'deepseek/deepseek-v4.1-flash';
+  const put = (body: Record<string, unknown>) => call('/settings/assistant', 'PUT', body);
+  const putFast = (body: Record<string, unknown>) =>
+    call('/settings/assistant/fast-model', 'PUT', body);
+  const view = async () => ((await (await call('/settings')).json()) as Settings).assistant;
+  const forget = (provider: string, model: string) =>
+    call(
+      `/settings/assistant/saved?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`,
+      'DELETE',
+    );
+
+  // Set up two saved models: openrouter (main, thinking high) and deepseek (fast candidate).
+  assert.equal(
+    (await put({ provider: 'openrouter', model: flash, key: 'sk-or-1', thinking: 'high' })).status,
+    200,
+  );
+  const dsModels = (await (
+    await call('/settings/models?provider=deepseek')
+  ).json()) as ModelChoice[];
+  const direct = dsModels[0]!.id;
+  assert.equal((await put({ provider: 'deepseek', model: direct, key: 'sk-ds-2' })).status, 200);
+  assert.equal((await put({ provider: 'openrouter', model: flash })).status, 200);
+
+  // Unset by default: fastModel is absent and loadFastRuntime falls back to main assistant with thinking off.
+  assert.equal((await view()).fastModel, undefined);
+  assert.equal(fastModelSpec(running.ledger, running.paths.secrets), undefined);
+  const fallbackRt = await loadFastRuntime(running.ledger, running.paths.secrets);
+  assert.equal(fallbackRt?.model.provider, 'openrouter');
+  assert.equal(fallbackRt?.model.id, flash);
+  assert.equal(fallbackRt?.thinking, 'off');
+
+  // Unsaved model is rejected with 404; invalid body is 400.
+  assert.equal((await putFast({ provider: 'deepseek', model: 'does-not-exist' })).status, 404);
+  assert.equal((await putFast({ provider: 123 })).status, 400);
+
+  // Pick deepseek as the background fast model.
+  const setRes = await putFast({ provider: 'deepseek', model: direct, auth: 'key' });
+  assert.equal(setRes.status, 200);
+  const afterSet = ((await setRes.json()) as Settings).assistant;
+  assert.deepEqual(afterSet.fastModel, { provider: 'deepseek', model: direct });
+  assert.equal(fastModelSpec(running.ledger, running.paths.secrets), `key:deepseek/${direct}`);
+  const fastRt = await loadFastRuntime(running.ledger, running.paths.secrets);
+  assert.equal(fastRt?.model.provider, 'deepseek');
+  assert.equal(fastRt?.model.id, direct);
+  assert.equal(fastRt?.thinking, 'off');
+  const setAudit = running.ledger.audit.list({})[0]!;
+  assert.equal(setAudit.tool, 'settings.assistant-fast-model');
+  assert.equal(setAudit.what, `后台快模型改用 pi · deepseek/${direct}`);
+
+  // Clearing with {} restores following the main assistant model.
+  const clearRes = await putFast({});
+  assert.equal(clearRes.status, 200);
+  assert.equal(((await clearRes.json()) as Settings).assistant.fastModel, undefined);
+  assert.equal(fastModelSpec(running.ledger, running.paths.secrets), undefined);
+  const clearAudit = running.ledger.audit.list({})[0]!;
+  assert.equal(clearAudit.what, '后台快模型恢复跟随助手模型');
+
+  // Re-select deepseek, then forget it: fastModel auto-clears instead of leaving a dangling pointer.
+  assert.equal((await putFast({ provider: 'deepseek', model: direct })).status, 200);
+  assert.deepEqual((await view()).fastModel, { provider: 'deepseek', model: direct });
+  const forgot = await forget('deepseek', direct);
+  assert.equal(forgot.status, 200);
+  assert.equal(((await forgot.json()) as Settings).assistant.fastModel, undefined);
+  const afterForgetRt = await loadFastRuntime(running.ledger, running.paths.secrets);
+  assert.equal(afterForgetRt?.model.provider, 'openrouter');
+  assert.equal(afterForgetRt?.model.id, flash);
 });

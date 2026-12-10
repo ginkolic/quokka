@@ -40,7 +40,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 46;
+export const LEDGER_SCHEMA = 47;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1163,6 +1163,12 @@ const MIGRATIONS: Record<number, MigrationStep> = {
     // "改一下" preserves attached skills/attachments/context cleanly.
     addColumnIfMissing(db, 'task_proposal', 'context', 'TEXT');
     addColumnIfMissing(db, 'task_proposal', 'handoff_meta', 'TEXT');
+  },
+  47: (db) => {
+    // Quiet-when-OK check routines: stay silent in Conversation and unread badges when nothing
+    // notable changed, while still recording each run in `routine_run`.
+    addColumnIfMissing(db, 'routine', 'quiet_when_ok', 'INTEGER NOT NULL DEFAULT 0');
+    addColumnIfMissing(db, 'routine_run', 'quiet', 'INTEGER NOT NULL DEFAULT 0');
   },
 };
 

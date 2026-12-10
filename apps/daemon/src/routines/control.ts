@@ -39,9 +39,12 @@ export class RoutineControl {
     const routine = this.find(id);
     const change = (body ?? {}) as Record<string, unknown>;
     const enabled = change['enabled'];
+    const quietWhenOk = change['quietWhenOk'];
     const confirmed = change['confirmed'];
     if (
       (enabled !== undefined && typeof enabled !== 'boolean') ||
+      (quietWhenOk !== undefined &&
+        (typeof quietWhenOk !== 'boolean' || routine.kind !== 'check')) ||
       (confirmed !== undefined && confirmed !== true)
     )
       throw new UserError(t('api.badBody'));
@@ -53,6 +56,7 @@ export class RoutineControl {
     return this.ledger.atomic(() => {
       const updated = this.ledger.routines.update(id, {
         ...(enabled === undefined ? {} : { enabled }),
+        ...(quietWhenOk === undefined ? {} : { quietWhenOk }),
         ...(schedule ? { schedule } : {}),
         ...(confirmed === true ? { confirmed: true } : {}),
       })!;

@@ -711,6 +711,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/settings/assistant/fast-model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * @description Set or clear the optional saved model used for fast background jobs (approval judge, triage,
+         *     closure suggestions, history summaries). 404 for a model not saved, 409 when its credential or
+         *     gateway URL is missing.
+         */
+        put: operations["SettingsApi_setFastModel"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/assistant/saved": {
         parameters: {
             query?: never;
@@ -1599,6 +1620,8 @@ export interface components {
             signedIn: string[];
             /** @description Models set up before, to switch back to, in the order first saved; the one in use is among them. */
             saved: components["schemas"]["SavedModel"][];
+            /** @description Optional saved model used for fast background jobs (approval judge, triage, closure suggestions, history summaries); always runs with thinking off. Absent means follow the main assistant model. */
+            fastModel?: components["schemas"]["SavedModel"];
             /** @description The API-key providers that can be picked. */
             providers: string[];
             /** @description The providers whose subscription pi can sign in to. */
@@ -2066,6 +2089,16 @@ export interface components {
             data: components["schemas"]["EventData"];
         };
         EventData: components["schemas"]["TaskUpdated"] | components["schemas"]["TaskStepUpdated"] | components["schemas"]["NeedsYouAdded"] | components["schemas"]["NeedsYouRemoved"] | components["schemas"]["ApprovalUpdated"] | components["schemas"]["ChatMessageAdded"] | components["schemas"]["AssistantReplying"] | components["schemas"]["RoutineUpdated"] | components["schemas"]["RoutineRemoved"] | components["schemas"]["SettingsChanged"];
+        /** @description Set or clear the optional background fast model. Omit provider/model to follow the main assistant model. */
+        FastModelChange: {
+            provider?: string;
+            model?: string;
+            /**
+             * @description Absent for an API key.
+             * @enum {string}
+             */
+            auth?: "key" | "subscription" | "gateway";
+        };
         /** @description A built-in OpenAI-compatible gateway preset (Magpie, Ollama, LM Studio, or custom). */
         GatewayPreset: {
             id: string;
@@ -2270,17 +2303,32 @@ export interface components {
                 skillIds?: string[];
             };
         };
-        /** @description A user-added remote MCP server (non-official: every tool starts at external-write). */
+        /** @description A user-added MCP server — remote Streamable HTTP or local stdio command (non-official: every tool starts at external-write). */
         NewCustomMcpPlugin: {
             /** @description Short display name, up to 60 characters. */
             name: string;
-            /** @description Remote Streamable HTTP MCP endpoint, must use https://. */
-            url: string;
             /**
-             * @description How this remote MCP server authenticates.
+             * @description Transport kind (`http` when omitted for backwards compatibility, or `stdio` for a local command).
              * @enum {string}
              */
-            auth: "oauth" | "bearer" | "none";
+            transport?: "http" | "stdio";
+            /** @description Remote Streamable HTTP MCP endpoint (`http` only); must use https://. */
+            url?: string;
+            /**
+             * @description How a remote HTTP MCP server authenticates (`http` only).
+             * @enum {string}
+             */
+            auth?: "oauth" | "bearer" | "none";
+            /** @description Local executable name or path (`stdio` only), e.g. `npx`, `uvx`, or an absolute binary path. */
+            command?: string;
+            /** @description Command arguments (`stdio` only). */
+            args?: string[];
+            /** @description Optional working directory (`stdio` only). */
+            cwd?: string;
+            /** @description Optional secret environment variables (`stdio` only), stored write-only in owner-only secrets. */
+            env?: {
+                [key: string]: string;
+            };
         };
         /** @description Add a named local directory mount in Settings. Omit `mode` to auto-detect (`git-worktree` for Git repos, otherwise `read-write`). */
         NewLocalMount: {
@@ -2528,6 +2576,8 @@ export interface components {
             /** @description What a reminder says, or what a check asks the assistant to do. Empty for the brief. */
             text: string;
             enabled: boolean;
+            /** @description For checks: stay quiet in Conversation and unread badges when nothing notable changed. */
+            quietWhenOk?: boolean;
             /** @description For the brief: the user has seen its time and kept or changed it. */
             confirmed: boolean;
             /** Format: date-time */
@@ -2556,6 +2606,8 @@ export interface components {
         RoutineChange: {
             enabled?: boolean;
             schedule?: components["schemas"]["RoutineSchedule"];
+            /** @description For checks: stay quiet when nothing notable changed. */
+            quietWhenOk?: boolean;
             /** @description Keep the brief's time as it is. */
             confirmed?: boolean;
         };
@@ -2599,8 +2651,10 @@ export interface components {
             summary: string;
             /** @description Failure reason when `status` is `"failed"`. */
             error?: string;
-            /** @description True until the user opens/reads this run on any device; missed runs are never unread. */
+            /** @description True until the user opens/reads this run on any device; missed and quiet runs are never unread. */
             unread: boolean;
+            /** @description True when a quiet-when-OK check finished with nothing notable to report. */
+            quiet?: boolean;
             /**
              * Format: date-time
              * @description When this run was first marked read.
@@ -5741,6 +5795,75 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AssistantChange"];
+            };
+        };
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Settings"];
+                };
+            };
+            /** @description The server could not understand the request due to invalid syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Access is unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server cannot find the requested resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state of the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Client error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    SettingsApi_setFastModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FastModelChange"];
             };
         };
         responses: {
