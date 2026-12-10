@@ -482,12 +482,24 @@ enum NeedsYouAction {
   fixCi: "fix-ci",
 }
 
-/** Optional silent read-only root-cause diagnosis attached to an event-source Needs you item. */
+/** Suggested follow-up option produced by silent read-only event triage (never auto-runs). */
+model NeedsYouTriageOption {
+  /** Short action verb label shown on a chip (up to 24 chars). */
+  label: string;
+  /** Plain-language prompt prefilled into Conversation when the user chooses this option. */
+  prompt: string;
+}
+
+/** Optional silent read-only triage brief attached to an event-source Needs you item. */
 model NeedsYouTriage {
   status: "running" | "done" | "failed";
-  /** Short plain-language diagnosis summary when done. */
+  /** Short plain-language conclusion or root-cause summary when done. */
   summary?: string;
-  /** The read-only triage task id, so the user can inspect details or pass it as fix context. */
+  /** Optional read-only urgency assessment for this event item. */
+  urgency?: "high" | "normal" | "low";
+  /** Up to 2 suggested next-step options that prefill Conversation on click (never auto-executed). */
+  options?: NeedsYouTriageOption[];
+  /** The read-only triage task id, so the user can inspect details or pass it as context. */
   taskId?: string;
   updatedAt: utcDateTime;
 }
@@ -987,8 +999,10 @@ model RoutineRunSummary {
   summary: string;
   /** Failure reason when `status` is `"failed"`. */
   error?: string;
-  /** True until the user opens/reads this run on any device; missed runs are never unread. */
+  /** True until the user opens/reads this run on any device; missed and quiet runs are never unread. */
   unread: boolean;
+  /** True when a quiet-when-OK check finished with nothing notable to report. */
+  quiet?: boolean;
   /** When this run was first marked read. */
   readAt?: utcDateTime;
 }
@@ -1018,6 +1032,8 @@ model Routine {
   /** What a reminder says, or what a check asks the assistant to do. Empty for the brief. */
   text: string;
   enabled: boolean;
+  /** For checks: stay quiet in Conversation and unread badges when nothing notable changed. */
+  quietWhenOk?: boolean;
   /** For the brief: the user has seen its time and kept or changed it. */
   confirmed: boolean;
   nextRunAt?: utcDateTime;
@@ -1040,6 +1056,8 @@ model Routine {
 model RoutineChange {
   enabled?: boolean;
   schedule?: RoutineSchedule;
+  /** For checks: stay quiet when nothing notable changed. */
+  quietWhenOk?: boolean;
   /** Keep the brief's time as it is. */
   confirmed?: boolean;
 }
@@ -1090,6 +1108,8 @@ model AssistantSetup {
   signedIn: string[];
   /** Models set up before, to switch back to, in the order first saved; the one in use is among them. */
   saved: SavedModel[];
+  /** Optional saved model used for fast background jobs (approval judge, triage, closure suggestions, history summaries); always runs with thinking off. Absent means follow the main assistant model. */
+  fastModel?: SavedModel;
   /** The API-key providers that can be picked. */
   providers: string[];
   /** The providers whose subscription pi can sign in to. */
@@ -1111,6 +1131,14 @@ model SavedModel {
   thinking?: ThinkingLevel;
   /** Absent for an API key. */
   auth?: "subscription" | "gateway";
+}
+
+/** Set or clear the optional background fast model. Omit provider/model to follow the main assistant model. */
+model FastModelChange {
+  provider?: string;
+  `model`?: string;
+  /** Absent for an API key. */
+  auth?: "key" | "subscription" | "gateway";
 }
 
 /** What a subscription sign-in asks back. */
@@ -1577,14 +1605,24 @@ model PluginConfigChange {
   values: Record<string>;
 }
 
-/** A user-added remote MCP server (non-official: every tool starts at external-write). */
+/** A user-added MCP server — remote Streamable HTTP or local stdio command (non-official: every tool starts at external-write). */
 model NewCustomMcpPlugin {
   /** Short display name, up to 60 characters. */
   name: string;
-  /** Remote Streamable HTTP MCP endpoint, must use https://. */
-  url: string;
-  /** How this remote MCP server authenticates. */
-  auth: "oauth" | "bearer" | "none";
+  /** Transport kind (`http` when omitted for backwards compatibility, or `stdio` for a local command). */
+  transport?: "http" | "stdio";
+  /** Remote Streamable HTTP MCP endpoint (`http` only); must use https://. */
+  url?: string;
+  /** How a remote HTTP MCP server authenticates (`http` only). */
+  auth?: "oauth" | "bearer" | "none";
+  /** Local executable name or path (`stdio` only), e.g. `npx`, `uvx`, or an absolute binary path. */
+  command?: string;
+  /** Command arguments (`stdio` only). */
+  args?: string[];
+  /** Optional working directory (`stdio` only). */
+  cwd?: string;
+  /** Optional secret environment variables (`stdio` only), stored write-only in owner-only secrets. */
+  env?: Record<string>;
 }
 
 /** Access mode for a user-configured named local workspace mount. */
@@ -2247,6 +2285,12 @@ interface SettingsApi {
     /** Absent for an API key. */
     @query auth?: "key" | "subscription" | "gateway",
   ): Settings | Problem;
+  /**
+   * Set or clear the optional saved model used for fast background jobs (approval judge, triage,
+   * closure suggestions, history summaries). 404 for a model not saved, 409 when its credential or
+   * gateway URL is missing.
+   */
+  @put @route("/assistant/fast-model") setFastModel(@body change: FastModelChange): Settings | Problem;
   /**
    * Start signing in to a subscription through pi, replacing a sign-in under way. What to open and
    * what it asks arrive with later `settings.changed`. 400 for a provider without a subscription.

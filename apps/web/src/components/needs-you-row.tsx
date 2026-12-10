@@ -53,9 +53,10 @@ export function isReplyPromptItem(item: NeedsYouItem): boolean {
 }
 
 /** Hand the item to the assistant, with a draft that names it but carries no internal id. */
-function askAssistant(item: NeedsYouItem) {
+function askAssistant(item: NeedsYouItem, customPrompt?: string) {
   setAssistantPrefill(
-    t(isReplyPromptItem(item) ? 'needsYou.promptDraftReply' : 'needsYou.promptHandle'),
+    customPrompt ??
+      t(isReplyPromptItem(item) ? 'needsYou.promptDraftReply' : 'needsYou.promptHandle'),
     {
       kind: 'item',
       id: item.id,
@@ -508,7 +509,12 @@ export function NeedsYouRow({
           </span>
         )}
         {triage?.status === 'done' && triage.summary && (
-          <div className="mt-2 flex min-w-0 flex-col gap-1 rounded-row bg-surface-sunken px-3 py-2 text-secondary text-text-secondary">
+          <div className="mt-2 flex min-w-0 flex-col gap-1.5 rounded-row bg-surface-sunken px-3 py-2 text-secondary text-text-secondary">
+            {triage.urgency === 'high' && (
+              <span className="self-start text-caption font-medium text-status-needs-you">
+                {t('triage.urgencyHigh')}
+              </span>
+            )}
             <CollapsibleText
               text={triage.summary}
               maxChars={180}
@@ -516,28 +522,42 @@ export function NeedsYouRow({
               clampClass="line-clamp-3"
               textClassName="text-secondary text-text-secondary"
             />
-            {triage.taskId && (
-              <a
-                href={taskPath(triage.taskId)}
-                onClick={(event) => {
-                  if (
-                    event.button !== 0 ||
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.shiftKey ||
-                    event.altKey
-                  ) {
-                    return;
-                  }
-                  event.preventDefault();
-                  if (settle?.settling()) return;
-                  openTaskPanel(triage.taskId!, 'today');
-                }}
-                className={`self-start text-caption font-medium text-accent hover:underline ${touchAreaClass}`}
-              >
-                {t('triage.viewTask')}
-              </a>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {!compact &&
+                canAsk &&
+                triage.options?.map((option) => (
+                  <Chip
+                    key={option.label}
+                    surface="page"
+                    disabled={offline}
+                    onClick={() => askAssistant(item, option.prompt)}
+                  >
+                    {option.label}
+                  </Chip>
+                ))}
+              {triage.taskId && (
+                <a
+                  href={taskPath(triage.taskId)}
+                  onClick={(event) => {
+                    if (
+                      event.button !== 0 ||
+                      event.metaKey ||
+                      event.ctrlKey ||
+                      event.shiftKey ||
+                      event.altKey
+                    ) {
+                      return;
+                    }
+                    event.preventDefault();
+                    if (settle?.settling()) return;
+                    openTaskPanel(triage.taskId!, 'today');
+                  }}
+                  className={`self-start text-caption font-medium text-accent hover:underline ${touchAreaClass}`}
+                >
+                  {t('triage.viewTask')}
+                </a>
+              )}
+            </div>
           </div>
         )}
         <Alert message={error} />

@@ -22,6 +22,8 @@ export type RoutineOutcome =
       content?: string;
       /** Failure reason when `status === 'failed'`; defaults to `result` when omitted. */
       error?: string;
+      /** True when a quiet-when-OK check found nothing notable to alert the user about. */
+      quiet?: boolean;
     }
   | 'busy';
 

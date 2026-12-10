@@ -31,18 +31,21 @@ import {
   isThinkingLevel,
   configureAssistant,
   SUBSCRIPTIONS,
+  fastModelSettings,
   forgetModel,
   gatewayBaseUrl,
   gatewayPresets,
   gatewayUrls,
   hasKey,
   isAuthKind,
+  isModelReady,
   keptGatewayKeys,
   keptKeys,
   modelChoices,
   normalizeGatewayBaseUrl,
   runtimeLabel,
   savedModels,
+  setFastModelSetting,
   signedInProviders,
 } from '../assistant/config.ts';
 import { SubscriptionSignIn } from '../assistant/signin.ts';
@@ -63,10 +66,12 @@ import type { TaskRunner } from '../tasks/runner.ts';
 import { readWorkerConfig, writeWorkerConfig } from '../tasks/worker.ts';
 import type { DevicesControl } from '../devices/control.ts';
 import type { McpPluginOptions } from '../mcp/plugin.ts';
+import { writeStdioEnvSecrets } from '../mcp/plugin.ts';
 import {
+  customMcpAuditTarget,
   customMcpPlugin,
   loadCustomMcpRecords,
-  parseCustomMcpInput,
+  parseCustomMcpSubmission,
   saveCustomMcpRecords,
 } from '../plugins/custom-mcp.ts';
 import type { PluginHost } from '../plugins/host.ts';
@@ -233,6 +238,10 @@ export class SettingsControl {
         keys: keptKeys(this.ledger, this.secrets),
         signedIn: signedInProviders(this.secrets),
         saved: savedModels(this.ledger),
+        ...(() => {
+          const fastModel = fastModelSettings(this.ledger);
+          return fastModel ? { fastModel } : {};
+        })(),
         providers: Object.keys(PROVIDERS),
         subscriptions: Object.keys(SUBSCRIPTIONS),
         gateways: gatewayPresets(),
@@ -435,24 +444,27 @@ export class SettingsControl {
     return this.view();
   }
 
-  /** Add a user-supplied remote MCP server by HTTPS URL. Always treated as non-official. */
+  /** Add a user-supplied remote HTTP or local stdio MCP server. Always treated as non-official. */
   async addCustomMcpPlugin(body: unknown): Promise<Settings> {
     if (!this.plugins) throw new SettingsError(404, t('plugin.notFound'));
     const plugins = this.plugins;
     const existing = loadCustomMcpRecords(this.ledger);
     const takenIds = new Set(plugins.list().map((p) => p.id));
-    const record = parseCustomMcpInput(body, existing, takenIds, {
+    const { record, secretEnv } = parseCustomMcpSubmission(body, existing, takenIds, {
       ...(this.mcpOptions?.allowHttpLoopback ? { allowHttpLoopback: true } : {}),
     });
-    const host = new URL(record.url).host;
+    const target = customMcpAuditTarget(record);
     await this.record(
       {
         tool: 'settings.plugin-add',
         what: t('settings.op.pluginAdd', { name: record.name }),
-        where: host,
-        preview: `${record.name} · ${record.url}`,
+        where: target.where,
+        preview: target.preview,
       },
       () => {
+        if (secretEnv) {
+          writeStdioEnvSecrets(this.secrets, record.id, secretEnv);
+        }
         plugins.register(
           customMcpPlugin(record, {
             secretsDir: this.secrets,
@@ -1227,6 +1239,83 @@ export class SettingsControl {
           ...(rawBaseUrl === undefined ? {} : { baseUrl: rawBaseUrl }),
           ...(clearKey === true ? { clearKey: true } : {}),
         });
+        this.ledger.events.append({ type: 'settings.changed' });
+      },
+    );
+    return this.view();
+  }
+
+  /**
+   * Pick an existing saved model for fast background jobs (approval judge, triage, closure
+   * suggestions, history summaries), or clear to follow the main assistant model.
+   */
+  async setFastModel(body: unknown): Promise<Settings> {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new UserError(t('api.badBody'));
+    }
+    const change = body as Record<string, unknown>;
+    const rawProvider = change['provider'];
+    const rawModel = change['model'];
+    const rawAuth = change['auth'];
+    const clearing =
+      (rawProvider === undefined || rawProvider === null || rawProvider === '') &&
+      (rawModel === undefined || rawModel === null || rawModel === '');
+    if (clearing) {
+      if (rawAuth !== undefined && rawAuth !== null && rawAuth !== '') {
+        throw new UserError(t('api.badBody'));
+      }
+      await this.record(
+        {
+          tool: 'settings.assistant-fast-model',
+          what: t('settings.op.fastModelFollow'),
+          where: t('settings.where'),
+          preview: t('settings.assistant.fastModelFollow'),
+        },
+        () => {
+          setFastModelSetting(this.ledger, null);
+          this.ledger.events.append({ type: 'settings.changed' });
+        },
+      );
+      return this.view();
+    }
+    if (
+      typeof rawProvider !== 'string' ||
+      typeof rawModel !== 'string' ||
+      (rawAuth !== undefined && !isAuthKind(rawAuth))
+    ) {
+      throw new UserError(t('api.badBody'));
+    }
+    const provider = rawProvider.trim();
+    const model = rawModel.trim();
+    if (!provider || !model) throw new UserError(t('api.badBody'));
+    const resolvedAuth = rawAuth ?? 'key';
+    const authOf = (entry: { auth?: string | undefined }) =>
+      entry.auth === 'subscription' || entry.auth === 'gateway' ? entry.auth : 'key';
+    const matched = savedModels(this.ledger).find(
+      (entry) =>
+        entry.provider === provider && entry.model === model && authOf(entry) === resolvedAuth,
+    );
+    if (!matched) throw new SettingsError(404, t('settings.assistant.notSaved'));
+    const target = {
+      provider: matched.provider,
+      model: matched.model,
+      ...(resolvedAuth === 'subscription' || resolvedAuth === 'gateway'
+        ? { auth: resolvedAuth }
+        : {}),
+    };
+    if (!isModelReady(this.ledger, this.secrets, target)) {
+      throw new SettingsError(409, t('settings.assistant.fastModelNotReady'));
+    }
+    const runtime = runtimeLabel(target);
+    await this.record(
+      {
+        tool: 'settings.assistant-fast-model',
+        what: t('settings.op.fastModel', { runtime }),
+        where: t('settings.where'),
+        preview: runtime,
+      },
+      () => {
+        setFastModelSetting(this.ledger, target);
         this.ledger.events.append({ type: 'settings.changed' });
       },
     );

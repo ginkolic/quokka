@@ -11,6 +11,7 @@ import {
   type FauxResponseStep,
 } from '@earendil-works/pi-ai';
 import type { Routine } from '@quokka/protocol';
+import { parseQuietCheckReply } from '../src/assistant/assistant.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { Ledger } from '../src/platform/ledger.ts';
 import { composeBrief } from '../src/routines/brief.ts';
@@ -750,4 +751,131 @@ test('pausing or rescheduling a routine while runCheck is in flight prevents bus
     rescheduledB.nextRunAt,
     'busy-postpone must not overwrite a user reschedule',
   );
+});
+
+test('parseQuietCheckReply strips [QUIET] markers and keeps genuine findings non-quiet', () => {
+  assert.deepEqual(parseQuietCheckReply('[QUIET] 一切正常，没有新变化'), {
+    quiet: true,
+    text: '一切正常，没有新变化',
+  });
+  assert.deepEqual(parseQuietCheckReply('HEARTBEAT_OK'), {
+    quiet: true,
+    text: '没有变化',
+  });
+  assert.deepEqual(parseQuietCheckReply('没有变化。'), {
+    quiet: true,
+    text: '没有变化。',
+  });
+  assert.deepEqual(parseQuietCheckReply('发现 2 条高优客户反馈需要跟进'), {
+    quiet: false,
+    text: '发现 2 条高优客户反馈需要跟进',
+  });
+});
+
+test('quiet-when-OK check suppresses chat and unread badge when quiet, alerts visibly on change, and never silences failures', async (t) => {
+  const faux = fauxProvider({ provider: 'faux-quiet-routine' });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const model = faux.getModel();
+
+  const stateDir = join(tempDir(t), 'state');
+  const running = await startDaemon({
+    stateDir,
+    port: 0,
+    createBrief: false,
+    plugins: [],
+    runtimes: {},
+    assistantRuntime: async () => ({
+      models,
+      model,
+      apiKey: 'k',
+      thinking: 'off',
+      label: 'faux',
+    }),
+  });
+  t.after(() => running.stop());
+
+  const token = readFileSync(join(stateDir, 'secrets', 'api-token'), 'utf8').trim();
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+  const check = running.ledger.routines.create({
+    title: '每小时巡检',
+    kind: 'check',
+    schedule: { type: 'every', minutes: 60 },
+    text: '检查有没有新的待处理事项',
+  });
+  const reminder = running.ledger.routines.create({
+    title: '喝水提醒',
+    kind: 'reminder',
+    schedule: { type: 'daily', time: '10:00', weekdays: false },
+    text: '记得喝水',
+  });
+
+  // Setting quietWhenOk on a non-check routine is rejected.
+  const badRes = await fetch(`${running.url}/api/routines/${reminder.id}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ quietWhenOk: true }),
+  });
+  assert.equal(badRes.status, 400);
+
+  // Enable quietWhenOk via PATCH /api/routines/{id}.
+  const patchRes = await fetch(`${running.url}/api/routines/${check.id}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({ quietWhenOk: true }),
+  });
+  assert.equal(patchRes.status, 200);
+  const patched = (await patchRes.json()) as Routine;
+  assert.equal(patched.quietWhenOk, true);
+
+  // 1. Quiet run: zero visible chat messages, recorded as quiet & already read.
+  const beforeChatCount = running.ledger.chat.recent().length;
+  faux.setResponses([fauxAssistantMessage([fauxText('[QUIET] 一切正常，没有新变化')])]);
+  const quietOutcome = await running.assistant.runRoutine(patched, { now: Date.now() });
+  assert.notEqual(quietOutcome, 'busy');
+  if (quietOutcome !== 'busy') {
+    assert.equal(quietOutcome.status, 'done');
+    assert.equal(quietOutcome.quiet, true);
+    assert.equal(quietOutcome.result, '一切正常，没有新变化');
+    running.ledger.routines.ran(check.id, quietOutcome);
+  }
+  assert.equal(
+    running.ledger.chat.recent().length,
+    beforeChatCount,
+    'quiet check must not post visible chat messages',
+  );
+  const afterQuiet = running.ledger.routines.get(check.id)!;
+  assert.equal(afterQuiet.hasUnreadRun, undefined);
+  assert.equal(afterQuiet.lastResult, '一切正常，没有新变化');
+  const quietRuns = running.ledger.routines.listRuns(check.id)!;
+  assert.equal(quietRuns.runs[0]!.quiet, true);
+  assert.equal(quietRuns.runs[0]!.unread, false);
+
+  // 2. Non-quiet finding: posts ONE visible routine notice in chat and marks run unread.
+  faux.setResponses([
+    fauxAssistantMessage([fauxText('发现 2 条高优客户反馈，需要你确认处理方式。')]),
+  ]);
+  const alertOutcome = await running.assistant.runRoutine(patched, { now: Date.now() + 1000 });
+  assert.notEqual(alertOutcome, 'busy');
+  if (alertOutcome !== 'busy') {
+    assert.equal(alertOutcome.status, 'done');
+    assert.equal(alertOutcome.quiet, false);
+    running.ledger.routines.ran(check.id, alertOutcome);
+  }
+  const chatAfterAlert = running.ledger.chat.recent();
+  assert.equal(chatAfterAlert.length, beforeChatCount + 1);
+  assert.equal(chatAfterAlert.at(-1)!.routineId, check.id);
+  assert.equal(chatAfterAlert.at(-1)!.text, '发现 2 条高优客户反馈，需要你确认处理方式。');
+  const afterAlert = running.ledger.routines.get(check.id)!;
+  assert.equal(afterAlert.hasUnreadRun, true);
+  const alertRuns = running.ledger.routines.listRuns(check.id)!;
+  assert.equal(alertRuns.runs[0]!.quiet, undefined);
+  assert.equal(alertRuns.runs[0]!.unread, true);
+
+  // 3. Failures on quietWhenOk checks are never silenced as quiet.
+  running.ledger.routines.ran(check.id, { status: 'failed', result: '网络超时' });
+  const afterFail = running.ledger.routines.get(check.id)!;
+  assert.equal(afterFail.lastStatus, 'failed');
+  assert.equal(afterFail.hasUnreadRun, true);
 });

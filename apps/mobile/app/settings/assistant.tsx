@@ -77,6 +77,7 @@ export default function AssistantSettingsScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [forgetting, setForgetting] = useState<SavedModel | undefined>();
+  const [fastModelSheetOpen, setFastModelSheetOpen] = useState(false);
 
   useEffect(() => {
     if (!setup) return;
@@ -377,6 +378,86 @@ export default function AssistantSettingsScreen() {
                   {t('settings.assistant.autoApprovalNote')}
                 </Text>
               </View>
+            </Card>
+
+            <Card
+              style={[styles.borderlessCard, { padding: theme.space['4'], gap: theme.space['3'] }]}
+            >
+              <View style={{ gap: theme.space['1'] }}>
+                <Text
+                  style={[
+                    textStyle(theme, 'body', 'semibold'),
+                    { color: theme.color['text.primary'] },
+                  ]}
+                >
+                  {t('settings.assistant.fastModelTitle')}
+                </Text>
+                <Text
+                  style={[
+                    textStyle(theme, 'secondary', 'regular'),
+                    { color: theme.color['text.secondary'] },
+                  ]}
+                >
+                  {t('settings.assistant.fastModelBody')}
+                </Text>
+              </View>
+              {setup.saved.length > 1 || Boolean(setup.fastModel) ? (
+                <View
+                  style={[styles.row, { gap: theme.space['3'], justifyContent: 'space-between' }]}
+                >
+                  <View style={[styles.flex1, { gap: theme.space['1'] }]}>
+                    <Text
+                      numberOfLines={2}
+                      style={[
+                        setup.fastModel
+                          ? monoStyle(theme, 'secondary')
+                          : textStyle(theme, 'body', 'medium'),
+                        { color: theme.color['text.primary'] },
+                      ]}
+                    >
+                      {setup.fastModel
+                        ? setup.fastModel.model
+                        : t('settings.assistant.fastModelFollow')}
+                    </Text>
+                    {setup.fastModel && (
+                      <Text
+                        style={[
+                          textStyle(theme, 'caption', 'regular'),
+                          { color: theme.color['text.muted'] },
+                        ]}
+                      >
+                        {labelFor(authOf(setup.fastModel), setup.fastModel.provider)}
+                      </Text>
+                    )}
+                  </View>
+                  <Button
+                    variant="secondary"
+                    disabled={busy}
+                    onPress={() => setFastModelSheetOpen(true)}
+                  >
+                    {t('settings.assistant.change')}
+                  </Button>
+                </View>
+              ) : (
+                <View style={{ gap: theme.space['1'] }}>
+                  <Text
+                    style={[
+                      textStyle(theme, 'body', 'medium'),
+                      { color: theme.color['text.primary'] },
+                    ]}
+                  >
+                    {t('settings.assistant.fastModelFollow')}
+                  </Text>
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'regular'),
+                      { color: theme.color['text.muted'] },
+                    ]}
+                  >
+                    {t('settings.assistant.fastModelHint')}
+                  </Text>
+                </View>
+              )}
             </Card>
 
             {setup.subscriptions.length > 0 && (
@@ -1080,6 +1161,113 @@ export default function AssistantSettingsScreen() {
 
         <Alert message={!editing ? error : undefined} />
       </ScrollView>
+
+      <BottomSheet
+        open={fastModelSheetOpen}
+        onClose={() => setFastModelSheetOpen(false)}
+        title={t('settings.assistant.fastModelTitle')}
+      >
+        {setup && (
+          <View style={{ gap: theme.space['2'] }}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => {
+                if (!client || busy) return;
+                setBusy(true);
+                setError(undefined);
+                void client.setFastModel({}).then((res) => {
+                  setBusy(false);
+                  setFastModelSheetOpen(false);
+                  if (!res.ok)
+                    setError(
+                      res.status === 0
+                        ? t('needsYou.actOffline')
+                        : (res.message ?? t('settings.failed')),
+                    );
+                });
+              }}
+              style={{
+                minHeight: theme.size.touch,
+                justifyContent: 'center',
+                paddingHorizontal: theme.space['3'],
+                paddingVertical: theme.space['2'],
+                borderRadius: theme.radius.row,
+                backgroundColor: !setup.fastModel
+                  ? theme.color['accent.soft']
+                  : theme.color['surface.sunken'],
+              }}
+            >
+              <Text
+                style={[
+                  textStyle(theme, 'secondary', !setup.fastModel ? 'medium' : 'regular'),
+                  { color: theme.color['text.primary'] },
+                ]}
+              >
+                {t('settings.assistant.fastModelFollow')}
+              </Text>
+            </Pressable>
+            {setup.saved.map((entry) => {
+              const entryAuth = authOf(entry);
+              const selected = Boolean(setup.fastModel && sameModel(setup.fastModel, entry));
+              return (
+                <Pressable
+                  key={`${entryAuth}:${entry.provider}/${entry.model}`}
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={() => {
+                    if (!client || busy) return;
+                    setBusy(true);
+                    setError(undefined);
+                    void client
+                      .setFastModel({
+                        provider: entry.provider,
+                        model: entry.model,
+                        auth: entryAuth,
+                      })
+                      .then((res) => {
+                        setBusy(false);
+                        setFastModelSheetOpen(false);
+                        if (!res.ok)
+                          setError(
+                            res.status === 0
+                              ? t('needsYou.actOffline')
+                              : (res.message ?? t('settings.failed')),
+                          );
+                      });
+                  }}
+                  style={{
+                    minHeight: theme.size.touch,
+                    justifyContent: 'center',
+                    paddingHorizontal: theme.space['3'],
+                    paddingVertical: theme.space['2'],
+                    borderRadius: theme.radius.row,
+                    backgroundColor: selected
+                      ? theme.color['accent.soft']
+                      : theme.color['surface.sunken'],
+                    gap: theme.space['1'],
+                  }}
+                >
+                  <Text
+                    numberOfLines={2}
+                    style={[monoStyle(theme, 'secondary'), { color: theme.color['text.primary'] }]}
+                  >
+                    {entry.model}
+                  </Text>
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'regular'),
+                      { color: theme.color['text.muted'] },
+                    ]}
+                  >
+                    {labelFor(entryAuth, entry.provider)}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
+      </BottomSheet>
 
       <BottomSheet
         open={Boolean(forgetting)}

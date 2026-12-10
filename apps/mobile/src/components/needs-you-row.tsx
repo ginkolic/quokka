@@ -215,11 +215,12 @@ export function NeedsYouRow({
   const showAskInMenu = github && canAsk && action !== 'ask';
   const canSwipe = Boolean(swipeable && !selectable && item.source && client && !offline);
 
-  const askAssistant = () => {
+  const askAssistant = (customPrompt?: string) => {
     setMenuOpen(false);
     swipeableRef.current?.close();
     setAssistantPrefill(
-      t(isReplyPromptItem(item) ? 'needsYou.promptDraftReply' : 'needsYou.promptHandle'),
+      customPrompt ??
+        t(isReplyPromptItem(item) ? 'needsYou.promptDraftReply' : 'needsYou.promptHandle'),
       { kind: 'item', id: item.id, title: item.title },
     );
     router.push('/chat');
@@ -542,9 +543,19 @@ export function NeedsYouRow({
               backgroundColor: theme.color['surface.sunken'],
               paddingHorizontal: theme.space['3'],
               paddingVertical: theme.space['2'],
-              gap: theme.space['1'],
+              gap: theme.space['2'],
             }}
           >
+            {item.triage.urgency === 'high' && (
+              <Text
+                style={[
+                  textStyle(theme, 'caption', 'medium'),
+                  { color: theme.color['status.needsYou'] },
+                ]}
+              >
+                {t('triage.urgencyHigh')}
+              </Text>
+            )}
             <Text
               numberOfLines={3}
               style={[
@@ -554,6 +565,20 @@ export function NeedsYouRow({
             >
               {item.triage.summary}
             </Text>
+            {canAsk && item.triage.options && item.triage.options.length > 0 && (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space['2'] }}>
+                {item.triage.options.map((option) => (
+                  <Chip
+                    key={option.label}
+                    surface="page"
+                    disabled={offline}
+                    onPress={() => askAssistant(option.prompt)}
+                  >
+                    {option.label}
+                  </Chip>
+                ))}
+              </View>
+            )}
             {item.triage.taskId && (
               <Pressable
                 accessibilityRole="link"
@@ -685,8 +710,19 @@ export function NeedsYouRow({
                 backgroundColor: theme.color['surface.sunken'],
                 paddingHorizontal: theme.space['3'],
                 paddingVertical: theme.space['2'],
+                gap: theme.space['2'],
               }}
             >
+              {item.triage.urgency === 'high' && (
+                <Text
+                  style={[
+                    textStyle(theme, 'caption', 'medium'),
+                    { color: theme.color['status.needsYou'] },
+                  ]}
+                >
+                  {t('triage.urgencyHigh')}
+                </Text>
+              )}
               <Text
                 selectable
                 style={[
@@ -696,6 +732,20 @@ export function NeedsYouRow({
               >
                 {item.triage.summary}
               </Text>
+              {canAsk && item.triage.options && item.triage.options.length > 0 && (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space['2'] }}>
+                  {item.triage.options.map((option) => (
+                    <Chip
+                      key={option.label}
+                      surface="page"
+                      disabled={offline}
+                      onPress={() => askAssistant(option.prompt)}
+                    >
+                      {option.label}
+                    </Chip>
+                  ))}
+                </View>
+              )}
             </View>
           )}
           {item.url && (

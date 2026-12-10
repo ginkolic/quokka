@@ -610,3 +610,56 @@ test('in Auto mode, watched start_task follows the approval model, marks read-wr
     assert.equal((await req).run, false);
   }
 });
+
+test('daemon routes approval judge calls to fastRuntime instead of the main assistant runtime', async (t) => {
+  const mainFaux = fauxProvider({ provider: 'main-faux' });
+  const fastFaux = fauxProvider({ provider: 'fast-faux' });
+  const mainModels = createModels();
+  mainModels.setProvider(mainFaux.provider);
+  const fastModels = createModels();
+  fastModels.setProvider(fastFaux.provider);
+  const mainModel = mainFaux.getModel();
+  const fastModel = fastFaux.getModel();
+
+  let mainCalls = 0;
+  let fastCalls = 0;
+  fastFaux.setResponses([
+    fauxAssistantMessage([fauxText('{"fits": true, "reason": "符合用户的明确请求"}')]),
+  ]);
+
+  const running = await startDaemon({
+    stateDir: tempDir(t),
+    port: 0,
+    createBrief: false,
+    plugins: [],
+    runtimes: {},
+    assistantRuntime: async () => {
+      mainCalls += 1;
+      return {
+        label: 'pi · main-faux/heavy',
+        models: mainModels,
+        model: mainModel,
+        apiKey: 'k-main',
+        thinking: 'high',
+      };
+    },
+    fastRuntime: async () => {
+      fastCalls += 1;
+      return {
+        label: 'pi · fast-faux/mini',
+        models: fastModels,
+        model: fastModel,
+        apiKey: 'k-fast',
+        thinking: 'off',
+      };
+    },
+  });
+  t.after(() => running.stop());
+
+  running.gate.setMode('auto');
+  const outcome = await running.gate.request(push, { watched: true });
+  assert.equal(outcome.run, true);
+  assert.equal(outcome.decidedBy, 'approval-model');
+  assert.equal(fastCalls, 1, 'approval judge should use fastRuntime');
+  assert.equal(mainCalls, 0, 'approval judge must not wake main assistantRuntime');
+});

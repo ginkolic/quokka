@@ -17,6 +17,7 @@ import type { DirectoryBrowseResult, Settings } from '@quokka/protocol';
 import type { AssistantRuntime } from '../src/assistant/config.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { removeTaskWorkspace } from '../src/tasks/cleanup.ts';
+import { isTriageEligible, parseTriagePacket, TRIAGE_PACKET_REL } from '../src/needs-you/triage.ts';
 import { BUILTIN_RUNTIME_NAME, builtinRuntime } from '../src/tasks/builtin-worker.ts';
 import type { WorkerRuntime } from '../src/tasks/worker.ts';
 import { mountTempDir, tempDir } from './helpers.ts';
@@ -579,4 +580,231 @@ test('GET /api/settings/fs/browse lists immediate non-sensitive subdirs, detects
     { headers },
   );
   assert.equal(missingRes.status, 400);
+});
+
+test('speculative triage passes configured background fast model with thinking off to builtin worker', async (t) => {
+  const stateDir = join(tempDir(t), 'state');
+  const seenTurns: { model?: string; thinking?: string }[] = [];
+
+  const daemon = await startDaemon({
+    stateDir,
+    port: 0,
+    plugins: [],
+    runtimes: {},
+    builtinRuntime: {
+      name: BUILTIN_RUNTIME_NAME,
+      unavailable: () => undefined,
+      run: async (turn) => {
+        seenTurns.push({
+          ...(turn.model ? { model: turn.model } : {}),
+          ...(turn.thinking ? { thinking: turn.thinking } : {}),
+        });
+        return { stopReason: 'end_turn', text: '测试单测在 mock 数据过期处失败。' };
+      },
+    },
+  });
+  t.after(() => daemon.stop());
+
+  const token = readFileSync(daemon.paths.apiToken, 'utf8').trim();
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+  // Save two models via openrouter/deepseek and pick deepseek as background fast model.
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/assistant`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          provider: 'openrouter',
+          model: 'deepseek/deepseek-v4.1-flash',
+          key: 'sk-or-1',
+          thinking: 'high',
+        }),
+      })
+    ).status,
+    200,
+  );
+  const dsModels = (await (
+    await fetch(`${daemon.url}/api/settings/models?provider=deepseek`, { headers })
+  ).json()) as { id: string }[];
+  const fastModelId = dsModels[0]!.id;
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/assistant`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ provider: 'deepseek', model: fastModelId, key: 'sk-ds-2' }),
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/assistant`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash' }),
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/assistant/fast-model`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ provider: 'deepseek', model: fastModelId, auth: 'key' }),
+      })
+    ).status,
+    200,
+  );
+
+  daemon.ledger.needsYou.reconcile('github', [
+    {
+      id: 'github:ci:fast-1',
+      kind: 'event',
+      rank: 5,
+      title: 'CI 失败：unit',
+      why: 'acme/web 的 unit 失败',
+      repository: 'acme/web',
+      action: 'fix-ci',
+      createdAt: '2026-12-01T12:00:00.000Z',
+    },
+  ]);
+
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/triage`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ enabled: true }),
+      })
+    ).status,
+    200,
+  );
+  await daemon.triage.whenIdle();
+
+  assert.deepEqual(seenTurns, [{ model: `key:deepseek/${fastModelId}`, thinking: 'off' }]);
+});
+
+test('generalized speculative triage parses .quokka/triage.json, handles non-CI external events, and skips internal sources', async (t) => {
+  assert.equal(
+    isTriageEligible({
+      id: 'linear:issue:1',
+      kind: 'event',
+      source: 'linear',
+      title: '客户反馈导入超时',
+      why: '分配给你',
+      createdAt: '2026-12-01T12:00:00.000Z',
+    }),
+    true,
+  );
+  assert.equal(
+    isTriageEligible({
+      id: 'routine:r1',
+      kind: 'event',
+      source: 'routine',
+      title: '提醒',
+      why: '提醒时间到了',
+      createdAt: '2026-12-01T12:00:00.000Z',
+    }),
+    false,
+  );
+  assert.equal(
+    isTriageEligible({
+      id: 'watchdog:t1',
+      kind: 'event',
+      source: 'watchdog',
+      title: '任务停滞',
+      why: '长时间无进展',
+      createdAt: '2026-12-01T12:00:00.000Z',
+    }),
+    false,
+  );
+
+  // Unit-check packet parsing + sanitization + prose fallback.
+  const wsDir = join(tempDir(t), 'ws');
+  mkdirSync(join(wsDir, '.quokka'), { recursive: true });
+  writeFileSync(
+    join(wsDir, TRIAGE_PACKET_REL),
+    JSON.stringify({
+      summary: '对方希望确认上线窗口！',
+      urgency: 'high',
+      options: [
+        { label: '草拟回复', prompt: '帮我回复确认今晚 8 点上线' },
+        { label: '延后处理', prompt: '提醒我明天上午跟进' },
+        { label: '多余第三项', prompt: '应当被截断' },
+      ],
+    }),
+  );
+  const parsed = parseTriagePacket(wsDir, '备用正文');
+  assert.equal(parsed.summary, '对方希望确认上线窗口。');
+  assert.equal(parsed.urgency, 'high');
+  assert.equal(parsed.options?.length, 2);
+  assert.equal(parsed.options?.[0]?.label, '草拟回复');
+
+  writeFileSync(join(wsDir, TRIAGE_PACKET_REL), '{invalid json');
+  const fallback = parseTriagePacket(wsDir, '回退摘要正文');
+  assert.deepEqual(fallback, { summary: '回退摘要正文' });
+
+  // End-to-end: non-CI external event item (review request) gets structured triage packet.
+  const stateDir = join(tempDir(t), 'state');
+  const daemon = await startDaemon({
+    stateDir,
+    port: 0,
+    plugins: [],
+    runtimes: {},
+    builtinRuntime: {
+      name: BUILTIN_RUNTIME_NAME,
+      unavailable: () => undefined,
+      run: async (turn) => {
+        mkdirSync(join(turn.cwd, '.quokka'), { recursive: true });
+        writeFileSync(
+          join(turn.cwd, TRIAGE_PACKET_REL),
+          JSON.stringify({
+            summary: '改动仅涉及文案和两个测试文件，无数据库变更。',
+            urgency: 'normal',
+            options: [{ label: '整理审查意见', prompt: '帮我梳理这个 PR 的审查要点' }],
+          }),
+        );
+        return { stopReason: 'end_turn', text: '改动仅涉及文案和两个测试文件。' };
+      },
+    },
+  });
+  t.after(() => daemon.stop());
+
+  const token = readFileSync(join(stateDir, 'secrets', 'api-token'), 'utf8').trim();
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+  daemon.ledger.needsYou.reconcile('github', [
+    {
+      id: 'github:pr:42',
+      kind: 'event',
+      rank: 5,
+      title: 'PR #42：更新文案',
+      why: '请你审查',
+      repository: 'acme/web',
+      createdAt: '2026-12-01T12:00:00.000Z',
+    },
+  ]);
+
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/triage`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ enabled: true }),
+      })
+    ).status,
+    200,
+  );
+  await daemon.triage.whenIdle();
+
+  const item = daemon.ledger.needsYou.get('github:pr:42');
+  assert.equal(item?.triage?.status, 'done');
+  assert.equal(item?.triage?.summary, '改动仅涉及文案和两个测试文件，无数据库变更。');
+  assert.equal(item?.triage?.urgency, 'normal');
+  assert.deepEqual(item?.triage?.options, [
+    { label: '整理审查意见', prompt: '帮我梳理这个 PR 的审查要点' },
+  ]);
 });

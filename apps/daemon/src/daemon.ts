@@ -40,8 +40,11 @@ import { ensureApiToken, ensureStopToken, statePaths, type StatePaths } from './
 import { MainAssistant } from './assistant/assistant.ts';
 import { AttachmentStore } from './assistant/attachments.ts';
 import {
+  fastModelSpec,
+  loadFastRuntime,
   loadRuntime,
   loadSavedRuntime,
+  readyFastLabel,
   readyLabel,
   readyVision,
   type AssistantRuntime,
@@ -131,6 +134,8 @@ export interface DaemonOptions {
   runTurn?: typeof runAcpTurn;
   /** Replaces the model set up with `quokka assistant`, for tests. */
   assistantRuntime?: () => Promise<AssistantRuntime | undefined>;
+  /** Replaces the optional background fast model (judge, closure, triage, summaries), for tests. */
+  fastRuntime?: () => Promise<AssistantRuntime | undefined>;
   /**
    * The approval model for Auto; by default the main assistant's model. null leaves Auto
    * unavailable, for tests.
@@ -241,16 +246,24 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const apiToken = ensureApiToken(paths);
     const opened = ledger;
     const assistantRuntime = options.assistantRuntime ?? (() => loadRuntime(opened, paths.secrets));
+    const fastRuntime =
+      options.fastRuntime ??
+      options.assistantRuntime ??
+      (() => loadFastRuntime(opened, paths.secrets));
     // A model is set up: always so when tests replace it.
     const assistantReady = () =>
       options.assistantRuntime !== undefined || readyLabel(opened, paths.secrets) !== undefined;
+    const fastReady = () =>
+      options.fastRuntime !== undefined ||
+      options.assistantRuntime !== undefined ||
+      readyFastLabel(opened, paths.secrets) !== undefined;
     const judge =
       options.judge === null
         ? undefined
         : (options.judge ??
           piJudge({
-            runtime: assistantRuntime,
-            ready: assistantReady,
+            runtime: fastRuntime,
+            ready: fastReady,
             failed: t('approval.why.judgeFailed'),
             onUsage: ({ provider, model, usage: rawUsage }) => {
               const usage = normalizePiUsage(rawUsage);
@@ -327,10 +340,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         ? undefined
         : (options.suggestClosureNext ??
           createClosureSuggester({
-            runtime: assistantRuntime,
+            runtime: fastRuntime,
             ready: () =>
-              options.assistantRuntime === undefined &&
-              readyLabel(opened, paths.secrets) !== undefined,
+              options.fastRuntime !== undefined ||
+              (options.assistantRuntime === undefined &&
+                readyFastLabel(opened, paths.secrets) !== undefined),
             onUsage: ({ provider, model, usage: rawUsage }) => {
               const sample = normalizePiUsage(rawUsage);
               if (!sample) return;
@@ -458,6 +472,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         }
       },
       runtime: assistantRuntime,
+      fastRuntime,
       label: () => readyLabel(open, paths.secrets),
       vision: () => readyVision(open, paths.secrets),
       sandboxAvailable: sandboxAvail,
@@ -600,7 +615,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       repoProvider: () => plugins.repositories(),
     });
     watchReconcilerRef = watchReconciler;
-    const triage = new SpeculativeTriage({ ledger, tasks });
+    const triage = new SpeculativeTriage({
+      ledger,
+      tasks,
+      fastModel: () => fastModelSpec(opened, paths.secrets),
+    });
     triageRef = triage;
     let stopping: Promise<void> | undefined;
     let settle!: () => void;

@@ -17,6 +17,7 @@ import { writeSecret } from '../platform/secret-file.ts';
 import {
   McpAuthError,
   McpClient,
+  isMcpInputSchemaDeclarable,
   type FetchLike,
   type McpCallResult,
   type McpToolDef,
@@ -39,6 +40,7 @@ export interface McpStdioSpec {
   command: string;
   args?: string[];
   env?: Record<string, string>;
+  cwd?: string;
 }
 
 export interface McpPluginSpec {
@@ -138,6 +140,80 @@ function readOAuthBundle(secretsDir: string | undefined, id: string): OAuthToken
   return undefined;
 }
 
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+/** Loader and shell injection variables that user-supplied stdio MCP env entries may never set. */
+const BLOCKED_ENV_KEYS = new Set([
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'LD_AUDIT',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'DYLD_FRAMEWORK_PATH',
+  'DYLD_FALLBACK_LIBRARY_PATH',
+  'BASH_ENV',
+  'ENV',
+  'NODE_OPTIONS',
+  'IFS',
+  'PROMPT_COMMAND',
+  'ZDOTDIR',
+]);
+
+export function isValidEnvKey(key: string): boolean {
+  return ENV_KEY_PATTERN.test(key);
+}
+
+export function isBlockedEnvKey(key: string): boolean {
+  return BLOCKED_ENV_KEYS.has(key.toUpperCase());
+}
+
+/** Parse multi-line `KEY=VALUE` env overrides, skipping blank lines, comments, and blocked keys. */
+export function parseEnvLines(raw: string | undefined): Record<string, string> {
+  if (!raw) return {};
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const value = trimmed.slice(eq + 1);
+    if (!isValidEnvKey(key) || isBlockedEnvKey(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+export function readStdioEnvSecrets(
+  secretsDir: string | undefined,
+  id: string,
+): Record<string, string> {
+  if (!secretsDir) return {};
+  try {
+    const parsed = JSON.parse(
+      readFileSync(join(secretsDir, `plugin-${id}-env.json`), 'utf8'),
+    ) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === 'string' && isValidEnvKey(key) && !isBlockedEnvKey(key)) {
+        out[key] = value;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function writeStdioEnvSecrets(
+  secretsDir: string | undefined,
+  id: string,
+  env: Record<string, string>,
+): void {
+  if (!secretsDir || Object.keys(env).length === 0) return;
+  writeSecret(join(secretsDir, `plugin-${id}-env.json`), `${JSON.stringify(env)}\n`);
+}
+
 function writeOAuthBundle(
   secretsDir: string | undefined,
   id: string,
@@ -165,6 +241,7 @@ function whyForEffect(effect: EffectKind, service: string): string | undefined {
 export function mcpPlugin(spec: McpPluginSpec, options: McpPluginOptions = {}): Plugin {
   const isOAuth = spec.server.transport === 'http' && spec.server.auth === 'oauth';
   const isBearer = spec.server.transport === 'http' && spec.server.auth === 'bearer';
+  const isStdio = spec.server.transport === 'stdio';
   const programs = spec.server.transport === 'stdio' ? [spec.server.command] : [];
 
   const toolAccessField = {
@@ -204,7 +281,17 @@ export function mcpPlugin(spec: McpPluginSpec, options: McpPluginOptions = {}): 
             hint: t('mcp.field.accessTokenHint'),
           },
         ]
-      : [toolAccessField];
+      : isStdio
+        ? [
+            toolAccessField,
+            {
+              key: 'extraEnv',
+              label: t('mcp.field.extraEnv'),
+              kind: 'secret' as const,
+              hint: t('mcp.field.extraEnvHint'),
+            },
+          ]
+        : [toolAccessField];
 
   return definePlugin({
     manifest: {
@@ -406,6 +493,14 @@ export function mcpPlugin(spec: McpPluginSpec, options: McpPluginOptions = {}): 
               }
             }
             setStatus({ status: 'idle', detail: t('mcp.status.connecting', { name: spec.name }) });
+            const stdioEnv =
+              spec.server.transport === 'stdio'
+                ? {
+                    ...(spec.server.env ?? {}),
+                    ...readStdioEnvSecrets(options.secretsDir, spec.id),
+                    ...parseEnvLines(ctx.config('extraEnv')),
+                  }
+                : undefined;
             const nextClient =
               spec.server.transport === 'http'
                 ? new McpClient({
@@ -419,18 +514,15 @@ export function mcpPlugin(spec: McpPluginSpec, options: McpPluginOptions = {}): 
                     transport: 'stdio',
                     command: spec.server.command,
                     ...(spec.server.args ? { args: spec.server.args } : {}),
-                    ...(spec.server.env ? { env: spec.server.env } : {}),
+                    ...(stdioEnv && Object.keys(stdioEnv).length > 0 ? { env: stdioEnv } : {}),
+                    ...(spec.server.cwd ? { cwd: spec.server.cwd } : {}),
                     ...(options.spawn ? { spawn: options.spawn } : {}),
                   });
-            try {
-              await nextClient.connect();
-              const discovered = await nextClient.listTools();
-              if (stopped) {
-                await nextClient.close();
-                return;
-              }
-              client = nextClient;
-              const classified = discovered.map((def) => ({
+            const applyDiscoveredTools = (discovered: McpToolDef[]) => {
+              const declarable = discovered.filter((def) =>
+                isMcpInputSchemaDeclarable(def.inputSchema),
+              );
+              const classified = declarable.map((def) => ({
                 def,
                 classified: classifyMcpTool(def, {
                   official: spec.official,
@@ -450,9 +542,43 @@ export function mcpPlugin(spec: McpPluginSpec, options: McpPluginOptions = {}): 
                 detail: readOnlyMode
                   ? t('mcp.status.connectedReadOnly', {
                       count: visible.length,
-                      total: discovered.length,
+                      total: declarable.length,
                     })
                   : t('mcp.status.connected', { count: visible.length }),
+              });
+            };
+            try {
+              await nextClient.connect();
+              const discovered = await nextClient.listTools();
+              if (stopped) {
+                await nextClient.close();
+                return;
+              }
+              client = nextClient;
+              applyDiscoveredTools(discovered);
+              nextClient.onToolsChanged(() => {
+                if (stopped || client !== nextClient) return;
+                void nextClient
+                  .listTools()
+                  .then((updated) => {
+                    if (stopped || client !== nextClient) return;
+                    applyDiscoveredTools(updated);
+                  })
+                  .catch(() => {
+                    // Keep last known tool list if a background refresh fails.
+                  });
+              });
+              nextClient.onClose(() => {
+                if (stopped || client !== nextClient) return;
+                client = undefined;
+                tools.splice(0, tools.length);
+                const tail = nextClient.stderrTail();
+                setStatus({
+                  status: 'error',
+                  detail: t('mcp.status.disconnected', {
+                    detail: ctx.redact(tail || t('mcp.status.exited')),
+                  }),
+                });
               });
             } catch (err) {
               await nextClient.close().catch(() => {});
