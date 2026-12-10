@@ -48,7 +48,6 @@ import {
   SheetItem,
   StatusMark,
   useSettle,
-  WorkingRing,
   type SettleGuard,
 } from './ui.tsx';
 
@@ -525,85 +524,6 @@ export function NeedsYouRow({
             {` · ${age}`}
           </Text>
         </View>
-        {item.triage?.status === 'running' && (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['1'] }}>
-            <WorkingRing size={10} borderWidth={1.5} color={theme.color.accent} />
-            <Text
-              style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
-            >
-              {t('triage.running')}
-            </Text>
-          </View>
-        )}
-        {item.triage?.status === 'done' && item.triage.summary && (
-          <View
-            style={{
-              marginTop: theme.space['1'],
-              borderRadius: theme.radius.row,
-              backgroundColor: theme.color['surface.sunken'],
-              paddingHorizontal: theme.space['3'],
-              paddingVertical: theme.space['2'],
-              gap: theme.space['2'],
-            }}
-          >
-            {item.triage.urgency === 'high' && (
-              <Text
-                style={[
-                  textStyle(theme, 'caption', 'medium'),
-                  { color: theme.color['status.needsYou'] },
-                ]}
-              >
-                {t('triage.urgencyHigh')}
-              </Text>
-            )}
-            <Text
-              numberOfLines={3}
-              style={[
-                textStyle(theme, 'secondary', 'regular'),
-                { color: theme.color['text.secondary'] },
-              ]}
-            >
-              {item.triage.summary}
-            </Text>
-            {canAsk && item.triage.options && item.triage.options.length > 0 && (
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space['2'] }}>
-                {item.triage.options.map((option) => (
-                  <Chip
-                    key={option.label}
-                    surface="page"
-                    disabled={offline}
-                    onPress={() => askAssistant(option.prompt)}
-                  >
-                    {option.label}
-                  </Chip>
-                ))}
-              </View>
-            )}
-            {item.triage.taskId && (
-              <Pressable
-                accessibilityRole="link"
-                onPress={() => {
-                  if (settle.settling()) return;
-                  router.push({
-                    pathname: '/task/[id]',
-                    params: { id: item.triage!.taskId! },
-                  });
-                }}
-                style={{
-                  alignSelf: 'flex-start',
-                  minHeight: 44,
-                  justifyContent: 'center',
-                }}
-              >
-                <Text
-                  style={[textStyle(theme, 'caption', 'medium'), { color: theme.color.accent }]}
-                >
-                  {t('triage.viewTask')}
-                </Text>
-              </Pressable>
-            )}
-          </View>
-        )}
         <Alert message={error} />
       </View>
 
@@ -702,52 +622,6 @@ export function NeedsYouRow({
           >
             {sheetMeta}
           </Text>
-          {item.triage?.status === 'done' && item.triage.summary && (
-            <View
-              style={{
-                marginTop: theme.space['2'],
-                borderRadius: theme.radius.row,
-                backgroundColor: theme.color['surface.sunken'],
-                paddingHorizontal: theme.space['3'],
-                paddingVertical: theme.space['2'],
-                gap: theme.space['2'],
-              }}
-            >
-              {item.triage.urgency === 'high' && (
-                <Text
-                  style={[
-                    textStyle(theme, 'caption', 'medium'),
-                    { color: theme.color['status.needsYou'] },
-                  ]}
-                >
-                  {t('triage.urgencyHigh')}
-                </Text>
-              )}
-              <Text
-                selectable
-                style={[
-                  textStyle(theme, 'secondary', 'regular'),
-                  { color: theme.color['text.secondary'] },
-                ]}
-              >
-                {item.triage.summary}
-              </Text>
-              {canAsk && item.triage.options && item.triage.options.length > 0 && (
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space['2'] }}>
-                  {item.triage.options.map((option) => (
-                    <Chip
-                      key={option.label}
-                      surface="page"
-                      disabled={offline}
-                      onPress={() => askAssistant(option.prompt)}
-                    >
-                      {option.label}
-                    </Chip>
-                  ))}
-                </View>
-              )}
-            </View>
-          )}
           {item.url && (
             <Pressable
               accessibilityRole="link"

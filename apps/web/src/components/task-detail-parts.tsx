@@ -183,7 +183,7 @@ export function TaskInitialGoal({
   expandedByDefault = false,
   resetKey,
 }: {
-  task: Pick<Task, 'goal' | 'mandate' | 'repository'>;
+  task: Pick<Task, 'goal' | 'repository'>;
   expandedByDefault?: boolean;
   resetKey?: string | undefined;
 }) {

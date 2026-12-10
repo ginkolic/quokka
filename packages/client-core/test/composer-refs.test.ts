@@ -84,7 +84,7 @@ test('filterProjectCandidates and filterSkillCandidates filter cleanly', () => {
           readonly: false,
           mode: 'git-worktree' as const,
         },
-        { source: 'local' as const, ref: 'docs', readonly: true, mode: 'read-only' as const },
+        { source: 'local' as const, ref: 'docs', readonly: false, mode: 'read-write' as const },
       ],
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',

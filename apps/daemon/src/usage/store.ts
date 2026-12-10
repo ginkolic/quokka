@@ -23,7 +23,6 @@ export const BACKGROUND_USAGE_SOURCES: readonly UsageSource[] = [
   'dreaming',
   'approval-judge',
   'epoch-summary',
-  'triage',
 ];
 
 const HOUR_MS = 60 * 60_000;
@@ -686,7 +685,7 @@ export class UsageStore {
         ...(entry.taskCount > 0 ? { taskCount: entry.taskCount } : {}),
       }));
 
-    // 5. Top tasks within range (both user tasks and triage tasks that consumed reported tokens)
+    // 5. Top tasks within range (tasks that consumed reported tokens)
     const taskRows = this.ledger.db
       .prepare(
         `SELECT

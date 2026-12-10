@@ -67,42 +67,29 @@ test('renderTaskBrief enforces 4-layer separation, tag escaping, runtime profile
         relativePath: '.quokka/attachments/orders.csv',
       },
     ],
-    mount: { alias: 'notes', mode: 'read-only', realPath: '/tmp/notes' },
     skills: manySkills,
     totalStagedSkills: manySkills.length,
-    mandate: 'readonly-compute',
     workspace: { kind: 'standalone' },
   };
-  const builtinPrompt = renderTaskBrief(builtinBrief, {
-    hasSystemPrompt: true,
+  const standalonePrompt = renderTaskBrief(builtinBrief, {
+    hasSystemPrompt: false,
     hasNativePlan: false,
   });
-  assert.match(builtinPrompt, /^<task-goal>\nCompute summary totals/);
-  assert.match(builtinPrompt, /<reference-data /);
+  assert.match(standalonePrompt, /^<task-goal>\nCompute summary totals/);
+  assert.match(standalonePrompt, /<reference-data /);
   assert.match(
-    builtinPrompt,
+    standalonePrompt,
     /Full content staged at: \.quokka\/context\/conversation-context\.md/,
   );
-  assert.doesNotMatch(builtinPrompt, /<\/source><\/reference-data>/);
-  assert.match(builtinPrompt, /&lt;\/source&gt;/);
-  assert.doesNotMatch(
-    builtinPrompt,
-    /Read-only local space "notes"/,
-    'builtin already states mount in systemPrompt',
-  );
-  assert.doesNotMatch(
-    builtinPrompt,
-    /<workspace-rules>/,
-    'builtin readonly-compute avoids duplicate workspace & research.json boilerplate',
-  );
-  assert.match(builtinPrompt, /skill-1, skill-2, skill-3/);
-  assert.doesNotMatch(builtinPrompt, /Does thing 1/, 'readonly-compute condenses >5 skills to IDs');
+  assert.doesNotMatch(standalonePrompt, /<\/source><\/reference-data>/);
+  assert.match(standalonePrompt, /&lt;\/source&gt;/);
+  assert.match(standalonePrompt, /<workspace-rules>/);
+  assert.match(standalonePrompt, /skill-1/);
 
   // 2. External worker with native plan (codex/acp) and explicit skillIds filter renders focused skills + concise research.json.
   const codexPrompt = renderTaskBrief(
     {
       ...builtinBrief,
-      mandate: 'workspace-write',
       workspace: { kind: 'git', branch: 'fix-140' },
       skills: [manySkills[0]!],
       skillsFiltered: true,
@@ -138,7 +125,6 @@ test('renderTaskBrief enforces 4-layer separation, tag escaping, runtime profile
   const mixedPrompt = renderTaskBrief(
     {
       ...builtinBrief,
-      mandate: 'workspace-write',
       workspace: {
         kind: 'repos',
         repos: [
@@ -209,7 +195,6 @@ async function setupDaemon(t: TestContext) {
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => runtime,
     runtimes: {
       codex: {

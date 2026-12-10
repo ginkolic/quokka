@@ -40,11 +40,7 @@ export function MobileTaskNextCard({ task, offline = false }: MobileTaskNextCard
   if (!closure) return null;
 
   const busy = busyId !== undefined;
-  const canDiscard =
-    task.workspaceState !== 'cleaned' &&
-    (task.mandate === 'workspace-write' ||
-      task.workspaceState === 'kept-dirty' ||
-      task.workspaceState === 'kept-unpushed');
+  const canDiscard = task.workspaceState !== 'cleaned';
 
   const run = async (
     key: string,

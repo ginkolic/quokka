@@ -34,7 +34,6 @@ describe('token usage web UI', () => {
       model: 'gpt-5.3-codex',
       createdAt: '2026-12-04T06:00:00Z',
       updatedAt: '2026-12-04T06:05:00Z',
-      mandate: 'workspace-write',
       usage: {
         reported: true,
         input: 62_100,

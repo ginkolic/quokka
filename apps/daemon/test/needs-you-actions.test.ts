@@ -117,7 +117,6 @@ async function setup(t: TestContext, ghFails = false) {
   models.setProvider(faux.provider);
   const running = await startDaemon({
     stateDir: join(tempDir(t), 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => ({
       label: 'pi · faux',
       thinking: 'off' as const,

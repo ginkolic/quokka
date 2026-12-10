@@ -8,7 +8,6 @@ import {
   type QueuedInstruction,
   type Task,
   type TaskClosure,
-  type TaskMandate,
   type TaskOrigin,
   type TaskOutputImage,
   type TaskRepository,
@@ -68,8 +67,6 @@ interface Row {
   pr_url: string | null;
   workspace_state: NonNullable<Task['workspaceState']> | null;
   origin: string | null;
-  mandate: TaskMandate;
-  inline: number;
   closure: string | null;
   project: string | null;
 }
@@ -205,8 +202,7 @@ function toRecord(
   const resultSummary = parseStoredResultSummary(row.result_summary);
   const closure = parseStoredClosure(row.closure);
   const repoDisplay = displayRepo(row.repo_name, row.repository);
-  const isReadonly = row.mandate === 'readonly-compute' || row.mandate === 'readonly-inspect';
-  const canRunAgain = Boolean(row.workspace || (row.repository && row.base_commit) || isReadonly);
+  const canRunAgain = Boolean(row.workspace || (row.repository && row.base_commit));
   const canResume =
     row.status === 'stopped' && Boolean(row.workspace) && row.workspace_state !== 'cleaned';
   return {
@@ -246,8 +242,6 @@ function toRecord(
     ...(origin ? { origin } : {}),
     ...(extra.queued.length > 0 ? { queued: extra.queued } : {}),
     ...(extra.research ? { research: extra.research } : {}),
-    mandate: row.mandate ?? 'workspace-write',
-    ...(row.inline ? { inline: true } : {}),
     ...(extra.usage ? { usage: extra.usage } : {}),
     ...(closure ? { closure } : {}),
     ...(row.project ? { project: row.project } : {}),
@@ -298,7 +292,6 @@ export interface TaskChange {
   prUrl?: string | null;
   workspaceState?: NonNullable<Task['workspaceState']> | null;
   origin?: TaskOrigin | null;
-  inline?: boolean;
   /** Universal post-turn closure and dynamic next actions; null clears it. */
   closure?: TaskClosure | null;
 }
@@ -323,8 +316,6 @@ export class TaskStore {
       branch?: string;
       intent?: string;
       origin?: TaskOrigin;
-      mandate?: TaskMandate;
-      inline?: boolean;
       project?: string;
       repos?: {
         name: string;
@@ -337,15 +328,13 @@ export class TaskStore {
     now = Date.now(),
   ): TaskRecord {
     const id = randomUUID();
-    const mandate: TaskMandate = input.mandate ?? 'workspace-write';
-    const inline = input.inline ? 1 : 0;
     return this.ledger.atomic(() => {
       this.ledger.db
         .prepare(
           `INSERT INTO task
              (id, title, goal, status, runtime, model, thinking, repository, repo_name, base, branch, intent, origin,
-              mandate, inline, project, created_at, updated_at, started_at, duration_ms)
-           VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+              project, created_at, updated_at, started_at, duration_ms)
+           VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         )
         .run(
           id,
@@ -360,8 +349,6 @@ export class TaskStore {
           input.branch ?? null,
           input.intent ?? null,
           input.origin ? JSON.stringify(input.origin) : null,
-          mandate,
-          inline,
           input.project ?? null,
           now,
           now,
@@ -633,7 +620,6 @@ export class TaskStore {
       columns.push(['workspace_state', change.workspaceState]);
     if (change.origin !== undefined)
       columns.push(['origin', change.origin ? JSON.stringify(change.origin) : null]);
-    if (change.inline !== undefined) columns.push(['inline', change.inline ? 1 : 0]);
     if (change.closure !== undefined) {
       const validated = change.closure ? validateTaskClosure(change.closure) : undefined;
       columns.push(['closure', validated ? JSON.stringify(validated) : null]);

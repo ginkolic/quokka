@@ -11,7 +11,6 @@ import { ApprovalGate, type GateOptions } from './approvals/gate.ts';
 import { t } from '@quokka/strings';
 import { UserError } from './shared/errors.ts';
 import { acpRuntime, runAcpTurn, type AcpRuntime } from './tasks/acp-worker.ts';
-import { builtinRuntime } from './tasks/builtin-worker.ts';
 import { codexRuntime } from './tasks/codex-worker.ts';
 import { detectExternalAgents } from './tasks/detect.ts';
 import { piCliRuntime } from './tasks/pi-cli-worker.ts';
@@ -21,7 +20,6 @@ import { createClosureJudge } from './tasks/closure-suggester.ts';
 import { TaskWatchReconciler } from './tasks/watch-reconciler.ts';
 import { TaskWatchdog, type WatchdogOptions } from './tasks/watchdog.ts';
 import { NeedsYouActions } from './needs-you/actions.ts';
-import { SpeculativeTriage } from './needs-you/triage.ts';
 import type { FeishuOptions } from '@quokka/plugin-feishu';
 import type { RunGh } from '@quokka/plugin-github';
 import type { WebOptions } from '@quokka/plugin-web';
@@ -43,7 +41,6 @@ import {
   fastModelSpec,
   loadFastRuntime,
   loadRuntime,
-  loadSavedRuntime,
   readyFastLabel,
   readyLabel,
   readyVision,
@@ -58,8 +55,6 @@ import { SkillRegistry } from './skills/store.ts';
 import { MemoryControl } from './memory/control.ts';
 import { Dreamer, type DreamerOptions } from './memory/dream.ts';
 import { Housekeeping } from './platform/housekeeping.ts';
-import { probeSandbox, probeSandboxAsync } from './sandbox/availability.ts';
-import { getCachedSandboxToolchain, probeSandboxToolchain } from './sandbox/toolchain.ts';
 import { piJudge, type ApprovalJudge } from './approvals/judge.ts';
 import { normalizePiUsage } from './usage/store.ts';
 import { DevicesControl } from './devices/control.ts';
@@ -80,7 +75,6 @@ export interface Daemon {
   readonly dreamer: Dreamer;
   readonly watchdog: TaskWatchdog;
   readonly watchReconciler: TaskWatchReconciler;
-  readonly triage: SpeculativeTriage;
   /** Where the daemon listens, such as http://127.0.0.1:4747. The API is under /api. */
   readonly url: string;
   /** A link that signs a browser in to the web app, valid for ten minutes. */
@@ -103,16 +97,12 @@ export interface DaemonOptions {
   mobileUpdatesDirs?: (string | undefined)[];
   /** Override base URL for rolling mobile OTA release sync (used in tests). */
   mobileOtaBaseUrl?: string;
-  /** Gate options; full access follows the sandbox's availability unless `fullAccess` is given. */
+  /** Gate options. */
   gate?: GateOptions;
-  /** The runtimes workers can use; agy and pi by default. */
+  /** The runtimes workers can use; agy, pi, and codex by default. */
   runtimes?: Record<string, WorkerRuntime>;
-  /** Override the built-in sandboxed micro-worker (`builtin`), for tests. */
-  builtinRuntime?: WorkerRuntime | null;
   /** The worker when the user has not picked one in Settings; the first runtime by default. */
   defaultRuntime?: string;
-  /** Override Sync-until-Async fast-path wait window in ms (used in tests). */
-  inlineWaitMs?: number;
   /**
    * Replace `gh` and cloning in the GitHub plugin, for tests. Replacing `gh` also stops it reading
    * notifications unless `poll` says otherwise.
@@ -283,15 +273,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               });
             },
           }));
-    if (options.gate?.fullAccess === undefined) {
-      await probeSandboxAsync({ stateRoot: paths.root });
-    }
-    await probeSandboxToolchain({ stateRoot: paths.root });
-    const sandboxAvail = options.gate?.fullAccess ?? (() => probeSandbox());
     const gate = new ApprovalGate(ledger, {
       ...(judge ? { judge } : {}),
       ...options.gate,
-      fullAccess: sandboxAvail,
       blockRules: [
         ...(options.gate?.blockRules ?? []),
         // A worker that switched to its own permissive mode would stop asking the gate.
@@ -311,28 +295,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         ? { externalDirs: options.skills.externalDirs }
         : {}),
     });
-    const builtin =
-      options.builtinRuntime === null
-        ? undefined
-        : (options.builtinRuntime ??
-          builtinRuntime({
-            runtime:
-              options.assistantRuntime ??
-              ((override) =>
-                loadSavedRuntime(opened, paths.secrets, override?.model, override?.thinking)),
-            ready: assistantReady,
-            get plugins(): PluginHost {
-              return pluginsRef!;
-            },
-            skills,
-            stateRoot: paths.root,
-            sandboxAvailable: sandboxAvail,
-            toolchain: () => getCachedSandboxToolchain(),
-          }));
     const fallback = options.defaultRuntime ?? Object.keys(runtimes)[0]!;
     let assistantRef: MainAssistant | undefined;
     let watchdogRef: TaskWatchdog | undefined;
-    let triageRef: SpeculativeTriage | undefined;
     let mcpGatewayRef: QuokkaMcpGateway | undefined;
     let apiUrl: string | undefined;
     const closureJudge =
@@ -349,7 +314,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               const sample = normalizePiUsage(rawUsage);
               if (!sample) return;
               opened.usage.record({
-                source: 'triage',
+                source: 'task',
                 runtime: 'pi',
                 ...(provider ? { provider } : {}),
                 ...(model ? { model } : {}),
@@ -368,7 +333,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       gate,
       workspaces: paths.workspaces,
       runtimes,
-      ...(builtin ? { builtinRuntime: builtin } : {}),
       skills,
       get mcpGateway() {
         return mcpGatewayRef;
@@ -384,9 +348,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         return available ? available[0] : fallback;
       },
       repoProvider: () => pluginsRef?.repositories(),
-      onTaskEnded: (task, meta) => {
+      onTaskEnded: (task) => {
         watchdogRef?.check();
-        if (!meta.inlineCompleted) assistantRef?.notifyTaskEnded(task);
+        assistantRef?.notifyTaskEnded(task);
       },
       enabledCapabilities: () =>
         (pluginsRef?.list() ?? []).filter((p) => p.on).map((p) => p.name || p.id),
@@ -446,7 +410,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         };
       },
       appOrigins: () => devices.remoteOrigins(),
-      onItemsReconciled: () => triageRef?.check(),
       ...(options.runProgram ? { run: options.runProgram } : {}),
     });
     pluginsRef = plugins;
@@ -492,9 +455,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       fastRuntime,
       label: () => readyLabel(open, paths.secrets),
       vision: () => readyVision(open, paths.secrets),
-      sandboxAvailable: sandboxAvail,
-      sandboxToolchain: () => getCachedSandboxToolchain(),
-      ...(options.inlineWaitMs === undefined ? {} : { inlineWaitMs: options.inlineWaitMs }),
     });
     assistantRef = assistant;
     if (options.createBrief !== false) ensureBrief(ledger);
@@ -541,7 +501,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       plugins,
       mcpOptions,
       detectedAgents: () => detectExternalAgents(),
-      onTriageEnabled: () => triageRef?.check(),
       reposDir: paths.repos,
     });
     const dreamer = new Dreamer({
@@ -632,12 +591,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       repoProvider: () => plugins.repositories(),
     });
     watchReconcilerRef = watchReconciler;
-    const triage = new SpeculativeTriage({
-      ledger,
-      tasks,
-      fastModel: () => fastModelSpec(opened, paths.secrets),
-    });
-    triageRef = triage;
     let stopping: Promise<void> | undefined;
     let settle!: () => void;
     const stopped = new Promise<void>((resolve) => (settle = resolve));
@@ -648,7 +601,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         // Writers first, then readers, then the ledger they share.
         await plugins.stop();
         mcpGateway.close();
-        await triage.stop();
         await watchReconciler.stop();
         stopWatchdogEvents();
         await watchdog.stop();
@@ -686,7 +638,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       dreamer,
       watchdog,
       watchReconciler,
-      triage,
       url: api.url,
       signInUrl,
       stopped,

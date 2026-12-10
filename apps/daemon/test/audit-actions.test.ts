@@ -50,7 +50,6 @@ async function setup(
     judge: options.judge === undefined ? null : options.judge,
     ...(options.github ? { github: options.github } : {}),
     gate: {
-      fullAccess: () => ({ available: true }),
       ...(options.blockRules ? { blockRules: options.blockRules } : {}),
     },
   });

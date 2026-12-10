@@ -49,7 +49,6 @@ import {
   signedInProviders,
 } from '../assistant/config.ts';
 import { SubscriptionSignIn } from '../assistant/signin.ts';
-import { TRIAGE_ENABLED_KEY } from '../needs-you/triage.ts';
 import type { AuditRow, Ledger } from '../platform/ledger.ts';
 import {
   browseDirectories,
@@ -59,8 +58,6 @@ import {
   validateNewMount,
 } from '../platform/mounts.ts';
 import { prepareProjectChange } from '../platform/projects.ts';
-import { getCachedSandboxToolchain } from '../sandbox/toolchain.ts';
-import { BUILTIN_RUNTIME_NAME } from '../tasks/builtin-worker.ts';
 import { listCachedRepos } from '../tasks/repos.ts';
 import type { TaskRunner } from '../tasks/runner.ts';
 import { readWorkerConfig, writeWorkerConfig } from '../tasks/worker.ts';
@@ -88,9 +85,8 @@ export class SettingsError extends Error {
 
 const MOUNT_MODE_LABEL: Record<
   LocalMountMode,
-  'mounts.mode.readOnly' | 'mounts.mode.readWrite' | 'mounts.mode.gitWorktree'
+  'mounts.mode.readWrite' | 'mounts.mode.gitWorktree'
 > = {
-  'read-only': 'mounts.mode.readOnly',
   'read-write': 'mounts.mode.readWrite',
   'git-worktree': 'mounts.mode.gitWorktree',
 };
@@ -147,7 +143,6 @@ export class SettingsControl {
   private readonly plugins: PluginHost | undefined;
   private readonly mcpOptions: McpPluginOptions | undefined;
   private readonly detectedAgents: (() => DetectedAgent[]) | undefined;
-  private readonly onTriageEnabled: (() => void) | undefined;
   private readonly reposDir: string | undefined;
   private readonly signIn: SubscriptionSignIn;
   private readonly workerModelCache = new Map<
@@ -177,8 +172,6 @@ export class SettingsControl {
     mcpOptions?: McpPluginOptions;
     /** Scans additional external agent CLIs installed on this computer. */
     detectedAgents?: () => DetectedAgent[];
-    /** Called when the user turns on automatic read-only event triage. */
-    onTriageEnabled?: () => void;
     /** Cached provider repositories directory (`<stateDir>/repos`) for composer suggestions. */
     reposDir?: string;
   }) {
@@ -192,7 +185,6 @@ export class SettingsControl {
     this.plugins = options.plugins;
     this.mcpOptions = options.mcpOptions;
     this.detectedAgents = options.detectedAgents;
-    this.onTriageEnabled = options.onTriageEnabled;
     this.reposDir = options.reposDir;
     this.signIn = new SubscriptionSignIn({
       ledger: this.ledger,
@@ -222,7 +214,6 @@ export class SettingsControl {
     const setup = assistantSettings(this.ledger);
     const activeGatewayUrl =
       setup?.auth === 'gateway' ? gatewayBaseUrl(this.ledger, setup.provider) : undefined;
-    const full = this.gate.fullAccess();
     return {
       assistant: {
         ...(setup
@@ -255,13 +246,6 @@ export class SettingsControl {
       approvals: {
         mode: this.gate.mode(),
         auto: this.gate.autoAvailable(),
-        fullAccess: full.available,
-        ...(full.available
-          ? {}
-          : {
-              fullAccessReason: full.reason,
-              ...(full.detail ? { fullAccessDetail: full.detail } : {}),
-            }),
       },
       workers: (() => {
         const detected = this.detectedAgents?.();
@@ -295,27 +279,9 @@ export class SettingsControl {
               : {}),
           };
         });
-        const builtin = this.tasks.hasBuiltin()
-          ? (() => {
-              const cfg = readWorkerConfig(this.ledger, BUILTIN_RUNTIME_NAME);
-              const tc = getCachedSandboxToolchain();
-              const toolchains = [
-                ...(tc.shellAvailable === false ? [] : [tc.shell]),
-                ...tc.interpreters.map((i) => i.name),
-              ];
-              return {
-                sandboxAvailable: full.available,
-                ...(!full.available && full.reason ? { sandboxReason: full.reason } : {}),
-                toolchains,
-                ...(cfg.model ? { model: cfg.model } : {}),
-                ...(cfg.thinking ? { thinking: cfg.thinking } : {}),
-              };
-            })()
-          : undefined;
         return {
           runtime: this.tasks.defaultRuntime(),
           runtimes,
-          ...(builtin ? { builtin } : {}),
           ...(detected && detected.length > 0 ? { detected } : {}),
         };
       })(),
@@ -329,7 +295,6 @@ export class SettingsControl {
         const cached = this.reposDir ? listCachedRepos(this.reposDir) : [];
         return cached.length > 0 ? { cachedRepos: cached } : {};
       })(),
-      triage: { enabled: this.ledger.setting(TRIAGE_ENABLED_KEY) === 'on' },
       grants: withMemoryNotes(this.ledger, this.gate.grants()),
       askRules: this.gate.askRules(),
       devices: this.devices?.view(thisDevice) ?? { devices: [], connections: [] },
@@ -671,24 +636,6 @@ export class SettingsControl {
     }
   }
 
-  private syncLocalFolderModes(
-    repos: readonly { source: string; ref: string; readonly: boolean }[],
-  ): void {
-    const allProjects = this.ledger.projects.list();
-    for (const r of repos) {
-      if (r.source !== 'local') continue;
-      const mount = this.ledger.mounts.get(r.ref);
-      if (!mount || mount.mode === 'git-worktree') continue;
-      const anyWritable = allProjects.some((p) =>
-        p.repositories.some((pr) => pr.source === 'local' && pr.ref === r.ref && !pr.readonly),
-      );
-      const desired: LocalMountMode = anyWritable ? 'read-write' : 'read-only';
-      if (mount.mode !== desired) {
-        this.ledger.mounts.update(mount.alias, { alias: mount.alias, mode: desired });
-      }
-    }
-  }
-
   /** Add a project: a named set of local folders (or repositories), recorded in audit trail. */
   async addProject(body: unknown): Promise<Settings> {
     const project = await prepareProjectChange(body, this.ledger, dirname(this.secrets));
@@ -707,7 +654,6 @@ export class SettingsControl {
             this.ledger.mounts.add(m.alias, m.path, m.mode);
           }
           this.ledger.projects.save(project);
-          this.syncLocalFolderModes(project.repositories);
           this.ledger.events.append({ type: 'settings.changed' });
         }),
     );
@@ -738,7 +684,6 @@ export class SettingsControl {
             this.ledger.mounts.add(m.alias, m.path, m.mode);
           }
           this.ledger.projects.save(project, id);
-          this.syncLocalFolderModes(project.repositories);
           this.pruneOrphanMounts(oldLocalAliases);
           this.ledger.events.append({ type: 'settings.changed' });
         }),
@@ -770,23 +715,6 @@ export class SettingsControl {
     return this.view();
   }
 
-  /** Enable or disable automatic read-only triage for incoming event-source items. */
-  async setTriage(body: unknown): Promise<Settings> {
-    const enabled = ((body ?? {}) as Record<string, unknown>)['enabled'];
-    if (typeof enabled !== 'boolean') throw new UserError(t('api.badBody'));
-    const what = t(enabled ? 'settings.op.triageOn' : 'settings.op.triageOff');
-    await this.record(
-      { tool: 'settings.triage', what, where: t('settings.where'), preview: what },
-      () =>
-        this.ledger.atomic(() => {
-          this.ledger.setSetting(TRIAGE_ENABLED_KEY, enabled ? 'on' : 'off');
-          this.ledger.events.append({ type: 'settings.changed' });
-        }),
-    );
-    if (enabled) this.onTriageEnabled?.();
-    return this.view();
-  }
-
   async setWorker(body: unknown): Promise<Settings> {
     const runtime = ((body ?? {}) as Record<string, unknown>)['runtime'];
     if (typeof runtime !== 'string' || !this.tasks.runtimes().some((r) => r.name === runtime))
@@ -813,7 +741,6 @@ export class SettingsControl {
     const setup = assistantSettings(this.ledger);
     if (setup) {
       out['assistant'] = setup.model;
-      out[BUILTIN_RUNTIME_NAME] = `${setup.provider}/${setup.model}`;
     }
     for (const [runtime, cached] of this.workerModelCache.entries()) {
       if (cached.catalog.currentModel) out[runtime] = cached.catalog.currentModel;
@@ -823,26 +750,6 @@ export class SettingsControl {
 
   /** Probe available models and thinking levels for one worker runtime (cached 5m unless refresh). */
   async workerModels(runtime: string, refresh = false): Promise<WorkerModelCatalog> {
-    if (runtime === BUILTIN_RUNTIME_NAME && this.tasks.hasBuiltin()) {
-      const setup = assistantSettings(this.ledger);
-      const saved = savedModels(this.ledger);
-      return {
-        runtime: BUILTIN_RUNTIME_NAME,
-        supported: true,
-        ...(setup ? { currentModel: `${setup.provider}/${setup.model}` } : {}),
-        ...(setup?.thinking ? { currentThinking: setup.thinking } : {}),
-        models: saved.map((entry) => ({
-          id: `${entry.provider}/${entry.model}`,
-          name: `${entry.provider} · ${entry.model}`,
-          provider: entry.provider,
-          thinking: ['none', 'minimal', 'low', 'medium', 'high'],
-          ...(entry.thinking ? { defaultThinking: entry.thinking } : {}),
-          ...(setup && setup.provider === entry.provider && setup.model === entry.model
-            ? { isDefault: true }
-            : {}),
-        })),
-      };
-    }
     const found = this.tasks.runtimes().find((r) => r.name === runtime);
     if (!found) throw new SettingsError(404, t('task.unknownRuntime', { runtime }));
     if (found.unavailable) {
@@ -1013,10 +920,8 @@ export class SettingsControl {
 
   /** Save or clear one worker runtime's default model, thinking, and native approval mode. */
   async setWorkerConfig(runtime: string, body: unknown): Promise<Settings> {
-    const isBuiltin = runtime === BUILTIN_RUNTIME_NAME && this.tasks.hasBuiltin();
     const runtimeInfo = this.tasks.runtimes().find((r) => r.name === runtime);
-    if (!isBuiltin && !runtimeInfo)
-      throw new SettingsError(404, t('task.unknownRuntime', { runtime }));
+    if (!runtimeInfo) throw new SettingsError(404, t('task.unknownRuntime', { runtime }));
     if (!body || typeof body !== 'object' || Array.isArray(body))
       throw new UserError(t('api.badBody'));
     const change = body as Record<string, unknown>;
@@ -1061,21 +966,8 @@ export class SettingsControl {
         : rawApprovalMode === null || rawApprovalMode.trim() === ''
           ? undefined
           : rawApprovalMode.trim();
-    if (isBuiltin) {
-      if (
-        nextModel &&
-        !savedModels(this.ledger).some((entry) => `${entry.provider}/${entry.model}` === nextModel)
-      ) {
-        throw new UserError(t('settings.workers.builtinBadModel'));
-      }
-      if (nextThinking && !isThinkingLevel(nextThinking)) {
-        throw new UserError(t('api.badBody'));
-      }
-      if (nextApprovalMode !== undefined) {
-        throw new UserError(t('settings.workers.badApprovalMode'));
-      }
-    } else if (nextApprovalMode !== undefined) {
-      const supported = runtimeInfo?.approvalModes ?? [];
+    if (nextApprovalMode !== undefined) {
+      const supported = runtimeInfo.approvalModes ?? [];
       if (!supported.some((m) => m.id === nextApprovalMode)) {
         throw new UserError(t('settings.workers.badApprovalMode'));
       }
@@ -1389,12 +1281,6 @@ export class SettingsControl {
       },
       () => {
         forgetModel(this.ledger, this.secrets, target);
-        const builtinCfg = readWorkerConfig(this.ledger, BUILTIN_RUNTIME_NAME);
-        if (builtinCfg.model === `${provider}/${model}`) {
-          writeWorkerConfig(this.ledger, BUILTIN_RUNTIME_NAME, {
-            ...(builtinCfg.thinking ? { thinking: builtinCfg.thinking } : {}),
-          });
-        }
         this.ledger.events.append({ type: 'settings.changed' });
       },
     );
@@ -1404,8 +1290,6 @@ export class SettingsControl {
   async setApprovalMode(body: unknown): Promise<Settings> {
     const mode = ((body ?? {}) as Record<string, unknown>)['mode'];
     if (mode !== 'ask' && mode !== 'auto' && mode !== 'full') throw new UserError(t('api.badBody'));
-    if (mode === 'full' && !this.gate.fullAccess().available)
-      throw new SettingsError(409, t('settings.fullUnavailable'));
     if (mode === 'auto' && !this.gate.autoAvailable())
       throw new SettingsError(409, t('settings.autoUnavailable'));
     const label = t(`settings.mode.${mode}`);

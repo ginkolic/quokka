@@ -32,7 +32,6 @@ import {
   type TaskProposalRow,
 } from '../assistant/proposal.ts';
 import type { AuditDecider, Ledger } from '../platform/ledger.ts';
-import type { SandboxAvailability } from '../sandbox/domains.ts';
 import { ENDED } from '../tasks/store.ts';
 import { isFailedJudgement, type ApprovalJudge } from './judge.ts';
 import { classifyAskReason, isApprovalMode, isApprovalReasonCode } from './reason.ts';
@@ -91,7 +90,7 @@ export interface Operation {
   readOutside?: boolean;
   /**
    * True for general shell/command execution tools (`acp.execute`, `codex.command`, `pi.bash`,
-   * `pi.powershell`, `builtin.exec_unsandboxed`) whose actual reversibility and outbound network
+   * `pi.powershell`) whose actual reversibility and outbound network
    * behavior depend on the exact command text rather than the tool type alone.
    */
   shellCommand?: boolean;
@@ -315,11 +314,6 @@ export interface GateOptions {
   blockRules?: BlockRule[];
   /** How long a card in an unwatched task waits before it expires. */
   expireMs?: number;
-  /**
-   * Whether full access may be used: only while the sandbox is available (PRODUCT 5). Otherwise a
-   * stored "full" counts as "ask". Available by default.
-   */
-  fullAccess?: () => SandboxAvailability;
   /** The approval model for Auto; without one, Auto cannot be picked and counts as Ask. */
   judge?: ApprovalJudge;
 }
@@ -330,7 +324,6 @@ export class ApprovalGate {
   private readonly ledger: Ledger;
   private readonly blockRules: BlockRule[];
   private readonly expireMs: number;
-  private readonly fullAccessCheck: () => SandboxAvailability;
   private readonly judge: ApprovalJudge | undefined;
   /** Requests waiting on a card, by approval id. */
   private readonly waiting = new Map<string, (settled: Settled) => void>();
@@ -341,19 +334,17 @@ export class ApprovalGate {
     this.ledger = ledger;
     this.blockRules = options.blockRules ?? [];
     this.expireMs = options.expireMs ?? 15 * 60_000;
-    this.fullAccessCheck = options.fullAccess ?? (() => ({ available: true }));
     this.judge = options.judge;
     this.voidLeftovers();
   }
 
   /**
    * The mode in effect. Until the user picks one, it is Auto once a model is set up to judge
-   * with, and Ask before that. A stored "full" counts as "ask" while full access is unavailable,
-   * and a stored "auto" while no model is set up.
+   * with, and Ask before that. A stored "auto" counts as "ask" while no model is set up.
    */
   mode(): ApprovalMode {
     const stored = this.ledger.setting(MODE_KEY);
-    if (stored === 'full' && this.fullAccess().available) return 'full';
+    if (stored === 'full') return 'full';
     if ((stored === 'auto' || stored === undefined) && this.autoAvailable()) return 'auto';
     return 'ask';
   }
@@ -363,15 +354,8 @@ export class ApprovalGate {
     return this.judge?.ready() ?? false;
   }
 
-  /** Whether full access may be picked now, and why not when it may not. */
-  fullAccess(): SandboxAvailability {
-    return this.fullAccessCheck();
-  }
-
-  /** Throws when full access is picked while it is unavailable. */
+  /** Throws when Auto is picked while unavailable. */
   setMode(mode: ApprovalMode): void {
-    if (mode === 'full' && !this.fullAccess().available)
-      throw new Error('full access is unavailable');
     if (mode === 'auto' && !this.autoAvailable()) throw new Error('auto is unavailable');
     this.ledger.atomic(() => {
       this.ledger.setSetting(MODE_KEY, mode);
@@ -887,7 +871,7 @@ export class ApprovalGate {
             op.proposal.thinking ?? null,
             op.proposal.repository ?? null,
             op.proposal.branch ?? null,
-            op.proposal.mandate ?? null,
+            null,
             op.proposal.where,
             op.proposal.summary,
             op.proposal.goal,

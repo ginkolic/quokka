@@ -10,7 +10,6 @@ import type {
   NextActionExecutor,
   TaskClosure,
   TaskClosureStage,
-  TaskMandate,
   TaskOrigin,
   TaskResultSummary,
   TaskWatch,
@@ -386,8 +385,6 @@ export interface EvaluateClosureInput {
   turnNum?: number;
   /** Worker's final reply text for this turn (bounded before sending to the Closure Judge). */
   replyText?: string;
-  mandate: TaskMandate;
-  inline?: boolean;
   watched: boolean;
   origin?: TaskOrigin;
   workspacePath?: string;
@@ -487,11 +484,7 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
     !isGitWritable && (input.inPlace || (hasReposList && gitRepos.length === 0)),
   );
   const isStandalone = Boolean(
-    !isGitWritable &&
-    !isInPlace &&
-    input.workspacePath &&
-    existsSync(input.workspacePath) &&
-    input.mandate !== 'readonly-compute',
+    !isGitWritable && !isInPlace && input.workspacePath && existsSync(input.workspacePath),
   );
 
   // Inspect physical workspace state (strictly scoped to real isolated git worktrees).
@@ -569,8 +562,8 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
     ...(workspaceState ? { workspaceState } : {}),
   };
 
-  // Anti-noise guard: inline turns and unattended routine runs stay silent and self-settled.
-  if (input.inline || !input.watched || input.origin?.kind === 'routine') {
+  // Anti-noise guard: unattended routine runs stay silent and self-settled.
+  if (!input.watched || input.origin?.kind === 'routine') {
     return { closure: null, pendingNext: false, ...gitMeta };
   }
 

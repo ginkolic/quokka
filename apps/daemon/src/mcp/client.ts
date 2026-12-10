@@ -17,7 +17,7 @@ import {
   type McpTransport,
   type Tool,
 } from '@earendil-works/pi-mcp';
-import { shellEnvironment } from '../sandbox/sandbox.ts';
+import { shellEnvironment } from '../platform/process.ts';
 import type { McpToolAnnotations } from './effects.ts';
 
 export { isMcpInputSchemaDeclarable, normalizeMcpInputSchema };

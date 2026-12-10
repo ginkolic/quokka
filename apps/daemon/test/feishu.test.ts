@@ -57,8 +57,7 @@ interface FakeFeishuOptions {
 /** A fake Feishu: records what the bot sends and lets the test speak as people there. */
 function fakeFeishu(
   downloadsOrOptions:
-    | Record<string, { bytes: Uint8Array; mimeType?: string }>
-    | FakeFeishuOptions = {},
+    Record<string, { bytes: Uint8Array; mimeType?: string }> | FakeFeishuOptions = {},
 ) {
   const isOpts =
     'downloads' in downloadsOrOptions ||
@@ -109,7 +108,12 @@ function fakeFeishu(
           ? {
               sendMarkdown: async (to: string, content: string, title?: string) => {
                 const id = `m${++n}`;
-                sent.push({ to, text: content, markdown: { content, ...(title ? { title } : {}) }, id });
+                sent.push({
+                  to,
+                  text: content,
+                  markdown: { content, ...(title ? { title } : {}) },
+                  id,
+                });
                 return id;
               },
             }
@@ -177,9 +181,7 @@ function fakeFeishu(
 async function setup(
   t: TestContext,
   register?: Register,
-  downloads:
-    | Record<string, { bytes: Uint8Array; mimeType?: string }>
-    | FakeFeishuOptions = {},
+  downloads: Record<string, { bytes: Uint8Array; mimeType?: string }> | FakeFeishuOptions = {},
   stateDirOverride?: string,
 ) {
   const feishu = fakeFeishu(downloads);
@@ -190,7 +192,6 @@ async function setup(
   const running = await startDaemon({
     createBrief: false,
     stateDir,
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => ({
       label: 'pi · faux',
       thinking: 'off' as const,
@@ -225,9 +226,7 @@ async function setup(
 /** Turn Feishu on, fill it in and bind `ou_me`. */
 async function bound(
   t: TestContext,
-  downloads:
-    | Record<string, { bytes: Uint8Array; mimeType?: string }>
-    | FakeFeishuOptions = {},
+  downloads: Record<string, { bytes: Uint8Array; mimeType?: string }> | FakeFeishuOptions = {},
 ) {
   const s = await setup(t, undefined, downloads);
   await s.call('/settings/plugins/feishu', 'PUT', { on: true });
@@ -1010,10 +1009,7 @@ test('Feishu coalesces multi-turn tool preludes and forwards assistant-generated
     enableOutboundMedia: true,
   });
   script(
-    fauxAssistantMessage([
-      fauxText('我先查一下当前状态。'),
-      fauxToolCall('get_status', {}),
-    ]),
+    fauxAssistantMessage([fauxText('我先查一下当前状态。'), fauxToolCall('get_status', {})]),
     fauxAssistantMessage([fauxText('状态正常，一切就绪。')]),
   );
   await feishu.say('ou_me', '现在状态怎么样？', { messageId: 'om_multi_1' });

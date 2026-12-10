@@ -36,11 +36,7 @@ export function TaskNextCard({ task, offline = false, settle }: TaskNextCardProp
   if (!closure) return null;
 
   const busy = busyId !== undefined;
-  const canDiscard =
-    task.workspaceState !== 'cleaned' &&
-    (task.mandate === 'workspace-write' ||
-      task.workspaceState === 'kept-dirty' ||
-      task.workspaceState === 'kept-unpushed');
+  const canDiscard = task.workspaceState !== 'cleaned';
 
   const runAction = async (
     key: string,

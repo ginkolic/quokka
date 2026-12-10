@@ -315,7 +315,6 @@ test('createTask and instructTask send direct launcher and per-turn model/thinki
     {
       title: 'Fix bug',
       goal: 'Fix bug in parser',
-      mandate: 'readonly-inspect',
       repository: 'org/repo',
       runtime: 'codex',
       model: 'gpt-5.4',
@@ -329,7 +328,6 @@ test('createTask and instructTask send direct launcher and per-turn model/thinki
   assert.deepEqual(calls[0]?.body, {
     title: 'Fix bug',
     goal: 'Fix bug in parser',
-    mandate: 'readonly-inspect',
     repository: 'org/repo',
     runtime: 'codex',
     model: 'gpt-5.4',

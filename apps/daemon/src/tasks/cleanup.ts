@@ -279,11 +279,8 @@ export async function cleanReadonlyCaches(
   for (const task of ledger.tasks.withWorkspace()) {
     if (options.signal?.aborted) break;
     if (task.branch || (task.repos?.length ?? 0) > 0) continue;
-    const isReadonlyScratch =
-      !task.repositoryPath &&
-      (task.mandate === 'readonly-compute' || task.mandate === 'readonly-inspect');
     const isDetachedRepoCopy = Boolean(task.repositoryPath);
-    if (!isReadonlyScratch && !isDetachedRepoCopy) continue;
+    if (!isDetachedRepoCopy) continue;
     if (task.workspaceState === 'kept-dirty' || task.workspaceState === 'kept-unpushed') continue;
     if (!ENDED.includes(task.status) || Date.parse(task.updatedAt) > before) continue;
     if (task.closure?.stage === 'pending-next' || task.closure?.stage === 'watching') continue;

@@ -612,15 +612,16 @@ export class PluginHost {
           }
         },
         ...(this.options.readAttachment
-          ? { readAttachment: (attachmentId: string) => this.options.readAttachment?.(attachmentId) }
+          ? {
+              readAttachment: (attachmentId: string) => this.options.readAttachment?.(attachmentId),
+            }
           : {}),
         subscribe: (listener) => {
           const stop = ledger.events.subscribe((event) => {
             if (!on()) return;
             let update: ChannelUpdate | undefined;
             if (event.data.type === 'assistant.message') {
-              const fromChannel =
-                event.data.message.role === 'user' && this.sendingPlugin === id;
+              const fromChannel = event.data.message.role === 'user' && this.sendingPlugin === id;
               update = {
                 kind: 'message',
                 message: event.data.message,

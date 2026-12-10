@@ -168,7 +168,6 @@ test('Daemon MCP Gateway exposes enabled plugins and skills with per-task tokens
     runtimes: { fake: fakeRuntime },
     defaultRuntime: 'fake',
     skills: { externalDirs: [] },
-    gate: { fullAccess: () => ({ available: true }) },
   });
   t.after(() => daemon.stop());
 

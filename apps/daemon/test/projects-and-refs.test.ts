@@ -12,12 +12,12 @@ import { Ledger } from '../src/platform/ledger.ts';
 import { acpRuntime } from '../src/tasks/acp-worker.ts';
 import { cleanWorkspaces } from '../src/tasks/cleanup.ts';
 import { resolveRepoSet } from '../src/tasks/repo-set.ts';
-import { tempDir } from './helpers.ts';
+import { mountTempDir, tempDir } from './helpers.ts';
 
 const agentScript = fileURLToPath(new URL('./fixtures/fake-acp-agent.ts', import.meta.url));
 
 function initGitRepo(t: TestContext, name: string): string {
-  const dir = join(tempDir(t), name);
+  const dir = join(mountTempDir(t), name);
   mkdirSync(dir, { recursive: true });
   execFileSync('git', ['init', '-q', '-b', 'main', dir]);
   writeFileSync(join(dir, 'README.md'), `# ${name}\n`);
@@ -47,7 +47,7 @@ function makeApi(running: Daemon) {
 
 test('settings projects create, update, and clean up multi-folder local projects by host path', async (t) => {
   const gitDir = initGitRepo(t, 'shop-web');
-  const docsDir = join(tempDir(t), 'design-specs');
+  const docsDir = join(mountTempDir(t), 'design-specs');
   mkdirSync(docsDir, { recursive: true });
   writeFileSync(join(docsDir, 'spec.md'), '# Specs\n');
 
@@ -85,7 +85,7 @@ test('settings projects create, update, and clean up multi-folder local projects
   assert.equal(proj.repositories[0]!.available, true);
   assert.ok(proj.repositories[0]!.path);
 
-  // 2. Update the project to include an ordinary read-only folder alongside the Git repo.
+  // 2. Update the project to include an ordinary folder alongside the Git repo (ordinary folders are always read-write).
   const updateRes = await api(`/settings/projects/${encodeURIComponent(proj.id)}`, {
     method: 'PUT',
     body: JSON.stringify({
@@ -100,16 +100,16 @@ test('settings projects create, update, and clean up multi-folder local projects
   const updated = (await updateRes.json()) as Settings;
   const proj2 = updated.projects!.find((p) => p.id === proj.id)!;
   assert.equal(proj2.repositories.length, 2);
-  assert.equal(proj2.repositories[1]!.mode, 'read-only');
-  assert.equal(proj2.repositories[1]!.readonly, true);
+  assert.equal(proj2.repositories[1]!.mode, 'read-write');
+  assert.equal(proj2.repositories[1]!.readonly, false);
 
-  // 3. resolveRepoSet resolves both the git repo and the read-only plain folder.
+  // 3. resolveRepoSet resolves both the git repo and the ordinary folder (always writable).
   const resolved = resolveRepoSet(running.ledger, '电商前后端', undefined)!;
   assert.equal(resolved.project, '电商前后端');
   assert.equal(resolved.repos.length, 2);
   assert.equal(resolved.repos[0]!.access, 'write');
-  assert.equal(resolved.repos[1]!.access, 'readonly');
-  assert.equal(resolved.hasInPlaceWrite, undefined);
+  assert.equal(resolved.repos[1]!.access, 'write');
+  assert.equal(resolved.hasInPlaceWrite, true);
 
   // 4. Removing the project prunes its orphaned mounts cleanly.
   const removeRes = await api(`/settings/projects/${encodeURIComponent(proj.id)}`, {
@@ -184,7 +184,7 @@ test('multi-folder project with ordinary folder links safely and cleanup never d
 
 test('explicit composer refs persist on ChatMessage, inject [refs] into prompt, and validate errors', async (t) => {
   const dir = tempDir(t);
-  const folder = join(dir, 'my-proj');
+  const folder = join(mountTempDir(t), 'my-proj');
   mkdirSync(folder, { recursive: true });
 
   const capturedContexts: { systemPrompt?: string; userText: string }[] = [];
@@ -308,7 +308,7 @@ test('migration v45 promotes standalone local mounts into single-folder projects
 
   // Open a fresh ledger, rewind it to v44 with standalone + referenced local mounts, then reopen.
   const seeded = Ledger.open(dbPath);
-  seeded.mounts.add('standalone-docs', folderA, 'read-only');
+  seeded.mounts.add('standalone-docs', folderA, 'read-write');
   seeded.mounts.add('already-in-project', folderB, 'read-write');
   seeded.projects.save({
     name: '已有项目',
@@ -325,6 +325,6 @@ test('migration v45 promotes standalone local mounts into single-folder projects
   assert.ok(promoted, 'standalone mount should be promoted into a single-folder project');
   assert.equal(promoted.repositories.length, 1);
   assert.equal(promoted.repositories[0]!.ref, 'standalone-docs');
-  assert.equal(promoted.repositories[0]!.readonly, true);
-  assert.equal(promoted.repositories[0]!.mode, 'read-only');
+  assert.equal(promoted.repositories[0]!.readonly, false);
+  assert.equal(promoted.repositories[0]!.mode, 'read-write');
 });

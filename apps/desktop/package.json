@@ -18,15 +18,11 @@
     "test": "node --test \"test/**/*.test.ts\""
   },
   "dependencies": {
-    "@anthropic-ai/sandbox-runtime": "0.0.83",
     "@quokka/client-core": "workspace:*",
     "@quokka/daemon": "workspace:*",
     "@quokka/protocol": "workspace:*",
     "@quokka/strings": "workspace:*",
     "@quokka/tokens": "workspace:*"
-  },
-  "optionalDependencies": {
-    "@microsoft/mxc-sdk": "1.1.0"
   },
   "devDependencies": {
     "@electron/fuses": "2.1.3",

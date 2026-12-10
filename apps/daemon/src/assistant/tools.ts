@@ -11,16 +11,13 @@ import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { StringEnum } from '@earendil-works/pi-ai';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
-import type { ChatActivity, ChatActivityTarget, TaskMandate } from '@quokka/protocol';
+import type { ChatActivity, ChatActivityTarget } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { ApprovalGate, Operation } from '../approvals/gate.ts';
 import { formatReasonForAssistant } from '../approvals/reason.ts';
 import type { NeedsYouActions } from '../needs-you/actions.ts';
 import type { Ledger } from '../platform/ledger.ts';
-import type { SandboxAvailability } from '../sandbox/domains.ts';
-import { getCachedSandboxToolchain, type SandboxToolchain } from '../sandbox/toolchain.ts';
 import { UserError } from '../shared/errors.ts';
-import { BUILTIN_RUNTIME_NAME } from '../tasks/builtin-worker.ts';
 import type { RepoTasks } from '../tasks/repo-tasks.ts';
 import { resolveRepoSet, type RepoChoice } from '../tasks/repo-set.ts';
 import { listCachedRepos } from '../tasks/repos.ts';
@@ -95,15 +92,9 @@ export interface ToolDeps {
   reviseProposal?: (approvalId: string, feedback: string) => Promise<void>;
   /** Cancels cards still waiting when the daemon stops. */
   signal: AbortSignal;
-  /** Cancels in-flight foreground inline task waits when the user stops this reply. */
+  /** Cancels in-flight reply work when the user stops this reply. */
   replySignal?: AbortSignal;
-  /** Override Sync-until-Async fast-path wait window in ms (defaults to 25s). */
-  inlineWaitMs?: number;
-  /** OS sandbox availability snapshot for `get_status` and routing prompts. */
-  sandboxAvailable?: () => SandboxAvailability;
-  /** Probed sandbox interpreter snapshot for `get_status` and routing prompts. */
-  sandboxToolchain?: () => SandboxToolchain;
-  /** Live progress callback for long-running inline tool calls (e.g. `readonly-compute` tasks). */
+  /** Live progress callback for long-running tool calls. */
   onToolProgress?: (toolCallId: string, label: string) => void;
   /** Someone is in the conversation; false for a routine, whose cards expire unanswered. */
   watched: boolean;
@@ -436,7 +427,6 @@ function isExternalWorkerNativeCard(card: {
 }): boolean {
   return (
     card.runtime !== ASSISTANT_RUNTIME &&
-    card.runtime !== BUILTIN_RUNTIME_NAME &&
     !card.proposal &&
     !card.confirmFloor &&
     !card.answers.includes('always') &&
@@ -712,12 +702,6 @@ const startParams = obj({
     str({
       description:
         'Optional extra background facts or external excerpts (for example from tools you just called) that are not already in the conversation text. Wrapped mechanically as read-only <reference-data>; omit when not needed.',
-    }),
-  ),
-  mandate: opt(
-    StringEnum(['readonly-compute', 'workspace-write'], {
-      description:
-        'Execution scope: "readonly-compute" for lightweight standalone work on builtin (auto-starts, ~25s inline); "workspace-write" (default) for external CLI tasks (repository inspection/review, coding, research, or local mounts).',
     }),
   ),
   repository: opt(
@@ -1019,9 +1003,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const cachedRepositories = deps.reposDir ? listCachedRepos(deps.reposDir) : [];
         const watchdogAlerts = deps.watchdogAlerts?.() ?? [];
         const allSkills = deps.skills?.list() ?? [];
-        const builtinUnavailable = tasks.builtinUnavailable();
-        const toolchain = deps.sandboxToolchain?.() ?? getCachedSandboxToolchain();
-        const sandboxAvail = deps.sandboxAvailable?.();
         const pendingApprovals = deps.gate
           .list()
           .slice(0, 10)
@@ -1084,19 +1065,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           workers: {
             defaultRuntime: tasks.defaultRuntime(),
             runtimes: workerRuntimes,
-            ...(tasks.hasBuiltin()
-              ? {
-                  builtin: {
-                    available: builtinUnavailable === undefined,
-                    ...(builtinUnavailable ? { unavailableReason: builtinUnavailable } : {}),
-                    ...(sandboxAvail ? { sandboxAvailable: sandboxAvail.available } : {}),
-                    shell: toolchain.shell,
-                    interpreters: toolchain.interpreters.map((i) =>
-                      i.version ? `${i.name} ${i.version}` : i.name,
-                    ),
-                  },
-                }
-              : {}),
           },
           plugins: pluginList,
           mounts: ledger.mounts
@@ -1158,7 +1126,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
               repository: item.repository,
               action: item.action,
               taskId: item.taskId,
-              ...(item.triage ? { triage: item.triage } : {}),
               createdAt: item.createdAt,
             };
           }),
@@ -1205,10 +1172,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const taskApprovals = deps.gate.forTask(found.id, 10);
         const runtimeMeta = tasks.runtimes().find((r) => r.name === found.runtime);
         const workerMode =
-          found.runtime !== BUILTIN_RUNTIME_NAME
-            ? (readWorkerConfig(ledger, found.runtime).approvalMode ??
-              runtimeMeta?.defaultApprovalMode)
-            : undefined;
+          readWorkerConfig(ledger, found.runtime).approvalMode ?? runtimeMeta?.defaultApprovalMode;
         return data(
           {
             ...brief(found),
@@ -1379,15 +1343,14 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'start_task',
       label: 'start_task',
       description:
-        'Delegate a job to a worker (`readonly-compute` for lightweight built-in inline work, or `workspace-write` for external CLI tasks).',
+        'Delegate a job to an external worker (repository inspection/review, coding, project/local folder work, file/script processing, or research).',
       parameters: startParams,
-      execute: async (toolCallId, params) => {
+      execute: async (_toolCallId, params) => {
         const p = params as {
           title: string;
           goal: string;
           contextMessageIds?: number[];
           context?: string;
-          mandate?: TaskMandate;
           repository?: string;
           mount?: string;
           project?: string;
@@ -1409,11 +1372,9 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         if (repoSet && (repository || mountAlias)) throw new Error(t('task.badInput'));
         // One folder/repository project runs on that single target while keeping `project` attribution.
         let singleProjectName: string | undefined;
-        let singleProjectReadOnly = false;
         if (repoSet?.repos.length === 1) {
           const only = repoSet.repos[0]!;
           singleProjectName = repoSet.project;
-          singleProjectReadOnly = only.access === 'readonly';
           if (only.source === 'provider') repository = only.name;
           else mountAlias = only.name;
         }
@@ -1424,13 +1385,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           throw new Error(t('task.contextTooLong', { max: CONTEXT_MAX }));
         }
         if (repository && mountAlias) throw new Error(t('task.badInput'));
-        const rawResolvedMount = mountAlias
-          ? ledger.mounts.resolveForWorker(mountAlias)
-          : undefined;
-        const resolvedMount =
-          rawResolvedMount && singleProjectReadOnly && rawResolvedMount.mode !== 'git-worktree'
-            ? { ...rawResolvedMount, mode: 'read-only' as const }
-            : rawResolvedMount;
+        const resolvedMount = mountAlias ? ledger.mounts.resolveForWorker(mountAlias) : undefined;
         const selectedConversation = collectSelectedConversation(
           ledger,
           deps.triggerMessageId,
@@ -1526,215 +1481,23 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         ];
 
         const requestedRuntime = p.runtime?.trim();
-        // Server-side mandate invariant: repositories, writable/git-worktree local mounts, and
-        // explicit external CLIs ALWAYS require `workspace-write` (handoff proposal card); LLM
-        // cannot downgrade them to `readonly-compute`.
-        const mountRequiresWrite =
-          resolvedMount !== undefined && resolvedMount.mode !== 'read-only';
-        const isReadonlyCompute =
-          p.mandate === 'readonly-compute' &&
-          !repository &&
-          !multi &&
-          !mountRequiresWrite &&
-          (!requestedRuntime || requestedRuntime === BUILTIN_RUNTIME_NAME) &&
-          deps.tasks.hasBuiltin();
-
-        if (isReadonlyCompute) {
-          const builtinUnavail = deps.tasks.builtinUnavailable();
-          if (builtinUnavail) throw new Error(builtinUnavail);
-          const gateOutcome = await deps.gate.request(
-            {
-              taskId: ASSISTANT_TASK_ID,
-              runtime: ASSISTANT_RUNTIME,
-              actor: 'assistant',
-              tool: 'assistant.start_readonly_task',
-              effect: 'read-only',
-              what: t('assistant.op.startReadonlyTask', { title }),
-              where: resolvedMount
-                ? t('mounts.where', { alias: resolvedMount.alias })
-                : t('worker.whereStandalone'),
-              preview: goal,
-              reversible: true,
-              intent: deps.intent,
-            },
-            { watched: deps.watched, signal: deps.signal },
-          );
-          if (!gateOutcome.run) {
-            throw new Error(`Not allowed: ${t('assistant.op.startReadonlyTask', { title })}`);
-          }
-          const origin = { kind: 'assistant' as const, label: t('task.originAssistant') };
-          const waitSignal = deps.replySignal
-            ? AbortSignal.any([deps.signal, deps.replySignal])
-            : deps.signal;
-          try {
-            const result = await tasks.startAndWait(
-              {
-                title,
-                goal,
-                runtime: BUILTIN_RUNTIME_NAME,
-                mandate: 'readonly-compute',
-                origin,
-                intent: deps.intent,
-                watched: deps.watched,
-                ...(singleProjectName ? { project: singleProjectName } : {}),
-                ...(resolvedMount ? { mount: resolvedMount } : {}),
-                ...(p.model?.trim() ? { model: p.model.trim() } : {}),
-                ...(p.thinking?.trim() ? { thinking: p.thinking.trim() } : {}),
-                ...(references.length > 0 ? { references } : {}),
-                ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
-                ...(contextTaskIds.length > 0 ? { contextTaskIds } : {}),
-                ...(skillIds.length > 0 ? { skillIds } : {}),
-              },
-              {
-                ...(deps.inlineWaitMs === undefined ? {} : { waitMs: deps.inlineWaitMs }),
-                signal: waitSignal,
-                onStep: (step) => {
-                  if (step.kind !== 'message' && step.status === 'running' && step.title) {
-                    deps.onToolProgress?.(toolCallId, step.title);
-                  }
-                },
-              },
-            );
-            deps.gate.settle(gateOutcome.auditId, 'done');
-            deps.gate.linkAuditTask(gateOutcome.auditId, result.task.id);
-            if (result.outcome === 'yielded') {
-              const target: ChatActivityTarget = { kind: 'task', id: result.task.id };
-              if (result.reason === 'approval') {
-                return text(
-                  `Task "${result.task.title}" (${result.task.id}) paused for user approval and moved to background so this conversation stays responsive. Tell the user briefly that a confirmation card is waiting and do not call start_task again.`,
-                  {
-                    taskIds: [result.task.id],
-                    activity: {
-                      status: 'waiting',
-                      label: t('assistant.act.startedTask', { title }),
-                      detail: t('assistant.activity.yieldedApproval'),
-                      target,
-                    },
-                  },
-                );
-              }
-              if (result.reason === 'aborted') {
-                return text(`Stopped inline task "${result.task.title}" (${result.task.id}).`, {
-                  taskIds: [result.task.id],
-                  activity: {
-                    status: 'done',
-                    label: t('assistant.act.startedTask', { title }),
-                    target,
-                  },
-                });
-              }
-              return text(
-                `Task "${result.task.title}" (${result.task.id}) is still running and moved to background so this conversation stays responsive. Tell the user briefly that it is running in the background and a result notice will appear here when it finishes.`,
-                {
-                  taskIds: [result.task.id],
-                  activity: {
-                    status: 'done',
-                    label: t('assistant.act.startedTask', { title }),
-                    detail: t('assistant.activity.yieldedBackground'),
-                    target,
-                  },
-                },
-              );
-            }
-            const target: ChatActivityTarget = { kind: 'task', id: result.task.id };
-            const filesNote =
-              result.files.length > 0
-                ? t('assistant.activity.filesCount', { count: result.files.length })
-                : undefined;
-            const savedImages: { id: string; path: string; url: string }[] = [];
-            if (
-              result.outcome === 'done' &&
-              result.outputImages &&
-              result.outputImages.length > 0 &&
-              result.task.workspace &&
-              deps.attachments
-            ) {
-              for (const outImg of result.outputImages.slice(0, ATTACHMENTS_PER_MESSAGE)) {
-                try {
-                  const loadedImg = readWorkspaceImage(result.task.workspace, outImg.path);
-                  const saved = deps.attachments.save(
-                    loadedImg.bytes,
-                    loadedImg.mimeType,
-                    Date.now(),
-                    loadedImg.filename,
-                  );
-                  savedImages.push({
-                    id: saved.id,
-                    path: outImg.path,
-                    url: `/api/assistant/attachments/${saved.id}`,
-                  });
-                } catch {
-                  // Ignore unreadable/oversized images so the inline result still returns cleanly.
-                }
-              }
-            }
-            return data(
-              {
-                taskId: result.task.id,
-                title: result.task.title,
-                status: result.outcome,
-                runtime: BUILTIN_RUNTIME_NAME,
-                mandate: 'readonly-compute',
-                summary: result.reply,
-                ...(result.task.error ? { error: result.task.error } : {}),
-                files: result.files,
-                ...(savedImages.length > 0 ? { images: savedImages } : {}),
-              },
-              {
-                taskIds: [result.task.id],
-                ...(savedImages.length > 0
-                  ? { attachmentIds: savedImages.map((img) => img.id) }
-                  : {}),
-                activity: {
-                  status: result.outcome === 'done' ? 'done' : 'waiting',
-                  label: t('assistant.act.startedTask', { title }),
-                  ...(filesNote ? { note: filesNote } : {}),
-                  ...(result.outcome !== 'done' && result.task.error
-                    ? { detail: result.task.error }
-                    : {}),
-                  target,
-                },
-              },
-            );
-          } catch (err) {
-            deps.gate.settle(gateOutcome.auditId, 'failed', (err as Error).message);
-            throw err;
-          }
-        }
-
         if (repository || multi?.repos.some((r) => r.source === 'provider')) {
           const noRepos = repoTasks.unavailable();
           if (noRepos) throw new Error(noRepos);
-          if (requestedRuntime === BUILTIN_RUNTIME_NAME) {
-            throw new Error(t('task.unknownRuntime', { runtime: BUILTIN_RUNTIME_NAME }));
-          }
-        }
-        if ((mountRequiresWrite || multi) && requestedRuntime === BUILTIN_RUNTIME_NAME) {
-          throw new Error(t('task.unknownRuntime', { runtime: BUILTIN_RUNTIME_NAME }));
         }
         const runtime = requestedRuntime || deps.tasks.defaultRuntime();
         const allRuntimes = deps.tasks.runtimes();
-        if (runtime === BUILTIN_RUNTIME_NAME) {
-          const builtinUnavail = deps.tasks.builtinUnavailable();
-          if (builtinUnavail) throw new Error(builtinUnavail);
-        } else {
-          const known = allRuntimes.find((r) => r.name === runtime);
-          if (!known) throw new Error(t('task.unknownRuntime', { runtime }));
-          if (known.unavailable) {
-            const anyAvailable = allRuntimes.some((r) => r.unavailable === undefined);
-            throw new Error(
-              !requestedRuntime && !anyAvailable ? t('task.noAvailableWorker') : known.unavailable,
-            );
-          }
+        const known = allRuntimes.find((r) => r.name === runtime);
+        if (!known) throw new Error(t('task.unknownRuntime', { runtime }));
+        if (known.unavailable) {
+          const anyAvailable = allRuntimes.some((r) => r.unavailable === undefined);
+          throw new Error(
+            !requestedRuntime && !anyAvailable ? t('task.noAvailableWorker') : known.unavailable,
+          );
         }
         const savedCfg = readWorkerConfig(ledger, runtime);
         const model = p.model?.trim() || savedCfg.model;
         const thinking = p.thinking?.trim() || savedCfg.thinking;
-        // Interactive external-CLI tasks always run under `workspace-write` so follow-up turns can
-        // naturally transition from inspection to editing in the same workspace. Single-repository
-        // tasks without an explicit `branch` start on a detached worktree and lazily attach a branch
-        // only when edits or commits actually occur.
-        const effectiveMandate: TaskMandate = 'workspace-write';
         const allImages =
           taskAttachments.length > 0 && taskAttachments.every((a) => isImageAttachment(a));
         const imageNote =
@@ -1766,11 +1529,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             ? t('task.repos.whereProject', { project: multi.project, count: multi.repos.length })
             : t('task.repos.where', { count: multi.repos.length })
           : repository ||
-            (resolvedMount && localWhereBase
-              ? resolvedMount.mode === 'read-only'
-                ? t('taskProposal.whereReadOnlyLabel', { target: localWhereBase })
-                : localWhereBase
-              : t('taskProposal.whereStandalone'));
+            (resolvedMount && localWhereBase ? localWhereBase : t('taskProposal.whereStandalone'));
         const summary = summarizeGoal(goal);
         const willAsk = inferProposalWillAsk({
           title,
@@ -1779,7 +1538,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           repository: repository || undefined,
           hasGitTarget,
           ...(hasGitTarget ? { branchPlanned: Boolean(branch) } : {}),
-          mandate: effectiveMandate,
           workerApprovalMode: savedCfg.approvalMode,
           approvalMode: deps.gate.mode(),
         });
@@ -1844,7 +1602,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                 })),
               }
             : {}),
-          mandate: effectiveMandate,
           where,
           ...(inPlaceWrite ? { inPlaceWrite: true } : {}),
           summary,
@@ -1934,7 +1691,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                     goal: finalGoal,
                     repository: only.name,
                     ...(branch ? { branch } : {}),
-                    mandate: 'workspace-write',
                     runtime,
                     origin,
                     ...extra,
@@ -1946,7 +1702,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                     repoName: `mount:${only.name}`,
                     ...(branch ? { branch } : {}),
                     runtime,
-                    mandate: 'workspace-write',
                     origin,
                     ...extra,
                   })
@@ -1957,7 +1712,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                     repos: kept,
                     ...(multi.project ? { project: multi.project } : {}),
                     ...(branch ? { branch } : {}),
-                    mandate: 'workspace-write',
                     runtime,
                     origin,
                     ...extra,
@@ -1968,7 +1722,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                       goal: finalGoal,
                       repository,
                       ...(branch ? { branch } : {}),
-                      mandate: effectiveMandate,
                       runtime,
                       origin,
                       ...extra,
@@ -1982,7 +1735,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                         ...(singleProjectName ? { project: singleProjectName } : {}),
                         ...(branch ? { branch } : {}),
                         runtime,
-                        mandate: 'workspace-write',
                         origin,
                         ...extra,
                       })
@@ -1990,7 +1742,6 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                         title,
                         goal: finalGoal,
                         runtime,
-                        mandate: effectiveMandate,
                         ...(singleProjectName ? { project: singleProjectName } : {}),
                         ...(resolvedMount ? { mount: resolvedMount } : {}),
                         origin,
@@ -2051,14 +1802,9 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                   : 'task.cannotRunAgain',
               ),
             );
-          if (found.runtime === BUILTIN_RUNTIME_NAME) {
-            const builtinUnavail = deps.tasks.builtinUnavailable();
-            if (builtinUnavail) throw new Error(builtinUnavail);
-          } else {
-            const known = deps.tasks.runtimes().find((r) => r.name === found.runtime);
-            if (!known) throw new Error(t('task.unknownRuntime', { runtime: found.runtime }));
-            if (known.unavailable) throw new Error(known.unavailable);
-          }
+          const known = deps.tasks.runtimes().find((r) => r.name === found.runtime);
+          if (!known) throw new Error(t('task.unknownRuntime', { runtime: found.runtime }));
+          if (known.unavailable) throw new Error(known.unavailable);
         }
         const allImages =
           taskAttachments.length > 0 && taskAttachments.every((a) => isImageAttachment(a));

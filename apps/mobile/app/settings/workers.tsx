@@ -1,15 +1,13 @@
 // Settings → Workers: choose the default worker runtime and per-runtime model/thinking overrides (PRODUCT 4).
-import type { TriageSetup, WorkerChoice, WorkerModelCatalog } from '@quokka/protocol';
+import type { WorkerChoice, WorkerModelCatalog } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { Stack } from 'expo-router';
 import {
   ArrowsClockwise,
-  CaretDown,
   Check,
   CircleIcon as Circle,
   Lock,
   RadioButton,
-  Warning,
 } from 'phosphor-react-native';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -32,7 +30,6 @@ import {
   OfflineBanner,
   SkeletonRows,
   SpinningIcon,
-  Switch,
 } from '../../src/components/ui.tsx';
 import { useQuokka } from '../../src/state/quokka.tsx';
 import { monoStyle, textStyle, useTheme } from '../../src/theme/index.tsx';
@@ -567,84 +564,6 @@ function WorkerConfigSheet({
   );
 }
 
-function TriageCard({ triage }: { triage: TriageSetup }) {
-  const theme = useTheme();
-  const { client } = useQuokka();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | undefined>();
-
-  return (
-    <View style={{ gap: theme.space['2'] }}>
-      <Text
-        accessibilityRole="header"
-        style={[
-          textStyle(theme, 'secondary', 'semibold'),
-          { color: theme.color['text.secondary'], paddingHorizontal: theme.space['1'] },
-        ]}
-      >
-        {t('settings.triage.section')}
-      </Text>
-      <Card style={styles.borderlessCard}>
-        <View
-          style={{
-            padding: theme.space['4'],
-            gap: theme.space['2'],
-          }}
-        >
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: theme.space['3'],
-            }}
-          >
-            <View style={[styles.flex1, { gap: theme.space['1'] }]}>
-              <Text
-                style={[
-                  textStyle(theme, 'body', 'semibold'),
-                  { color: theme.color['text.primary'] },
-                ]}
-              >
-                {t('settings.triage.title')}
-              </Text>
-              <Text
-                style={[
-                  textStyle(theme, 'secondary', 'regular'),
-                  { color: theme.color['text.secondary'] },
-                ]}
-              >
-                {t('settings.triage.body')}
-              </Text>
-            </View>
-            <Switch
-              checked={triage.enabled}
-              disabled={!client || saving}
-              accessibilityLabel={t('settings.triage.toggle')}
-              onCheckedChange={(next) => {
-                if (!client || saving) return;
-                setSaving(true);
-                setError(undefined);
-                void client.setTriage(next).then((res) => {
-                  setSaving(false);
-                  if (!res.ok) {
-                    setError(
-                      res.status === 0
-                        ? t('needsYou.actOffline')
-                        : (res.message ?? t('settings.failed')),
-                    );
-                  }
-                });
-              }}
-            />
-          </View>
-          <Alert message={error} />
-        </View>
-      </Card>
-    </View>
-  );
-}
-
 export default function WorkersSettingsScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -656,22 +575,7 @@ export default function WorkersSettingsScreen() {
   const [configuringName, setConfiguringName] = useState<string | undefined>();
   const [updating, setUpdating] = useState<Record<string, boolean>>({});
   const [updateNote, setUpdateNote] = useState<Record<string, { ok: boolean; text: string }>>({});
-  const [sandboxDetailOpen, setSandboxDetailOpen] = useState(false);
-  const builtin = workers?.builtin;
-  const sandboxDetail =
-    builtin && !builtin.sandboxAvailable ? state.settings?.approvals.fullAccessDetail : undefined;
-  const builtinChoice: WorkerChoice | undefined = builtin
-    ? {
-        name: 'builtin',
-        ...(builtin.model ? { model: builtin.model } : {}),
-        ...(builtin.thinking ? { thinking: builtin.thinking } : {}),
-        configurable: true,
-      }
-    : undefined;
-  const configuring =
-    configuringName === 'builtin'
-      ? builtinChoice
-      : workers?.runtimes.find((r) => r.name === configuringName);
+  const configuring = workers?.runtimes.find((r) => r.name === configuringName);
 
   return (
     <>
@@ -705,513 +609,336 @@ export default function WorkersSettingsScreen() {
         {!workers ? (
           <SkeletonRows count={2} />
         ) : (
-          <>
-            {builtin && builtinChoice && (
-              <View style={{ gap: theme.space['2'] }}>
-                <Text
-                  accessibilityRole="header"
-                  style={[
-                    textStyle(theme, 'secondary', 'semibold'),
-                    { color: theme.color['text.secondary'], paddingHorizontal: theme.space['1'] },
-                  ]}
-                >
-                  {t('settings.workers.builtinSection')}
-                </Text>
-                <Card style={styles.borderlessCard}>
-                  <View style={{ padding: theme.space['4'], gap: theme.space['3'] }}>
-                    <View style={{ gap: theme.space['1'] }}>
-                      <View
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          flexWrap: 'wrap',
-                          gap: theme.space['2'],
-                        }}
-                      >
-                        <Text
-                          style={[
-                            textStyle(theme, 'body', 'semibold'),
-                            { color: theme.color['text.primary'] },
-                          ]}
-                        >
-                          {t('settings.workers.builtinTitle')}
-                        </Text>
-                        {builtin.sandboxAvailable && (
-                          <View
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              gap: theme.space['1'],
-                            }}
-                          >
-                            <Check size={16} color={theme.color['status.done']} />
-                            <Text
-                              style={[
-                                textStyle(theme, 'caption', 'regular'),
-                                { color: theme.color['status.done'] },
-                              ]}
-                            >
-                              {t('settings.workers.builtinSandboxReady')}
-                            </Text>
-                          </View>
+          <View style={{ gap: theme.space['2'] }}>
+            <Text
+              accessibilityRole="header"
+              style={[
+                textStyle(theme, 'secondary', 'semibold'),
+                { color: theme.color['text.secondary'], paddingHorizontal: theme.space['1'] },
+              ]}
+            >
+              {t('settings.workers.externalSection')}
+            </Text>
+            <Card style={styles.borderlessCard}>
+              {workers.runtimes.map((runtime, idx) => {
+                const checked = workers.runtime === runtime.name;
+                const disabled = saving || (runtime.unavailable !== undefined && !checked);
+                const canConfigure =
+                  runtime.unavailable === undefined && runtime.configurable === true;
+                const canUpdate = runtime.unavailable === undefined && runtime.updatable === true;
+                const isUpdating = updating[runtime.name] === true || runtime.updating === true;
+                const note = updateNote[runtime.name];
+                const versionLabel = runtime.version
+                  ? `v${runtime.version.replace(/^v/i, '')}`
+                  : undefined;
+                const bodyKey = WORKER_BODY[runtime.name] ?? 'settings.workers.other';
+                return (
+                  <View
+                    key={runtime.name}
+                    style={{
+                      padding: theme.space['4'],
+                      gap: theme.space['3'],
+                      borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
+                      borderTopColor: theme.color.line,
+                      opacity: disabled && !checked ? 0.5 : 1,
+                    }}
+                  >
+                    <Pressable
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked, disabled }}
+                      disabled={disabled}
+                      onPress={() => {
+                        if (!client || checked) return;
+                        setSaving(true);
+                        setError(undefined);
+                        void client.setWorker(runtime.name).then((res) => {
+                          setSaving(false);
+                          if (!res.ok)
+                            setError(
+                              res.status === 0
+                                ? t('needsYou.actOffline')
+                                : (res.message ?? t('settings.failed')),
+                            );
+                        });
+                      }}
+                      style={{ flexDirection: 'row', gap: theme.space['3'] }}
+                    >
+                      <View style={{ marginTop: 2 }}>
+                        {checked ? (
+                          <RadioButton size={20} color={theme.color.accent} />
+                        ) : (
+                          <Circle size={20} color={theme.color['text.muted']} />
                         )}
                       </View>
-                      {!builtin.sandboxAvailable && (
-                        <View style={{ gap: theme.space['1'] }}>
-                          <View
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'flex-start',
-                              gap: theme.space['1'],
-                            }}
-                          >
-                            <Warning
-                              size={16}
-                              color={theme.color['status.needsYou']}
-                              style={{ marginTop: 2 }}
-                            />
-                            <Text
-                              style={[
-                                textStyle(theme, 'caption', 'regular'),
-                                styles.flex1,
-                                { color: theme.color['status.needsYou'] },
-                              ]}
-                            >
-                              {t('settings.workers.builtinSandboxOff', {
-                                reason: builtin.sandboxReason ?? '',
-                              })}
-                            </Text>
-                          </View>
-                          {sandboxDetail && (
-                            <View style={{ gap: theme.space['2'] }}>
-                              <Pressable
-                                accessibilityRole="button"
-                                accessibilityState={{ expanded: sandboxDetailOpen }}
-                                onPress={() => setSandboxDetailOpen((open) => !open)}
-                                style={{
-                                  flexDirection: 'row',
-                                  alignItems: 'center',
-                                  alignSelf: 'flex-start',
-                                  minHeight: 44,
-                                  gap: theme.space['1'],
-                                }}
-                              >
-                                <Text
-                                  style={[
-                                    textStyle(theme, 'caption', 'medium'),
-                                    { color: theme.color['text.secondary'] },
-                                  ]}
-                                >
-                                  {t('settings.mode.detail')}
-                                </Text>
-                                <CaretDown
-                                  size={16}
-                                  color={theme.color['text.secondary']}
-                                  style={{
-                                    transform: [{ rotate: sandboxDetailOpen ? '180deg' : '0deg' }],
-                                  }}
-                                />
-                              </Pressable>
-                              {sandboxDetailOpen && (
-                                <ScrollView
-                                  nestedScrollEnabled
-                                  style={{
-                                    maxHeight: 180,
-                                    backgroundColor: theme.color['surface.sunken'],
-                                    borderRadius: theme.radius.mark,
-                                  }}
-                                  contentContainerStyle={{ padding: theme.space['3'] }}
-                                >
-                                  <Text
-                                    selectable
-                                    style={[
-                                      monoStyle(theme, 'caption'),
-                                      { color: theme.color['text.secondary'] },
-                                    ]}
-                                  >
-                                    {sandboxDetail}
-                                  </Text>
-                                </ScrollView>
-                              )}
-                            </View>
-                          )}
-                        </View>
-                      )}
-                      <Text
-                        style={[
-                          textStyle(theme, 'secondary', 'regular'),
-                          { color: theme.color['text.secondary'] },
-                        ]}
-                      >
-                        {t('settings.workers.builtinSubtitle')}
-                      </Text>
-                      <Text
-                        style={[monoStyle(theme, 'caption'), { color: theme.color['text.muted'] }]}
-                      >
-                        {builtin.toolchains.length > 0
-                          ? t('settings.workers.builtinToolchains', {
-                              tools: builtin.toolchains.join(', '),
-                            })
-                          : t('settings.workers.builtinNoToolchains')}
-                      </Text>
-                      <Text
-                        style={[monoStyle(theme, 'caption'), { color: theme.color['text.muted'] }]}
-                      >
-                        {builtin.model || builtin.thinking
-                          ? workerConfigSummary(builtinChoice)
-                          : t('settings.workers.builtinFollowAssistant')}
-                      </Text>
-                    </View>
-                    <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
-                      <Button variant="ghost" onPress={() => setConfiguringName('builtin')}>
-                        {t('settings.workers.configure')}
-                      </Button>
-                    </View>
-                  </View>
-                </Card>
-              </View>
-            )}
-            <View style={{ gap: theme.space['2'] }}>
-              <Text
-                accessibilityRole="header"
-                style={[
-                  textStyle(theme, 'secondary', 'semibold'),
-                  { color: theme.color['text.secondary'], paddingHorizontal: theme.space['1'] },
-                ]}
-              >
-                {t('settings.workers.externalSection')}
-              </Text>
-              <Card style={styles.borderlessCard}>
-                {workers.runtimes.map((runtime, idx) => {
-                  const checked = workers.runtime === runtime.name;
-                  const disabled = saving || (runtime.unavailable !== undefined && !checked);
-                  const canConfigure =
-                    runtime.unavailable === undefined && runtime.configurable === true;
-                  const canUpdate = runtime.unavailable === undefined && runtime.updatable === true;
-                  const isUpdating = updating[runtime.name] === true || runtime.updating === true;
-                  const note = updateNote[runtime.name];
-                  const versionLabel = runtime.version
-                    ? `v${runtime.version.replace(/^v/i, '')}`
-                    : undefined;
-                  const bodyKey = WORKER_BODY[runtime.name] ?? 'settings.workers.other';
-                  return (
-                    <View
-                      key={runtime.name}
-                      style={{
-                        padding: theme.space['4'],
-                        gap: theme.space['3'],
-                        borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
-                        borderTopColor: theme.color.line,
-                        opacity: disabled && !checked ? 0.5 : 1,
-                      }}
-                    >
-                      <Pressable
-                        accessibilityRole="radio"
-                        accessibilityState={{ checked, disabled }}
-                        disabled={disabled}
-                        onPress={() => {
-                          if (!client || checked) return;
-                          setSaving(true);
-                          setError(undefined);
-                          void client.setWorker(runtime.name).then((res) => {
-                            setSaving(false);
-                            if (!res.ok)
-                              setError(
-                                res.status === 0
-                                  ? t('needsYou.actOffline')
-                                  : (res.message ?? t('settings.failed')),
-                              );
-                          });
-                        }}
-                        style={{ flexDirection: 'row', gap: theme.space['3'] }}
-                      >
-                        <View style={{ marginTop: 2 }}>
-                          {checked ? (
-                            <RadioButton size={20} color={theme.color.accent} />
-                          ) : (
-                            <Circle size={20} color={theme.color['text.muted']} />
-                          )}
-                        </View>
-                        <View style={[styles.flex1, { gap: theme.space['1'] }]}>
-                          <View
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              flexWrap: 'wrap',
-                              gap: theme.space['2'],
-                            }}
-                          >
-                            <Text
-                              style={[
-                                monoStyle(theme, 'body'),
-                                { color: theme.color['text.primary'] },
-                              ]}
-                            >
-                              {runtime.name}
-                            </Text>
-                            {runtime.unavailable === undefined && versionLabel && (
-                              <View
-                                style={{
-                                  backgroundColor: theme.color['surface.sunken'],
-                                  borderRadius: theme.radius.mark,
-                                  paddingHorizontal: theme.space['2'],
-                                  paddingVertical: theme.space['1'],
-                                }}
-                              >
-                                <Text
-                                  style={[
-                                    monoStyle(theme, 'caption'),
-                                    { color: theme.color['text.secondary'] },
-                                  ]}
-                                >
-                                  {versionLabel}
-                                </Text>
-                              </View>
-                            )}
-                            {runtime.unavailable === undefined && (
-                              <View
-                                style={{
-                                  flexDirection: 'row',
-                                  alignItems: 'center',
-                                  gap: theme.space['1'],
-                                }}
-                              >
-                                <Check size={16} color={theme.color['status.done']} />
-                                <Text
-                                  style={[
-                                    textStyle(theme, 'caption', 'regular'),
-                                    { color: theme.color['status.done'] },
-                                  ]}
-                                >
-                                  {t('settings.workers.ready')}
-                                </Text>
-                              </View>
-                            )}
-                          </View>
-                          <Text
-                            style={[
-                              textStyle(theme, 'secondary', 'regular'),
-                              { color: theme.color['text.secondary'] },
-                            ]}
-                          >
-                            {t(bodyKey)}
-                          </Text>
-                          {canConfigure && (
-                            <Text
-                              style={[
-                                monoStyle(theme, 'caption'),
-                                { color: theme.color['text.muted'] },
-                              ]}
-                            >
-                              {workerConfigSummary(runtime)}
-                            </Text>
-                          )}
-                          {runtime.unavailable && (
-                            <Text
-                              style={[
-                                textStyle(theme, 'caption', 'regular'),
-                                { color: theme.color['text.muted'] },
-                              ]}
-                            >
-                              {runtime.unavailable}
-                            </Text>
-                          )}
-                          {note && (
-                            <CollapsibleText
-                              text={note.text}
-                              maxLines={3}
-                              maxChars={180}
-                              style={[
-                                textStyle(theme, 'caption', 'regular'),
-                                {
-                                  color: note.ok
-                                    ? theme.color['text.secondary']
-                                    : theme.color['status.failed'],
-                                },
-                              ]}
-                            />
-                          )}
-                        </View>
-                      </Pressable>
-                      {(canUpdate || canConfigure) && (
+                      <View style={[styles.flex1, { gap: theme.space['1'] }]}>
                         <View
                           style={{
                             flexDirection: 'row',
+                            alignItems: 'center',
                             flexWrap: 'wrap',
-                            justifyContent: 'flex-end',
                             gap: theme.space['2'],
                           }}
                         >
-                          {canUpdate && (
-                            <Button
-                              variant="ghost"
-                              disabled={isUpdating}
-                              onPress={() => {
-                                if (!client || isUpdating) return;
-                                setUpdating((prev) => ({ ...prev, [runtime.name]: true }));
-                                setUpdateNote((prev) => {
-                                  const next = { ...prev };
-                                  delete next[runtime.name];
-                                  return next;
-                                });
-                                void client.updateWorker(runtime.name).then((res) => {
-                                  setUpdating((prev) => ({ ...prev, [runtime.name]: false }));
-                                  setUpdateNote((prev) => ({
-                                    ...prev,
-                                    [runtime.name]: res.ok
-                                      ? { ok: true, text: res.value.message }
-                                      : {
-                                          ok: false,
-                                          text:
-                                            res.status === 0
-                                              ? t('needsYou.actOffline')
-                                              : (res.message ?? t('settings.failed')),
-                                        },
-                                  }));
-                                });
-                              }}
-                            >
-                              {isUpdating ? (
-                                <SpinningIcon spinning>
-                                  <ArrowsClockwise
-                                    size={16}
-                                    color={theme.color['text.secondary']}
-                                  />
-                                </SpinningIcon>
-                              ) : null}
-                              <Text
-                                style={[
-                                  textStyle(theme, 'secondary', 'medium'),
-                                  { color: theme.color['text.secondary'] },
-                                ]}
-                              >
-                                {t(
-                                  isUpdating
-                                    ? 'settings.workers.updating'
-                                    : 'settings.workers.update',
-                                )}
-                              </Text>
-                              {isUpdating ? (
-                                <LiveElapsed
-                                  since={runtime.updatingSince}
-                                  thresholdSec={2}
-                                  prefix="· "
-                                />
-                              ) : null}
-                            </Button>
-                          )}
-                          {canConfigure && (
-                            <Button
-                              variant="ghost"
-                              onPress={() => setConfiguringName(runtime.name)}
-                            >
-                              {t('settings.workers.configure')}
-                            </Button>
-                          )}
-                        </View>
-                      )}
-                    </View>
-                  );
-                })}
-              </Card>
-
-              {detectedInstalled.length > 0 && (
-                <Card style={styles.borderlessCard}>
-                  <View
-                    style={{
-                      paddingHorizontal: theme.space['4'],
-                      paddingVertical: theme.space['3'],
-                    }}
-                  >
-                    <Text
-                      style={[
-                        textStyle(theme, 'secondary', 'medium'),
-                        { color: theme.color['text.secondary'] },
-                      ]}
-                    >
-                      {t('settings.workers.detectedTitle')}
-                    </Text>
-                  </View>
-                  {detectedInstalled.map((agent) => {
-                    const descKey = DETECTED_BODY[agent.name];
-                    return (
-                      <View
-                        key={agent.name}
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: theme.space['3'],
-                          paddingHorizontal: theme.space['4'],
-                          paddingVertical: theme.space['3'],
-                          borderTopWidth: StyleSheet.hairlineWidth,
-                          borderTopColor: theme.color.line,
-                        }}
-                      >
-                        <View style={[styles.flex1, { gap: theme.space['1'] }]}>
                           <Text
                             style={[
                               monoStyle(theme, 'body'),
                               { color: theme.color['text.primary'] },
                             ]}
                           >
-                            {agent.name}
+                            {runtime.name}
                           </Text>
-                          {descKey && (
-                            <Text
-                              style={[
-                                textStyle(theme, 'secondary', 'regular'),
-                                { color: theme.color['text.secondary'] },
-                              ]}
+                          {runtime.unavailable === undefined && versionLabel && (
+                            <View
+                              style={{
+                                backgroundColor: theme.color['surface.sunken'],
+                                borderRadius: theme.radius.mark,
+                                paddingHorizontal: theme.space['2'],
+                                paddingVertical: theme.space['1'],
+                              }}
                             >
-                              {t(descKey)}
-                            </Text>
+                              <Text
+                                style={[
+                                  monoStyle(theme, 'caption'),
+                                  { color: theme.color['text.secondary'] },
+                                ]}
+                              >
+                                {versionLabel}
+                              </Text>
+                            </View>
+                          )}
+                          {runtime.unavailable === undefined && (
+                            <View
+                              style={{
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: theme.space['1'],
+                              }}
+                            >
+                              <Check size={16} color={theme.color['status.done']} />
+                              <Text
+                                style={[
+                                  textStyle(theme, 'caption', 'regular'),
+                                  { color: theme.color['status.done'] },
+                                ]}
+                              >
+                                {t('settings.workers.ready')}
+                              </Text>
+                            </View>
                           )}
                         </View>
-                        <View
-                          style={{
-                            backgroundColor: theme.color['surface.sunken'],
-                            borderRadius: theme.radius.mark,
-                            paddingHorizontal: theme.space['2'],
-                            paddingVertical: theme.space['1'],
-                          }}
+                        <Text
+                          style={[
+                            textStyle(theme, 'secondary', 'regular'),
+                            { color: theme.color['text.secondary'] },
+                          ]}
                         >
+                          {t(bodyKey)}
+                        </Text>
+                        {canConfigure && (
+                          <Text
+                            style={[
+                              monoStyle(theme, 'caption'),
+                              { color: theme.color['text.muted'] },
+                            ]}
+                          >
+                            {workerConfigSummary(runtime)}
+                          </Text>
+                        )}
+                        {runtime.unavailable && (
                           <Text
                             style={[
                               textStyle(theme, 'caption', 'regular'),
+                              { color: theme.color['text.muted'] },
+                            ]}
+                          >
+                            {runtime.unavailable}
+                          </Text>
+                        )}
+                        {note && (
+                          <CollapsibleText
+                            text={note.text}
+                            maxLines={3}
+                            maxChars={180}
+                            style={[
+                              textStyle(theme, 'caption', 'regular'),
+                              {
+                                color: note.ok
+                                  ? theme.color['text.secondary']
+                                  : theme.color['status.failed'],
+                              },
+                            ]}
+                          />
+                        )}
+                      </View>
+                    </Pressable>
+                    {(canUpdate || canConfigure) && (
+                      <View
+                        style={{
+                          flexDirection: 'row',
+                          flexWrap: 'wrap',
+                          justifyContent: 'flex-end',
+                          gap: theme.space['2'],
+                        }}
+                      >
+                        {canUpdate && (
+                          <Button
+                            variant="ghost"
+                            disabled={isUpdating}
+                            onPress={() => {
+                              if (!client || isUpdating) return;
+                              setUpdating((prev) => ({ ...prev, [runtime.name]: true }));
+                              setUpdateNote((prev) => {
+                                const next = { ...prev };
+                                delete next[runtime.name];
+                                return next;
+                              });
+                              void client.updateWorker(runtime.name).then((res) => {
+                                setUpdating((prev) => ({ ...prev, [runtime.name]: false }));
+                                setUpdateNote((prev) => ({
+                                  ...prev,
+                                  [runtime.name]: res.ok
+                                    ? { ok: true, text: res.value.message }
+                                    : {
+                                        ok: false,
+                                        text:
+                                          res.status === 0
+                                            ? t('needsYou.actOffline')
+                                            : (res.message ?? t('settings.failed')),
+                                      },
+                                }));
+                              });
+                            }}
+                          >
+                            {isUpdating ? (
+                              <SpinningIcon spinning>
+                                <ArrowsClockwise size={16} color={theme.color['text.secondary']} />
+                              </SpinningIcon>
+                            ) : null}
+                            <Text
+                              style={[
+                                textStyle(theme, 'secondary', 'medium'),
+                                { color: theme.color['text.secondary'] },
+                              ]}
+                            >
+                              {t(
+                                isUpdating
+                                  ? 'settings.workers.updating'
+                                  : 'settings.workers.update',
+                              )}
+                            </Text>
+                            {isUpdating ? (
+                              <LiveElapsed
+                                since={runtime.updatingSince}
+                                thresholdSec={2}
+                                prefix="· "
+                              />
+                            ) : null}
+                          </Button>
+                        )}
+                        {canConfigure && (
+                          <Button variant="ghost" onPress={() => setConfiguringName(runtime.name)}>
+                            {t('settings.workers.configure')}
+                          </Button>
+                        )}
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+            </Card>
+
+            {detectedInstalled.length > 0 && (
+              <Card style={styles.borderlessCard}>
+                <View
+                  style={{
+                    paddingHorizontal: theme.space['4'],
+                    paddingVertical: theme.space['3'],
+                  }}
+                >
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'medium'),
+                      { color: theme.color['text.secondary'] },
+                    ]}
+                  >
+                    {t('settings.workers.detectedTitle')}
+                  </Text>
+                </View>
+                {detectedInstalled.map((agent) => {
+                  const descKey = DETECTED_BODY[agent.name];
+                  return (
+                    <View
+                      key={agent.name}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: theme.space['3'],
+                        paddingHorizontal: theme.space['4'],
+                        paddingVertical: theme.space['3'],
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        borderTopColor: theme.color.line,
+                      }}
+                    >
+                      <View style={[styles.flex1, { gap: theme.space['1'] }]}>
+                        <Text
+                          style={[monoStyle(theme, 'body'), { color: theme.color['text.primary'] }]}
+                        >
+                          {agent.name}
+                        </Text>
+                        {descKey && (
+                          <Text
+                            style={[
+                              textStyle(theme, 'secondary', 'regular'),
                               { color: theme.color['text.secondary'] },
                             ]}
                           >
-                            {t('settings.workers.comingSoon')}
+                            {t(descKey)}
                           </Text>
-                        </View>
+                        )}
                       </View>
-                    );
-                  })}
-                </Card>
-              )}
-              <View
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'flex-start',
-                  gap: theme.space['2'],
-                  paddingHorizontal: theme.space['1'],
-                }}
+                      <View
+                        style={{
+                          backgroundColor: theme.color['surface.sunken'],
+                          borderRadius: theme.radius.mark,
+                          paddingHorizontal: theme.space['2'],
+                          paddingVertical: theme.space['1'],
+                        }}
+                      >
+                        <Text
+                          style={[
+                            textStyle(theme, 'caption', 'regular'),
+                            { color: theme.color['text.secondary'] },
+                          ]}
+                        >
+                          {t('settings.workers.comingSoon')}
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                })}
+              </Card>
+            )}
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'flex-start',
+                gap: theme.space['2'],
+                paddingHorizontal: theme.space['1'],
+              }}
+            >
+              <Lock size={16} color={theme.color['text.muted']} style={{ marginTop: 2 }} />
+              <Text
+                style={[
+                  textStyle(theme, 'caption', 'regular'),
+                  styles.flex1,
+                  { color: theme.color['text.muted'] },
+                ]}
               >
-                <Lock size={16} color={theme.color['text.muted']} style={{ marginTop: 2 }} />
-                <Text
-                  style={[
-                    textStyle(theme, 'caption', 'regular'),
-                    styles.flex1,
-                    { color: theme.color['text.muted'] },
-                  ]}
-                >
-                  {t('settings.workers.cliNote')}
-                </Text>
-              </View>
+                {t('settings.workers.cliNote')}
+              </Text>
             </View>
-            <TriageCard triage={state.settings?.triage ?? { enabled: false }} />
-          </>
+          </View>
         )}
 
         <Alert message={error} />

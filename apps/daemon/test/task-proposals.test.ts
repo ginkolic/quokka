@@ -54,7 +54,6 @@ async function setup(t: TestContext) {
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => runtime,
     runtimes: {
       codex: {
@@ -160,14 +159,14 @@ test('inferProposalWillAsk merges assistant hints with daemon runtime/repo/mode 
   assert.equal(agyAuto.includes('运行终端命令'), false);
   assert.ok(agyAuto.includes('工作区外的读写或对外操作'));
 
-  // Repo `readonly-inspect` never claims it will push a branch.
+  // Branchless repo task never claims it will push a branch.
   const repoInspect = inferProposalWillAsk({
     title: '评估仓库架构',
     goal: '只读查看代码结构并给出建议。',
     runtime: 'agy',
     workerApprovalMode: 'auto',
     repository: 'acme/web',
-    mandate: 'readonly-inspect',
+    branchPlanned: false,
     approvalMode: 'auto',
   });
   assert.equal(repoInspect.includes('推送分支'), false);
@@ -661,7 +660,6 @@ test('get_status, read_task, and [about] expose Policy-as-Data, task approvals, 
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => ({
       label: 'pi · faux',
       thinking: 'off' as const,
@@ -825,7 +823,6 @@ test('contextMessageIds preserves [about] card context and stages attachments fr
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => ({
       label: 'pi · faux',
       thinking: 'off' as const,

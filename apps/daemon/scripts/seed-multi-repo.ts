@@ -51,7 +51,7 @@ export async function seedMultiRepoPreview(
   for (const [alias, mode] of [
     ['pay-api', 'git-worktree'],
     ['infra', 'git-worktree'],
-    ['notes', 'read-only'],
+    ['notes', 'read-write'],
   ] as const) {
     mkdirSync(join(local, alias), { recursive: true });
     mounts.add(alias, join(local, alias), mode, now - 86_400_000);
@@ -176,7 +176,6 @@ export async function seedMultiRepoPreview(
           where: '支付 · 6 个仓库',
           summary: '在支付页、结算接口和 SDK 里加上 Apple Pay，iOS 端接入按钮。',
           goal: '在支付页、结算接口和 SDK 里加上 Apple Pay，iOS 端接入按钮。',
-          mandate: 'workspace-write',
           willAsk: ['推送分支'],
         },
       },

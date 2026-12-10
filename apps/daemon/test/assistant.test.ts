@@ -65,7 +65,6 @@ async function setup(t: TestContext, options: { configured?: boolean } = {}) {
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => (options.configured === false ? undefined : runtime),
     pluginsOn: ['github'],
     github: {
@@ -943,7 +942,6 @@ test('start_task stages conversation images into the worker workspace, excludes 
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => ({
       label: 'pi · faux',
       thinking: 'off',
@@ -1250,7 +1248,6 @@ test('main assistant can read task workspace files and diff, follow up with inst
   const running = await startDaemon({
     createBrief: false,
     stateDir: join(base, 'state'),
-    gate: { fullAccess: () => ({ available: true }) },
     assistantRuntime: async () => runtime,
     pluginsOn: ['github'],
     github: {

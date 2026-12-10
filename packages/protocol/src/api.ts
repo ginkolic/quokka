@@ -668,7 +668,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description 409 for full access while the sandbox is unavailable, or Auto without a model. */
+        /** @description 409 for Auto without a model. */
         put: operations["SettingsApi_setApprovalMode"];
         post?: never;
         delete?: never;
@@ -1005,23 +1005,6 @@ export interface paths {
         post?: never;
         /** @description Remove a project; its tasks keep their repositories. 404 when unknown. */
         delete: operations["SettingsApi_removeProject"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/settings/triage": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** @description Turn automatic read-only triage for event-source items on or off. */
-        put: operations["SettingsApi_setTriage"];
-        post?: never;
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1545,7 +1528,7 @@ export interface components {
          * @description Machine-readable reason code explaining why the approval gate asked the user or auto-allowed an action (#183).
          * @enum {string}
          */
-        ApprovalReasonCode: "blocked_by_rule" | "auto_allowed_workspace" | "auto_allowed_read_only" | "auto_allowed_grant" | "auto_allowed_full_access" | "auto_allowed_judge" | "auto_allowed_worker_autonomous" | "confirm_floor_push" | "confirm_floor_public" | "confirm_floor_sends_as_user" | "confirm_floor_irreversible" | "confirm_floor_money" | "confirm_floor_external_write" | "confirm_floor_rule" | "builtin_private_tainted_outbound" | "builtin_readonly_mandate_write" | "proposal_unwatched" | "proposal_revised" | "ask_rule" | "concurrent_repo_task" | "auto_high_risk" | "auto_intent_mismatch" | "auto_no_intent" | "auto_judge_failed" | "ask_mode" | "no_standing_grant" | "worker_read_outside" | "worker_write_outside" | "worker_protected_write" | "worker_shell_command" | "worker_command_outside" | "worker_network_access" | "worker_extra_permissions" | "worker_sandbox_unavailable" | "worker_external_tool" | "worker_switch_mode" | "worker_workspace_write";
+        ApprovalReasonCode: "blocked_by_rule" | "auto_allowed_workspace" | "auto_allowed_read_only" | "auto_allowed_grant" | "auto_allowed_full_access" | "auto_allowed_judge" | "auto_allowed_worker_autonomous" | "confirm_floor_push" | "confirm_floor_public" | "confirm_floor_sends_as_user" | "confirm_floor_irreversible" | "confirm_floor_money" | "confirm_floor_external_write" | "confirm_floor_rule" | "proposal_unwatched" | "proposal_revised" | "ask_rule" | "concurrent_repo_task" | "auto_high_risk" | "auto_intent_mismatch" | "auto_no_intent" | "auto_judge_failed" | "ask_mode" | "no_standing_grant" | "worker_read_outside" | "worker_write_outside" | "worker_protected_write" | "worker_shell_command" | "worker_command_outside" | "worker_network_access" | "worker_extra_permissions" | "worker_external_tool" | "worker_switch_mode" | "worker_workspace_write";
         /** @description The external comment or message being replied to (plain text only, never rendered as Markdown/HTML or passed as model instructions). */
         ApprovalReplyTo: {
             /** @description Author name when known; UI falls back to 「对方」 when omitted. */
@@ -1559,12 +1542,6 @@ export interface components {
             mode: components["schemas"]["ApprovalMode"];
             /** @description Auto can be picked only once the main assistant's model is set up, which it judges with. */
             auto: boolean;
-            /** @description Full access can be picked only when the sandbox is available (PRODUCT 5). */
-            fullAccess: boolean;
-            /** @description Why it cannot, when it cannot. */
-            fullAccessReason?: string;
-            /** @description The technical cause behind `fullAccessReason`, and how to install what is missing. */
-            fullAccessDetail?: string;
         };
         /** @enum {string} */
         ApprovalState: "waiting" | "approved" | "denied" | "expired" | "void";
@@ -1813,19 +1790,6 @@ export interface components {
              * @description Audit entry id recorded for the undo action itself.
              */
             undoAuditId: number;
-        };
-        /** @description Built-in sandboxed micro-worker status and optional saved-model override. */
-        BuiltinWorkerInfo: {
-            /** @description Whether the local OS sandbox is available for running code/scripts inside the micro-worker. */
-            sandboxAvailable: boolean;
-            /** @description Why sandboxed execution is unavailable, when it is. */
-            sandboxReason?: string;
-            /** @description Local interpreters probed for sandboxed scripts (such as `python`, `node`). */
-            toolchains: string[];
-            /** @description Configured saved-model override (`provider/model`); unset follows the assistant's active model. */
-            model?: string;
-            /** @description Configured thinking/reasoning override; unset follows the assistant's active model. */
-            thinking?: string;
         };
         /** @description What a user message is about, shown with it. */
         ChatAbout: {
@@ -2181,7 +2145,7 @@ export interface components {
          * @description Access mode for a user-configured named local workspace mount.
          * @enum {string}
          */
-        LocalMountMode: "read-only" | "read-write" | "git-worktree";
+        LocalMountMode: "read-write" | "git-worktree";
         /** @description User edits to one memory node from Settings (inline edit, candidate promotion, or archiving). */
         MemoryChange: {
             abstract?: string;
@@ -2305,8 +2269,6 @@ export interface components {
             /** @description The repository it is about, such as `owner/name`. */
             repository?: string;
             action?: components["schemas"]["NeedsYouAction"];
-            /** @description Optional silent read-only triage diagnosis for this event item. */
-            triage?: components["schemas"]["NeedsYouTriage"];
         };
         /** @enum {string} */
         NeedsYouKind: "approval" | "question" | "review" | "event";
@@ -2317,31 +2279,6 @@ export interface components {
              */
             type: "needs-you.removed";
             id: string;
-        };
-        /** @description Optional silent read-only triage brief attached to an event-source Needs you item. */
-        NeedsYouTriage: {
-            /** @enum {string} */
-            status: "running" | "done" | "failed";
-            /** @description Short plain-language conclusion or root-cause summary when done. */
-            summary?: string;
-            /**
-             * @description Optional read-only urgency assessment for this event item.
-             * @enum {string}
-             */
-            urgency?: "high" | "normal" | "low";
-            /** @description Up to 2 suggested next-step options that prefill Conversation on click (never auto-executed). */
-            options?: components["schemas"]["NeedsYouTriageOption"][];
-            /** @description The read-only triage task id, so the user can inspect details or pass it as context. */
-            taskId?: string;
-            /** Format: date-time */
-            updatedAt: string;
-        };
-        /** @description Suggested follow-up option produced by silent read-only event triage (never auto-runs). */
-        NeedsYouTriageOption: {
-            /** @description Short action verb label shown on a chip (up to 24 chars). */
-            label: string;
-            /** @description Plain-language prompt prefilled into Conversation when the user chooses this option. */
-            prompt: string;
         };
         NewChatMessage: {
             text: string;
@@ -2419,8 +2356,6 @@ export interface components {
             repository?: string;
             /** @description The branch to start from; the repository's current branch by default. */
             base?: string;
-            /** @description Optional execution mandate (`workspace-write` by default, or `readonly-inspect` / `readonly-compute`). */
-            mandate?: components["schemas"]["TaskMandate"];
             /** @description Optional named project from Settings; brings its repositories by default. */
             project?: string;
             /** @description Optional explicit repository list for a multi-repository task. */
@@ -2605,7 +2540,7 @@ export interface components {
             available?: boolean;
             /** @description Host filesystem path for a local folder (shown in Settings only; never exposed to the assistant). */
             path?: string;
-            /** @description Isolation/access mode of a local folder (`git-worktree`, `read-write`, or `read-only`). */
+            /** @description Isolation/access mode of a local folder (`git-worktree` or `read-write`). */
             mode?: components["schemas"]["LocalMountMode"];
         };
         ProjectRepositoryChange: {
@@ -2789,8 +2724,6 @@ export interface components {
             projects?: components["schemas"]["Project"][];
             /** @description Cached provider repositories (`owner/name`) cloned on disk, surfaced in the composer `@` picker. */
             cachedRepos?: string[];
-            /** @description Optional silent read-only triage for incoming event-source items. */
-            triage?: components["schemas"]["TriageSetup"];
             /** @description Newest first. */
             grants: components["schemas"]["Grant"][];
             /** @description Rules created via "ask me next time" in the audit record, newest first. */
@@ -2949,10 +2882,6 @@ export interface components {
             queued?: components["schemas"]["QueuedInstruction"][];
             /** @description Structured research progress (real plan steps), findings, caveat and read sources. */
             research?: components["schemas"]["TaskResearch"];
-            /** @description Immutable execution authorization boundary for this task. */
-            mandate?: components["schemas"]["TaskMandate"];
-            /** @description True when the task completed inline inside a conversation turn without promoting to background. */
-            inline?: boolean;
             /** @description Aggregated token usage recorded for this task across its turns, when available. */
             usage?: components["schemas"]["TaskUsageSummary"];
             /** @description Universal post-turn closure stage and data-driven dynamic next actions. */
@@ -3058,11 +2987,6 @@ export interface components {
             /** @description Optional thinking/reasoning level override applied from this follow-up turn onward. */
             thinking?: string;
         };
-        /**
-         * @description Immutable execution authorization boundary bound to a task at creation time.
-         * @enum {string}
-         */
-        TaskMandate: "readonly-compute" | "readonly-inspect" | "workspace-write";
         TaskNextRequest: {
             /** @enum {string} */
             kind: "action" | "settle" | "discard" | "watch";
@@ -3119,14 +3043,12 @@ export interface components {
             thinking?: string;
             /** @description Target repository (`owner/name`) for repository tasks; omitted for non-repository tasks. */
             repository?: string;
-            /** @description Planned new branch name for writable repository tasks; omitted for non-repository or read-only inspect tasks. */
+            /** @description Planned new branch name for repository tasks; omitted for non-repository or detached inspection tasks. */
             branch?: string;
             /** @description The project the repositories come from, for a task on several repositories started from one. */
             project?: string;
             /** @description For a task on several repositories: each one and whether the task may change it. */
             repositories?: components["schemas"]["TaskRepository"][];
-            /** @description Execution scope boundary for this proposed task (`readonly-inspect` or `workspace-write`). */
-            mandate?: components["schemas"]["TaskMandate"];
             /** @description Display location: repository slug, local project/directory label, or standalone workspace. */
             where: string;
             /** @description True when edits happen directly inside an in-place host directory with no git branch isolation. */
@@ -3389,10 +3311,6 @@ export interface components {
             /** Format: int32 */
             calls: number;
         };
-        /** @description Optional background read-only triage for incoming event-source items (off by default). */
-        TriageSetup: {
-            enabled: boolean;
-        };
         /** @description Update a local directory mount's alias and/or access mode in Settings. */
         UpdateLocalMount: {
             alias?: string;
@@ -3432,7 +3350,7 @@ export interface components {
          * @description Attribution source for one recorded token usage entry.
          * @enum {string}
          */
-        UsageSource: "assistant" | "task" | "routine-check" | "approval-judge" | "epoch-summary" | "dreaming" | "triage";
+        UsageSource: "assistant" | "task" | "routine-check" | "approval-judge" | "epoch-summary" | "dreaming";
         /**
          * @description Top-level attribution bucket shown on the Usage screen.
          * @enum {string}
@@ -3550,8 +3468,6 @@ export interface components {
             /** @description The worker a task uses when it names none. */
             runtime: string;
             runtimes: components["schemas"]["WorkerChoice"][];
-            /** @description Built-in sandboxed micro-worker status and optional saved-model override. */
-            builtin?: components["schemas"]["BuiltinWorkerInfo"];
             /** @description Additional external agent CLIs scanned on this machine (claude, opencode, gemini). */
             detected?: components["schemas"]["DetectedAgent"][];
         };
@@ -7524,75 +7440,6 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
-        responses: {
-            /** @description The request has succeeded. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Settings"];
-                };
-            };
-            /** @description The server could not understand the request due to invalid syntax. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Access is unauthorized. */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The server cannot find the requested resource. */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request conflicts with the current state of the server. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Client error */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
-    SettingsApi_setTriage: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TriageSetup"];
-            };
-        };
         responses: {
             /** @description The request has succeeded. */
             200: {

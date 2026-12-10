@@ -191,7 +191,6 @@ test('POST /api/tasks direct launch, SSE event: task.draft delta streaming, and 
     body: JSON.stringify({
       title: '直接启动测试',
       goal: '检查流式会话体验',
-      mandate: 'readonly-inspect',
       runtime: 'fake',
       model: 'gpt-5.4',
       thinking: 'medium',
@@ -200,7 +199,6 @@ test('POST /api/tasks direct launch, SSE event: task.draft delta streaming, and 
   assert.equal(createRes.status, 200);
   const created = (await createRes.json()) as Task;
   assert.equal(created.origin?.kind, 'manual');
-  assert.equal(created.mandate, 'workspace-write');
   assert.equal(created.model, 'gpt-5.4');
   assert.equal(created.thinking, 'medium');
 

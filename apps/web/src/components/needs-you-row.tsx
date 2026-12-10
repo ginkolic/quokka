@@ -38,7 +38,6 @@ import {
   Button,
   Chip,
   chipClass,
-  CollapsibleText,
   dialogPopupMotionClass,
   menuItemClass,
   menuPopupClass,
@@ -386,7 +385,6 @@ export function NeedsYouRow({
   const action = suggested(item, task, brief, canAsk);
   const openLabel = github ? t('needsYou.openOnGithub') : t('needsYou.open');
   const timeText = relativeTime(item.createdAt, now);
-  const triage = item.triage;
 
   if (item.kind === 'review' && item.taskId) {
     const taskId = item.taskId;
@@ -502,64 +500,6 @@ export function NeedsYouRow({
             {timeText}
           </time>
         </span>
-        {triage?.status === 'running' && (
-          <span className="mt-1 inline-flex items-center gap-1.5 text-caption text-text-muted">
-            <WorkingRing size="xs" tone="accent" />
-            {t('triage.running')}
-          </span>
-        )}
-        {triage?.status === 'done' && triage.summary && (
-          <div className="mt-2 flex min-w-0 flex-col gap-1.5 rounded-row bg-surface-sunken px-3 py-2 text-secondary text-text-secondary">
-            {triage.urgency === 'high' && (
-              <span className="self-start text-caption font-medium text-status-needs-you">
-                {t('triage.urgencyHigh')}
-              </span>
-            )}
-            <CollapsibleText
-              text={triage.summary}
-              maxChars={180}
-              maxLines={3}
-              clampClass="line-clamp-3"
-              textClassName="text-secondary text-text-secondary"
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              {!compact &&
-                canAsk &&
-                triage.options?.map((option) => (
-                  <Chip
-                    key={option.label}
-                    surface="page"
-                    disabled={offline}
-                    onClick={() => askAssistant(item, option.prompt)}
-                  >
-                    {option.label}
-                  </Chip>
-                ))}
-              {triage.taskId && (
-                <a
-                  href={taskPath(triage.taskId)}
-                  onClick={(event) => {
-                    if (
-                      event.button !== 0 ||
-                      event.metaKey ||
-                      event.ctrlKey ||
-                      event.shiftKey ||
-                      event.altKey
-                    ) {
-                      return;
-                    }
-                    event.preventDefault();
-                    if (settle?.settling()) return;
-                    openTaskPanel(triage.taskId!, 'today');
-                  }}
-                  className={`self-start text-caption font-medium text-accent hover:underline ${touchAreaClass}`}
-                >
-                  {t('triage.viewTask')}
-                </a>
-              )}
-            </div>
-          </div>
-        )}
         <Alert message={error} />
       </div>
       <div className="flex shrink-0 items-center gap-1">

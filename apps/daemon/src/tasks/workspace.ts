@@ -29,7 +29,7 @@ import {
   isAllowedImageMime,
   sanitizeFilename,
 } from '../assistant/attachments.ts';
-import { GIT_GUARD } from '../sandbox/sandbox.ts';
+import { GIT_GUARD } from '../platform/process.ts';
 import { UserError } from '../shared/errors.ts';
 import type { StagedSkillSource } from '../skills/store.ts';
 import { REFERENCE_INLINE_MAX, type BriefReference } from './brief.ts';
@@ -1414,14 +1414,17 @@ export function collectNewWorkspaceImages(
  */
 export function rewriteWorkspaceMarkdownImagePaths(text: string, workspacePath: string): string {
   if (!text || !workspacePath || !text.includes('![')) return text;
+  const resolvedBase = resolve(workspacePath);
   let realBase: string;
   try {
-    realBase = realpathSync(resolve(workspacePath));
+    realBase = realpathSync(resolvedBase);
   } catch {
-    realBase = resolve(workspacePath);
+    realBase = resolvedBase;
   }
-  const baseNorm = realBase.replaceAll('\\', '/').replace(/\/+$/, '');
-  const baseLower = process.platform === 'win32' ? baseNorm.toLowerCase() : baseNorm;
+  const baseCandidates = [...new Set([realBase, resolvedBase])].map((b) => {
+    const norm = b.replaceAll('\\', '/').replace(/\/+$/, '');
+    return { norm, lower: process.platform === 'win32' ? norm.toLowerCase() : norm };
+  });
 
   return text.replace(
     /!\[((?:\\.|[^\]\\])*)\]\((<[^>]+>|[^)\s]+)([^)]*)\)/g,
@@ -1443,8 +1446,9 @@ export function rewriteWorkspaceMarkdownImagePaths(text: string, workspacePath: 
       const isAbs = norm.startsWith('/') || /^[a-zA-Z]:\//.test(norm);
       if (!isAbs) return match;
       const cmp = process.platform === 'win32' ? norm.toLowerCase() : norm;
-      if (!cmp.startsWith(`${baseLower}/`)) return match;
-      const rel = norm.slice(baseNorm.length + 1);
+      const matchedBase = baseCandidates.find((b) => cmp.startsWith(`${b.lower}/`));
+      if (!matchedBase) return match;
+      const rel = norm.slice(matchedBase.norm.length + 1);
       if (!rel || rel.split('/').includes('..')) return match;
       const firstSeg = (rel.split('/')[0] ?? '').toLowerCase();
       if (firstSeg === '.git' || firstSeg === '.quokka') return match;

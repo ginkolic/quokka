@@ -23,7 +23,6 @@ export type TaskClosure = Schemas['TaskClosure'];
 export type TaskNextWatchInput = Schemas['TaskNextWatchInput'];
 export type TaskNextRequest = Schemas['TaskNextRequest'];
 export type TaskStatus = Schemas['TaskStatus'];
-export type TaskMandate = Schemas['TaskMandate'];
 export type TaskStep = Schemas['TaskStep'];
 export type TaskStepCategory = Schemas['TaskStepCategory'];
 export type TaskDraftKind = Schemas['TaskDraftKind'];
@@ -42,8 +41,6 @@ export type NeedsYouAction = Schemas['NeedsYouAction'];
 export type NeedsYouBatchAction = Schemas['NeedsYouBatchAction'];
 export type NeedsYouBatchRequest = Schemas['NeedsYouBatchRequest'];
 export type NeedsYouBatchResult = Schemas['NeedsYouBatchResult'];
-export type NeedsYouTriage = Schemas['NeedsYouTriage'];
-export type NeedsYouTriageOption = Schemas['NeedsYouTriageOption'];
 export type Approval = Schemas['Approval'];
 export type ApprovalReasonCode = Schemas['ApprovalReasonCode'];
 export type ApprovalReplyTo = Schemas['ApprovalReplyTo'];
@@ -98,10 +95,8 @@ export type ProjectRepository = Schemas['ProjectRepository'];
 export type Project = Schemas['Project'];
 export type ProjectChange = Schemas['ProjectChange'];
 export type ProjectRepositoryChange = Schemas['ProjectRepositoryChange'];
-export type TriageSetup = Schemas['TriageSetup'];
 export type WorkerApprovalModeChoice = Schemas['WorkerApprovalModeChoice'];
 export type WorkerChoice = Schemas['WorkerChoice'];
-export type BuiltinWorkerInfo = Schemas['BuiltinWorkerInfo'];
 export type WorkerUpdateResult = Schemas['WorkerUpdateResult'];
 export type WorkerModelChoice = Schemas['WorkerModelChoice'];
 export type WorkerModelCatalog = Schemas['WorkerModelCatalog'];
@@ -211,8 +206,6 @@ export const APPROVAL_REASON_CODES = [
   'confirm_floor_money',
   'confirm_floor_external_write',
   'confirm_floor_rule',
-  'builtin_private_tainted_outbound',
-  'builtin_readonly_mandate_write',
   'proposal_unwatched',
   'proposal_revised',
   'ask_rule',
@@ -230,7 +223,6 @@ export const APPROVAL_REASON_CODES = [
   'worker_command_outside',
   'worker_network_access',
   'worker_extra_permissions',
-  'worker_sandbox_unavailable',
   'worker_external_tool',
   'worker_switch_mode',
   'worker_workspace_write',

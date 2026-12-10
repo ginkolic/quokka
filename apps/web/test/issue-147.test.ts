@@ -81,7 +81,7 @@ function makeState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
         gatewayUrls: {},
         gatewayKeys: [],
       },
-      approvals: { mode: 'auto', auto: true, fullAccess: true },
+      approvals: { mode: 'auto', auto: true },
       workers: {
         runtime: 'codex',
         runtimes: [{ name: 'codex' }, { name: 'pi' }],

@@ -27,7 +27,6 @@ import { UserError } from '../shared/errors.ts';
 import { isMultiRepo, publicTask } from '../tasks/store.ts';
 import { REPOSITORY, type RepoTasks } from '../tasks/repo-tasks.ts';
 import { resolveRepoSet } from '../tasks/repo-set.ts';
-import { BUILTIN_RUNTIME_NAME } from '../tasks/builtin-worker.ts';
 import {
   listChangedReposFiles,
   listChangedWorkspaceFiles,
@@ -697,8 +696,6 @@ function settingsRoutes(
     return withBody((body) => settings.setProject(projectMatch[1]!, body));
   if (req.method === 'DELETE' && projectMatch)
     return answer(() => settings.removeProject(projectMatch[1]!));
-  if (req.method === 'PUT' && path === '/settings/triage')
-    return withBody((body) => settings.setTriage(body));
   if (req.method === 'PUT' && path === '/settings/worker')
     return withBody((body) => settings.setWorker(body));
   const workerModelsMatch = path.match(/^\/settings\/workers\/([a-zA-Z0-9._-]{1,64})\/models$/);
@@ -1159,15 +1156,6 @@ function taskRoutes(
           const model = input['model'] === undefined ? undefined : field('model', 200);
           const thinking = input['thinking'] === undefined ? undefined : field('thinking', 64);
           const project = input['project'] === undefined ? undefined : field('project', 120);
-          const rawMandate = input['mandate'];
-          const mandate =
-            rawMandate === undefined
-              ? undefined
-              : rawMandate === 'workspace-write' || rawMandate === 'readonly-inspect'
-                ? 'workspace-write'
-                : rawMandate === 'readonly-compute'
-                  ? 'readonly-compute'
-                  : null;
           const rawRepos = input['repositories'];
           let parsedRepos: { repo: string; readonly?: boolean }[] | undefined;
           if (rawRepos !== undefined) {
@@ -1221,7 +1209,6 @@ function taskRoutes(
           if (
             !title ||
             !goal ||
-            mandate === null ||
             (input['repository'] !== undefined && !repository) ||
             (input['base'] !== undefined && (!base || !repository)) ||
             (input['runtime'] !== undefined && !runtime) ||
@@ -1232,11 +1219,6 @@ function taskRoutes(
             return problem(res, 400, t('task.badInput'));
           try {
             const origin = { kind: 'manual' as const, label: t('task.session.originManual') };
-            const effectiveRuntime =
-              runtime ??
-              (mandate === 'readonly-compute' && tasks.hasBuiltin()
-                ? BUILTIN_RUNTIME_NAME
-                : undefined);
             let created;
             if (project || (parsedRepos && parsedRepos.length > 0)) {
               const resolved = resolveRepoSet(ledger, project, parsedRepos);
@@ -1254,8 +1236,7 @@ function taskRoutes(
                     origin,
                     ...(resolved.project ? { project: resolved.project } : {}),
                     repos: resolved.repos,
-                    ...(mandate ? { mandate } : {}),
-                    ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+                    ...(runtime ? { runtime } : {}),
                     ...(model ? { model } : {}),
                     ...(thinking ? { thinking } : {}),
                     ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
@@ -1267,8 +1248,7 @@ function taskRoutes(
                     origin,
                     ...(resolved.project ? { project: resolved.project } : {}),
                     repos: resolved.repos,
-                    ...(mandate ? { mandate } : {}),
-                    ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+                    ...(runtime ? { runtime } : {}),
                     ...(model ? { model } : {}),
                     ...(thinking ? { thinking } : {}),
                     ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
@@ -1287,8 +1267,7 @@ function taskRoutes(
                   repository: localMount.path,
                   repoName: localMount.alias,
                   ...(base ? { base } : {}),
-                  ...(mandate ? { mandate } : {}),
-                  ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+                  ...(runtime ? { runtime } : {}),
                   ...(model ? { model } : {}),
                   ...(thinking ? { thinking } : {}),
                   ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
@@ -1305,8 +1284,7 @@ function taskRoutes(
                   intent: goal,
                   origin,
                   repository,
-                  ...(mandate ? { mandate } : {}),
-                  ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+                  ...(runtime ? { runtime } : {}),
                   ...(model ? { model } : {}),
                   ...(thinking ? { thinking } : {}),
                   ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
@@ -1319,8 +1297,7 @@ function taskRoutes(
                   origin,
                   repository,
                   ...(base ? { base } : {}),
-                  ...(mandate ? { mandate } : {}),
-                  ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+                  ...(runtime ? { runtime } : {}),
                   ...(model ? { model } : {}),
                   ...(thinking ? { thinking } : {}),
                   ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
@@ -1332,8 +1309,7 @@ function taskRoutes(
                 goal,
                 intent: goal,
                 origin,
-                ...(mandate ? { mandate } : {}),
-                ...(effectiveRuntime ? { runtime: effectiveRuntime } : {}),
+                ...(runtime ? { runtime } : {}),
                 ...(model ? { model } : {}),
                 ...(thinking ? { thinking } : {}),
                 ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
@@ -1343,7 +1319,7 @@ function taskRoutes(
               taskId: created.id,
               actor: 'user',
               tool: 'task.start',
-              effect: created.mandate === 'workspace-write' ? 'local-write' : 'read-only',
+              effect: 'local-write',
               what: t('task.session.auditDirectStart', { title: created.title }),
               target: created.repoName ?? created.project ?? created.title,
               decision: 'allowed',

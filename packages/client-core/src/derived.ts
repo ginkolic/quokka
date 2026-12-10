@@ -1777,28 +1777,15 @@ export function selectTaskWatchdogAlert(
 /** Runtimes whose own sandbox can read files outside the workspace without asking Quokka (#205). */
 const READS_OUTSIDE_WITHOUT_ASKING = new Set(['agy', 'codex']);
 
-/** Accurate plain-language permission label derived from task mandate (#249). */
-export function taskMandateLabel(task: Pick<Task, 'mandate'>): string {
-  if (task.mandate === 'readonly-compute') return t('task.p4.mandateReadonly');
-  if (task.mandate === 'readonly-inspect') return t('task.p4.mandateInspect');
-  return t('task.p4.mandateWorkspaceWrite');
-}
-
-/** Accurate plain-language boundary note derived from task mandate and repository scope. */
-export function taskBoundaryMessage(task: Pick<Task, 'mandate' | 'repository'>): string {
-  if (task.mandate === 'readonly-compute') return t('task.p4.boundaryReadonly');
-  if (task.mandate === 'readonly-inspect') {
-    return task.repository
-      ? t('task.p4.boundaryInspectRepo')
-      : t('task.p4.boundaryInspectStandalone');
-  }
+/** Accurate plain-language boundary note derived from repository scope. */
+export function taskBoundaryMessage(task: Pick<Task, 'repository'>): string {
   if (task.repository) return t('task.p4.boundaryRepo');
   return t('task.p4.boundaryStandalone');
 }
 
-/** What the task's runtime cannot enforce, shown behind the mandate info toggle (#205, #249). */
-export function runtimeLimitNote(task: Pick<Task, 'runtime' | 'mandate'>): string | undefined {
-  if (task.mandate === 'readonly-compute' || !READS_OUTSIDE_WITHOUT_ASKING.has(task.runtime)) {
+/** What the task's runtime cannot enforce, shown quietly on the task detail metadata (#205, #249). */
+export function runtimeLimitNote(task: Pick<Task, 'runtime'>): string | undefined {
+  if (!READS_OUTSIDE_WITHOUT_ASKING.has(task.runtime)) {
     return undefined;
   }
   return t('task.p4.boundaryOwnSandbox', { runtime: task.runtime });
@@ -1806,15 +1793,13 @@ export function runtimeLimitNote(task: Pick<Task, 'runtime' | 'mandate'>): strin
 
 /**
  * Whether the task info section should display the workspace retention/cleanup row (#249).
- * Clean read-only tasks (`readonly-compute` / `readonly-inspect`) with no branch, no uncommitted
- * changes, and no exported files hide internal scratchpad chrome.
+ * Clean detached tasks with no branch, no uncommitted changes, and no exported files hide
+ * internal workspace chrome.
  */
 export function shouldShowWorkspaceRow(
-  task: Pick<Task, 'mandate' | 'branch' | 'workspaceState'>,
+  task: Pick<Task, 'branch' | 'workspaceState'>,
   opts?: { hasChanges?: boolean; hasFiles?: boolean },
 ): boolean {
-  const isReadonly = task.mandate === 'readonly-compute' || task.mandate === 'readonly-inspect';
-  if (!isReadonly) return true;
   if (task.branch) return true;
   if (task.workspaceState === 'kept-dirty' || task.workspaceState === 'kept-unpushed') return true;
   if (opts?.hasChanges || opts?.hasFiles) return true;
@@ -1858,7 +1843,7 @@ export function defaultDiffPreviewMode(file: Pick<DiffFile, 'path' | 'status'>):
 
 /** Contextual placeholder for the task follow-up composer, disclosing reclaimed detached copies (#249). */
 export function composerPlaceholder(
-  task: Pick<Task, 'status' | 'mandate' | 'repository' | 'branch' | 'workspaceState' | 'closure'>,
+  task: Pick<Task, 'status' | 'repository' | 'branch' | 'workspaceState' | 'closure'>,
   opts?: { phone?: boolean },
 ): string {
   const over =
@@ -1866,12 +1851,7 @@ export function composerPlaceholder(
     task.status === 'failed' ||
     task.status === 'stopped' ||
     isPendingNextTask(task);
-  if (
-    over &&
-    Boolean(task.repository) &&
-    task.workspaceState === 'cleaned' &&
-    (!task.branch || task.mandate === 'readonly-inspect' || task.mandate === 'readonly-compute')
-  ) {
+  if (over && Boolean(task.repository) && task.workspaceState === 'cleaned' && !task.branch) {
     return t('task.p4.composerReclaimed');
   }
   if (opts?.phone) return t('task.p4.composerPhone');
@@ -2761,12 +2741,11 @@ export function taskResultStoppedNote(task: Pick<Task, 'status' | 'error'>): str
 
 /** Whether a Task Result Card or task composer can offer direct follow-up instructions. */
 export function canContinueTaskResult(
-  task: Pick<Task, 'workspaceState' | 'canRunAgain' | 'mandate' | 'repository' | 'branch'>,
+  task: Pick<Task, 'workspaceState' | 'canRunAgain' | 'repository' | 'branch'>,
 ): boolean {
-  const isReadonly = task.mandate === 'readonly-compute' || task.mandate === 'readonly-inspect';
   const isReclaimedDetachedRepo =
     task.workspaceState === 'cleaned' && Boolean(task.repository) && !task.branch;
-  if (isReadonly || isReclaimedDetachedRepo) return task.canRunAgain !== false;
+  if (isReclaimedDetachedRepo) return task.canRunAgain !== false;
   return task.workspaceState !== 'cleaned' && task.canRunAgain !== false;
 }
 

@@ -457,12 +457,11 @@ test('anti-noise invariants: default-to-done across standalone files, forged han
   });
   t.after(() => running.stop());
 
-  // 1. Clean readonly-inspect on a repo
+  // 1. Clean branchless inspection on a repo
   const ro = running.tasks.start({
     title: '核对代码结构',
     goal: '只读检查目录',
     repository: repo,
-    mandate: 'readonly-inspect',
     runtime: 'mock',
   });
   const roDone = (await running.tasks.settled(ro.id))!;
@@ -1297,7 +1296,6 @@ test('multi-folder project with a plain localFolder nested inside a dirty parent
     taskId: 'multi-local-1',
     title: '整理嵌套笔记目录',
     goal: '更新 notes/doc.md',
-    mandate: 'workspace-write',
     watched: true,
     workspacePath: parentRepo,
     repos: [

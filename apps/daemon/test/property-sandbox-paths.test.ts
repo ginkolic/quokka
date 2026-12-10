@@ -1,15 +1,13 @@
-// Property-based tests for sandbox path safety, Windows/POSIX sensitive path normalization,
-// workspace file containment, mount restrictions, repo slug validation, and attachment checks.
+// Property-based tests for workspace file containment, protected paths,
+// mount restrictions, repo slug validation, and attachment checks.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import path, { join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 import { AttachmentStore } from '../src/assistant/attachments.ts';
 import { Ledger } from '../src/platform/ledger.ts';
 import { isSensitiveMountPath } from '../src/platform/mounts.ts';
-import { globIsSensitive, isSensitive, sensitiveSet } from '../src/sandbox/sensitive.ts';
-import { startFolder } from '../src/sandbox/windows.ts';
 import { reachesOutside } from '../src/tasks/outside-workspace.ts';
 import { isProtectedPath, localPath } from '../src/tasks/permissions.ts';
 import { ensureRepo } from '../src/tasks/repos.ts';
@@ -20,118 +18,6 @@ import {
   readWorkspaceFileRaw,
 } from '../src/tasks/workspace.ts';
 import { arb, assertAsyncProperty, assertProperty } from './helpers/pbt.ts';
-
-test('Property P5: isSensitive & globIsSensitive resist Windows/POSIX path spelling mutations', () => {
-  const winSet = sensitiveSet({
-    platform: 'win32',
-    path: path.win32,
-    home: 'C:\\Users\\Alice',
-    stateRoot: 'C:\\Users\\Alice\\.quokka',
-    workspace: 'C:\\Users\\Alice\\.quokka\\workspaces\\t1',
-    physical: (p) => p,
-  });
-  const posixSet = sensitiveSet({
-    platform: 'linux',
-    path: path.posix,
-    home: '/home/alice',
-    stateRoot: '/home/alice/.quokka',
-    workspace: '/home/alice/.quokka/workspaces/t1',
-    physical: (p) => p,
-  });
-
-  // 5a. Windows mutations on secret paths (.ssh, .npmrc, .env, state secrets)
-  const winMutationArb = arb.record({
-    prefix: arb.constantFrom('', '\\\\?\\', '\\\\.\\'),
-    secret: arb.constantFrom('.ssh\\id_rsa', '.aws\\credentials', '.npmrc', '.quokka\\secrets\\k'),
-    suffix: arb.constantFrom(
-      '',
-      '.',
-      '..',
-      ' ',
-      ' .',
-      '::$DATA',
-      ' ::$DATA',
-      '.::$DATA',
-      '::$DATA.',
-    ),
-    slashes: arb.constantFrom('\\', '\\\\', '/'),
-    upper: arb.bool(),
-  });
-
-  assertProperty(
-    'Windows sensitive path obfuscation resistance',
-    winMutationArb,
-    ({ prefix, secret, suffix, slashes, upper }) => {
-      const base = `C:${slashes}Users${slashes}Alice${slashes}${secret}`;
-      const mutated = `${prefix}${upper ? base.toUpperCase() : base}${suffix}`;
-      assert.equal(isSensitive(mutated, winSet), true, `MUST flag sensitive: ${mutated}`);
-    },
-    { runs: 200, seed: 501 },
-  );
-
-  // 5b. POSIX redundant slashes / dot segments
-  const posixMutationArb = arb.record({
-    s1: arb.constantFrom('/', '//', '///', '/./'),
-    s2: arb.constantFrom('/', '//', '/./'),
-    secret: arb.constantFrom(
-      '.ssh/id_rsa',
-      '.aws/credentials',
-      '.gnupg/secring.gpg',
-      '.quokka/secrets/x',
-    ),
-  });
-
-  assertProperty(
-    'POSIX sensitive path redundant-slash resistance',
-    posixMutationArb,
-    ({ s1, s2, secret }) => {
-      const p = `${s1}home${s2}alice${s1}${secret}`;
-      assert.equal(isSensitive(p, posixSet), true, `MUST flag sensitive: ${p}`);
-    },
-    { runs: 150, seed: 502 },
-  );
-
-  // 5c. Multi-segment `**` globs reaching secret roots
-  const globArb = arb.constantFrom(
-    '/**/.ssh/*',
-    '/**/.ssh/id_rsa',
-    '/home/**/.ssh/*',
-    '/home/alice/**/.aws/*',
-    '/**/.quokka/secrets/*',
-    '/home/**/.env',
-  );
-  assertProperty(
-    'globIsSensitive handles multi-segment **',
-    globArb,
-    (g) => {
-      assert.equal(globIsSensitive(g, posixSet), true, `MUST flag glob: ${g}`);
-    },
-    { runs: 30, seed: 503 },
-  );
-});
-
-test('Property P6: Windows startFolder never enters deniedPaths or readwritePaths (incl. ..prefix dirs)', () => {
-  const targetArb = arb.record({
-    sub: arb.constantFrom('..keys', '..secret', 'sub', 'sub\\nested', '.'),
-    root: arb.constantFrom('C:\\Users\\Alice\\.ssh', 'C:\\work\\project'),
-    inDenied: arb.bool(),
-  });
-
-  assertProperty(
-    'startFolder respects deniedPaths and readwritePaths',
-    targetArb,
-    ({ sub, root, inDenied }) => {
-      const fsPolicy = inDenied
-        ? { readwritePaths: [], deniedPaths: [root] }
-        : { readwritePaths: [root], deniedPaths: [] };
-      const res = startFolder(`cd ${sub}; echo hi`, root, fsPolicy, () => true);
-      // Must refuse to change cwd into any directory under root!
-      assert.equal(res.cwd, root);
-      assert.equal(res.command, `cd ${sub}; echo hi`);
-    },
-    { runs: 100, seed: 601 },
-  );
-});
 
 test('Property P7: isProtectedPath catches trailing dots/spaces/::$DATA and localPath never throws', () => {
   const dir = mkdtempSync(join(tmpdir(), 'quokka-pbt-perm-'));

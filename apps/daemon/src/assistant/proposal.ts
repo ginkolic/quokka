@@ -5,7 +5,6 @@ import { randomUUID } from 'node:crypto';
 import type {
   ApprovalMode,
   ApprovalReasonCode,
-  TaskMandate,
   TaskProposal,
   TaskProposalState,
   TaskRepository,
@@ -131,12 +130,6 @@ export function toTaskProposal(row: TaskProposalRow): TaskProposal {
   const approvalMode: ApprovalMode | undefined = isApprovalMode(row.approval_mode)
     ? row.approval_mode
     : undefined;
-  const mandate: TaskMandate | undefined =
-    row.mandate === 'readonly-compute' ||
-    row.mandate === 'readonly-inspect' ||
-    row.mandate === 'workspace-write'
-      ? row.mandate
-      : undefined;
   const handoffMeta = parseHandoffMeta(row.handoff_meta);
   const context =
     typeof row.context === 'string' && row.context.trim() ? row.context.trim() : undefined;
@@ -150,7 +143,6 @@ export function toTaskProposal(row: TaskProposalRow): TaskProposal {
     ...(row.branch === null ? {} : { branch: row.branch }),
     ...(row.project ? { project: row.project } : {}),
     ...(repositories.length > 0 ? { repositories } : {}),
-    ...(mandate ? { mandate } : {}),
     where: row.where_label,
     ...(handoffMeta.inPlaceWrite ? { inPlaceWrite: true } : {}),
     summary: row.summary,
@@ -200,7 +192,6 @@ export interface InferWillAskInput {
   hasGitTarget?: boolean | undefined;
   /** Whether a git branch is planned upfront (false for detached inspection/review tasks). */
   branchPlanned?: boolean | undefined;
-  mandate?: TaskMandate | undefined;
   /** Effective native approval mode configured for this external worker in Settings. */
   workerApprovalMode?: string | undefined;
   approvalMode: ApprovalMode;
@@ -286,8 +277,7 @@ export function inferProposalWillAsk(input: InferWillAskInput): string[] {
 
   const combined = `${input.title}\n${input.goal}`;
   const hasRepo = input.hasGitTarget ?? Boolean(input.repository?.trim());
-  const expectsBranchPush =
-    hasRepo && input.mandate !== 'readonly-inspect' && input.branchPlanned !== false;
+  const expectsBranchPush = hasRepo && input.branchPlanned !== false;
 
   if (expectsBranchPush) {
     // Repo tasks with a planned branch cross the workspace boundary when pushing commits.

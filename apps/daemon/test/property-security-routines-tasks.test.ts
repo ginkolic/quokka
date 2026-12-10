@@ -347,8 +347,7 @@ test('Property P18: cleanup NEVER deletes user-owned dirs or watching/pending-ne
       {
         title: 'User dir task',
         goal: 'Edit user folder',
-        runtime: 'builtin',
-        mandate: 'workspace-write',
+        runtime: 'pi',
         repository: '',
       },
       oldMs,
@@ -357,15 +356,14 @@ test('Property P18: cleanup NEVER deletes user-owned dirs or watching/pending-ne
     await cleanWorkspaces(ledger, { keepMs: 1000, workspacesRoot: managedRoot });
     assert.equal(existsSync(join(userOwnedWorkspaces, 'important.txt')), true);
 
-    // 2. Readonly task in `watching` closure must survive cleanReadonlyCaches.
+    // 2. Branchless task in `watching` closure must survive cleanReadonlyCaches.
     const watchWs = join(managedRoot, 'watch-ro');
     mkdirSync(watchWs, { recursive: true });
     const tWatch = ledger.tasks.create(
       {
-        title: 'Watching readonly',
+        title: 'Watching task',
         goal: 'Watch external status',
-        runtime: 'builtin',
-        mandate: 'readonly-compute',
+        runtime: 'pi',
         repository: '',
       },
       oldMs,
@@ -385,12 +383,7 @@ test('Property P18: cleanup NEVER deletes user-owned dirs or watching/pending-ne
       oldMs,
     );
     await cleanReadonlyCaches(ledger, { keepMs: 1000, workspacesRoot: managedRoot });
-    assert.equal(
-      existsSync(watchWs),
-      true,
-      'watching readonly task workspace must NOT be reclaimed',
-    );
-    assert.equal(ledger.tasks.get(tWatch.id)?.mandate, 'readonly-compute');
+    assert.equal(existsSync(watchWs), true, 'watching task workspace must NOT be reclaimed');
   } finally {
     ledger.close();
     rmSync(root, { recursive: true, force: true });

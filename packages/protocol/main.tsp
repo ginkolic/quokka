@@ -39,13 +39,6 @@ enum TaskStatus {
   stopped: "stopped",
 }
 
-/** Immutable execution authorization boundary bound to a task at creation time. */
-enum TaskMandate {
-  readonlyCompute: "readonly-compute",
-  readonlyInspect: "readonly-inspect",
-  workspaceWrite: "workspace-write",
-}
-
 /** Where a task was started from, for context and jumping back. */
 model TaskOrigin {
   kind: "assistant" | "needs-you" | "routine" | "manual";
@@ -272,12 +265,6 @@ model Task {
   /** Structured research progress (real plan steps), findings, caveat and read sources. */
   research?: TaskResearch;
 
-  /** Immutable execution authorization boundary for this task. */
-  mandate?: TaskMandate;
-
-  /** True when the task completed inline inside a conversation turn without promoting to background. */
-  inline?: boolean;
-
   /** Aggregated token usage recorded for this task across its turns, when available. */
   usage?: TaskUsageSummary;
 
@@ -446,9 +433,6 @@ model NewTask {
   /** The branch to start from; the repository's current branch by default. */
   base?: string;
 
-  /** Optional execution mandate (`workspace-write` by default, or `readonly-inspect` / `readonly-compute`). */
-  mandate?: TaskMandate;
-
   /** Optional named project from Settings; brings its repositories by default. */
   project?: string;
 
@@ -482,28 +466,6 @@ enum NeedsYouAction {
   fixCi: "fix-ci",
 }
 
-/** Suggested follow-up option produced by silent read-only event triage (never auto-runs). */
-model NeedsYouTriageOption {
-  /** Short action verb label shown on a chip (up to 24 chars). */
-  label: string;
-  /** Plain-language prompt prefilled into Conversation when the user chooses this option. */
-  prompt: string;
-}
-
-/** Optional silent read-only triage brief attached to an event-source Needs you item. */
-model NeedsYouTriage {
-  status: "running" | "done" | "failed";
-  /** Short plain-language conclusion or root-cause summary when done. */
-  summary?: string;
-  /** Optional read-only urgency assessment for this event item. */
-  urgency?: "high" | "normal" | "low";
-  /** Up to 2 suggested next-step options that prefill Conversation on click (never auto-executed). */
-  options?: NeedsYouTriageOption[];
-  /** The read-only triage task id, so the user can inspect details or pass it as context. */
-  taskId?: string;
-  updatedAt: utcDateTime;
-}
-
 /** Something waiting on the user. */
 model NeedsYouItem {
   id: string;
@@ -526,9 +488,6 @@ model NeedsYouItem {
   repository?: string;
 
   action?: NeedsYouAction;
-
-  /** Optional silent read-only triage diagnosis for this event item. */
-  triage?: NeedsYouTriage;
 }
 
 enum NeedsYouBatchAction {
@@ -573,8 +532,6 @@ enum ApprovalReasonCode {
   confirmFloorMoney: "confirm_floor_money",
   confirmFloorExternalWrite: "confirm_floor_external_write",
   confirmFloorRule: "confirm_floor_rule",
-  builtinPrivateTaintedOutbound: "builtin_private_tainted_outbound",
-  builtinReadonlyMandateWrite: "builtin_readonly_mandate_write",
   proposalUnwatched: "proposal_unwatched",
   proposalRevised: "proposal_revised",
   askRule: "ask_rule",
@@ -592,7 +549,6 @@ enum ApprovalReasonCode {
   workerCommandOutside: "worker_command_outside",
   workerNetworkAccess: "worker_network_access",
   workerExtraPermissions: "worker_extra_permissions",
-  workerSandboxUnavailable: "worker_sandbox_unavailable",
   workerExternalTool: "worker_external_tool",
   workerSwitchMode: "worker_switch_mode",
   workerWorkspaceWrite: "worker_workspace_write",
@@ -638,14 +594,12 @@ model TaskProposal {
   thinking?: string;
   /** Target repository (`owner/name`) for repository tasks; omitted for non-repository tasks. */
   repository?: string;
-  /** Planned new branch name for writable repository tasks; omitted for non-repository or read-only inspect tasks. */
+  /** Planned new branch name for repository tasks; omitted for non-repository or detached inspection tasks. */
   branch?: string;
   /** The project the repositories come from, for a task on several repositories started from one. */
   project?: string;
   /** For a task on several repositories: each one and whether the task may change it. */
   repositories?: TaskRepository[];
-  /** Execution scope boundary for this proposed task (`readonly-inspect` or `workspace-write`). */
-  mandate?: TaskMandate;
   /** Display location: repository slug, local project/directory label, or standalone workspace. */
   where: string;
   /** True when edits happen directly inside an in-place host directory with no git branch isolation. */
@@ -1192,13 +1146,6 @@ model ApprovalSetup {
   mode: ApprovalMode;
   /** Auto can be picked only once the main assistant's model is set up, which it judges with. */
   auto: boolean;
-  /** Full access can be picked only when the sandbox is available (PRODUCT 5). */
-  fullAccess: boolean;
-  /** Why it cannot, when it cannot. */
-  fullAccessReason?: string;
-
-  /** The technical cause behind `fullAccessReason`, and how to install what is missing. */
-  fullAccessDetail?: string;
 }
 
 /** One native approval mode offered by an external worker runtime. */
@@ -1292,26 +1239,10 @@ model DetectedAgent {
   installed: boolean;
 }
 
-/** Built-in sandboxed micro-worker status and optional saved-model override. */
-model BuiltinWorkerInfo {
-  /** Whether the local OS sandbox is available for running code/scripts inside the micro-worker. */
-  sandboxAvailable: boolean;
-  /** Why sandboxed execution is unavailable, when it is. */
-  sandboxReason?: string;
-  /** Local interpreters probed for sandboxed scripts (such as `python`, `node`). */
-  toolchains: string[];
-  /** Configured saved-model override (`provider/model`); unset follows the assistant's active model. */
-  `model`?: string;
-  /** Configured thinking/reasoning override; unset follows the assistant's active model. */
-  thinking?: string;
-}
-
 model WorkerSetup {
   /** The worker a task uses when it names none. */
   runtime: string;
   runtimes: WorkerChoice[];
-  /** Built-in sandboxed micro-worker status and optional saved-model override. */
-  builtin?: BuiltinWorkerInfo;
   /** Additional external agent CLIs scanned on this machine (claude, opencode, gemini). */
   detected?: DetectedAgent[];
 }
@@ -1627,7 +1558,6 @@ model NewCustomMcpPlugin {
 
 /** Access mode for a user-configured named local workspace mount. */
 enum LocalMountMode {
-  readOnly: "read-only",
   readWrite: "read-write",
   gitWorktree: "git-worktree",
 }
@@ -1655,7 +1585,7 @@ model ProjectRepository {
   available?: boolean;
   /** Host filesystem path for a local folder (shown in Settings only; never exposed to the assistant). */
   path?: string;
-  /** Isolation/access mode of a local folder (`git-worktree`, `read-write`, or `read-only`). */
+  /** Isolation/access mode of a local folder (`git-worktree` or `read-write`). */
   mode?: LocalMountMode;
 }
 
@@ -1727,11 +1657,6 @@ model DirectoryBrowseResult {
   entries: DirectoryEntry[];
 }
 
-/** Optional background read-only triage for incoming event-source items (off by default). */
-model TriageSetup {
-  enabled: boolean;
-}
-
 model Settings {
   assistant: AssistantSetup;
   approvals: ApprovalSetup;
@@ -1743,8 +1668,6 @@ model Settings {
   projects?: Project[];
   /** Cached provider repositories (`owner/name`) cloned on disk, surfaced in the composer `@` picker. */
   cachedRepos?: string[];
-  /** Optional silent read-only triage for incoming event-source items. */
-  triage?: TriageSetup;
   /** Newest first. */
   grants: Grant[];
   /** Rules created via "ask me next time" in the audit record, newest first. */
@@ -2308,7 +2231,7 @@ interface SettingsApi {
   ): ModelChoice[] | Problem;
   /** Probe models with an unsaved gateway URL and/or optional key without putting secrets in the URL. */
   @post @route("/models") probeModels(@body request: ModelProbeRequest): ModelChoice[] | Problem;
-  /** 409 for full access while the sandbox is unavailable, or Auto without a model. */
+  /** 409 for Auto without a model. */
   @put @route("/approval-mode") setApprovalMode(@body change: ApprovalModeChange): Settings | Problem;
   /** The worker tasks use when they name none. 400 for one that does not exist. */
   @put @route("/worker") setWorker(@body change: WorkerChange): Settings | Problem;
@@ -2350,8 +2273,6 @@ interface SettingsApi {
   ): Settings | Problem;
   /** Remove a project; its tasks keep their repositories. 404 when unknown. */
   @delete @route("/projects/{id}") removeProject(@path id: string): Settings | Problem;
-  /** Turn automatic read-only triage for event-source items on or off. */
-  @put @route("/triage") setTriage(@body change: TriageSetup): Settings | Problem;
   /**
    * Turn a plugin on or off. Off stops its event source, clears its Needs you items and takes back
    * the grants for its actions. 404 for a plugin that does not exist.
@@ -2579,7 +2500,6 @@ enum UsageSource {
   approvalJudge: "approval-judge",
   epochSummary: "epoch-summary",
   dreaming: "dreaming",
-  triage: "triage",
 }
 
 /** Top-level attribution bucket shown on the Usage screen. */

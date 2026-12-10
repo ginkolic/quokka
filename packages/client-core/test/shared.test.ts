@@ -425,7 +425,7 @@ test('createWatcher supports initialState hydration, incremental resume and forc
       gatewayUrls: {},
       gatewayKeys: [],
     },
-    approvals: { mode: 'ask', auto: false, fullAccess: false },
+    approvals: { mode: 'ask', auto: false },
     workers: { runtime: 'pi', runtimes: [{ name: 'pi' }] },
     cleanup: {},
     grants: [],
@@ -2322,7 +2322,6 @@ test('taskTurnView scopes per-turn steps and task detail helpers handle watchdog
     goal: '第一轮目标',
     status: 'done',
     runtime: 'codex',
-    mandate: 'readonly-compute',
     turnCount: 2,
     createdAt: '2026-12-03T10:00:00Z',
     updatedAt: '2026-12-03T10:10:00Z',
@@ -2421,12 +2420,8 @@ test('taskTurnView scopes per-turn steps and task detail helpers handle watchdog
     undefined,
   );
 
-  // Mandate-aware boundary messages.
-  assert.equal(taskBoundaryMessage({ mandate: 'readonly-compute' }), t('task.p4.boundaryReadonly'));
-  assert.equal(
-    taskBoundaryMessage({ mandate: 'workspace-write', repository: 'acme/web' }),
-    t('task.p4.boundaryRepo'),
-  );
+  // Repository vs standalone boundary messages.
+  assert.equal(taskBoundaryMessage({ repository: 'acme/web' }), t('task.p4.boundaryRepo'));
   assert.equal(taskBoundaryMessage({}), t('task.p4.boundaryStandalone'));
 
   // Workspace file folding (>5 files folds to 4 visible).

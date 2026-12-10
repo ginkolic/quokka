@@ -64,14 +64,12 @@ describe('#205 reads outside the workspace are visible', () => {
   });
 
   test('agy and Codex say their sandbox does not ask before reading outside', () => {
-    const task = (runtime: string, mandate: Task['mandate'] = 'workspace-write') =>
-      ({ runtime, mandate }) as Pick<Task, 'runtime' | 'mandate'>;
+    const task = (runtime: string) => ({ runtime }) as Pick<Task, 'runtime'>;
     assert.equal(
       parts.runtimeLimitNote(task('agy')),
       t('task.p4.boundaryOwnSandbox', { runtime: 'agy' }),
     );
     assert.ok(parts.runtimeLimitNote(task('codex')));
     assert.equal(parts.runtimeLimitNote(task('pi')), undefined);
-    assert.equal(parts.runtimeLimitNote(task('builtin', 'readonly-compute')), undefined);
   });
 });

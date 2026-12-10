@@ -321,7 +321,11 @@ export class FeishuChannel implements Channel {
         update.message.routineKind === 'check'
       ) {
         this.lastCheckNoticeId = update.message.id;
-      } else if (update.kind === 'replying' && update.replying && this.lastCheckNoticeId !== undefined) {
+      } else if (
+        update.kind === 'replying' &&
+        update.replying &&
+        this.lastCheckNoticeId !== undefined
+      ) {
         this.checkTriggerIds.add(this.lastCheckNoticeId);
         this.lastCheckNoticeId = undefined;
       } else {
@@ -476,8 +480,7 @@ export class FeishuChannel implements Channel {
     if (options.markdown && connection.sendMarkdown) {
       sentId = await connection.sendMarkdown(openId, formatted, title);
     } else {
-      const body =
-        title && !formatted.startsWith(title) ? `${title}\n\n${formatted}` : formatted;
+      const body = title && !formatted.startsWith(title) ? `${title}\n\n${formatted}` : formatted;
       sentId = await connection.sendText(openId, body);
     }
     if (sentId && options.replyMessageId !== undefined) {
@@ -738,8 +741,7 @@ export class FeishuChannel implements Channel {
           };
           return;
         }
-        const isRoutineDelivery =
-          Boolean(message.routineId) || message.routineKind === 'check';
+        const isRoutineDelivery = Boolean(message.routineId) || message.routineKind === 'check';
         const isTrackedTaskNotice = this.hasTrackedTask(message.taskIds);
         const isApprovalOutcomeNotice = Date.now() <= this.recentApprovalUntil;
         if (!isRoutineDelivery && !this.here && !isTrackedTaskNotice && !isApprovalOutcomeNotice) {
@@ -808,7 +810,10 @@ export class FeishuChannel implements Channel {
       const decided = this.ctx.approvals.decide(approvalId, answer);
       this.recentApprovalUntil = Date.now() + APPROVAL_NOTICE_WINDOW_MS;
       if (answer === 'once') {
-        this.rememberTaskIds([decided.taskId, ...(decided.proposal?.taskId ? [decided.proposal.taskId] : [])]);
+        this.rememberTaskIds([
+          decided.taskId,
+          ...(decided.proposal?.taskId ? [decided.proposal.taskId] : []),
+        ]);
       }
       const stored = this.readCardState(approvalId);
       if (stored) {

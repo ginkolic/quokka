@@ -86,7 +86,7 @@ test('a project brings all its repositories; a task can leave some out but not a
   const { ledger } = running;
   const { repo: local } = repository(t, 'tools');
   ledger.mounts.add('tools', local, 'git-worktree');
-  ledger.mounts.add('notes', tempDir(t), 'read-only');
+  ledger.mounts.add('notes', tempDir(t), 'read-write');
   const project = validateProject(
     {
       name: '支付',
@@ -107,6 +107,11 @@ test('a project brings all its repositories; a task can leave some out but not a
     plainProject.repositories[0]!.ref,
     'notes',
     'plain local folders are valid project members',
+  );
+  assert.equal(
+    plainProject.repositories[0]!.readonly,
+    false,
+    'plain local folders are always writable (readonly is only supported for git repos)',
   );
   assert.throws(
     () =>

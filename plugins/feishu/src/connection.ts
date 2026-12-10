@@ -163,12 +163,12 @@ export function stripMentions(
   if (!text || !mentions || mentions.length === 0) return text;
   let result = text;
   const sorted = [...mentions]
-    .filter((m): m is FeishuMention & { key: string } => typeof m.key === 'string' && m.key.length > 0)
+    .filter(
+      (m): m is FeishuMention & { key: string } => typeof m.key === 'string' && m.key.length > 0,
+    )
     .sort((a, b) => b.key.length - a.key.length);
   for (const mention of sorted) {
-    const isBot =
-      mention.mentioned_type === 'app' ||
-      (chatType === 'p2p' && !mention.id?.open_id);
+    const isBot = mention.mentioned_type === 'app' || (chatType === 'p2p' && !mention.id?.open_id);
     const name = typeof mention.name === 'string' ? mention.name.trim() : '';
     const replacement = isBot ? '' : name ? `@${name}` : '';
     result = result.split(mention.key).join(replacement);
@@ -242,7 +242,8 @@ export function parsePost(content: string | undefined): { text?: string; imageKe
             if (href && label && label !== href) parts.push(`[${label}](${href})`);
             else if (label || href) parts.push(label || href);
           } else if (tag === 'code_block' && typeof node['text'] === 'string') {
-            const lang = typeof node['language'] === 'string' ? node['language'].trim().toLowerCase() : '';
+            const lang =
+              typeof node['language'] === 'string' ? node['language'].trim().toLowerCase() : '';
             const code = node['text'].replace(/\n+$/, '');
             if (code) parts.push(`\n\`\`\`${lang}\n${code}\n\`\`\`\n`);
           } else if (tag === 'at' && typeof node['user_name'] === 'string') {

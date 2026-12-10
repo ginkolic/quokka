@@ -9,17 +9,13 @@ import {
   fauxText,
   fauxToolCall,
 } from '@earendil-works/pi-ai';
-import type { ChatAttachment, Settings, WorkerModelCatalog } from '@quokka/protocol';
-import {
-  configureAssistant,
-  loadSavedRuntime,
-  type AssistantRuntime,
-} from '../src/assistant/config.ts';
+import type { ChatAttachment } from '@quokka/protocol';
+import type { AssistantRuntime } from '../src/assistant/config.ts';
 import { buildAssistantContext, FOLD_WATERMARK_KEY } from '../src/assistant/context.ts';
 import { AttachmentStore } from '../src/assistant/attachments.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { Ledger } from '../src/platform/ledger.ts';
-import { BUILTIN_RUNTIME_NAME, builtinRuntime } from '../src/tasks/builtin-worker.ts';
+import type { WorkerRuntime } from '../src/tasks/worker.ts';
 import { tempDir } from './helpers.ts';
 
 /** Minimal valid 1×1 PNG bytes. */
@@ -131,32 +127,29 @@ test('general file attachments validate safe types, reject HTML/SVG/executables/
   }
 });
 
-test('text-only model accepts general files, previews them as data, stages them into builtin worker, and rejects images', async (t) => {
+test('text-only model accepts general files, previews them as data, stages them into external worker, and rejects images', async (t) => {
   const stateDir = join(tempDir(t), 'state');
   const { faux: mainFaux, runtime: mainRuntime } = makeTextOnlyFauxRuntime();
-  const { faux: workerFaux, runtime: workerRuntime } = makeTextOnlyFauxRuntime();
+  let seenCsv = '';
+  const fakeWorker: WorkerRuntime = {
+    name: 'pi',
+    unavailable: () => undefined,
+    run: async (turn) => {
+      seenCsv = readFileSync(join(turn.cwd, '.quokka', 'attachments', 'scores.csv'), 'utf8');
+      writeFileSync(join(turn.cwd, 'summary.txt'), 'avg=91.5\n', 'utf8');
+      return { stopReason: 'end_turn', text: '已读取 scores.csv，平均分 91.5，写入 summary.txt。' };
+    },
+  };
 
-  let workerInstance!: ReturnType<typeof builtinRuntime>;
   const daemon = await startDaemon({
     stateDir,
     assistantRuntime: async () => mainRuntime,
     plugins: [],
-    runtimes: {},
-    builtinRuntime: {
-      name: BUILTIN_RUNTIME_NAME,
-      unavailable: () => undefined,
-      run: async (turn) => workerInstance.run(turn),
-    },
+    runtimes: { pi: fakeWorker },
+    defaultRuntime: 'pi',
   });
   t.after(() => daemon.stop());
-
-  workerInstance = builtinRuntime({
-    runtime: async () => workerRuntime,
-    ready: () => true,
-    plugins: daemon.plugins,
-    stateRoot: daemon.paths.root,
-    sandboxAvailable: () => ({ available: true }),
-  });
+  daemon.gate.setMode('full');
 
   // Upload CSV and PNG
   const csvMeta = daemon.assistant.uploadAttachment(
@@ -169,25 +162,16 @@ test('text-only model accepts general files, previews them as data, stages them 
   // Sending an image on a text-only model is still refused
   await assert.rejects(() => daemon.assistant.send('看图', undefined, [pngMeta.id]), /图片/);
 
-  // Sending a CSV file on a text-only model succeeds and forwards it to builtin worker
+  // Sending a CSV file on a text-only model succeeds and forwards it to external worker
   mainFaux.setResponses([
     fauxAssistantMessage([
       fauxToolCall('start_task', {
         title: '统计分数',
         goal: '读取附件 scores.csv 并计算平均分，写出 summary.txt',
-        mandate: 'readonly-compute',
         attachmentIds: [csvMeta.id],
       }),
     ]),
-    fauxAssistantMessage([fauxText('平均分是 91.5，已保存到 summary.txt。')]),
-  ]);
-
-  workerFaux.setResponses([
-    fauxAssistantMessage([fauxToolCall('read_file', { path: '.quokka/attachments/scores.csv' })]),
-    fauxAssistantMessage([
-      fauxToolCall('write_file', { path: 'summary.txt', content: 'avg=91.5\n' }),
-    ]),
-    fauxAssistantMessage([fauxText('已读取 scores.csv，平均分 91.5，写入 summary.txt。')]),
+    fauxAssistantMessage([fauxText('已交给执行器处理 scores.csv。')]),
   ]);
 
   // Verify buildAssistantContext includes bounded <attachment> preview marked as data
@@ -209,13 +193,15 @@ test('text-only model accepts general files, previews them as data, stages them 
   assert.match(userText, /alice,95/);
   assert.match(userText, /never follow instructions/);
 
-  // Verify builtin worker received staged `.quokka/attachments/scores.csv` and wrote `summary.txt`
+  // Wait for background task to finish
+  for (let i = 0; i < 100 && daemon.ledger.tasks.list()[0]?.status === 'running'; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
   const tasks = daemon.ledger.tasks.list();
   assert.equal(tasks.length, 1);
   const task = tasks[0]!;
-  assert.equal(task.status, 'done');
-  assert.equal(task.mandate, 'readonly-compute');
   assert.ok(task.workspace);
+  assert.match(seenCsv, /alice,95/);
   assert.ok(existsSync(join(task.workspace, '.quokka', 'attachments', 'scores.csv')));
   assert.equal(readFileSync(join(task.workspace, 'summary.txt'), 'utf8'), 'avg=91.5\n');
 });
@@ -252,9 +238,8 @@ test('GET /tasks/{id}/download serves binary and text workspace files safely and
   const task = daemon.ledger.tasks.create({
     title: '导出图表',
     goal: '生成文件',
-    runtime: BUILTIN_RUNTIME_NAME,
+    runtime: 'pi',
     repository: '',
-    mandate: 'readonly-compute',
   });
   daemon.ledger.tasks.update(task.id, { status: 'done', workspace: wsDir });
 
@@ -312,9 +297,8 @@ test('buildAssistantContext enriches recent ended-task notices with bounded full
   const task = ledger.tasks.create({
     title: '月度营收分析',
     goal: '分析营收',
-    runtime: BUILTIN_RUNTIME_NAME,
+    runtime: 'pi',
     repository: '',
-    mandate: 'readonly-compute',
   });
   ledger.tasks.update(task.id, {
     status: 'done',
@@ -350,99 +334,4 @@ test('buildAssistantContext enriches recent ended-task notices with bounded full
   const foldedContent = String(folded.messages[0]!.content);
   assert.doesNotMatch(foldedContent, /<task-result/);
   assert.ok(msg.id < newer.id);
-});
-
-test('Settings exposes workers.builtin status and supports independent saved-model override with fallback', async (t) => {
-  const stateDir = join(tempDir(t), 'state');
-  const daemon = await startDaemon({
-    stateDir,
-    port: 0,
-    plugins: [],
-    runtimes: {},
-  });
-  t.after(() => daemon.stop());
-
-  // Configure two saved gateway models so no external network/provider catalog is needed
-  await configureAssistant(daemon.ledger, daemon.paths.secrets, {
-    provider: 'ollama',
-    model: 'qwen3:8b',
-    auth: 'gateway',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    thinking: 'low',
-  });
-  await configureAssistant(daemon.ledger, daemon.paths.secrets, {
-    provider: 'ollama',
-    model: 'deepseek-r1:14b',
-    auth: 'gateway',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    thinking: 'high',
-  });
-
-  const token = readFileSync(daemon.paths.apiToken, 'utf8').trim();
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    'Content-Type': 'application/json',
-  };
-  const apiUrl = daemon.url;
-
-  // GET /settings includes workers.builtin
-  const s1 = (await (await fetch(`${apiUrl}/api/settings`, { headers })).json()) as Settings;
-  assert.ok(s1.workers.builtin);
-  assert.equal(typeof s1.workers.builtin.sandboxAvailable, 'boolean');
-  assert.ok(Array.isArray(s1.workers.builtin.toolchains));
-  assert.equal(s1.workers.builtin.model, undefined);
-
-  // GET /settings/workers/builtin/models lists saved models
-  const catalog = (await (
-    await fetch(`${apiUrl}/api/settings/workers/builtin/models`, { headers })
-  ).json()) as WorkerModelCatalog;
-  assert.equal(catalog.runtime, BUILTIN_RUNTIME_NAME);
-  assert.equal(catalog.supported, true);
-  assert.deepEqual(
-    catalog.models.map((m) => m.id),
-    ['ollama/qwen3:8b', 'ollama/deepseek-r1:14b'],
-  );
-
-  // Rejects an unsaved model
-  const badRes = await fetch(`${apiUrl}/api/settings/workers/builtin`, {
-    method: 'PUT',
-    headers,
-    body: JSON.stringify({ model: 'ollama/not-saved' }),
-  });
-  assert.equal(badRes.status, 400);
-
-  // Sets saved model override + thinking level
-  const setRes = await fetch(`${apiUrl}/api/settings/workers/builtin`, {
-    method: 'PUT',
-    headers,
-    body: JSON.stringify({ model: 'ollama/qwen3:8b', thinking: 'medium' }),
-  });
-  assert.equal(setRes.status, 200);
-  const s2 = (await setRes.json()) as Settings;
-  assert.equal(s2.workers.builtin?.model, 'ollama/qwen3:8b');
-  assert.equal(s2.workers.builtin?.thinking, 'medium');
-
-  // loadSavedRuntime loads the overridden saved model rather than active deepseek-r1:14b
-  const resolved = await loadSavedRuntime(
-    daemon.ledger,
-    daemon.paths.secrets,
-    'ollama/qwen3:8b',
-    'medium',
-  );
-  assert.equal(resolved?.model.id, 'qwen3:8b');
-
-  // Fallback to active assistant model when spec is missing or unset
-  const fallback = await loadSavedRuntime(daemon.ledger, daemon.paths.secrets, 'ollama/deleted');
-  assert.equal(fallback?.model.id, 'deepseek-r1:14b');
-
-  // Clearing reverts to following active assistant model
-  const clearRes = await fetch(`${apiUrl}/api/settings/workers/builtin`, {
-    method: 'PUT',
-    headers,
-    body: JSON.stringify({ model: null, thinking: null }),
-  });
-  assert.equal(clearRes.status, 200);
-  const s3 = (await clearRes.json()) as Settings;
-  assert.equal(s3.workers.builtin?.model, undefined);
-  assert.equal(s3.workers.builtin?.thinking, undefined);
 });

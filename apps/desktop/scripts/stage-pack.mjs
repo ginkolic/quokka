@@ -2,8 +2,7 @@
 //   dist/stage/app/         -> packaged into app.asar (main.mjs, preload.cjs, assets/, package.json)
 //   dist/stage/resources/   -> copied as real files under process.resourcesPath:
 //     web/                  -> built @quokka/web static assets
-//     daemon/               -> bundled daemon.mjs, catalog/official.json, and flattened external
-//                              sandbox packages (@anthropic-ai/sandbox-runtime, @microsoft/mxc-sdk)
+//     daemon/               -> bundled daemon.mjs and catalog/official.json
 import {
   cpSync,
   existsSync,
@@ -159,8 +158,7 @@ function runStagePack() {
   // 2. Built web app static files served by the daemon.
   cpSync(webDistDir, join(resStageDir, 'web'), { recursive: true });
 
-  // 3. Bundled daemon (entry + code-split ESM chunks) + static plugin catalog + dereferenced
-  //    external sandbox packages.
+  // 3. Bundled daemon (entry + code-split ESM chunks) + static plugin catalog.
   for (const entry of readdirSync(join(distDir, 'daemon'))) {
     if (!entry.endsWith('.mjs')) continue;
     cpSync(join(distDir, 'daemon', entry), join(resStageDir, 'daemon', entry));
@@ -169,18 +167,7 @@ function runStagePack() {
     recursive: true,
   });
 
-  const copied = new Set();
-  const externalRoots = ['@anthropic-ai/sandbox-runtime'];
-  if (process.platform === 'win32') {
-    externalRoots.push('@microsoft/mxc-sdk');
-  }
-  for (const pkgName of externalRoots) {
-    copyPackageTree(pkgName, root, join(resStageDir, 'daemon', 'node_modules'), copied, false);
-  }
-
-  console.log(
-    `[desktop] staged app + resources (${copied.size} external runtime packages flattened)`,
-  );
+  console.log('[desktop] staged app + resources');
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
