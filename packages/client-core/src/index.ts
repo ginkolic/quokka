@@ -47,6 +47,7 @@ export {
   markRoutineRunRead,
   stopReply,
   setAssistant,
+  setFastModel,
   forgetModel,
   startSignIn,
   replySignIn,

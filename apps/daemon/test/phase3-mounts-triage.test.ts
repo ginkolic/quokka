@@ -580,3 +580,108 @@ test('GET /api/settings/fs/browse lists immediate non-sensitive subdirs, detects
   );
   assert.equal(missingRes.status, 400);
 });
+
+test('speculative triage passes configured background fast model with thinking off to builtin worker', async (t) => {
+  const stateDir = join(tempDir(t), 'state');
+  const seenTurns: { model?: string; thinking?: string }[] = [];
+
+  const daemon = await startDaemon({
+    stateDir,
+    port: 0,
+    plugins: [],
+    runtimes: {},
+    builtinRuntime: {
+      name: BUILTIN_RUNTIME_NAME,
+      unavailable: () => undefined,
+      run: async (turn) => {
+        seenTurns.push({
+          ...(turn.model ? { model: turn.model } : {}),
+          ...(turn.thinking ? { thinking: turn.thinking } : {}),
+        });
+        return { stopReason: 'end_turn', text: '测试单测在 mock 数据过期处失败。' };
+      },
+    },
+  });
+  t.after(() => daemon.stop());
+
+  const token = readFileSync(daemon.paths.apiToken, 'utf8').trim();
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+  // Save two models via openrouter/deepseek and pick deepseek as background fast model.
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/assistant`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          provider: 'openrouter',
+          model: 'deepseek/deepseek-v4.1-flash',
+          key: 'sk-or-1',
+          thinking: 'high',
+        }),
+      })
+    ).status,
+    200,
+  );
+  const dsModels = (await (
+    await fetch(`${daemon.url}/api/settings/models?provider=deepseek`, { headers })
+  ).json()) as { id: string }[];
+  const fastModelId = dsModels[0]!.id;
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/assistant`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ provider: 'deepseek', model: fastModelId, key: 'sk-ds-2' }),
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/assistant`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ provider: 'openrouter', model: 'deepseek/deepseek-v4.1-flash' }),
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/assistant/fast-model`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ provider: 'deepseek', model: fastModelId, auth: 'key' }),
+      })
+    ).status,
+    200,
+  );
+
+  daemon.ledger.needsYou.reconcile('github', [
+    {
+      id: 'github:ci:fast-1',
+      kind: 'event',
+      rank: 5,
+      title: 'CI 失败：unit',
+      why: 'acme/web 的 unit 失败',
+      repository: 'acme/web',
+      action: 'fix-ci',
+      createdAt: '2026-12-01T12:00:00.000Z',
+    },
+  ]);
+
+  assert.equal(
+    (
+      await fetch(`${daemon.url}/api/settings/triage`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ enabled: true }),
+      })
+    ).status,
+    200,
+  );
+  await daemon.triage.whenIdle();
+
+  assert.deepEqual(seenTurns, [{ model: `key:deepseek/${fastModelId}`, thinking: 'off' }]);
+});

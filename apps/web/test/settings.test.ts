@@ -734,4 +734,74 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.ok(sandboxOffHtml.includes(t('settings.mode.detail')));
     assert.ok(sandboxOffHtml.includes('bwrap unavailable: install bubblewrap'));
   });
+
+  test('assistant settings renders background fast model hint for one model and selector for multiple saved models', () => {
+    const baseAssistant: Settings['assistant'] = {
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      thinking: 'high',
+      hasKey: true,
+      keys: ['anthropic'],
+      signedIn: [],
+      saved: [{ provider: 'anthropic', model: 'claude-sonnet-4-6', thinking: 'high' }],
+      providers: ['anthropic', 'deepseek'],
+      subscriptions: [],
+      gateways: [],
+      gatewayUrls: {},
+      gatewayKeys: [],
+    };
+    const makeState = (assistant: Settings['assistant']) => ({
+      items: [],
+      approvals: {},
+      settled: {},
+      tasks: [],
+      assistant: undefined,
+      routines: undefined,
+      settings: {
+        assistant,
+        workers: { runtime: 'codex', runtimes: [] },
+        mounts: [],
+        triage: { enabled: false },
+        approvals: makeApprovals('auto'),
+        grants: [],
+        askRules: [],
+        plugins: [],
+        cleanup: {},
+        devices: { connections: [], devices: [] },
+      },
+      connection: 'live' as const,
+    });
+
+    const oneModelHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'assistant',
+        pathname: '/settings/assistant',
+        search: '',
+        state: makeState(baseAssistant),
+      }),
+    );
+    assert.ok(oneModelHtml.includes(t('settings.assistant.fastModelTitle')));
+    assert.ok(oneModelHtml.includes(t('settings.assistant.fastModelFollow')));
+    assert.ok(oneModelHtml.includes(t('settings.assistant.fastModelHint')));
+
+    const multiModelHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'assistant',
+        pathname: '/settings/assistant',
+        search: '',
+        state: makeState({
+          ...baseAssistant,
+          keys: ['anthropic', 'deepseek'],
+          saved: [
+            { provider: 'anthropic', model: 'claude-sonnet-4-6', thinking: 'high' },
+            { provider: 'deepseek', model: 'deepseek-chat', thinking: 'off' },
+          ],
+          fastModel: { provider: 'deepseek', model: 'deepseek-chat' },
+        }),
+      }),
+    );
+    assert.ok(multiModelHtml.includes(t('settings.assistant.fastModelTitle')));
+    assert.ok(multiModelHtml.includes('deepseek-chat'));
+    assert.equal(multiModelHtml.includes(t('settings.assistant.fastModelHint')), false);
+  });
 });

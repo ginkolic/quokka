@@ -863,6 +863,8 @@ export const zhCN = {
     '解除后，这个人在飞书里发的消息不再交给助手，卡片也不再发给他。',
   'settings.plugins.turnOnFirst': '打开插件后才能绑定',
   'settings.op.assistant': '助手改用 {runtime}',
+  'settings.op.fastModel': '后台快模型改用 {runtime}',
+  'settings.op.fastModelFollow': '后台快模型恢复跟随助手模型',
   'settings.op.withKey': '{runtime}，并换上新的 API key',
   'settings.op.withGatewayUrl': '{runtime}（网关：{url}）',
   'settings.op.clearedKey': '{runtime}，并清除已保存的 API key',
@@ -1029,6 +1031,13 @@ export const zhCN = {
     '从列表里删掉 {model}。没有别的模型用 {provider} 了，它的 API key 也会一起删掉。',
   'settings.assistant.notSaved': '没有这个已保存的模型',
   'settings.assistant.forgetInUse': '正在用这个模型，先换成别的再删',
+  'settings.assistant.fastModelTitle': '后台快模型',
+  'settings.assistant.fastModelBody':
+    '用于自动审批判断、事件预判、下一步建议和历史摘要，始终关闭思考以保持快速。',
+  'settings.assistant.fastModelFollow': '跟随助手模型',
+  'settings.assistant.fastModelHint':
+    '再添加一个轻量模型到已保存列表后，可以把后台判断与摘要单独切过去，省钱也更快。',
+  'settings.assistant.fastModelNotReady': '这个已保存的模型还没准备好密钥、登录或网关地址',
   'settings.approvals.title': '审批方式',
   'settings.approvals.scopeNote':
     '这里控制助手、Quokka 插件和内置执行器的审批方式；外部执行器（agy、codex、pi）按各自在「执行器」页的原生审批机制运行。',

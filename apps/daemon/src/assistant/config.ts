@@ -132,6 +132,7 @@ const MAX_TOKENS_KEY = 'assistant.maxTokens';
 const THINKING_LEVELS_KEY = 'assistant.thinkingLevels';
 const GATEWAY_URL_PREFIX = 'assistant.gatewayUrl.';
 const SAVED_KEY = 'assistant.saved';
+const FAST_MODEL_KEY = 'assistant.fastModel';
 /** The id some sign-ins ask for (OpenAI's agent host id): made once, the same every time after. */
 const DEVICE_KEY = 'assistant.deviceId';
 /** Enough to switch between; a longer list is one to tidy. */
@@ -315,7 +316,7 @@ export function runtimeLabel(settings: Target): string {
 }
 
 /** Whether what a model needs to run is in place: its key, its sign-in, or its gateway URL. */
-function ready(ledger: Ledger, secrets: string, target: Target): boolean {
+export function isModelReady(ledger: Ledger, secrets: string, target: Target): boolean {
   const auth = kind(target);
   if (auth === 'subscription') return signedIn(secrets, target.provider);
   if (auth === 'gateway') return gatewayBaseUrl(ledger, target.provider) !== undefined;
@@ -325,13 +326,66 @@ function ready(ledger: Ledger, secrets: string, target: Target): boolean {
 /** The label once the provider, model and key/sign-in/gateway URL are all set up; otherwise undefined. */
 export function readyLabel(ledger: Ledger, secrets: string): string | undefined {
   const settings = assistantSettings(ledger);
-  return settings && ready(ledger, secrets, settings) ? runtimeLabel(settings) : undefined;
+  return settings && isModelReady(ledger, secrets, settings) ? runtimeLabel(settings) : undefined;
+}
+
+/** Optional saved model configured for fast background jobs (judge, triage, closure, summaries). */
+export function fastModelSettings(ledger: Ledger): SavedModel | undefined {
+  const raw = ledger.setting(FAST_MODEL_KEY);
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed['provider'] !== 'string' || typeof parsed['model'] !== 'string')
+      return undefined;
+    const auth =
+      parsed['auth'] === 'subscription' || parsed['auth'] === 'gateway'
+        ? parsed['auth']
+        : undefined;
+    const target: SavedModel = {
+      provider: parsed['provider'],
+      model: parsed['model'],
+      ...(auth ? { auth } : {}),
+    };
+    return savedModels(ledger).some((entry) => same(entry, target)) ? target : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Persist or clear the optional background fast model pointer. */
+export function setFastModelSetting(ledger: Ledger, target: Target | null): SavedModel | undefined {
+  if (target === null) {
+    ledger.db.prepare('DELETE FROM setting WHERE key = ?').run(FAST_MODEL_KEY);
+    return undefined;
+  }
+  const auth = kind(target);
+  const stored: SavedModel = {
+    provider: target.provider,
+    model: target.model,
+    ...(auth === 'subscription' || auth === 'gateway' ? { auth } : {}),
+  };
+  ledger.setSetting(FAST_MODEL_KEY, JSON.stringify(stored));
+  return stored;
+}
+
+/** Unambiguous saved-model spec (`<auth>:<provider>/<model>`) for the fast model when ready. */
+export function fastModelSpec(ledger: Ledger, secrets: string): string | undefined {
+  const fast = fastModelSettings(ledger);
+  if (!fast || !isModelReady(ledger, secrets, fast)) return undefined;
+  return `${kind(fast)}:${fast.provider}/${fast.model}`;
+}
+
+/** Label of the effective background fast model (configured fast model if ready, else main assistant). */
+export function readyFastLabel(ledger: Ledger, secrets: string): string | undefined {
+  const fast = fastModelSettings(ledger);
+  if (fast && isModelReady(ledger, secrets, fast)) return runtimeLabel(fast);
+  return readyLabel(ledger, secrets);
 }
 
 /** Whether the configured model accepts image input, when known without loading providers. */
 export function readyVision(ledger: Ledger, secrets: string): boolean | undefined {
   const settings = assistantSettings(ledger);
-  if (!settings || !ready(ledger, secrets, settings)) return undefined;
+  if (!settings || !isModelReady(ledger, secrets, settings)) return undefined;
   const kept = ledger.setting(VISION_KEY);
   return kept === '1' ? true : kept === '0' ? false : undefined;
 }
@@ -339,7 +393,7 @@ export function readyVision(ledger: Ledger, secrets: string): boolean | undefine
 /** Whether the model in use has its key, sign-in, or gateway URL ready, without returning secrets. */
 export function hasKey(ledger: Ledger, secrets: string): boolean {
   const settings = assistantSettings(ledger);
-  return settings !== undefined && ready(ledger, secrets, settings);
+  return settings !== undefined && isModelReady(ledger, secrets, settings);
 }
 
 /** The API-key providers a key is kept for, without the keys. */
@@ -523,6 +577,13 @@ export function forgetModel(
         : readKey(ledger, secrets, target.provider) !== undefined;
   const credentialRemoved = lastOfProvider && hasStoredCredential;
   ledger.setSetting(SAVED_KEY, JSON.stringify(rest));
+  const fast = fastModelSettings(ledger);
+  if (!fast || same(fast, target)) {
+    const rawFast = ledger.setting(FAST_MODEL_KEY);
+    if (rawFast !== undefined) {
+      ledger.db.prepare('DELETE FROM setting WHERE key = ?').run(FAST_MODEL_KEY);
+    }
+  }
   if (credentialRemoved) {
     rmSync(
       auth === 'subscription'
@@ -870,7 +931,7 @@ async function loadRuntimeFor(
   thinkingOverride: string | undefined,
   syncActiveVision: boolean,
 ): Promise<AssistantRuntime | undefined> {
-  if (!ready(ledger, secrets, target)) return undefined;
+  if (!isModelReady(ledger, secrets, target)) return undefined;
   const auth = kind(target);
   if (auth === 'gateway') {
     const preset = GATEWAYS[target.provider];
@@ -930,6 +991,25 @@ export async function loadRuntime(
 }
 
 /**
+ * Load the optional fast background model runtime (thinking forced off, never overwriting active
+ * vision metadata). Falls back cleanly to the active assistant runtime (with thinking off) when
+ * unset or unavailable.
+ */
+export async function loadFastRuntime(
+  ledger: Ledger,
+  secrets: string,
+): Promise<AssistantRuntime | undefined> {
+  const fast = fastModelSettings(ledger);
+  if (fast) {
+    const resolved = await loadRuntimeFor(ledger, secrets, fast, 'off', false);
+    if (resolved) return resolved;
+  }
+  const active = await loadRuntime(ledger, secrets);
+  if (!active) return undefined;
+  return { ...active, thinking: thinkingFor(active.model, 'off') };
+}
+
+/**
  * Load a specific saved model runtime (e.g. for the built-in sandbox worker's optional override).
  * Falls back cleanly to the active assistant runtime when unset or if the saved model is unavailable.
  */
@@ -943,6 +1023,7 @@ export async function loadSavedRuntime(
   if (spec) {
     const saved = savedModels(ledger);
     const matched =
+      saved.find((entry) => `${kind(entry)}:${entry.provider}/${entry.model}` === spec) ??
       saved.find((entry) => `${entry.provider}/${entry.model}` === spec) ??
       saved.find((entry) => entry.model === spec);
     if (matched) {

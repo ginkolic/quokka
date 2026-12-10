@@ -1090,6 +1090,8 @@ model AssistantSetup {
   signedIn: string[];
   /** Models set up before, to switch back to, in the order first saved; the one in use is among them. */
   saved: SavedModel[];
+  /** Optional saved model used for fast background jobs (approval judge, triage, closure suggestions, history summaries); always runs with thinking off. Absent means follow the main assistant model. */
+  fastModel?: SavedModel;
   /** The API-key providers that can be picked. */
   providers: string[];
   /** The providers whose subscription pi can sign in to. */
@@ -1111,6 +1113,14 @@ model SavedModel {
   thinking?: ThinkingLevel;
   /** Absent for an API key. */
   auth?: "subscription" | "gateway";
+}
+
+/** Set or clear the optional background fast model. Omit provider/model to follow the main assistant model. */
+model FastModelChange {
+  provider?: string;
+  `model`?: string;
+  /** Absent for an API key. */
+  auth?: "key" | "subscription" | "gateway";
 }
 
 /** What a subscription sign-in asks back. */
@@ -2247,6 +2257,12 @@ interface SettingsApi {
     /** Absent for an API key. */
     @query auth?: "key" | "subscription" | "gateway",
   ): Settings | Problem;
+  /**
+   * Set or clear the optional saved model used for fast background jobs (approval judge, triage,
+   * closure suggestions, history summaries). 404 for a model not saved, 409 when its credential or
+   * gateway URL is missing.
+   */
+  @put @route("/assistant/fast-model") setFastModel(@body change: FastModelChange): Settings | Problem;
   /**
    * Start signing in to a subscription through pi, replacing a sign-in under way. What to open and
    * what it asks arrive with later `settings.changed`. 400 for a provider without a subscription.

@@ -9,6 +9,7 @@ import type {
   ApprovalMode,
   AssistantChange,
   AssistantState,
+  FastModelChange,
   AuditAskNextTimeResult,
   AuditFilter,
   AuditPage,
@@ -686,6 +687,10 @@ export const markRoutineRunRead = (id: string, runId: string, options: Options =
 /** Set up the main assistant's model and save it; without `key`, the provider's kept key is used. */
 export const setAssistant = (change: AssistantChange, options: Options = {}) =>
   call<Settings>('/settings/assistant', { method: 'PUT', body: change }, options);
+
+/** Set or clear the optional saved model used for fast background jobs (approval judge, triage, closure, summaries). */
+export const setFastModel = (change: FastModelChange, options: Options = {}) =>
+  call<Settings>('/settings/assistant/fast-model', { method: 'PUT', body: change }, options);
 
 /** Take a saved model off the list; the provider's key goes with the last model that used it. */
 export const forgetModel = (
@@ -1564,6 +1569,7 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
     markRoutineRunRead: (id: string, runId: string, o?: CallOptions) =>
       markRoutineRunRead(id, runId, opts(o)),
     setAssistant: (change: AssistantChange, o?: CallOptions) => setAssistant(change, opts(o)),
+    setFastModel: (change: FastModelChange, o?: CallOptions) => setFastModel(change, opts(o)),
     forgetModel: (
       provider: string,
       model: string,

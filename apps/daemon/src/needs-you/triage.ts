@@ -18,6 +18,8 @@ const MAX_PENDING = 3;
 export interface SpeculativeTriageOptions {
   ledger: Ledger;
   tasks: TaskRunner;
+  /** Optional background fast-model spec (`<auth>:<provider>/<model>`) to use for triage runs. */
+  fastModel?: () => string | undefined;
   /** Maximum milliseconds to wait for one triage run (default 45_000). */
   waitMs?: number;
 }
@@ -127,11 +129,13 @@ export class SpeculativeTriage {
     });
 
     try {
+      const fastModel = this.options.fastModel?.();
       const result = await tasks.startAndWait(
         {
           title: t('triage.taskTitle', { title: current.title }),
           goal: buildTriageGoal(current),
           runtime: BUILTIN_RUNTIME_NAME,
+          ...(fastModel ? { model: fastModel, thinking: 'off' } : {}),
           mandate: 'readonly-compute',
           inline: true,
           watched: false,

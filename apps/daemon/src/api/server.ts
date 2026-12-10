@@ -668,6 +668,8 @@ function settingsRoutes(
     return withBody((body) => settings.probeModels(body));
   if (req.method === 'PUT' && path === '/settings/assistant')
     return withBody((body) => settings.setAssistant(body));
+  if (req.method === 'PUT' && path === '/settings/assistant/fast-model')
+    return withBody((body) => settings.setFastModel(body));
   if (req.method === 'DELETE' && path === '/settings/assistant/saved')
     return answer(() =>
       settings.forgetModel(query.get('provider'), query.get('model'), query.get('auth')),

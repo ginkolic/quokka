@@ -12,6 +12,7 @@ import {
   revokeGrant,
   setApprovalMode,
   setAssistant,
+  setFastModel,
   setCleanup,
   setTriage,
   cancelPluginSetup,
@@ -301,6 +302,8 @@ function AssistantSetup({
         </div>
       )}
 
+      <FastModelCard setup={setup} />
+
       <p className="text-secondary text-text-secondary">
         {t('settings.assistant.autoApprovalNote')}
       </p>
@@ -308,15 +311,95 @@ function AssistantSetup({
   );
 }
 
+const FAST_MODEL_FOLLOW = '__follow__';
+const savedModelKey = (entry: SavedModel) => `${authOf(entry)}:${entry.provider}/${entry.model}`;
+
+function paidByLabel(entry: SavedModel): string {
+  const auth = authOf(entry);
+  return auth === 'subscription'
+    ? t('settings.assistant.subscriptionOf', { name: subscriptionName(entry.provider) })
+    : auth === 'gateway'
+      ? gatewayName(entry.provider)
+      : entry.provider;
+}
+
+/** Optional fast background model selector (approval judge, triage, closure, history summaries). */
+function FastModelCard({ setup }: { setup: Settings['assistant'] }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const selectId = useId();
+  const canPick = setup.saved.length > 1 || Boolean(setup.fastModel);
+  const selectedValue = setup.fastModel ? savedModelKey(setup.fastModel) : FAST_MODEL_FOLLOW;
+  const options = [
+    { value: FAST_MODEL_FOLLOW, label: t('settings.assistant.fastModelFollow') },
+    ...setup.saved.map((entry) => ({
+      value: savedModelKey(entry),
+      label: `${entry.model} (${paidByLabel(entry)})`,
+    })),
+  ];
+
+  const onSelect = (next: string) => {
+    if (busy || next === selectedValue) return;
+    setBusy(true);
+    setError(undefined);
+    const req =
+      next === FAST_MODEL_FOLLOW
+        ? setFastModel({})
+        : (() => {
+            const matched = setup.saved.find((entry) => savedModelKey(entry) === next);
+            if (!matched) return undefined;
+            return setFastModel({
+              provider: matched.provider,
+              model: matched.model,
+              auth: authOf(matched),
+            });
+          })();
+    if (!req) {
+      setBusy(false);
+      return;
+    }
+    void req.then((result) => {
+      setBusy(false);
+      setError(problem(result));
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <h3 className="text-secondary font-semibold text-text-secondary">
+        {t('settings.assistant.fastModelTitle')}
+      </h3>
+      <div className={`${cardClass} flex flex-col gap-3 px-4 py-4 tablet:px-6`}>
+        <p className="text-secondary text-text-secondary">
+          {t('settings.assistant.fastModelBody')}
+        </p>
+        {canPick ? (
+          <SelectField
+            id={selectId}
+            value={selectedValue}
+            onValueChange={onSelect}
+            options={options}
+            disabled={busy}
+            ariaLabel={t('settings.assistant.fastModelTitle')}
+            mono={selectedValue !== FAST_MODEL_FOLLOW}
+          />
+        ) : (
+          <div className="flex flex-col gap-1">
+            <span className="text-body font-medium text-text-primary">
+              {t('settings.assistant.fastModelFollow')}
+            </span>
+            <span className={noteClass}>{t('settings.assistant.fastModelHint')}</span>
+          </div>
+        )}
+        <Alert message={error} />
+      </div>
+    </div>
+  );
+}
+
 /** A model's name in the code face, and what pays for it and its thinking level beneath. */
 function ModelSummary({ entry, current = false }: { entry: SavedModel; current?: boolean }) {
-  const auth = authOf(entry);
-  const paidBy =
-    auth === 'subscription'
-      ? t('settings.assistant.subscriptionOf', { name: subscriptionName(entry.provider) })
-      : auth === 'gateway'
-        ? gatewayName(entry.provider)
-        : entry.provider;
+  const paidBy = paidByLabel(entry);
   return (
     <div className="flex min-w-0 flex-1 basis-48 flex-col gap-1">
       <span className={`font-mono break-words ${current ? 'font-medium' : ''}`}>{entry.model}</span>

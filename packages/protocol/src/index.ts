@@ -109,6 +109,7 @@ export type DetectedAgent = Schemas['DetectedAgent'];
 export type WorkerSetup = Schemas['WorkerSetup'];
 export type Settings = Schemas['Settings'];
 export type AssistantChange = Schemas['AssistantChange'];
+export type FastModelChange = Schemas['FastModelChange'];
 export type ModelProbeRequest = Schemas['ModelProbeRequest'];
 export type ModelChoice = Schemas['ModelChoice'];
 export type ThinkingLevel = Schemas['ThinkingLevel'];

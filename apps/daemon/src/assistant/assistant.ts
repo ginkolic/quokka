@@ -59,6 +59,8 @@ export interface AssistantOptions extends Omit<
 > {
   /** The model as set up now; undefined until the user sets one up. */
   runtime: () => Promise<AssistantRuntime | undefined>;
+  /** Optional fast background runtime for history chunk summaries; falls back to `runtime`. */
+  fastRuntime?: () => Promise<AssistantRuntime | undefined>;
   /** Its name for the header, without loading anything. */
   label: () => string | undefined;
   /** Whether the configured model accepts images, when known without loading providers. */
@@ -893,11 +895,14 @@ export class MainAssistant {
           !this.closing.signal.aborted &&
           !this.epochRunning
         ) {
-          this.epochRunning = maybeSummarizeEpoch({
-            ledger,
-            runtime,
-            signal: this.closing.signal,
-          })
+          this.epochRunning = (async () => {
+            const epochRuntime = (await this.options.fastRuntime?.()) ?? runtime;
+            await maybeSummarizeEpoch({
+              ledger,
+              runtime: epochRuntime,
+              signal: this.closing.signal,
+            });
+          })()
             .then(() => undefined)
             .finally(() => {
               this.epochRunning = undefined;
