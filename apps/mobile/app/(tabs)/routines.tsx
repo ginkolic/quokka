@@ -1066,6 +1066,54 @@ function RoutineSettingsSheet({
             </Text>
           </View>
         ) : null}
+
+        {routine.kind === 'check' && (
+          <View
+            style={[
+              styles.inlineRow,
+              {
+                justifyContent: 'space-between',
+                gap: theme.space['3'],
+                borderTopWidth: StyleSheet.hairlineWidth,
+                borderTopColor: theme.color.line,
+                paddingTop: theme.space['3'],
+              },
+            ]}
+          >
+            <View style={[styles.flex1, { gap: theme.space['1'] }]}>
+              <Text
+                style={[
+                  textStyle(theme, 'secondary', 'medium'),
+                  { color: theme.color['text.primary'] },
+                ]}
+              >
+                {t('routines.quietWhenOk')}
+              </Text>
+              <Text
+                style={[
+                  textStyle(theme, 'caption', 'regular'),
+                  { color: theme.color['text.muted'] },
+                ]}
+              >
+                {t('routines.quietWhenOkHint')}
+              </Text>
+            </View>
+            <Switch
+              checked={routine.quietWhenOk === true}
+              disabled={offline || busy}
+              accessibilityLabel={t('routines.quietWhenOk')}
+              onCheckedChange={(next) => {
+                if (!client) return;
+                setBusy(true);
+                setError(undefined);
+                void client.updateRoutine(routine.id, { quietWhenOk: next }).then((res) => {
+                  setBusy(false);
+                  if (!res.ok) setError(errorMessage(res));
+                });
+              }}
+            />
+          </View>
+        )}
       </View>
     </BottomSheet>
   );

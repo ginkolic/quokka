@@ -2399,6 +2399,12 @@ export const zhCN = {
   'routines.p5.reportQuotePrefix': '关于「{title}」（{when}）：',
   'routines.p5.reportQuotePrefixSimple': '关于「{title}」：',
   'routines.p5.quietMatch': '没有变化',
+  'routines.quietWhenOk': '无变化时不打扰',
+  'routines.quietWhenOkHint':
+    '检查结果一切正常且无需处理时，仅静默记入运行历史，不在对话或飞书中打扰',
+  'routine.quiet.stateOn': '无变化时不打扰：开',
+  'routine.quiet.stateOff': '无变化时不打扰：关',
+  'routine.quiet.defaultResult': '没有变化',
 
   // #119: Polish — accessibility labels and polite live-region announcements
   'a11y.replyDone': '助手已回复',
@@ -2534,13 +2540,14 @@ export const zhCN = {
   'settings.op.projectRemove': '移除项目「{name}」',
   'settings.triage.title': '事件自动预判',
   'settings.triage.body':
-    '当 GitHub CI 失败等事件到达「需要你」时，后台自动用只读沙箱执行器静默定位根因并附在条目上，绝不改动代码或弹出额外确认。',
+    '当外部事件到达「需要你」时，后台自动用只读沙箱执行器静默整理背景、关键结论和建议选项并附在条目上，绝不改动外部状态或弹出额外确认。',
   'settings.triage.toggle': '开启只读自动预判',
   'settings.op.triageOn': '开启事件只读自动预判',
   'settings.op.triageOff': '关闭事件只读自动预判',
-  'triage.taskTitle': '只读排查：{title}',
-  'triage.running': '正在静默定位根因',
-  'triage.viewTask': '查看排查记录',
+  'triage.taskTitle': '只读预判：{title}',
+  'triage.running': '正在静默整理预判简报',
+  'triage.viewTask': '查看预判记录',
+  'triage.urgencyHigh': '优先关注',
 
   // Long-text folding, bounded lists, and Feishu outbound truncation
   'common.showMore': '展开全部',

@@ -2318,16 +2318,30 @@ export interface components {
             type: "needs-you.removed";
             id: string;
         };
-        /** @description Optional silent read-only root-cause diagnosis attached to an event-source Needs you item. */
+        /** @description Optional silent read-only triage brief attached to an event-source Needs you item. */
         NeedsYouTriage: {
             /** @enum {string} */
             status: "running" | "done" | "failed";
-            /** @description Short plain-language diagnosis summary when done. */
+            /** @description Short plain-language conclusion or root-cause summary when done. */
             summary?: string;
-            /** @description The read-only triage task id, so the user can inspect details or pass it as fix context. */
+            /**
+             * @description Optional read-only urgency assessment for this event item.
+             * @enum {string}
+             */
+            urgency?: "high" | "normal" | "low";
+            /** @description Up to 2 suggested next-step options that prefill Conversation on click (never auto-executed). */
+            options?: components["schemas"]["NeedsYouTriageOption"][];
+            /** @description The read-only triage task id, so the user can inspect details or pass it as context. */
             taskId?: string;
             /** Format: date-time */
             updatedAt: string;
+        };
+        /** @description Suggested follow-up option produced by silent read-only event triage (never auto-runs). */
+        NeedsYouTriageOption: {
+            /** @description Short action verb label shown on a chip (up to 24 chars). */
+            label: string;
+            /** @description Plain-language prompt prefilled into Conversation when the user chooses this option. */
+            prompt: string;
         };
         NewChatMessage: {
             text: string;
@@ -2627,6 +2641,8 @@ export interface components {
             /** @description What a reminder says, or what a check asks the assistant to do. Empty for the brief. */
             text: string;
             enabled: boolean;
+            /** @description For checks: stay quiet in Conversation and unread badges when nothing notable changed. */
+            quietWhenOk?: boolean;
             /** @description For the brief: the user has seen its time and kept or changed it. */
             confirmed: boolean;
             /** Format: date-time */
@@ -2655,6 +2671,8 @@ export interface components {
         RoutineChange: {
             enabled?: boolean;
             schedule?: components["schemas"]["RoutineSchedule"];
+            /** @description For checks: stay quiet when nothing notable changed. */
+            quietWhenOk?: boolean;
             /** @description Keep the brief's time as it is. */
             confirmed?: boolean;
         };
@@ -2698,8 +2716,10 @@ export interface components {
             summary: string;
             /** @description Failure reason when `status` is `"failed"`. */
             error?: string;
-            /** @description True until the user opens/reads this run on any device; missed runs are never unread. */
+            /** @description True until the user opens/reads this run on any device; missed and quiet runs are never unread. */
             unread: boolean;
+            /** @description True when a quiet-when-OK check finished with nothing notable to report. */
+            quiet?: boolean;
             /**
              * Format: date-time
              * @description When this run was first marked read.

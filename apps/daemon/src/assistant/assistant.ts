@@ -192,8 +192,10 @@ const SYSTEM_PROMPT = [
   '  work on them (such as fixing a UI bug or analyzing a screenshot), pass those ids in start_task',
   '  or instruct_task attachmentIds.',
   '- Routines: create_routine sets up a reminder (says its text at a time) or a check (you carry out',
-  '  its instruction on a schedule, with nobody watching). update_routine reschedules, pauses/resumes',
-  '  or edits a routine (the daily brief only allows schedule or pause/resume changes), run_routine',
+  '  its instruction on a schedule, with nobody watching). For periodic watch/monitor checks where',
+  '  the user only wants to be notified when something changes or needs attention, set quietWhenOk:',
+  '  true on create_routine. update_routine reschedules, pauses/resumes, toggles quietWhenOk, or',
+  '  edits a routine (the daily brief only allows schedule or pause/resume changes), run_routine',
   '  triggers one immediately, and delete_routine deletes any routine, including the daily brief.',
   '  Work out times from the [Now: ...] line on the latest message.',
   '- When a tool says it is waiting for approval, tell the user and stop; do not call it again.',
@@ -280,6 +282,25 @@ interface StoredUserBody {
   /** Uploaded attachment ids stored on disk rather than inline base64 in SQLite. */
   attachments?: string[];
   timestamp: number;
+}
+
+const QUIET_PREFIX = /^\s*(?:\[QUIET\]|QUIET\s*:|HEARTBEAT_OK|NO_CHANGE)\s*[:：\-—]*\s*/i;
+const QUIET_EXACT =
+  /^(?:没有变化|无变化|一切正常|暂无变化|暂无新变化|暂无异常|no\s*change|heartbeat_ok|ok)$/i;
+
+/** Parse a quiet-when-OK check reply, stripping any leading `[QUIET]` sentinel cleanly. */
+export function parseQuietCheckReply(raw: string): { quiet: boolean; text: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { quiet: true, text: t('routine.quiet.defaultResult') };
+  if (QUIET_PREFIX.test(trimmed)) {
+    const rest = trimmed.replace(QUIET_PREFIX, '').trim();
+    return { quiet: true, text: rest || t('routine.quiet.defaultResult') };
+  }
+  const plain = trimmed.replace(/[。.!！]+$/u, '').trim();
+  if (QUIET_EXACT.test(plain)) {
+    return { quiet: true, text: trimmed };
+  }
+  return { quiet: false, text: trimmed };
 }
 
 export class MainAssistant {
@@ -771,7 +792,11 @@ export class MainAssistant {
             ? `runs now (${nowLabel}; originally scheduled for ${scheduledLabel}, delayed by ${delayMin} min)`
             : `runs now (${nowLabel}; scheduled for ${scheduledLabel})`;
       }
-      const promptText = `Routine "${routine.title}" ${timing}. Nobody is watching: approval cards expire unanswered, so do only what needs no approval and report what you found. Its instruction: ${routine.text}`;
+      const quietMode = routine.kind === 'check' && routine.quietWhenOk === true;
+      const quietGuide = quietMode
+        ? ' Quiet-when-OK is enabled: if everything is normal and nothing requires the user’s attention, start your final reply with "[QUIET]" followed by a brief one-line status in Chinese (for example "[QUIET] 一切正常，没有新变化"). Only omit "[QUIET]" when there is an actual change, finding, or issue worth alerting the user.'
+        : '';
+      const promptText = `Routine "${routine.title}" ${timing}. Nobody is watching: approval cards expire unanswered, so do only what needs no approval and report what you found.${quietGuide} Its instruction: ${routine.text}`;
       const { done } = await this.begin(
         () =>
           this.options.ledger.chat.append({
@@ -782,15 +807,49 @@ export class MainAssistant {
             routineTitle: routine.title,
             routineKind: routine.kind,
             contextScope: 'routine',
+            ...(quietMode ? { internal: true } : {}),
           }),
         false,
         () => routine.text,
-        { contextScope: 'routine', routine, routinePrompt: promptText },
+        {
+          contextScope: 'routine',
+          routine,
+          routinePrompt: promptText,
+          ...(quietMode ? { silentChat: true } : {}),
+        },
       );
       const result = await done;
-      return result.ok
-        ? { status: 'done', result: result.text || t('routine.check.done') }
-        : { status: 'failed', result: t('routine.check.failed') };
+      if (!result.ok) {
+        return { status: 'failed', result: t('routine.check.failed') };
+      }
+      if (quietMode) {
+        const parsed = parseQuietCheckReply(result.text);
+        if (parsed.quiet) {
+          return {
+            status: 'done',
+            result: parsed.text,
+            content: parsed.text,
+            quiet: true,
+          };
+        }
+        const alertAt = Date.now();
+        this.options.ledger.chat.append({
+          role: 'notice',
+          body: { text: parsed.text, timestamp: alertAt },
+          text: parsed.text,
+          routineId: routine.id,
+          routineTitle: routine.title,
+          routineKind: routine.kind,
+          contextScope: 'routine',
+        });
+        return {
+          status: 'done',
+          result: parsed.text,
+          content: parsed.text,
+          quiet: false,
+        };
+      }
+      return { status: 'done', result: result.text || t('routine.check.done') };
     } catch (err) {
       if (err instanceof AssistantError && err.status === 409) return 'busy';
       if (err instanceof AssistantError) return { status: 'failed', result: err.message };
@@ -861,6 +920,7 @@ export class MainAssistant {
       contextScope?: ChatContextScope;
       routine?: Routine;
       routinePrompt?: string;
+      silentChat?: boolean;
       revisingProposal?: boolean;
       triggerAboutContext?: string;
       triggerAttachmentIds?: readonly string[];
@@ -875,9 +935,10 @@ export class MainAssistant {
       if (!runtime) throw new AssistantError(400, t('assistant.notSet'));
       this.lastVision = { label: runtime.label, vision: runtime.model.input.includes('image') };
       const { ledger } = this.options;
+      const silentChat = mode.silentChat === true;
       const message = ledger.atomic(() => {
         const kept = first(runtime);
-        ledger.events.append({ type: 'assistant.replying', replying: true });
+        if (!silentChat) ledger.events.append({ type: 'assistant.replying', replying: true });
         return kept;
       });
       const replyMode = {
@@ -887,8 +948,10 @@ export class MainAssistant {
       const done = this.reply(runtime, watched, intent(), replyMode).finally(() => {
         this.agent = undefined;
         this.running = undefined;
-        this.setDraft({ text: '' });
-        ledger.events.append({ type: 'assistant.replying', replying: false });
+        if (!silentChat) {
+          this.setDraft({ text: '' });
+          ledger.events.append({ type: 'assistant.replying', replying: false });
+        }
         settle();
         if (
           (mode.contextScope ?? 'main') === 'main' &&
@@ -903,7 +966,9 @@ export class MainAssistant {
               signal: this.closing.signal,
             });
           })()
-            .then(() => undefined)
+            .catch((err: unknown) => {
+              console.error(redact(err instanceof Error ? err.message : String(err)));
+            })
             .finally(() => {
               this.epochRunning = undefined;
             });
@@ -966,6 +1031,7 @@ export class MainAssistant {
       contextScope?: ChatContextScope;
       routine?: Routine;
       routinePrompt?: string;
+      silentChat?: boolean;
       revisingProposal?: boolean;
       triggerMessageId?: number;
       triggerAboutContext?: string;
@@ -974,6 +1040,7 @@ export class MainAssistant {
   ): Promise<{ ok: boolean; text: string }> {
     const { ledger } = this.options;
     const contextScope: ChatContextScope = mode.contextScope ?? 'main';
+    const silentChat = mode.silentChat === true;
     const nowLabel = localNow();
     let messages: Message[];
     let budgetTokens: number;
@@ -1140,6 +1207,7 @@ export class MainAssistant {
       this.setDraft(latest);
     };
     const showDraft = (next: ChatDraft, immediate = false) => {
+      if (silentChat) return;
       if (
         next.text === latest.text &&
         next.status === latest.status &&
@@ -1163,7 +1231,7 @@ export class MainAssistant {
       startedAt.clear();
       durations.clear();
       liveArgs.clear();
-      this.setDraft({ text: '' });
+      if (!silentChat) this.setDraft({ text: '' });
     };
     updateToolProgress = (toolCallId: string, stepLabel: string) => {
       const at = liveSteps.findIndex((s) => s.id === toolCallId);
@@ -1254,6 +1322,7 @@ export class MainAssistant {
           body: message,
           text: textOf(message),
           contextScope,
+          ...(silentChat ? { internal: true } : {}),
           ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
           activity: message.content.flatMap((block) =>
             block.type === 'toolCall'
@@ -1382,6 +1451,7 @@ export class MainAssistant {
         body: { role: 'assistant', content: [], stopReason: 'error' },
         text: '',
         contextScope,
+        ...(silentChat ? { internal: true } : {}),
         error: t('assistant.error.failed'),
       });
       return { ok: false, text: '' };

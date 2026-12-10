@@ -41,6 +41,7 @@ import {
   ConfirmDialog,
   LiveElapsed,
   OfflineBanner,
+  Switch,
   TimePicker24,
   WorkingRing,
 } from '../components/ui.tsx';
@@ -241,6 +242,7 @@ function ActiveRoutineBlock({
   const [running, setRunning] = useState(false);
   const [runStarted, setRunStarted] = useState(false);
   const [pausing, setPausing] = useState(false);
+  const [quietBusy, setQuietBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const runTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -616,6 +618,32 @@ function ActiveRoutineBlock({
               <span className="min-w-0 max-h-48 flex-[1_1_240px] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-text-primary">
                 {instructionText}
               </span>
+            </div>
+          )}
+
+          {routine.kind === 'check' && (
+            <div className="flex items-center justify-between gap-4 border-t border-line pt-3">
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-secondary font-medium text-text-primary">
+                  {t('routines.quietWhenOk')}
+                </span>
+                <span className="text-caption text-text-muted">
+                  {t('routines.quietWhenOkHint')}
+                </span>
+              </span>
+              <Switch
+                checked={routine.quietWhenOk === true}
+                disabled={offline || quietBusy}
+                aria-label={t('routines.quietWhenOk')}
+                onCheckedChange={(next) => {
+                  setQuietBusy(true);
+                  setError(undefined);
+                  void updateRoutine(routine.id, { quietWhenOk: next }).then((result) => {
+                    setQuietBusy(false);
+                    setError(problem(result));
+                  });
+                }}
+              />
             </div>
           )}
 

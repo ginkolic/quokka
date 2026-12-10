@@ -50,6 +50,7 @@ interface Row {
   schedule: string;
   text: string;
   enabled: number;
+  quiet_when_ok?: number;
   confirmed: number;
   next_run_at: number | null;
   last_run_at: number | null;
@@ -57,6 +58,7 @@ interface Row {
   last_result: string | null;
   last_run_id?: string | null;
   last_run_status?: RoutineRunStatus | null;
+  last_run_quiet?: number | null;
   last_run_read_at?: number | null;
   created_at: number;
   updated_at: number;
@@ -72,12 +74,14 @@ interface RunRow {
   summary: string;
   content: string;
   error: string | null;
+  quiet?: number | null;
   read_at: number | null;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
 function toRunSummary(row: RunRow): RoutineRunSummary {
+  const quiet = row.quiet === 1;
   return {
     id: row.id,
     routineId: row.routine_id,
@@ -86,7 +90,8 @@ function toRunSummary(row: RunRow): RoutineRunSummary {
     status: row.status,
     summary: row.summary,
     ...(row.error === null ? {} : { error: row.error }),
-    unread: row.status !== 'missed' && row.read_at === null,
+    unread: row.status !== 'missed' && !quiet && row.read_at === null,
+    ...(quiet ? { quiet: true } : {}),
     ...(row.read_at === null ? {} : { readAt: iso(row.read_at) }),
   };
 }
@@ -102,7 +107,10 @@ function toRoutine(row: Row, runningSince?: number): Routine {
   const schedule = JSON.parse(row.schedule) as RoutineSchedule;
   const hasLatest = row.last_run_id !== undefined && row.last_run_id !== null;
   const hasUnread =
-    hasLatest && row.last_run_status !== 'missed' && (row.last_run_read_at ?? null) === null;
+    hasLatest &&
+    row.last_run_status !== 'missed' &&
+    row.last_run_quiet !== 1 &&
+    (row.last_run_read_at ?? null) === null;
   return {
     id: row.id,
     title: row.title,
@@ -111,6 +119,7 @@ function toRoutine(row: Row, runningSince?: number): Routine {
     when: describeSchedule(schedule),
     text: row.text,
     enabled: row.enabled === 1,
+    ...(row.kind === 'check' && row.quiet_when_ok === 1 ? { quietWhenOk: true } : {}),
     confirmed: row.confirmed === 1,
     ...(row.next_run_at === null ? {} : { nextRunAt: iso(row.next_run_at) }),
     ...(row.last_run_at === null ? {} : { lastRunAt: iso(row.last_run_at) }),
@@ -127,6 +136,7 @@ const ROUTINE_SELECT = `
   SELECT r.*,
     (SELECT rr.id FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_id,
     (SELECT rr.status FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_status,
+    (SELECT rr.quiet FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_quiet,
     (SELECT rr.read_at FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_read_at
   FROM routine r
 `;
@@ -139,6 +149,7 @@ export interface NewRoutine {
   kind: RoutineKind;
   schedule: RoutineSchedule;
   text: string;
+  quietWhenOk?: boolean;
   confirmed?: boolean;
 }
 
@@ -181,9 +192,9 @@ export class RoutineStore {
     return this.ledger.atomic(() => {
       this.ledger.db
         .prepare(
-          `INSERT INTO routine (id, title, kind, schedule, text, enabled, confirmed, next_run_at,
-             created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+          `INSERT INTO routine (id, title, kind, schedule, text, enabled, quiet_when_ok, confirmed,
+             next_run_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -191,6 +202,7 @@ export class RoutineStore {
           input.kind,
           JSON.stringify(input.schedule),
           input.text,
+          input.kind === 'check' && input.quietWhenOk === true ? 1 : 0,
           input.confirmed === false ? 0 : 1,
           nextRun(input.schedule, now) ?? null,
           now,
@@ -234,6 +246,7 @@ export class RoutineStore {
     change: {
       enabled?: boolean;
       schedule?: RoutineSchedule;
+      quietWhenOk?: boolean;
       confirmed?: boolean;
       title?: string;
       text?: string;
@@ -245,6 +258,8 @@ export class RoutineStore {
       if (!routine) return undefined;
       const schedule = change.schedule ?? routine.schedule;
       const enabled = change.enabled ?? routine.enabled;
+      const quietWhenOk =
+        routine.kind === 'check' ? (change.quietWhenOk ?? routine.quietWhenOk === true) : false;
       const title = change.title ?? routine.title;
       const text = change.text ?? routine.text;
       const rescheduled =
@@ -256,14 +271,15 @@ export class RoutineStore {
           : Date.parse(routine.nextRunAt);
       this.ledger.db
         .prepare(
-          `UPDATE routine SET title = ?, text = ?, schedule = ?, enabled = ?, confirmed = ?,
-             next_run_at = ?, updated_at = ? WHERE id = ?`,
+          `UPDATE routine SET title = ?, text = ?, schedule = ?, enabled = ?, quiet_when_ok = ?,
+             confirmed = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
         )
         .run(
           title,
           text,
           JSON.stringify(schedule),
           enabled ? 1 : 0,
+          quietWhenOk ? 1 : 0,
           (change.confirmed ?? routine.confirmed) || change.schedule !== undefined ? 1 : 0,
           next,
           now,
@@ -282,6 +298,7 @@ export class RoutineStore {
       result: string;
       content?: string;
       error?: string;
+      quiet?: boolean;
       startedAt?: number;
     },
     now = Date.now(),
@@ -296,14 +313,27 @@ export class RoutineStore {
         outcome.content !== undefined ? outcome.result : extractRunSummary(outcome.result);
       const content = outcome.content ?? outcome.result;
       const error = outcome.status === 'failed' ? (outcome.error ?? outcome.result) : null;
+      const quiet = outcome.status === 'done' && outcome.quiet === true;
+      const readAt = quiet ? finishedAt : null;
       const runId = randomUUID();
       this.ledger.db
         .prepare(
           `INSERT INTO routine_run
-             (id, routine_id, started_at, finished_at, status, summary, content, error, read_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+             (id, routine_id, started_at, finished_at, status, summary, content, error, quiet, read_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(runId, id, startedAt, finishedAt, outcome.status, summary, content, error);
+        .run(
+          runId,
+          id,
+          startedAt,
+          finishedAt,
+          outcome.status,
+          summary,
+          content,
+          error,
+          quiet ? 1 : 0,
+          readAt,
+        );
       this.pruneRoutine(id, undefined, 1, ROUTINE_RUN_MAX_PER_ROUTINE);
       // A due one-off has run and finishes; preserve any still-future one-off slot (from manual
       // runNow or a reschedule that happened while this run was in flight).

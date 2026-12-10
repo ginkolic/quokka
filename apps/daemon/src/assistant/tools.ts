@@ -804,6 +804,12 @@ const routineParams = obj({
     description: 'reminder: says text at the time. check: you carry out text as an instruction.',
   }),
   text: str({ description: 'What the reminder says, or the instruction for the check.' }),
+  quietWhenOk: opt(
+    bool({
+      description:
+        'For checks only: when true, stay quiet in Conversation and unread badges whenever nothing notable changed.',
+    }),
+  ),
   at: opt(str({ description: 'Once, at this local date-time, ISO 8601 with offset.' })),
   daily: opt(str({ description: 'Every day at this local time, HH:MM.' })),
   weekdaysOnly: opt(bool({ description: 'With daily: Monday to Friday only.' })),
@@ -813,6 +819,12 @@ const routineIdParams = obj({ id: str({ description: 'The routine id, from list_
 const updateRoutineParams = obj({
   id: str({ description: 'The routine id, from list_routines.' }),
   enabled: opt(bool({ description: 'Set false to pause or true to resume the routine.' })),
+  quietWhenOk: opt(
+    bool({
+      description:
+        'For checks only: set true to stay quiet when nothing notable changed, or false to always report.',
+    }),
+  ),
   at: opt(str({ description: 'New one-off local date-time, ISO 8601 with offset.' })),
   daily: opt(str({ description: 'New daily local time, HH:MM.' })),
   weekdaysOnly: opt(bool({ description: 'With daily: Monday to Friday only.' })),
@@ -2350,6 +2362,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           title: string;
           kind: 'reminder' | 'check';
           text: string;
+          quietWhenOk?: boolean;
           at?: string;
           daily?: string;
           weekdaysOnly?: boolean;
@@ -2370,6 +2383,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const text = cut(p.text, TEXT_MAX);
         if (!title || !text) throw new Error(t('routine.badInput'));
         const when = describeSchedule(schedule);
+        const quietWhenOk = p.kind === 'check' && p.quietWhenOk === true;
         return gated(
           deps,
           {
@@ -2377,13 +2391,21 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             effect: 'local-write',
             what: t('routine.op.create', { title, when }),
             where: t(p.kind === 'check' ? 'routine.kind.check' : 'routine.kind.reminder'),
-            preview: `${when}\n${text}`,
+            preview: quietWhenOk
+              ? `${when} · ${t('routines.quietWhenOk')}\n${text}`
+              : `${when}\n${text}`,
             reversible: true,
             why: t(p.kind === 'check' ? 'routine.why.check' : 'routine.why.reminder'),
             scope: `routine.create:${p.kind}`,
           },
           () => {
-            ledger.routines.create({ title, kind: p.kind, schedule, text });
+            ledger.routines.create({
+              title,
+              kind: p.kind,
+              schedule,
+              text,
+              ...(quietWhenOk ? { quietWhenOk: true } : {}),
+            });
             return { said: t('routine.notice.created', { title, when }) };
           },
         );
@@ -2399,6 +2421,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const p = params as {
           id: string;
           enabled?: boolean;
+          quietWhenOk?: boolean;
           at?: string;
           daily?: string;
           weekdaysOnly?: boolean;
@@ -2425,12 +2448,15 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           throw new Error(t('routine.inThePast'));
         if (routine.kind === 'brief' && (p.title !== undefined || p.text !== undefined))
           throw new Error(t('routine.briefFixedContent'));
+        if (routine.kind !== 'check' && p.quietWhenOk !== undefined)
+          throw new Error(t('api.badBody'));
         const title = p.title === undefined ? undefined : cut(p.title, TITLE_MAX);
         const text = p.text === undefined ? undefined : cut(p.text, TEXT_MAX);
         if ((p.title !== undefined && !title) || (p.text !== undefined && !text))
           throw new Error(t('routine.badInput'));
         if (
           p.enabled === undefined &&
+          p.quietWhenOk === undefined &&
           schedule === undefined &&
           title === undefined &&
           text === undefined
@@ -2441,6 +2467,8 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         if (schedule) changes.push(describeSchedule(schedule));
         if (p.enabled !== undefined)
           changes.push(t(p.enabled ? 'routine.stateEnabled' : 'routine.statePaused'));
+        if (p.quietWhenOk !== undefined)
+          changes.push(t(p.quietWhenOk ? 'routine.quiet.stateOn' : 'routine.quiet.stateOff'));
         if (title !== undefined) changes.push(title);
         if (text !== undefined) changes.push(text);
         const kindLabel = t(
@@ -2466,6 +2494,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             const updated = ledger.atomic(() => {
               const next = ledger.routines.update(id, {
                 ...(p.enabled === undefined ? {} : { enabled: p.enabled }),
+                ...(p.quietWhenOk === undefined ? {} : { quietWhenOk: p.quietWhenOk }),
                 ...(schedule ? { schedule } : {}),
                 ...(title === undefined ? {} : { title }),
                 ...(text === undefined ? {} : { text }),

@@ -482,12 +482,24 @@ enum NeedsYouAction {
   fixCi: "fix-ci",
 }
 
-/** Optional silent read-only root-cause diagnosis attached to an event-source Needs you item. */
+/** Suggested follow-up option produced by silent read-only event triage (never auto-runs). */
+model NeedsYouTriageOption {
+  /** Short action verb label shown on a chip (up to 24 chars). */
+  label: string;
+  /** Plain-language prompt prefilled into Conversation when the user chooses this option. */
+  prompt: string;
+}
+
+/** Optional silent read-only triage brief attached to an event-source Needs you item. */
 model NeedsYouTriage {
   status: "running" | "done" | "failed";
-  /** Short plain-language diagnosis summary when done. */
+  /** Short plain-language conclusion or root-cause summary when done. */
   summary?: string;
-  /** The read-only triage task id, so the user can inspect details or pass it as fix context. */
+  /** Optional read-only urgency assessment for this event item. */
+  urgency?: "high" | "normal" | "low";
+  /** Up to 2 suggested next-step options that prefill Conversation on click (never auto-executed). */
+  options?: NeedsYouTriageOption[];
+  /** The read-only triage task id, so the user can inspect details or pass it as context. */
   taskId?: string;
   updatedAt: utcDateTime;
 }
@@ -987,8 +999,10 @@ model RoutineRunSummary {
   summary: string;
   /** Failure reason when `status` is `"failed"`. */
   error?: string;
-  /** True until the user opens/reads this run on any device; missed runs are never unread. */
+  /** True until the user opens/reads this run on any device; missed and quiet runs are never unread. */
   unread: boolean;
+  /** True when a quiet-when-OK check finished with nothing notable to report. */
+  quiet?: boolean;
   /** When this run was first marked read. */
   readAt?: utcDateTime;
 }
@@ -1018,6 +1032,8 @@ model Routine {
   /** What a reminder says, or what a check asks the assistant to do. Empty for the brief. */
   text: string;
   enabled: boolean;
+  /** For checks: stay quiet in Conversation and unread badges when nothing notable changed. */
+  quietWhenOk?: boolean;
   /** For the brief: the user has seen its time and kept or changed it. */
   confirmed: boolean;
   nextRunAt?: utcDateTime;
@@ -1040,6 +1056,8 @@ model Routine {
 model RoutineChange {
   enabled?: boolean;
   schedule?: RoutineSchedule;
+  /** For checks: stay quiet when nothing notable changed. */
+  quietWhenOk?: boolean;
   /** Keep the brief's time as it is. */
   confirmed?: boolean;
 }

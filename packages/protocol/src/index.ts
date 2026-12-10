@@ -43,6 +43,7 @@ export type NeedsYouBatchAction = Schemas['NeedsYouBatchAction'];
 export type NeedsYouBatchRequest = Schemas['NeedsYouBatchRequest'];
 export type NeedsYouBatchResult = Schemas['NeedsYouBatchResult'];
 export type NeedsYouTriage = Schemas['NeedsYouTriage'];
+export type NeedsYouTriageOption = Schemas['NeedsYouTriageOption'];
 export type Approval = Schemas['Approval'];
 export type ApprovalReasonCode = Schemas['ApprovalReasonCode'];
 export type ApprovalReplyTo = Schemas['ApprovalReplyTo'];
