@@ -22,3 +22,10 @@ minimumReleaseAgeExclude:
   - '@earendil-works/pi-mcp@1.9.0'
   - '@earendil-works/pi-schema@1.9.0'
   - '@earendil-works/pi-telemetry@1.9.0'
+
+overrides:
+  # react-native-svg@15.16.2 (latest) depends on css-select@^5.1.0 -> css-what@^6.1.0, which is
+  # affected by GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff (patched in 8.1.0). css-what@8.1.0
+  # preserves the named exports and AST used by css-select@5.2.2 and works on Node >=20.19 and
+  # Metro (with package exports enabled).
+  'css-select>css-what': '^8.1.0'
