@@ -17,7 +17,7 @@ import { detectExternalAgents } from './tasks/detect.ts';
 import { piCliRuntime } from './tasks/pi-cli-worker.ts';
 import type { WorkerRuntime } from './tasks/worker.ts';
 import { TaskRunner, type RunnerOptions } from './tasks/runner.ts';
-import { createClosureSuggester } from './tasks/closure-suggester.ts';
+import { createClosureJudge } from './tasks/closure-suggester.ts';
 import { TaskWatchReconciler } from './tasks/watch-reconciler.ts';
 import { TaskWatchdog, type WatchdogOptions } from './tasks/watchdog.ts';
 import { NeedsYouActions } from './needs-you/actions.ts';
@@ -153,8 +153,8 @@ export interface DaemonOptions {
   dream?: Omit<DreamerOptions, 'ledger' | 'runtime' | 'isBusy'>;
   /** Overrides for the background Task Watchdog schedule/thresholds (used in tests). */
   watchdog?: Omit<WatchdogOptions, 'ledger' | 'onAlert'>;
-  /** Override isolated model fallback for dynamic next-action suggestions; null disables. */
-  suggestClosureNext?: RunnerOptions['suggestClosureNext'] | null;
+  /** Override daemon-side Closure Judge; null disables it in tests. */
+  judgeClosure?: RunnerOptions['judgeClosure'] | null;
   /** Overrides for external read-only skill discovery directories (pass `[]` in tests). */
   skills?: { externalDirs?: string[] };
   /** Replace the tailscale CLI and the end-to-end check, for tests. */
@@ -335,11 +335,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     let triageRef: SpeculativeTriage | undefined;
     let mcpGatewayRef: QuokkaMcpGateway | undefined;
     let apiUrl: string | undefined;
-    const closureSuggester =
-      options.suggestClosureNext === null
+    const closureJudge =
+      options.judgeClosure === null
         ? undefined
-        : (options.suggestClosureNext ??
-          createClosureSuggester({
+        : (options.judgeClosure ??
+          createClosureJudge({
             runtime: fastRuntime,
             ready: () =>
               options.fastRuntime !== undefined ||
@@ -390,7 +390,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       enabledCapabilities: () =>
         (pluginsRef?.list() ?? []).filter((p) => p.on).map((p) => p.name || p.id),
-      ...(closureSuggester ? { suggestClosureNext: closureSuggester } : {}),
+      ...(closureJudge ? { judgeClosure: closureJudge } : {}),
     });
     const github = options.github;
     const mcpOptions: McpPluginOptions = {

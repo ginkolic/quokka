@@ -426,12 +426,12 @@ test('interrupt instruction arriving during closure evaluation is not dropped', 
     },
     defaultRuntime: 'mock',
     plugins: [],
-    suggestClosureNext: async () => {
+    judgeClosure: async () => {
       if (turnCount === 1) {
         evalEntered();
         await new Promise<void>((resolve) => (releaseEval = resolve));
       }
-      return undefined;
+      return { verdict: 'settled', nextActions: [] };
     },
   });
   t.after(() => running.stop());
@@ -446,7 +446,7 @@ test('interrupt instruction arriving during closure evaluation is not dropped', 
   releaseEval();
 
   const done = (await running.tasks.settled(task.id))!;
-  assert.equal(done.status, 'waiting', done.error);
+  assert.equal(done.status, 'done', done.error);
   assert.equal(turnCount, 2);
   assert.match(seenPrompts[1]!, /再补一个边界检查/);
 });
