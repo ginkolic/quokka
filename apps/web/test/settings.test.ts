@@ -804,4 +804,62 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.ok(multiModelHtml.includes('deepseek-chat'));
     assert.equal(multiModelHtml.includes(t('settings.assistant.fastModelHint')), false);
   });
+
+  test('Settings → Plugins renders custom stdio MCP plugins and collapsed Add Custom MCP button', () => {
+    const html = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'plugins',
+        pathname: '/settings/plugins',
+        search: '',
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: {
+            assistant: {
+              thinking: 'low',
+              hasKey: false,
+              keys: [],
+              signedIn: [],
+              saved: [],
+              providers: [],
+              subscriptions: [],
+              gateways: [],
+              gatewayUrls: {},
+              gatewayKeys: [],
+            },
+            workers: { runtime: 'codex', runtimes: [] },
+            mounts: [],
+            triage: { enabled: false },
+            approvals: makeApprovals('auto'),
+            grants: [],
+            askRules: [],
+            plugins: [
+              {
+                id: 'custom-playwright-1a2b',
+                name: 'Playwright 浏览器',
+                summary: t('plugin.custom.stdioSummary', {
+                  command: 'npx -y @playwright/mcp@latest',
+                }),
+                on: true,
+                programs: ['npx'],
+                services: [],
+                effects: ['external-write'],
+                removable: true,
+              },
+            ],
+            cleanup: {},
+            devices: { connections: [], devices: [] },
+          },
+          connection: 'live' as const,
+        },
+      }),
+    );
+    assert.ok(html.includes(t('settings.plugins.addCustom')));
+    assert.ok(html.includes('Playwright 浏览器'));
+    assert.ok(html.includes('npx -y @playwright/mcp@latest'));
+  });
 });

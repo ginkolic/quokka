@@ -163,6 +163,7 @@ export type PluginField = Schemas['PluginField'];
 export type PluginBinding = Schemas['PluginBinding'];
 export type PluginConfigChange = Schemas['PluginConfigChange'];
 export type PluginSetup = Schemas['PluginSetup'];
+export type NewCustomMcpPlugin = Schemas['NewCustomMcpPlugin'];
 export type PairResult = Schemas['PairResult'];
 export type Event = Schemas['Event'];
 export type EventData = Schemas['EventData'];

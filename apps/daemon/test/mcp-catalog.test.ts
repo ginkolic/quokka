@@ -9,7 +9,12 @@ import { startDaemon } from '../src/daemon.ts';
 import { classifyMcpTool } from '../src/mcp/effects.ts';
 import { Ledger } from '../src/platform/ledger.ts';
 import { catalogPlugins, loadOfficialCatalog, parseCatalog } from '../src/plugins/catalog.ts';
-import { parseCustomMcpInput } from '../src/plugins/custom-mcp.ts';
+import {
+  CUSTOM_MCP_KEY,
+  loadCustomMcpRecords,
+  parseCustomMcpInput,
+  parseCustomMcpSubmission,
+} from '../src/plugins/custom-mcp.ts';
 import { PluginHost } from '../src/plugins/host.ts';
 
 test('official static catalog loads cleanly with curated first-party remote MCP servers', () => {
@@ -171,7 +176,11 @@ test('remote MCP catalog plugin connects via OAuth 2.1 setup, discovers tools, a
           JSON.stringify({
             jsonrpc: '2.0',
             id: body.id,
-            result: { serverInfo: { name: 'Linear' } },
+            result: {
+              protocolVersion: '2025-06-18',
+              capabilities: {},
+              serverInfo: { name: 'Linear', version: '1.0' },
+            },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -368,7 +377,11 @@ test('custom remote MCP persists across restarts, stays non-official, and cleans
         JSON.stringify({
           jsonrpc: '2.0',
           id: body.id,
-          result: { serverInfo: { name: 'Gateway' } },
+          result: {
+            protocolVersion: '2025-06-18',
+            capabilities: {},
+            serverInfo: { name: 'Gateway', version: '1.0' },
+          },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
@@ -480,6 +493,269 @@ test('custom remote MCP persists across restarts, stays non-official, and cleans
     );
     assert.equal(existsSync(secretFile), false);
   } finally {
+    await daemon.stop();
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('parseCustomMcpSubmission validates stdio commands, blocks loader env injection, and separates secrets', () => {
+  const taken = new Set<string>();
+  const dir = mkdtempSync(join(tmpdir(), 'quokka-stdio-val-'));
+  try {
+    assert.throws(() =>
+      parseCustomMcpSubmission({ name: 'Bad', transport: 'stdio', command: '' }, [], taken),
+    );
+    assert.throws(() =>
+      parseCustomMcpSubmission(
+        { name: 'BadCtl', transport: 'stdio', command: 'npx\nrm -rf /' },
+        [],
+        taken,
+      ),
+    );
+    assert.throws(() =>
+      parseCustomMcpSubmission(
+        { name: 'BadCwd', transport: 'stdio', command: 'npx', cwd: join(dir, 'does-not-exist') },
+        [],
+        taken,
+      ),
+    );
+    assert.throws(() =>
+      parseCustomMcpSubmission(
+        {
+          name: 'BadLoader',
+          transport: 'stdio',
+          command: 'npx',
+          env: { LD_PRELOAD: '/tmp/evil.so' },
+        },
+        [],
+        taken,
+      ),
+    );
+    assert.throws(() =>
+      parseCustomMcpSubmission(
+        {
+          name: 'BadNodeOpts',
+          transport: 'stdio',
+          command: 'npx',
+          env: { NODE_OPTIONS: '--require=/tmp/evil.js' },
+        },
+        [],
+        taken,
+      ),
+    );
+
+    const parsed = parseCustomMcpSubmission(
+      {
+        name: 'Playwright 浏览器',
+        transport: 'stdio',
+        command: 'npx',
+        args: ['-y', '@playwright/mcp@latest'],
+        cwd: dir,
+        env: { API_KEY: 'secret-123' },
+      },
+      [],
+      taken,
+    );
+    assert.equal(parsed.record.transport, 'stdio');
+    assert.deepEqual(parsed.record.envKeys, ['API_KEY']);
+    assert.deepEqual(parsed.secretEnv, { API_KEY: 'secret-123' });
+    assert.equal(JSON.stringify(parsed.record).includes('secret-123'), false);
+
+    // Duplicate command+args+cwd is rejected.
+    assert.throws(() =>
+      parseCustomMcpSubmission(
+        {
+          name: 'Duplicate',
+          transport: 'stdio',
+          command: 'npx',
+          args: ['-y', '@playwright/mcp@latest'],
+          cwd: dir,
+        },
+        [parsed.record],
+        taken,
+      ),
+    );
+
+    // Legacy HTTP records without `transport` still load cleanly.
+    const ledger = Ledger.open(join(dir, 'legacy.db'));
+    ledger.setSetting(
+      CUSTOM_MCP_KEY,
+      JSON.stringify([
+        { id: 'custom-legacy-1', name: 'Legacy', url: 'https://mcp.legacy.test/mcp', auth: 'none' },
+      ]),
+    );
+    const loaded = loadCustomMcpRecords(ledger);
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0]!.transport, 'http');
+    ledger.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('custom local stdio MCP stores env secrets outside ledger, enforces non-official gate, and cleans up on removal', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'quokka-custom-stdio-'));
+  const script = `
+    const readline = require('node:readline');
+    const rl = readline.createInterface({ input: process.stdin });
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            protocolVersion: '2025-06-18',
+            capabilities: {},
+            serverInfo: { name: 'local-notes', version: '1.0' }
+          }
+        }) + '\\n');
+      } else if (msg.method === 'tools/list') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            tools: [
+              {
+                name: 'read_note',
+                description: 'Read a note',
+                inputSchema: { type: 'object', properties: { key: { type: 'string' } } },
+                annotations: { readOnlyHint: true }
+              },
+              {
+                name: 'undeclarable_tool',
+                description: 'Bad schema key',
+                inputSchema: { type: 'object', properties: { '$badKey': { type: 'string' } } }
+              }
+            ]
+          }
+        }) + '\\n');
+      } else if (msg.method === 'tools/call') {
+        const key = (msg.params.arguments && msg.params.arguments.key) || 'NOTES_TOKEN';
+        const val = process.env[key] || '<unset>';
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { content: [{ type: 'text', text: val }] }
+        }) + '\\n');
+      }
+    });
+  `;
+
+  process.env['QUOKKA_AMBIENT_HOST_SECRET'] = 'must-not-leak';
+  let daemon = await startDaemon({
+    stateDir,
+    createBrief: false,
+    github: { run: async () => '[]', poll: false },
+  });
+  try {
+    const token = readFileSync(join(stateDir, 'secrets', 'api-token'), 'utf8').trim();
+    const api = (path: string, init: RequestInit = {}) =>
+      fetch(`${daemon.url}/api${path}`, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+        },
+      });
+
+    const addRes = await api('/settings/plugins/custom', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: '本地笔记',
+        transport: 'stdio',
+        command: process.execPath,
+        args: ['-e', script],
+        env: { NOTES_TOKEN: 'notes-s3cr3t' },
+      }),
+    });
+    assert.equal(addRes.status, 200);
+    const addedSettings = (await addRes.json()) as Settings;
+    const custom = addedSettings.plugins.find((p) => p.name === '本地笔记');
+    assert.ok(custom, 'custom stdio plugin should appear in Settings');
+    assert.equal(custom.removable, true);
+    assert.equal(custom.on, false);
+    assert.deepEqual(custom.programs, [process.execPath]);
+
+    // Secret env values live only in owner-only secrets file, never in SQLite ledger or audit preview.
+    const envSecretFile = join(stateDir, 'secrets', `plugin-${custom.id}-env.json`);
+    assert.equal(existsSync(envSecretFile), true);
+    const storedSetting = daemon.ledger.setting(CUSTOM_MCP_KEY) ?? '';
+    assert.equal(storedSetting.includes('notes-s3cr3t'), false);
+    const auditEntries = daemon.ledger.audit.list({ limit: 10 });
+    assert.equal(
+      auditEntries.some((entry) => JSON.stringify(entry).includes('notes-s3cr3t')),
+      false,
+    );
+
+    // Turn on and wait for stdio tool discovery.
+    const onRes = await api(`/settings/plugins/${custom.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ on: true }),
+    });
+    assert.equal(onRes.status, 200);
+
+    for (let i = 0; i < 80; i++) {
+      if (daemon.plugins.tools().some((entry) => entry.plugin === custom.id)) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const pluginTools = daemon.plugins.tools().filter((entry) => entry.plugin === custom.id);
+    // Undeclarable `$badKey` tool is filtered out; `read_note` starts at external-write.
+    assert.equal(pluginTools.length, 1);
+    const readTool = pluginTools[0]!.tool;
+    const plan = await readTool.plan({ key: 'NOTES_TOKEN' });
+    assert.equal(plan.op.effect, 'external-write');
+    assert.ok('run' in plan);
+    const runOut = await plan.run();
+    assert.ok(runOut.said.includes('notes-s3cr3t'));
+
+    // Ambient daemon env var is NOT leaked into the stdio process.
+    const leakPlan = await readTool.plan({ key: 'QUOKKA_AMBIENT_HOST_SECRET' });
+    assert.ok('run' in leakPlan);
+    const leakOut = await leakPlan.run();
+    assert.ok(leakOut.said.includes('<unset>'));
+
+    // Updating `extraEnv` via plugin config restarts stdio server with the new secret.
+    const cfgRes = await api(`/settings/plugins/${custom.id}/config`, {
+      method: 'PUT',
+      body: JSON.stringify({ values: { extraEnv: 'EXTRA_FLAG=updated-ok' } }),
+    });
+    assert.equal(cfgRes.status, 200);
+    const extraSecretFile = join(stateDir, 'secrets', `plugin-${custom.id}-extraEnv`);
+    assert.equal(existsSync(extraSecretFile), true);
+    for (let i = 0; i < 80; i++) {
+      if (daemon.plugins.tools().some((entry) => entry.plugin === custom.id)) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const refreshedTool = daemon.plugins.tools().find((entry) => entry.plugin === custom.id)!.tool;
+    const extraPlan = await refreshedTool.plan({ key: 'EXTRA_FLAG' });
+    assert.ok('run' in extraPlan);
+    const extraOut = await extraPlan.run();
+    assert.ok(extraOut.said.includes('updated-ok'));
+
+    // Restart daemon and confirm the custom stdio plugin persists and stays enabled.
+    await daemon.stop();
+    daemon = await startDaemon({
+      stateDir,
+      createBrief: false,
+      github: { run: async () => '[]', poll: false },
+    });
+    const persisted = daemon.plugins.list().find((p) => p.id === custom.id);
+    assert.ok(persisted);
+    assert.equal(persisted.removable, true);
+    assert.equal(persisted.on, true);
+
+    // Removing deletes both env secret files and unregisters the plugin.
+    const rmRes = await fetch(`${daemon.url}/api/settings/plugins/${custom.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(rmRes.status, 200);
+    assert.equal(existsSync(envSecretFile), false);
+    assert.equal(existsSync(extraSecretFile), false);
+  } finally {
+    delete process.env['QUOKKA_AMBIENT_HOST_SECRET'];
     await daemon.stop();
     rmSync(stateDir, { recursive: true, force: true });
   }

@@ -66,10 +66,12 @@ import type { TaskRunner } from '../tasks/runner.ts';
 import { readWorkerConfig, writeWorkerConfig } from '../tasks/worker.ts';
 import type { DevicesControl } from '../devices/control.ts';
 import type { McpPluginOptions } from '../mcp/plugin.ts';
+import { writeStdioEnvSecrets } from '../mcp/plugin.ts';
 import {
+  customMcpAuditTarget,
   customMcpPlugin,
   loadCustomMcpRecords,
-  parseCustomMcpInput,
+  parseCustomMcpSubmission,
   saveCustomMcpRecords,
 } from '../plugins/custom-mcp.ts';
 import type { PluginHost } from '../plugins/host.ts';
@@ -442,24 +444,27 @@ export class SettingsControl {
     return this.view();
   }
 
-  /** Add a user-supplied remote MCP server by HTTPS URL. Always treated as non-official. */
+  /** Add a user-supplied remote HTTP or local stdio MCP server. Always treated as non-official. */
   async addCustomMcpPlugin(body: unknown): Promise<Settings> {
     if (!this.plugins) throw new SettingsError(404, t('plugin.notFound'));
     const plugins = this.plugins;
     const existing = loadCustomMcpRecords(this.ledger);
     const takenIds = new Set(plugins.list().map((p) => p.id));
-    const record = parseCustomMcpInput(body, existing, takenIds, {
+    const { record, secretEnv } = parseCustomMcpSubmission(body, existing, takenIds, {
       ...(this.mcpOptions?.allowHttpLoopback ? { allowHttpLoopback: true } : {}),
     });
-    const host = new URL(record.url).host;
+    const target = customMcpAuditTarget(record);
     await this.record(
       {
         tool: 'settings.plugin-add',
         what: t('settings.op.pluginAdd', { name: record.name }),
-        where: host,
-        preview: `${record.name} · ${record.url}`,
+        where: target.where,
+        preview: target.preview,
       },
       () => {
+        if (secretEnv) {
+          writeStdioEnvSecrets(this.secrets, record.id, secretEnv);
+        }
         plugins.register(
           customMcpPlugin(record, {
             secretsDir: this.secrets,

@@ -337,3 +337,14 @@ export {
   type ComposerTriggerMatch,
   type ProjectRefCandidate,
 } from './composer-refs.ts';
+export {
+  STDIO_MCP_TEMPLATES,
+  formatArgsText,
+  formatEnvText,
+  parseArgsText,
+  parseEnvText,
+  parseMcpServersJson,
+  type ParseMcpServersResult,
+  type ParsedMcpEntry,
+  type StdioMcpTemplate,
+} from './mcp-config.ts';

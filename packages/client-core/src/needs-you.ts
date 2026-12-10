@@ -26,6 +26,7 @@ import type {
   MemoryChange,
   MemoryNode,
   MemoryView,
+  NewCustomMcpPlugin,
   NewLocalMount,
   UpdateLocalMount,
   ProjectChange,
@@ -879,11 +880,9 @@ export const cancelPluginSetup = (id: string, options: Options = {}) =>
     options,
   );
 
-/** Add a user-supplied remote MCP server by HTTPS URL. Always treated as non-official. */
-export const addCustomMcpPlugin = (
-  input: { name: string; url: string; auth: 'oauth' | 'bearer' | 'none' },
-  options: Options = {},
-) => call<Settings>('/settings/plugins/custom', { method: 'POST', body: input }, options);
+/** Add a user-supplied remote HTTP or local stdio MCP server. Always treated as non-official. */
+export const addCustomMcpPlugin = (input: NewCustomMcpPlugin, options: Options = {}) =>
+  call<Settings>('/settings/plugins/custom', { method: 'POST', body: input }, options);
 
 /** Remove a custom plugin added by the user, along with its credentials and grants. */
 export const removePlugin = (id: string, options: Options = {}) =>
@@ -1617,10 +1616,8 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
     removePluginBinding: (id: string, o?: CallOptions) => removePluginBinding(id, opts(o)),
     startPluginSetup: (id: string, o?: CallOptions) => startPluginSetup(id, opts(o)),
     cancelPluginSetup: (id: string, o?: CallOptions) => cancelPluginSetup(id, opts(o)),
-    addCustomMcpPlugin: (
-      input: { name: string; url: string; auth: 'oauth' | 'bearer' | 'none' },
-      o?: CallOptions,
-    ) => addCustomMcpPlugin(input, opts(o)),
+    addCustomMcpPlugin: (input: NewCustomMcpPlugin, o?: CallOptions) =>
+      addCustomMcpPlugin(input, opts(o)),
     removePlugin: (id: string, o?: CallOptions) => removePlugin(id, opts(o)),
     revokeGrant: (id: number, o?: CallOptions) => revokeGrant(id, opts(o)),
     revokeAskRule: (id: number, o?: CallOptions) => revokeAskRule(id, opts(o)),

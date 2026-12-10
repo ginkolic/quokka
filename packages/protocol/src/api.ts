@@ -2352,17 +2352,32 @@ export interface components {
                 skillIds?: string[];
             };
         };
-        /** @description A user-added remote MCP server (non-official: every tool starts at external-write). */
+        /** @description A user-added MCP server — remote Streamable HTTP or local stdio command (non-official: every tool starts at external-write). */
         NewCustomMcpPlugin: {
             /** @description Short display name, up to 60 characters. */
             name: string;
-            /** @description Remote Streamable HTTP MCP endpoint, must use https://. */
-            url: string;
             /**
-             * @description How this remote MCP server authenticates.
+             * @description Transport kind (`http` when omitted for backwards compatibility, or `stdio` for a local command).
              * @enum {string}
              */
-            auth: "oauth" | "bearer" | "none";
+            transport?: "http" | "stdio";
+            /** @description Remote Streamable HTTP MCP endpoint (`http` only); must use https://. */
+            url?: string;
+            /**
+             * @description How a remote HTTP MCP server authenticates (`http` only).
+             * @enum {string}
+             */
+            auth?: "oauth" | "bearer" | "none";
+            /** @description Local executable name or path (`stdio` only), e.g. `npx`, `uvx`, or an absolute binary path. */
+            command?: string;
+            /** @description Command arguments (`stdio` only). */
+            args?: string[];
+            /** @description Optional working directory (`stdio` only). */
+            cwd?: string;
+            /** @description Optional secret environment variables (`stdio` only), stored write-only in owner-only secrets. */
+            env?: {
+                [key: string]: string;
+            };
         };
         /** @description Add a named local directory mount in Settings. Omit `mode` to auto-detect (`git-worktree` for Git repos, otherwise `read-write`). */
         NewLocalMount: {

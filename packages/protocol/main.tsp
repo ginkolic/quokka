@@ -1587,14 +1587,24 @@ model PluginConfigChange {
   values: Record<string>;
 }
 
-/** A user-added remote MCP server (non-official: every tool starts at external-write). */
+/** A user-added MCP server — remote Streamable HTTP or local stdio command (non-official: every tool starts at external-write). */
 model NewCustomMcpPlugin {
   /** Short display name, up to 60 characters. */
   name: string;
-  /** Remote Streamable HTTP MCP endpoint, must use https://. */
-  url: string;
-  /** How this remote MCP server authenticates. */
-  auth: "oauth" | "bearer" | "none";
+  /** Transport kind (`http` when omitted for backwards compatibility, or `stdio` for a local command). */
+  transport?: "http" | "stdio";
+  /** Remote Streamable HTTP MCP endpoint (`http` only); must use https://. */
+  url?: string;
+  /** How a remote HTTP MCP server authenticates (`http` only). */
+  auth?: "oauth" | "bearer" | "none";
+  /** Local executable name or path (`stdio` only), e.g. `npx`, `uvx`, or an absolute binary path. */
+  command?: string;
+  /** Command arguments (`stdio` only). */
+  args?: string[];
+  /** Optional working directory (`stdio` only). */
+  cwd?: string;
+  /** Optional secret environment variables (`stdio` only), stored write-only in owner-only secrets. */
+  env?: Record<string>;
 }
 
 /** Access mode for a user-configured named local workspace mount. */
