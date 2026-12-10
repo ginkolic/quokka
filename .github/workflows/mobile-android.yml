@@ -50,6 +50,8 @@ jobs:
         run: pnpm exec expo prebuild --platform android --non-interactive
       - name: Build APK
         working-directory: apps/mobile/android
+        env:
+          EXPO_PUBLIC_QUOKKA_COMMIT: ${{ github.sha }}
         run: |
           ARCH="${{ inputs.architectures || 'arm64-v8a' }}"
           if [ "${{ inputs.profile }}" = "release" ]; then
