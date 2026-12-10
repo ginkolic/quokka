@@ -31,10 +31,10 @@ import {
   SpinningIcon,
   useTabScrollToTop,
 } from '../../src/components/ui.tsx';
-import { updatesSupported } from '../../src/lib/updates.ts';
+import { getMobileVersionLabel, updatesSupported } from '../../src/lib/updates.ts';
 import { useAppearance } from '../../src/state/appearance.tsx';
 import { useQuokka } from '../../src/state/quokka.tsx';
-import { textStyle, useTheme } from '../../src/theme/index.tsx';
+import { monoStyle, textStyle, useTheme } from '../../src/theme/index.tsx';
 
 type SettingsRoute =
   | '/settings/assistant'
@@ -75,6 +75,7 @@ export default function SettingsScreen() {
 
   const updateBusy =
     updateStatus === 'checking' || updateStatus === 'downloading' || updateStatus === 'reloading';
+  const versionLabel = getMobileVersionLabel();
   const updateSubtitle = !updatesSupported()
     ? t('mobile.updates.devMode')
     : updateStatus === 'checking'
@@ -320,14 +321,33 @@ export default function SettingsScreen() {
                 />
               </SpinningIcon>
               <View style={[styles.flex1, { gap: theme.space['1'] }]}>
-                <Text
+                <View
                   style={[
-                    textStyle(theme, 'body', 'medium'),
-                    { color: theme.color['text.primary'] },
+                    styles.row,
+                    {
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      columnGap: theme.space['2'],
+                      rowGap: theme.space['1'],
+                    },
                   ]}
                 >
-                  {t('mobile.updates.title')}
-                </Text>
+                  <Text
+                    style={[
+                      textStyle(theme, 'body', 'medium'),
+                      { color: theme.color['text.primary'] },
+                    ]}
+                  >
+                    {t('mobile.updates.title')}
+                  </Text>
+                  <Text
+                    accessibilityLabel={t('mobile.updates.version', { version: versionLabel })}
+                    numberOfLines={1}
+                    style={[monoStyle(theme, 'caption'), { color: theme.color['text.muted'] }]}
+                  >
+                    {versionLabel}
+                  </Text>
+                </View>
                 <Text
                   numberOfLines={1}
                   style={[

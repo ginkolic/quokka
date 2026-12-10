@@ -1484,6 +1484,7 @@ export const zhCN = {
   'mobile.image.compressFailed': '图片压缩失败，请重试或换一张图片。',
   'mobile.image.sending': '正在发送',
   'mobile.updates.title': '应用热更新',
+  'mobile.updates.version': '当前版本 {version}',
   'mobile.updates.check': '从已配对电脑检查更新',
   'mobile.updates.checking': '正在检查更新…',
   'mobile.updates.upToDate': '已是最新版本',

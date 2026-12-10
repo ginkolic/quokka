@@ -1,12 +1,29 @@
 // Self-hosted OTA updates via the user's paired Quokka daemon (/api/mobile-updates/manifest).
 // In development builds (__DEV__) or when expo-updates is disabled, every call is a safe no-op.
+import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import type { MobileSession } from '../state/session.ts';
+import { formatMobileVersion } from './version.ts';
 
 export type UpdateCheckStatus = 'updated' | 'up-to-date' | 'unavailable' | 'error';
 
 export function updatesSupported(): boolean {
   return !__DEV__ && Updates.isEnabled;
+}
+
+/** Current app version and embedded OTA/build commit (e.g. `v0.1.0 · db8a17e`). */
+export function getMobileVersionLabel(): string {
+  // Dot notation is required so Expo/Metro statically inlines EXPO_PUBLIC_* at bundle time.
+  const commit = process.env.EXPO_PUBLIC_QUOKKA_COMMIT;
+  const envVersion = process.env.EXPO_PUBLIC_QUOKKA_VERSION;
+  return formatMobileVersion({
+    runtimeVersion: Updates.runtimeVersion,
+    appVersion: Constants.expoConfig?.version,
+    envVersion,
+    commit,
+    updateId: Updates.updateId,
+    isEmbeddedLaunch: Updates.isEmbeddedLaunch,
+  });
 }
 
 export function configureUpdates(session: MobileSession | undefined): void {
