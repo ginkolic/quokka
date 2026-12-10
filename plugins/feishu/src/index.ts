@@ -15,18 +15,31 @@ export {
   FIELD_MAX,
   FLOOR_MAX,
   PREVIEW_MAX,
+  REPLY_TO_MAX,
   settledCard,
   sliceSafe,
   TITLE_MAX,
+  type ApprovalCardOptions,
+  type CardLinks,
 } from './cards.ts';
 export { formatOutboundText, OUTBOUND_TEXT_MAX };
+export {
+  createDedupeCache,
+  parseFile,
+  parsePost,
+  ResourceTooLargeError,
+  stripMentions,
+} from './connection.ts';
 export type {
   CardPress,
   CardReply,
   Connect,
+  ConnectionEvents,
   FeishuConfig,
   FeishuConnection,
   FeishuHandlers,
+  FeishuMention,
+  IncomingFile,
   IncomingMessage,
   Register,
   Registered,

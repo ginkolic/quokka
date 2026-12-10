@@ -297,6 +297,8 @@ export class Scheduler {
           role: 'notice',
           body: { text: notice, timestamp: now },
           text: notice,
+          routineTitle: routine.title,
+          routineKind: routine.kind,
         });
         ledger.needsYou.put(
           {

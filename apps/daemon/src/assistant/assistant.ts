@@ -356,6 +356,11 @@ export class MainAssistant {
     return this.options.attachments?.readFile(id);
   }
 
+  /** Remove unbound attachments uploaded for a send that subsequently failed. */
+  deleteOrphanAttachments(ids: readonly string[]): void {
+    this.options.attachments?.removeOrphans(ids);
+  }
+
   /** Hear the reply so far while it streams. The current draft, if any, comes first. */
   subscribeDrafts(listener: (draft: ChatDraft) => void): () => void {
     this.drafts.add(listener);
