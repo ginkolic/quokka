@@ -316,11 +316,12 @@ test('desktop notification options offer only Open and never include approve, de
   assert.match(mainSource, /notification\.on\('action',\s*openTarget\)/);
 });
 
-test('shouldSuppressDesktopNotification normalizes Today routes and respects window focus', () => {
+test('shouldSuppressDesktopNotification normalizes Today and Conversation routes and respects window focus', () => {
   assert.equal(
     shouldSuppressDesktopNotification('http://127.0.0.1:4747/', '/today?approval=apr-1', true),
-    true,
+    false,
   );
+  assert.equal(shouldSuppressDesktopNotification('http://127.0.0.1:4747/', '/chat', true), true);
   assert.equal(
     shouldSuppressDesktopNotification('http://127.0.0.1:4747/today', '/today?approval=apr-1', true),
     true,

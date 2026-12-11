@@ -24,9 +24,11 @@ import {
   ALL_PLACES,
   isRailPlaceActive,
   isSearchShortcut,
+  isSettingsShortcut,
   navBadgeCount,
   RAIL_FOOT_PLACES,
   RAIL_PRIMARY_PLACES,
+  resolveQuokkaAnchorState,
 } from '../src/lib/shell-nav.ts';
 
 type UiModule = typeof import('../src/components/ui.tsx');
@@ -62,14 +64,18 @@ function makeRoutine(id: string, overrides: Partial<Routine> = {}): Routine {
 }
 
 describe('web routing and redirects', () => {
-  test('maps /, /today, /chat, /tasks/:id, /routines, and /settings/:section to the 5 places', () => {
-    assert.deepEqual(routeOf('/'), { place: 'today' });
+  test('maps /, /today, /chat, /tasks/:id, /routines, and /settings/:section cleanly', () => {
+    assert.deepEqual(routeOf('/'), { place: 'chat' });
     assert.deepEqual(routeOf('/today'), { place: 'today' });
     assert.deepEqual(routeOf('/chat'), { place: 'chat' });
     assert.deepEqual(routeOf('/tasks'), { place: 'tasks' });
     assert.deepEqual(routeOf('/tasks/task-42'), { place: 'tasks', taskId: 'task-42' });
-    assert.deepEqual(routeOf('/routines'), { place: 'routines' });
+    assert.deepEqual(routeOf('/routines'), { place: 'settings', settingsSection: 'routines' });
     assert.deepEqual(routeOf('/settings'), { place: 'settings', settingsSection: 'assistant' });
+    assert.deepEqual(routeOf('/settings/routines'), {
+      place: 'settings',
+      settingsSection: 'routines',
+    });
     assert.deepEqual(routeOf('/settings/projects'), {
       place: 'settings',
       settingsSection: 'projects',
@@ -84,22 +90,25 @@ describe('web routing and redirects', () => {
     });
     assert.deepEqual(routeOf('/settings/audit'), { place: 'settings', settingsSection: 'records' });
     assert.deepEqual(routeOf('/settings/usage'), { place: 'settings', settingsSection: 'records' });
-    assert.equal(placeOf('/unknown-path'), 'today');
+    assert.equal(placeOf('/unknown-path'), 'chat');
     assert.equal(PATHS.today, '/today');
     assert.equal(PATHS.chat, '/chat');
+    assert.equal(PATHS.routines, '/settings/routines');
   });
 
-  test('redirects /assistant -> /chat and /needs-you -> /today via history.replaceState without pushing history', () => {
+  test('redirects /assistant -> /chat, /needs-you -> /today, and /routines -> /settings/routines without pushing history', () => {
     assert.equal(redirectOf('/assistant'), '/chat');
     assert.equal(redirectOf('/assistant/'), '/chat');
     assert.equal(redirectOf('/assistant', '?from=x', '#m1'), '/chat?from=x#m1');
     assert.equal(redirectOf('/needs-you'), '/today');
     assert.equal(redirectOf('/needs-you', '?approval=apr-1'), '/today?approval=apr-1');
+    assert.equal(redirectOf('/routines'), '/settings/routines');
     assert.equal(redirectOf('/today'), undefined);
     assert.equal(redirectOf('/chat'), undefined);
 
     assert.equal(canonicalizePath('/assistant'), '/chat');
     assert.equal(canonicalizePath('/needs-you?approval=apr-9'), '/today?approval=apr-9');
+    assert.equal(canonicalizePath('/routines'), '/settings/routines');
     assert.equal(canonicalizePath('/tasks/t1'), '/tasks/t1');
 
     let pushed = 0;
@@ -210,12 +219,18 @@ describe('web routing and redirects', () => {
 
 describe('desktop rail, BackLink, and search overlay', () => {
   let ui: UiModule;
-  let appMod: AppModule;
+  let hubMod: typeof import('../src/components/quokka-hub.tsx');
+  let partsMod: typeof import('../src/components/parts.tsx');
   let activityMod: ActivityModule;
 
   before(async () => {
     ui = await loadWebModule<UiModule>('/src/components/ui.tsx');
-    appMod = await loadWebModule<AppModule>('/src/app.tsx');
+    hubMod = await loadWebModule<typeof import('../src/components/quokka-hub.tsx')>(
+      '/src/components/quokka-hub.tsx',
+    );
+    partsMod = await loadWebModule<typeof import('../src/components/parts.tsx')>(
+      '/src/components/parts.tsx',
+    );
     activityMod = await loadWebModule<ActivityModule>('/src/components/chat-activity.tsx');
   });
 
@@ -239,9 +254,9 @@ describe('desktop rail, BackLink, and search overlay', () => {
     assert.match(fromSettings, new RegExp(`>${t('nav.settings')}<`));
   });
 
-  test('Sidebar highlights belonging place (not origin), puts count only on Today, and exposes Search tile', () => {
-    assert.deepEqual(RAIL_PRIMARY_PLACES, ['today', 'chat', 'tasks']);
-    assert.deepEqual(RAIL_FOOT_PLACES, ['routines', 'settings']);
+  test('Living Quokka anchor resolves priority states, hides Connected when live, and supports Cmd+K / Cmd+,', () => {
+    assert.deepEqual(RAIL_PRIMARY_PLACES, ['chat', 'tasks']);
+    assert.deepEqual(RAIL_FOOT_PLACES, ['settings']);
 
     assert.equal(navBadgeCount('today', 4), 4);
     assert.equal(navBadgeCount('today', 0), 0);
@@ -255,49 +270,154 @@ describe('desktop rail, BackLink, and search overlay', () => {
     assert.equal(isSearchShortcut({ key: 'k', ctrlKey: true, altKey: true }), false);
     assert.equal(isSearchShortcut({ key: 'j', metaKey: true }), false);
 
-    // Render Sidebar for a task opened from Today: Tasks must be highlighted, Today carries the only count.
-    const html = renderToStaticMarkup(
-      createElement(appMod.Sidebar, {
-        route: routeOf('/tasks/task-1', 'today'),
-        count: 3,
+    assert.equal(isSettingsShortcut({ key: ',', metaKey: true }), true);
+    assert.equal(isSettingsShortcut({ key: ',', ctrlKey: true }), true);
+    assert.equal(isSettingsShortcut({ key: ',' }), false);
+    assert.equal(isSettingsShortcut({ key: ',', ctrlKey: true, shiftKey: true }), false);
+
+    const runningTask = makeTask('t-run', {
+      status: 'running',
+      title: '优化索引',
+      updatedAt: '2026-12-01T10:00:00Z',
+    });
+    assert.equal(
+      resolveQuokkaAnchorState({
         connection: 'live',
-        runtime: 'pi · claude-sonnet',
-        onOpenCommand: () => {},
+        needsYouCount: 0,
+        tasks: [],
+        replying: false,
+      }).kind,
+      'idle',
+    );
+    assert.equal(
+      resolveQuokkaAnchorState({
+        connection: 'live',
+        needsYouCount: 0,
+        tasks: [runningTask],
+        replying: false,
+      }).kind,
+      'working',
+    );
+    assert.equal(
+      resolveQuokkaAnchorState({
+        connection: 'live',
+        needsYouCount: 2,
+        tasks: [runningTask],
+        replying: true,
+      }).kind,
+      'needs-you',
+    );
+    assert.equal(
+      resolveQuokkaAnchorState({
+        connection: 'reconnecting',
+        needsYouCount: 2,
+        tasks: [runningTask],
+        replying: false,
+      }).kind,
+      'offline',
+    );
+
+    const liveState = {
+      items: [
+        {
+          id: 'item-1',
+          kind: 'approval' as const,
+          source: 'task',
+          title: '推送分支',
+          why: '需要确认',
+          createdAt: '2026-12-01T10:00:00Z',
+        },
+      ],
+      approvals: {},
+      settled: {},
+      tasks: [runningTask],
+      assistant: undefined,
+      routines: [],
+      settings: undefined,
+      connection: 'live' as const,
+    };
+
+    const topHtml = renderToStaticMarkup(
+      createElement(hubMod.QuokkaTopBar, {
+        route: routeOf('/chat'),
+        state: liveState,
+        now: Date.parse('2026-12-01T10:05:00Z'),
+        hubMode: 'closed',
+        onHubModeChange: () => {},
+        onOpenPhoneDesk: () => {},
+        needsYouBadge: createElement(partsMod.NeedsYouCount, { count: 3 }),
       }),
     );
 
-    assert.match(html, /href="\/tasks"[^>]*aria-current="page"/);
-    assert.doesNotMatch(html, /href="\/today"[^>]*aria-current="page"/);
-    assert.match(html, new RegExp(`aria-label="${t('nav.todayCount', { count: 3 })}"`));
-    // Exactly one Needs you count pill in the entire rail.
-    const badgeMatches = html.match(/bg-status-needs-you/g) ?? [];
+    // Exactly one Needs you count pill in the Living Quokka anchor, and NO "已连接" text.
+    const badgeMatches = topHtml.match(/bg-status-needs-you/g) ?? [];
     assert.equal(badgeMatches.length, 1);
-    // Search tile button is present.
-    assert.match(html, new RegExp(`aria-label="${t('nav.searchShortcut')}"`));
-    assert.match(html, new RegExp(`<span>${t('nav.search')}</span>`));
-    // Connection state sits at the foot of the rail.
-    assert.match(html, new RegExp(t('connection.connected')));
+    assert.doesNotMatch(topHtml, new RegExp(t('connection.connected')));
+
+    // Offline state surfaces disconnect copy directly in the anchor.
+    const offlineHtml = renderToStaticMarkup(
+      createElement(hubMod.QuokkaTopBar, {
+        route: routeOf('/chat'),
+        state: { ...liveState, connection: 'reconnecting' },
+        now: Date.parse('2026-12-01T10:05:00Z'),
+        hubMode: 'closed',
+        onHubModeChange: () => {},
+        onOpenPhoneDesk: () => {},
+        needsYouBadge: createElement(partsMod.NeedsYouCount, { count: 3 }),
+      }),
+    );
+    assert.match(offlineHtml, new RegExp(t('connection.reconnecting')));
+
+    // Bottom-left Settings button renders quietly on desktop.
+    const gearHtml = renderToStaticMarkup(
+      createElement(hubMod.BottomLeftSettingsButton, {
+        visible: true,
+        dimmed: false,
+        from: 'chat',
+      }),
+    );
+    assert.match(gearHtml, /href="\/settings"/);
+    assert.match(gearHtml, /left-5/);
   });
 
-  test('Header aligns chat BackLink with the centered conversation width without hiding it below desktop', () => {
-    const html = renderToStaticMarkup(
-      createElement(appMod.Header, {
-        route: routeOf('/chat', 'today'),
-      }),
-    );
-    assert.match(html, /max-w-\[calc\(var\(--qk-reading-width\)\+48px\)\]/);
-    assert.match(html, /desktop:max-w-\[calc\(var\(--qk-reading-width\)\+160px\)\]/);
-    assert.doesNotMatch(html, /hidden desktop:block/);
-    assert.match(html, new RegExp(`>${t('nav.today')}<`));
+  test('QuokkaTopBar shows unified back link on secondary screens and PhoneLeftDesk keeps one Settings footer', () => {
+    const baseState = {
+      items: [],
+      approvals: {},
+      settled: {},
+      tasks: [],
+      assistant: undefined,
+      routines: [],
+      settings: undefined,
+      connection: 'live' as const,
+    };
 
-    const panelHtml = renderToStaticMarkup(
-      createElement(appMod.Header, {
-        route: routeOf('/chat', 'today'),
-        taskPanelOpen: true,
+    const tasksBar = renderToStaticMarkup(
+      createElement(hubMod.QuokkaTopBar, {
+        route: routeOf('/tasks'),
+        state: baseState,
+        now: Date.parse('2026-12-01T10:05:00Z'),
+        hubMode: 'closed',
+        onHubModeChange: () => {},
+        onOpenPhoneDesk: () => {},
+        needsYouBadge: null,
       }),
     );
-    assert.match(panelHtml, /max-w-\[calc\(var\(--qk-reading-width\)\+48px\)\]/);
-    assert.doesNotMatch(panelHtml, /desktop:max-w-\[calc\(var\(--qk-reading-width\)\+160px\)\]/);
+    assert.match(tasksBar, /href="\/chat"/);
+    assert.match(tasksBar, new RegExp(`>${t('nav.chat')}<`));
+
+    const deskHtml = renderToStaticMarkup(
+      createElement(hubMod.PhoneLeftDesk, {
+        open: true,
+        state: baseState,
+        now: Date.parse('2026-12-01T10:05:00Z'),
+        currentPlace: 'chat',
+        onClose: () => {},
+      }),
+    );
+    assert.match(deskHtml, /href="\/settings"/);
+    assert.match(deskHtml, new RegExp(`>${t('shell.hub.allTasks')}<`));
+    assert.doesNotMatch(deskHtml, new RegExp(t('connection.connected')));
   });
 
   test('ConversationLiveIndicator renders eating-leaf brand mark and ChatActivityGroup hides all tool steps', () => {

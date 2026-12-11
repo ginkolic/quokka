@@ -1,422 +1,204 @@
-// Two-page horizontal swipe home shell (PRODUCT 6, DESIGN 2, 7, 11, 14):
-// Today (left, default) | Tasks (right), sharing the "今天 任务" header and the single-row bottom
-// bar ([≡] NavOrb + slim composer that sends to the standalone Conversation screen).
-// Uses a strictly axis-gated Reanimated + Gesture Handler pan instead of a horizontal ScrollView
-// so vertical thumb scrolling, diagonal flicks, and nested horizontal scrolling never accidentally
-// flip between Today and Tasks.
-import { toNewChatMessageRefs } from '@quokka/client-core';
+// Conversation-first mobile home with 1:1 direct-manipulation Right-Push Left Desk (PRODUCT 6,
+// DESIGN 2, 7, 11, Mobile Mode C):
+// - Lands directly in Conversation under the centered LivingQuokkaHeader.
+// - Swiping right anywhere on Conversation (axis-gated so vertical scrolling never conflicts) or
+//   tapping the top Quokka anchor pushes Conversation aside to expose MobileLeftDesk.
+// - Deep links (`?page=tasks`, `?approval=<id>`) route seamlessly to Tasks or Decision.
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Keyboard, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
-  cancelAnimation,
-  Easing,
+  interpolate,
   runOnJS,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { isMobileDecisionSettling } from '../../src/components/approval-card.tsx';
-import {
-  AssistantComposer,
-  type MobileComposerPrefillValue,
-  type MobileComposerSendPayload,
-} from '../../src/components/assistant-composer.tsx';
-import { TasksPane } from '../../src/components/tasks-pane.tsx';
-import { NavOrb, PullUpBar } from '../../src/components/thumb-nav.tsx';
-import { TodayPane } from '../../src/components/today-pane.tsx';
-import {
-  bottomBarPadding,
-  KeyboardContainer,
-  useKeyboardVisible,
-  useSettle,
-} from '../../src/components/ui.tsx';
-import {
-  clampPagerOffset,
-  PAGER_ACTIVATE_X,
-  PAGER_FAIL_OPPOSITE_X,
-  PAGER_FAIL_Y,
-  resolvePagerTargetIndex,
-} from '../../src/lib/gestures.ts';
-import {
-  indexToPage,
-  pageToIndex,
-  parseHomePageParam,
-  type HomePage,
-} from '../../src/lib/mobile-events.ts';
+import { AssistantPane } from '../../src/components/assistant-pane.tsx';
+import { LivingQuokkaHeader, MobileLeftDesk } from '../../src/components/thumb-nav.tsx';
+import { parseHomePageParam } from '../../src/lib/mobile-events.ts';
 import { useMobileNav } from '../../src/state/mobile-nav.tsx';
-import { useQuokka } from '../../src/state/quokka.tsx';
-import { textStyle, useTheme } from '../../src/theme/index.tsx';
+import { useTheme } from '../../src/theme/index.tsx';
 
-export default function HomePagerScreen() {
+const DESK_WIDTH_RATIO = 0.84;
+const DESK_MAX_WIDTH = 320;
+
+export default function MobileHomeScreen() {
   const theme = useTheme();
-  const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { width: windowWidth } = useWindowDimensions();
-  const keyboardVisible = useKeyboardVisible();
   const reducedMotion = useReducedMotion();
-  const { client, state, setAssistantPrefill } = useQuokka();
+  const { width: windowWidth } = useWindowDimensions();
+  const { setActivePage } = useMobileNav();
   const params = useLocalSearchParams<{ page?: string; approval?: string }>();
-  const { activePage, setActivePage, pageRequest, requestHomePage } = useMobileNav();
 
-  const [measuredWidth, setMeasuredWidth] = useState(0);
-  const [fillValue, setFillValue] = useState<MobileComposerPrefillValue | undefined>();
-  const fillSeqRef = useRef(0);
-  const [sendError, setSendError] = useState<string | undefined>();
-  const [hasDraftImages, setHasDraftImages] = useState(false);
-  const settle = useSettle();
-  const offline = state.connection === 'reconnecting';
-  const pageWidth = measuredWidth > 0 ? measuredWidth : windowWidth;
-  const initializedRef = useRef(false);
-  const currentPageRef = useRef<HomePage>(activePage);
-  currentPageRef.current = activePage;
+  const deskWidth = Math.min(DESK_MAX_WIDTH, Math.round(windowWidth * DESK_WIDTH_RATIO));
+  const [deskOpen, setDeskOpen] = useState(false);
+  const progress = useSharedValue(0);
+  const startProgress = useSharedValue(0);
 
-  const rawPage = Array.isArray(params.page) ? params.page[0] : params.page;
-  const paramPage = parseHomePageParam(params.page);
-  const paramApproval = typeof params.approval === 'string' ? params.approval : undefined;
+  useEffect(() => {
+    setActivePage('chat');
+  }, [setActivePage]);
 
-  const initialIndex = pageToIndex(paramPage ?? activePage);
-  const pageWidthSV = useSharedValue(pageWidth);
-  const pageIndexSV = useSharedValue(initialIndex);
-  const translateX = useSharedValue(-initialIndex * pageWidth);
-  const dragOriginX = useSharedValue(0);
-  const isDragging = useSharedValue(false);
+  // Honor legacy deep links to ?page=tasks or ?approval=<id>.
+  useEffect(() => {
+    const approvalId = typeof params.approval === 'string' ? params.approval : undefined;
+    if (approvalId) {
+      router.push({ pathname: '/decision/[id]', params: { id: approvalId } });
+      return;
+    }
+    const requestedPage = parseHomePageParam(params.page);
+    if (requestedPage === 'tasks') {
+      router.push('/tasks');
+    } else if (requestedPage === 'today') {
+      router.push('/needs-you');
+    }
+  }, [params.approval, params.page, router]);
 
-  const animateToPage = useCallback(
-    (page: HomePage, animated: boolean) => {
-      const idx = pageToIndex(page);
-      pageIndexSV.value = idx;
-      if (pageWidth <= 0) return;
-      const targetX = -idx * pageWidth;
-      if (!animated || reducedMotion) {
-        cancelAnimation(translateX);
-        translateX.value = targetX;
-        return;
+  const animateTo = useCallback(
+    (open: boolean) => {
+      setDeskOpen(open);
+      if (open) Keyboard.dismiss();
+      const target = open ? 1 : 0;
+      if (reducedMotion) {
+        progress.value = withTiming(target, { duration: 1 });
+      } else {
+        progress.value = withSpring(target, theme.easing.standard);
       }
-      translateX.value = withTiming(targetX, {
-        duration: theme.motion.panel,
-        easing: Easing.out(Easing.cubic),
-      });
     },
-    [pageIndexSV, pageWidth, reducedMotion, theme.motion.panel, translateX],
+    [progress, reducedMotion, theme.easing.standard],
   );
 
-  // Sync deep-link query params (?page=tasks, ?page=today, ?approval=<id>, legacy routes).
-  useEffect(() => {
-    if (paramApproval) {
-      router.push({ pathname: '/decision/[id]', params: { id: paramApproval } });
-      return;
-    }
-    if (rawPage === 'needs-you') {
-      router.replace('/needs-you');
-      return;
-    }
-    if (rawPage === 'assistant' || rawPage === 'chat') {
-      router.push('/chat');
-      return;
-    }
-    if (!paramPage) return;
-    requestHomePage(paramPage);
-  }, [rawPage, paramPage, paramApproval, requestHomePage, router]);
+  const openDesk = useCallback(() => {
+    void Haptics.selectionAsync().catch(() => {});
+    animateTo(true);
+  }, [animateTo]);
 
-  // Snap initially (and on orientation width changes) without visible jump animation.
-  useEffect(() => {
-    pageWidthSV.value = pageWidth;
-    if (pageWidth <= 0) return;
-    const target = initializedRef.current
-      ? currentPageRef.current
-      : (paramPage ?? currentPageRef.current);
-    animateToPage(target, false);
-    initializedRef.current = true;
-  }, [animateToPage, pageWidth, pageWidthSV, paramPage]);
+  const closeDesk = useCallback(() => {
+    animateTo(false);
+  }, [animateTo]);
 
-  // Respond to programmatic page requests (from header tap, QuickSwitchSheet, TasksPane, etc.).
-  const lastSeqRef = useRef(0);
-  useEffect(() => {
-    if (!pageRequest || pageRequest.seq === lastSeqRef.current) return;
-    lastSeqRef.current = pageRequest.seq;
-    animateToPage(pageRequest.page, initializedRef.current);
-  }, [pageRequest, animateToPage]);
-
-  const commitPage = useCallback(
-    (nextIndex: number) => {
-      const next = indexToPage(nextIndex);
-      if (next !== currentPageRef.current) {
+  const pan = useMemo(() => {
+    const syncState = (nextOpen: boolean) => {
+      if (nextOpen) {
+        Keyboard.dismiss();
         void Haptics.selectionAsync().catch(() => {});
-        setActivePage(next);
       }
-    },
-    [setActivePage],
-  );
-
-  const pagerPan = useMemo(() => {
-    const onToday = activePage === 'today';
+      setDeskOpen(nextOpen);
+    };
     return Gesture.Pan()
-      .enabled(!keyboardVisible && pageWidth > 0)
-      .maxPointers(1)
-      .activeOffsetX(onToday ? -PAGER_ACTIVATE_X : PAGER_ACTIVATE_X)
-      .failOffsetX(onToday ? PAGER_FAIL_OPPOSITE_X : -PAGER_FAIL_OPPOSITE_X)
-      .failOffsetY([-PAGER_FAIL_Y, PAGER_FAIL_Y])
-      .onStart((ev) => {
-        cancelAnimation(translateX);
-        isDragging.value = true;
-        dragOriginX.value = ev.translationX;
+      .activeOffsetX([-16, 16])
+      .failOffsetY([-12, 12])
+      .onBegin(() => {
+        startProgress.value = progress.value;
       })
       .onUpdate((ev) => {
-        const width = pageWidthSV.value;
-        if (width <= 0) return;
-        const base = -pageIndexSV.value * width;
-        const delta = ev.translationX - dragOriginX.value;
-        translateX.value = clampPagerOffset(base + delta, width);
+        const next = Math.max(0, Math.min(1, startProgress.value + ev.translationX / deskWidth));
+        progress.value = next;
       })
-      .onEnd((ev, success) => {
-        isDragging.value = false;
-        const width = pageWidthSV.value;
-        if (width <= 0) return;
-        const currentIdx = pageIndexSV.value;
-        const nextIdx = success
-          ? resolvePagerTargetIndex(currentIdx, ev.translationX, ev.velocityX, width)
-          : currentIdx;
-        pageIndexSV.value = nextIdx;
-        const targetX = -nextIdx * width;
+      .onEnd((ev) => {
+        const current = progress.value;
+        const shouldOpen = ev.velocityX > 480 ? true : ev.velocityX < -480 ? false : current > 0.32;
+        const target = shouldOpen ? 1 : 0;
         if (reducedMotion) {
-          translateX.value = targetX;
+          progress.value = withTiming(target, { duration: 1 });
         } else {
-          translateX.value = withTiming(targetX, {
-            duration: theme.motion.panel,
-            easing: Easing.out(Easing.cubic),
-          });
+          progress.value = withSpring(target, theme.easing.standard);
         }
-        if (nextIdx !== currentIdx) {
-          runOnJS(commitPage)(nextIdx);
-        }
-      })
-      .onFinalize(() => {
-        if (!isDragging.value) return;
-        isDragging.value = false;
-        const width = pageWidthSV.value;
-        if (width <= 0) return;
-        const targetX = -pageIndexSV.value * width;
-        if (reducedMotion) {
-          translateX.value = targetX;
-        } else {
-          translateX.value = withTiming(targetX, {
-            duration: theme.motion.panel,
-            easing: Easing.out(Easing.cubic),
-          });
-        }
+        runOnJS(syncState)(shouldOpen);
       });
-  }, [
-    activePage,
-    commitPage,
-    dragOriginX,
-    isDragging,
-    keyboardVisible,
-    pageIndexSV,
-    pageWidth,
-    pageWidthSV,
-    reducedMotion,
-    theme.motion.panel,
-    translateX,
-  ]);
+  }, [deskWidth, progress, reducedMotion, startProgress, theme.easing.standard]);
 
-  const trackAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: translateX.value }],
+  const deskStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: interpolate(progress.value, [0, 1], [-24, 0]) }],
+    opacity: interpolate(progress.value, [0, 0.25, 1], [0, 1, 1]),
   }));
 
-  const selectHeaderPage = (page: HomePage) => {
-    if (page === activePage) return;
-    void Haptics.selectionAsync().catch(() => {});
-    requestHomePage(page);
-  };
+  const stageStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: progress.value * deskWidth },
+      { scale: interpolate(progress.value, [0, 1], [1, 0.96]) },
+    ],
+    borderRadius: interpolate(progress.value, [0, 1], [0, theme.radius.sheet]),
+  }));
 
-  const canSendNow = state.connection === 'live' && Boolean(client && state.assistant?.runtime);
-
-  const handleFillComposer = useCallback((example: string) => {
-    fillSeqRef.current += 1;
-    setFillValue({ seq: fillSeqRef.current, text: example });
-  }, []);
-
-  const handleSend = useCallback(
-    async ({
-      text,
-      refs,
-      readyDrafts,
-      attachmentIds,
-    }: MobileComposerSendPayload): Promise<boolean> => {
-      if (!canSendNow || !client) {
-        setSendError(undefined);
-        Keyboard.dismiss();
-        setAssistantPrefill(text, undefined, readyDrafts, refs);
-        router.push('/chat');
-        return true;
-      }
-
-      const messageRefs = toNewChatMessageRefs(refs);
-      const res = await client.sendMessage(text, {
-        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
-        ...(messageRefs ? { refs: messageRefs } : {}),
-      });
-      if (!res.ok) {
-        if (res.status === 409) {
-          Keyboard.dismiss();
-          setAssistantPrefill(text, undefined, readyDrafts, refs);
-          router.push('/chat');
-          return true;
-        }
-        setSendError(
-          res.status === 0 ? t('assistant.sendFailed') : (res.message ?? t('assistant.sendFailed')),
-        );
-        return false;
-      }
-      Keyboard.dismiss();
-      router.push('/chat');
-      return true;
-    },
-    [canSendNow, client, router, setAssistantPrefill],
-  );
+  const scrimStyle = useAnimatedStyle(() => ({
+    opacity: progress.value,
+  }));
 
   return (
-    <KeyboardContainer style={{ backgroundColor: theme.color['surface.grouped'] }}>
-      <View
+    <View style={[styles.root, { backgroundColor: theme.color['surface.page'] }]}>
+      {/* Left Desk sitting underneath, revealed by right-push gesture or tapping top Quokka */}
+      <Animated.View
+        pointerEvents={deskOpen ? 'auto' : 'none'}
         style={[
-          styles.header,
+          styles.deskLayer,
+          deskStyle,
           {
-            paddingTop: Math.max(insets.top, theme.space['2']) + theme.space['2'],
-            paddingLeft: theme.space['4'] + theme.space['1'],
-            paddingRight: theme.space['4'],
-            paddingBottom: theme.space['1'],
-            gap: theme.space['4'],
-            backgroundColor: theme.color['surface.grouped'],
+            width: deskWidth,
+            borderRightWidth: StyleSheet.hairlineWidth,
+            borderRightColor: theme.color.line,
           },
         ]}
       >
-        <Pressable
-          accessibilityRole="tab"
-          accessibilityState={{ selected: activePage === 'today' }}
-          onPress={() => selectHeaderPage('today')}
-          style={[styles.headerTab, { minHeight: theme.size.touch }]}
-        >
-          <Text
-            style={[
-              textStyle(theme, 'display', 'semibold'),
-              {
-                color:
-                  activePage === 'today' ? theme.color['text.primary'] : theme.color['text.muted'],
-              },
-            ]}
-          >
-            {t('nav.today')}
-          </Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="tab"
-          accessibilityState={{ selected: activePage === 'tasks' }}
-          onPress={() => selectHeaderPage('tasks')}
-          style={[styles.headerTab, { minHeight: theme.size.touch }]}
-        >
-          <Text
-            style={[
-              textStyle(theme, 'display', 'semibold'),
-              {
-                color:
-                  activePage === 'tasks' ? theme.color['text.primary'] : theme.color['text.muted'],
-              },
-            ]}
-          >
-            {t('nav.tasks')}
-          </Text>
-        </Pressable>
-      </View>
+        <MobileLeftDesk open={deskOpen} onClose={closeDesk} />
+      </Animated.View>
 
-      <View
-        style={[styles.flex1, styles.clip]}
-        onLayout={(ev) => {
-          const next = Math.round(ev.nativeEvent.layout.width);
-          if (next > 0 && Math.abs(next - measuredWidth) > 1) setMeasuredWidth(next);
-        }}
-      >
-        <GestureDetector gesture={pagerPan}>
-          <Animated.View style={[styles.track, { width: pageWidth * 2 }, trackAnimatedStyle]}>
-            <View
-              style={[styles.page, { width: pageWidth }]}
-              accessibilityElementsHidden={activePage !== 'today'}
-              importantForAccessibility={activePage === 'today' ? 'auto' : 'no-hide-descendants'}
+      {/* Primary Conversation stage pushed right 1:1 */}
+      <GestureDetector gesture={pan}>
+        <Animated.View
+          style={[styles.stage, stageStyle, { backgroundColor: theme.color['surface.page'] }]}
+        >
+          <LivingQuokkaHeader onOpenDesk={openDesk} />
+          <View style={styles.flex1}>
+            <AssistantPane standalone />
+          </View>
+
+          {deskOpen && (
+            <Animated.View
+              style={[
+                StyleSheet.absoluteFill,
+                scrimStyle,
+                { backgroundColor: theme.color['overlay.scrim'] },
+              ]}
             >
-              <TodayPane
-                isActive={activePage === 'today'}
-                onFillComposer={handleFillComposer}
-                settle={settle}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('shell.hub.closeDesk')}
+                onPress={closeDesk}
+                style={styles.flex1}
               />
-            </View>
-            <View
-              style={[styles.page, { width: pageWidth }]}
-              accessibilityElementsHidden={activePage !== 'tasks'}
-              importantForAccessibility={activePage === 'tasks' ? 'auto' : 'no-hide-descendants'}
-            >
-              <TasksPane embedded />
-            </View>
-          </Animated.View>
-        </GestureDetector>
-      </View>
-
-      <PullUpBar swipeEnabled={!keyboardVisible && !hasDraftImages}>
-        <View
-          style={{
-            paddingHorizontal: theme.space['4'],
-            paddingTop: theme.space['2'],
-            paddingBottom: keyboardVisible ? theme.space['2'] : bottomBarPadding(insets.bottom),
-            gap: theme.space['2'],
-            backgroundColor: theme.color['surface.grouped'],
-          }}
-        >
-          <AssistantComposer
-            client={client}
-            state={state}
-            offline={offline}
-            canUpload={canSendNow}
-            vision={state.assistant?.vision}
-            placeholder={offline ? t('today.composerOffline') : t('today.composerPlaceholder')}
-            surface="card"
-            leading={<NavOrb />}
-            prefillValue={fillValue}
-            externalError={sendError}
-            onExternalErrorChange={setSendError}
-            onHasImagesChange={setHasDraftImages}
-            onSend={handleSend}
-            settle={settle}
-            isSettlingExtra={isMobileDecisionSettling}
-          />
-        </View>
-      </PullUpBar>
-    </KeyboardContainer>
+            </Animated.View>
+          )}
+        </Animated.View>
+      </GestureDetector>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    overflow: 'hidden',
+  },
   flex1: {
     flex: 1,
   },
-  clip: {
+  deskLayer: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 1,
+  },
+  stage: {
+    flex: 1,
+    zIndex: 2,
     overflow: 'hidden',
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  headerTab: {
-    justifyContent: 'center',
-  },
-  track: {
-    flexDirection: 'row',
-    height: '100%',
-  },
-  page: {
-    height: '100%',
   },
 });

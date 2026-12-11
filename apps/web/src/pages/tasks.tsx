@@ -144,7 +144,7 @@ function TasksBottomComposer({
         'sticky bottom-0 z-10 mt-auto bg-surface-grouped pt-2 tablet:bg-surface-page ' +
         (split
           ? '-mx-4 -mb-8 px-4 pb-6'
-          : '-mx-4 -mb-[calc(env(safe-area-inset-bottom)+72px)] pr-4 pb-[calc(env(safe-area-inset-bottom)+14px)] pl-16 tablet:-mx-8 tablet:-mb-8 tablet:px-8 tablet:pb-6')
+          : '-mx-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] px-4 pb-[calc(env(safe-area-inset-bottom)+14px)] tablet:-mx-8 tablet:-mb-8 tablet:px-8 tablet:pb-6')
       }
     >
       <div className="flex flex-col gap-2">
@@ -211,7 +211,7 @@ export function TasksPage({
         'flex min-h-0 min-w-0 flex-1 flex-col ' +
         (split
           ? 'gap-4'
-          : '-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+72px)] gap-6 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+72px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:gap-8 tablet:bg-transparent tablet:p-0')
+          : '-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] gap-6 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:gap-8 tablet:bg-transparent tablet:p-0')
       }
     >
       <div className={'flex min-w-0 flex-1 flex-col ' + (split ? 'gap-4' : 'gap-6 tablet:gap-8')}>
@@ -225,13 +225,6 @@ export function TasksPage({
               </h1>
             ) : (
               <>
-                <a
-                  href={PATHS.today}
-                  onClick={onLinkClick('today')}
-                  className="flex min-h-11 items-center text-display font-semibold text-text-muted transition-colors hover:text-text-primary tablet:hidden"
-                >
-                  {t('nav.today')}
-                </a>
                 <h1 className="flex-1 text-display font-semibold text-text-primary">
                   {t('nav.tasks')}
                 </h1>

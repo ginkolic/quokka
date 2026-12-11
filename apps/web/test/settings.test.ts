@@ -443,7 +443,7 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
       SETTINGS_GROUPS.map((g) => [g.id, [...g.sections]]),
       [
         ['core', ['assistant', 'workers', 'projects', 'approvals']],
-        ['extensions', ['plugins', 'skills', 'memory']],
+        ['extensions', ['routines', 'plugins', 'skills', 'memory']],
         ['system', ['general', 'devices', 'records']],
       ],
     );

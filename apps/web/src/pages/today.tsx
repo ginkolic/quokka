@@ -2250,7 +2250,7 @@ export function TodayPage({
       ? 'self-stretch tablet:self-center tablet:w-[min(1136px,calc(100vw-104px))] tablet:px-6 desktop:px-10'
       : 'self-stretch tablet:self-center tablet:w-[min(760px,calc(100vw-104px))] tablet:px-6';
   const phoneGroupedClass =
-    'bg-surface-grouped -mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+72px)] px-4 pt-4 pb-24 tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:pt-0 tablet:pb-0';
+    'bg-surface-grouped -mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] px-4 pt-4 pb-12 tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:pt-0 tablet:pb-0';
 
   if (mode === 'loading') {
     return (

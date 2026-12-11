@@ -928,7 +928,13 @@ function PausedRoutineRow({
   );
 }
 
-function RoutinesComposer({ state }: { state: NeedsYouState }) {
+function RoutinesComposer({
+  state,
+  embedded = false,
+}: {
+  state: NeedsYouState;
+  embedded?: boolean;
+}) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | undefined>();
@@ -970,7 +976,13 @@ function RoutinesComposer({ state }: { state: NeedsYouState }) {
   };
 
   return (
-    <div className="sticky bottom-0 z-10 mt-auto -mx-4 -mb-[calc(env(safe-area-inset-bottom)+72px)] bg-surface-grouped pt-2 pr-4 pb-[calc(env(safe-area-inset-bottom)+14px)] pl-16 tablet:-mx-8 tablet:-mb-8 tablet:bg-surface-page tablet:px-8 tablet:pb-6">
+    <div
+      className={
+        embedded
+          ? 'sticky bottom-0 z-10 mt-auto bg-surface-page pt-3 pb-1'
+          : 'sticky bottom-0 z-10 mt-auto -mx-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] bg-surface-grouped px-4 pt-2 pb-[calc(env(safe-area-inset-bottom)+14px)] tablet:-mx-8 tablet:-mb-8 tablet:bg-surface-page tablet:px-8 tablet:pb-6'
+      }
+    >
       <form
         onSubmit={handleSubmit}
         className="flex min-h-13 items-center gap-2 rounded-card bg-surface-card p-1 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent tablet:min-h-0 tablet:rounded-sheet tablet:border tablet:border-line tablet:p-2"
@@ -1009,7 +1021,13 @@ function RoutinesComposer({ state }: { state: NeedsYouState }) {
   );
 }
 
-export function RoutinesPage({ state }: { state: NeedsYouState }) {
+export function RoutinesPage({
+  state,
+  embedded = false,
+}: {
+  state: NeedsYouState;
+  embedded?: boolean;
+}) {
   const now = useNow(30_000);
   const isPhone = useIsPhone();
   const readMap = useRoutineReadMap();
@@ -1081,59 +1099,77 @@ export function RoutinesPage({ state }: { state: NeedsYouState }) {
   const notSet = state.assistant !== undefined && state.assistant.runtime === undefined;
   const remindersId = 'routines-reminders-heading';
   const pausedId = 'routines-paused-heading';
-  const phoneBack: Place = browserFrom ?? 'today';
+  const phoneBack: Place = browserFrom ?? 'chat';
   const phoneBackLabel = t(PLACE_LABEL_KEYS[phoneBack]);
 
   return (
-    <div className="-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+72px)] flex min-h-0 min-w-0 flex-1 flex-col gap-6 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+72px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:gap-8 tablet:bg-transparent tablet:p-0">
+    <div
+      className={
+        embedded
+          ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-6'
+          : '-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] flex min-h-0 min-w-0 flex-1 flex-col gap-6 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:gap-8 tablet:bg-transparent tablet:p-0'
+      }
+    >
       <div className="flex min-w-0 flex-1 flex-col gap-6 tablet:gap-8">
-        {connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+        {!embedded && connection === 'reconnecting' && (
+          <OfflineBanner message={t('needsYou.offline')} />
+        )}
 
-        <div className="flex flex-col gap-3 tablet:gap-2">
-          {/* Phone top back chevron (PhonePage.dc.html routines); desktop only shows BackLink if opened from another place */}
-          <div className="flex items-center tablet:hidden">
-            <a
-              href={PATHS[phoneBack]}
-              aria-label={t('nav.backTo', { place: phoneBackLabel })}
-              onClick={(event) => {
-                if (
-                  event.button !== 0 ||
-                  event.metaKey ||
-                  event.ctrlKey ||
-                  event.shiftKey ||
-                  event.altKey
-                ) {
-                  return;
-                }
-                event.preventDefault();
-                if (browserFrom) {
-                  window.history.back();
-                } else {
-                  navigate(phoneBack);
-                }
-              }}
-              className="-ml-2 flex size-11 items-center justify-center rounded-row text-text-primary transition-colors hover:bg-surface-sunken"
-            >
-              <CaretLeft aria-hidden size={24} className="shrink-0" />
-            </a>
-          </div>
-          {browserFrom && (
-            <div className="hidden tablet:block">
-              <BackLink from={browserFrom} hasHistory />
-            </div>
-          )}
-
-          <header className="flex flex-col gap-2 px-1 tablet:gap-1 tablet:px-0">
-            <h1 className="text-display font-semibold text-text-primary">{t('nav.routines')}</h1>
-            <p className="hidden text-body text-text-secondary tablet:block">
-              {desktopSummary ??
+        {embedded ? (
+          (desktopSummary || phoneSummary || (routines && routines.length > 0)) && (
+            <p className="text-secondary text-text-secondary">
+              {(isPhone ? phoneSummary : desktopSummary) ??
                 (routines && routines.length > 0 ? t('routines.p5.noUpcoming') : '')}
             </p>
-            <p className="text-body text-text-secondary tablet:hidden">
-              {phoneSummary ?? (routines && routines.length > 0 ? t('routines.p5.noUpcoming') : '')}
-            </p>
-          </header>
-        </div>
+          )
+        ) : (
+          <div className="flex flex-col gap-3 tablet:gap-2">
+            {/* Phone top back chevron (PhonePage.dc.html routines); desktop only shows BackLink if opened from another place */}
+            <div className="flex items-center tablet:hidden">
+              <a
+                href={PATHS[phoneBack]}
+                aria-label={t('nav.backTo', { place: phoneBackLabel })}
+                onClick={(event) => {
+                  if (
+                    event.button !== 0 ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  ) {
+                    return;
+                  }
+                  event.preventDefault();
+                  if (browserFrom) {
+                    window.history.back();
+                  } else {
+                    navigate(phoneBack);
+                  }
+                }}
+                className="-ml-2 flex size-11 items-center justify-center rounded-row text-text-primary transition-colors hover:bg-surface-sunken"
+              >
+                <CaretLeft aria-hidden size={24} className="shrink-0" />
+              </a>
+            </div>
+            {browserFrom && (
+              <div className="hidden tablet:block">
+                <BackLink from={browserFrom} hasHistory />
+              </div>
+            )}
+
+            <header className="flex flex-col gap-2 px-1 tablet:gap-1 tablet:px-0">
+              <h1 className="text-display font-semibold text-text-primary">{t('nav.routines')}</h1>
+              <p className="hidden text-body text-text-secondary tablet:block">
+                {desktopSummary ??
+                  (routines && routines.length > 0 ? t('routines.p5.noUpcoming') : '')}
+              </p>
+              <p className="text-body text-text-secondary tablet:hidden">
+                {phoneSummary ??
+                  (routines && routines.length > 0 ? t('routines.p5.noUpcoming') : '')}
+              </p>
+            </header>
+          </div>
+        )}
 
         {deletedTitle && (
           <p
@@ -1232,7 +1268,7 @@ export function RoutinesPage({ state }: { state: NeedsYouState }) {
         )}
       </div>
 
-      <RoutinesComposer state={state} />
+      <RoutinesComposer state={state} embedded={embedded} />
     </div>
   );
 }

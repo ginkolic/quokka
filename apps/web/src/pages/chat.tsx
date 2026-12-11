@@ -147,7 +147,7 @@ import {
 } from '../lib/task-handoff.ts';
 import { isImageChatAttachment } from '../lib/image.ts';
 import { formatPoliteAnnouncement } from '../lib/live-announce.ts';
-import { onLinkClick, PATHS, taskPath } from '../lib/router.ts';
+import { navigateTo, onLinkClick, PATHS, taskPath } from '../lib/router.ts';
 import { removeSettledCard, useSettledCards } from '../lib/settled-cards.ts';
 import { useShell } from '../lib/shell-context.ts';
 import { markChatSeen } from '../lib/since-left-seen.ts';
@@ -892,9 +892,19 @@ const Message = memo(function Message({
             <CalendarDots aria-hidden size={16} className="shrink-0" />
             <span className="truncate">{message.routineTitle}</span>
           </p>
-          <time dateTime={message.at} className="shrink-0 tabular-nums">
-            {clockTime(message.at)}
-          </time>
+          <span className="flex shrink-0 items-center gap-2">
+            <time dateTime={message.at} className="tabular-nums">
+              {clockTime(message.at)}
+            </time>
+            <a
+              href={PATHS.routines}
+              onClick={onLinkClick('routines', 'chat')}
+              className="inline-flex items-center gap-0.5 rounded-mark px-1 text-caption font-medium text-text-muted transition-colors hover:bg-surface-sunken hover:text-text-primary"
+            >
+              <span>{t('shell.hub.manageRoutine')}</span>
+              <CaretRight aria-hidden size={12} />
+            </a>
+          </span>
         </div>
         <div className={deferBody ? 'qk-chat-body-deferred min-w-0' : 'min-w-0'}>
           <RichText reading sectionPrefix={`a-${message.id}`}>
@@ -3532,7 +3542,7 @@ const Conversation = memo(
               <div className="pointer-events-none absolute inset-x-0 bottom-[calc(100%+12px)] z-20">
                 <div
                   className={
-                    'mx-auto flex w-full justify-center pr-3 pl-16 tablet:px-6 ' +
+                    'mx-auto flex w-full justify-center px-3 tablet:px-6 ' +
                     (taskPanelOpen
                       ? 'max-w-[calc(var(--qk-reading-width)+48px)]'
                       : 'max-w-[calc(var(--qk-reading-width)+48px)] desktop:max-w-[calc(var(--qk-reading-width)+160px)] desktop:px-20')
@@ -3547,7 +3557,7 @@ const Conversation = memo(
             <div className="qk-gutter-match">
               <div
                 className={
-                  'mx-auto flex w-full items-end justify-center pt-1 pr-3 pb-[calc(env(safe-area-inset-bottom)+12px)] pl-16 tablet:px-6 tablet:pb-6 ' +
+                  'mx-auto flex w-full items-end justify-center px-3 pt-1 pb-[calc(env(safe-area-inset-bottom)+12px)] tablet:px-6 tablet:pb-6 ' +
                   (taskPanelOpen
                     ? 'max-w-[calc(var(--qk-reading-width)+48px)]'
                     : 'max-w-[calc(var(--qk-reading-width)+48px)] desktop:max-w-[calc(var(--qk-reading-width)+160px)] desktop:px-20')
@@ -3564,6 +3574,45 @@ const Conversation = memo(
                   </div>
 
                   <Alert message={error} />
+
+                  {/* Phone one-handed Needs-you strip above composer when items wait outside view. */}
+                  {!showBackToCard &&
+                    (state.items?.length ?? 0) > 0 &&
+                    cards.length === 0 &&
+                    (() => {
+                      const topItem = state.items![0]!;
+                      const topApproval = topItem.approvalId
+                        ? state.approvals[topItem.approvalId]
+                        : undefined;
+                      const topTitle = topApproval?.what ?? topItem.title;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (topApproval?.taskId && topApproval.taskId !== 'assistant') {
+                              navigateTo(taskPath(topApproval.taskId), 'chat');
+                            } else if (topItem.taskId) {
+                              navigateTo(taskPath(topItem.taskId), 'chat');
+                            } else {
+                              navigateTo(PATHS.today, 'chat');
+                            }
+                          }}
+                          className="flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-row bg-status-needs-you-soft px-3 text-left text-secondary transition-colors hover:bg-surface-sunken tablet:hidden"
+                        >
+                          <span
+                            aria-hidden
+                            className="size-2 shrink-0 rounded-full bg-status-needs-you"
+                          />
+                          <span className="min-w-0 flex-1 truncate font-medium text-text-primary">
+                            {t('shell.hub.needsYouDock', { title: topTitle })}
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-0.5 text-caption font-medium text-status-needs-you">
+                            <span>{t('shell.hub.decideNow')}</span>
+                            <CaretRight aria-hidden size={12} />
+                          </span>
+                        </button>
+                      );
+                    })()}
 
                   {/* Back-to-card notice when an approval card is scrolled out of view. */}
                   {showBackToCard && latestApproval && (

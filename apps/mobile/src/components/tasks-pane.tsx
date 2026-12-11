@@ -19,7 +19,6 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNow, useQuokka } from '../state/quokka.tsx';
 import { textStyle, useTheme } from '../theme/index.tsx';
-import { NavOrb, PullUpBar } from './thumb-nav.tsx';
 import {
   bottomBarPadding,
   Button,
@@ -415,23 +414,6 @@ export function TasksPane({ embedded = false }: { embedded?: boolean }) {
           </>
         )}
       </ScrollView>
-
-      {!embedded && !keyboardVisible && (
-        <PullUpBar>
-          <View
-            style={{
-              paddingHorizontal: theme.space['4'],
-              paddingTop: theme.space['2'],
-              paddingBottom: bottomBarPadding(insets.bottom),
-              backgroundColor: theme.color['surface.page'],
-              flexDirection: 'row',
-              alignItems: 'center',
-            }}
-          >
-            <NavOrb />
-          </View>
-        </PullUpBar>
-      )}
     </View>
   );
 }

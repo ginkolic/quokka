@@ -109,7 +109,7 @@ import {
   MobileTaskStepsInfoRow,
   MobileTaskTurnUserBubble,
 } from '../../src/components/task-session-blocks.tsx';
-import { NavOrb, PullUpBar } from '../../src/components/thumb-nav.tsx';
+import { PullUpBar } from '../../src/components/thumb-nav.tsx';
 import {
   Alert,
   bottomBarPadding,
@@ -962,7 +962,6 @@ function TaskComposer({
             gap: theme.space['2'],
           }}
         >
-          <NavOrb />
           <View
             style={[
               styles.flex1,

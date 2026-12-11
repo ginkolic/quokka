@@ -524,7 +524,7 @@ export function ReportPage({
 
   if (!routine) {
     return (
-      <div className="-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+72px)] flex min-h-0 min-w-0 flex-1 flex-col gap-4 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+72px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:p-0">
+      <div className="-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] flex min-h-0 min-w-0 flex-1 flex-col gap-4 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:p-0">
         <BackLink
           from={effectiveBack ?? 'routines'}
           hasHistory={hasHistory}
@@ -616,7 +616,7 @@ export function ReportPage({
   const loadingBody = Boolean(activeRun?.persisted && loadingRunId === activeRun.id);
 
   return (
-    <div className="-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+72px)] flex min-h-0 min-w-0 flex-1 flex-col gap-6 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+72px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:p-0">
+    <div className="-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] flex min-h-0 min-w-0 flex-1 flex-col gap-6 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:p-0">
       <div className="flex min-w-0 flex-1 flex-col gap-6">
         {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
 
@@ -797,7 +797,7 @@ export function ReportPage({
       </div>
 
       {/* Sticky bottom composer quoting this report */}
-      <div className="sticky bottom-0 z-10 mt-auto -mx-4 -mb-[calc(env(safe-area-inset-bottom)+72px)] min-w-0 bg-surface-grouped pt-2 pr-4 pb-[calc(env(safe-area-inset-bottom)+14px)] pl-16 tablet:-mx-8 tablet:-mb-8 tablet:bg-surface-page tablet:px-8 tablet:pb-6">
+      <div className="sticky bottom-0 z-10 mt-auto -mx-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] min-w-0 bg-surface-grouped px-4 pt-2 pb-[calc(env(safe-area-inset-bottom)+14px)] tablet:-mx-8 tablet:-mb-8 tablet:bg-surface-page tablet:px-8 tablet:pb-6">
         <div className="relative">
           <ScrollToBottomButton visible={scrollAway} onClick={scrollToBottom} />
           <form

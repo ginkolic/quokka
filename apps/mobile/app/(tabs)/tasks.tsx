@@ -1,6 +1,6 @@
-// Deep-link and route compatibility alias: /tasks lands on the Tasks page of the 2-page home shell.
-import { Redirect } from 'expo-router';
+// Standalone Tasks archive screen opened on demand from `全部任务 ›` in the Left Desk (DESIGN 2).
+import { TasksPane } from '../../src/components/tasks-pane.tsx';
 
-export default function TasksRouteRedirect() {
-  return <Redirect href={{ pathname: '/', params: { page: 'tasks' } }} />;
+export default function TasksScreen() {
+  return <TasksPane />;
 }

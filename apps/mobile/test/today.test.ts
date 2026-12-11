@@ -47,11 +47,12 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
 
   test('phone home composer Send button is protected by settle guard after returning from Decision', () => {
     const indexSrc = read('app/(tabs)/index.tsx');
+    const chatSrc = read('src/components/assistant-pane.tsx');
     const composerSrc = read('src/components/assistant-composer.tsx');
-    assert.match(indexSrc, /useSettle\(\)/);
-    assert.match(indexSrc, /isSettlingExtra=\{isMobileDecisionSettling\}/);
-    assert.match(indexSrc, /onFillComposer=\{handleFillComposer\}/);
-    assert.match(indexSrc, /<AssistantComposer\b/);
+    assert.match(indexSrc, /<AssistantPane\b/);
+    assert.match(chatSrc, /useSettle\(\)/);
+    assert.match(chatSrc, /isSettlingExtra=\{isMobileDecisionSettling\}/);
+    assert.match(chatSrc, /<AssistantComposer\b/);
     assert.match(composerSrc, /settle\.settling\(\)\s*\|\|\s*isSettlingExtra\?\.\(\)/);
   });
 
@@ -236,18 +237,19 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     assert.match(todayPane, /<NeedsYouRow[\s\S]*swipeable=\{false\}/);
   });
 
-  test('mobile bottom bars keep clearance above Android/iOS system bars and align NavOrb & Today header', () => {
+  test('mobile bottom bars keep clearance above Android/iOS system bars and LivingQuokkaHeader replaces NavOrb', () => {
     assert.equal(bottomBarPadding(0), 16);
     assert.equal(bottomBarPadding(24), 36);
     assert.equal(bottomBarPadding(34), 46);
     assert.equal(bottomBarPadding(48), 60);
 
-    const indexSrc = read('app/(tabs)/index.tsx');
-    assert.match(indexSrc, /bottomBarPadding\(insets\.bottom\)/);
-    assert.match(indexSrc, /paddingLeft:\s*theme\.space\['4'\]\s*\+\s*theme\.space\['1'\]/);
+    const chatSrc = read('src/components/assistant-pane.tsx');
+    assert.match(chatSrc, /bottomBarPadding\(insets\.bottom\)/);
+    assert.doesNotMatch(chatSrc, /<NavOrb\b/);
 
     const thumbNavSrc = read('src/components/thumb-nav.tsx');
-    assert.match(thumbNavSrc, /export const THUMB_ORB_SIZE = 52;/);
+    assert.match(thumbNavSrc, /export function LivingQuokkaHeader/);
+    assert.match(thumbNavSrc, /export function MobileLeftDesk/);
   });
 
   test('NeedsYouRow keeps relative timestamp visible and AssistantPane consumes prefill only while focused', () => {
@@ -263,9 +265,6 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
   });
 
   test('mobile Today automatically clears seen since-left entries and clamps long previews', () => {
-    const indexSrc = read('app/(tabs)/index.tsx');
-    assert.match(indexSrc, /<TodayPane\s+isActive=\{activePage === 'today'\}/);
-
     const todayPane = read('src/components/today-pane.tsx');
     assert.match(todayPane, /effectiveSinceLeftCutoff/);
     assert.match(todayPane, /isAfterSinceLeftCutoff/);
@@ -288,16 +287,15 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     assert.doesNotMatch(todayPane, /undoAuditEntry|askNextTimeAuditEntry/);
   });
 
-  test('mobile Home and Chat share the same AssistantComposer with attachments, @ projects, / skills, offline retention, and double-submit guard', () => {
+  test('mobile Home mounts AssistantPane directly with AssistantComposer attachments, @ projects, / skills, offline retention, and double-submit guard', () => {
     const indexSrc = read('app/(tabs)/index.tsx');
-    assert.match(indexSrc, /<AssistantComposer\b/);
-    assert.match(indexSrc, /toNewChatMessageRefs/);
-    assert.match(indexSrc, /attachmentIds/);
-    assert.match(indexSrc, /setAssistantPrefill\(text,\s*undefined,\s*readyDrafts,\s*refs\)/);
+    assert.match(indexSrc, /<AssistantPane\b/);
 
     const chatSrc = read('src/components/assistant-pane.tsx');
     assert.match(chatSrc, /<AssistantComposer\b/);
     assert.match(chatSrc, /allowOfflineQueue/);
+    assert.match(chatSrc, /toNewChatMessageRefs/);
+    assert.match(chatSrc, /attachmentIds/);
 
     const composerSrc = read('src/components/assistant-composer.tsx');
     assert.match(composerSrc, /useMobileImageDraft/);

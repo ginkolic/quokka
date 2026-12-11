@@ -1,32 +1,17 @@
-// One-handed bottom navigation orb, pull-up gesture bar, and navigation sheet (PRODUCT 6,
-// DESIGN 2, 7, 8, 14, Today redesign §3.3 / PhoneNav): keeps all navigation inside the bottom
-// thumb zone with search, two recent tasks, five place tiles, and connection state.
-import { taskLine } from '@quokka/client-core';
-import type { Task } from '@quokka/protocol';
+// Living Quokka centered header and 1:1 Right-Push Left Desk for mobile (PRODUCT 6, DESIGN 2,
+// 7, 8, 9, 11, 14):
+// - Zero bottom `[≡]` orb; zero permanent `已连接` indicator when connected.
+// - LivingQuokkaHeader carries the product's ONLY numeric badge (NeedsYouCount, 99+ cap).
+// - MobileLeftDesk holds Search, disconnect prompt (only when offline), Needs you, In progress,
+//   Recent ended + `全部任务 ›`, and a single sticky bottom `⚙ 设置` footer.
+import { groupTasks, taskLine } from '@quokka/client-core';
+import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
-import { usePathname, useRouter } from 'expo-router';
-import {
-  ChatCircle,
-  GearSix,
-  List,
-  ListChecks,
-  MagnifyingGlass,
-  Repeat,
-  SunHorizon,
-  X,
-  type Icon as PhosphorIcon,
-} from 'phosphor-react-native';
+import { useRouter } from 'expo-router';
+import { CaretRight, GearSix, MagnifyingGlass, WarningCircle, X } from 'phosphor-react-native';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import {
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-  type StyleProp,
-  type ViewStyle,
-} from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedStyle,
@@ -36,48 +21,53 @@ import Animated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  activeSheetPlace,
   filterMobileSheetSearch,
-  mobileNavBadgeCount,
-  selectRecentTasks,
-  SHEET_PLACES,
-  type HomePage,
-  type MobilePlace,
+  resolveQuokkaHeaderState,
   type MobileSheetSearchResult,
 } from '../lib/mobile-events.ts';
-import { useMobileNav } from '../state/mobile-nav.tsx';
 import { useQuokka } from '../state/quokka.tsx';
 import { textStyle, useTheme } from '../theme/index.tsx';
-import { bottomBarPadding, BottomSheet, ConnectionState, StatusMark, useSettle } from './ui.tsx';
+import { BrandMark, QuokkaEatingMark } from './brand-mark.tsx';
+import { Button, KEYBOARD_DISMISS_MODE, StatusMark, useSettle, WorkingRing } from './ui.tsx';
 
-export const THUMB_ORB_SIZE = 52;
+function itemTitle(item: NeedsYouItem, approvals: Record<string, Approval>): string {
+  const approval = item.approvalId ? approvals[item.approvalId] : undefined;
+  return approval?.what ?? item.title;
+}
 
-const PLACE_META: Record<MobilePlace, { icon: PhosphorIcon; label: () => string }> = {
-  today: { icon: SunHorizon, label: () => t('nav.today') },
-  chat: { icon: ChatCircle, label: () => t('nav.chat') },
-  tasks: { icon: ListChecks, label: () => t('nav.tasks') },
-  routines: { icon: Repeat, label: () => t('nav.routines') },
-  settings: { icon: GearSix, label: () => t('nav.settings') },
-};
+function itemSubline(item: NeedsYouItem, approvals: Record<string, Approval>): string {
+  const approval = item.approvalId ? approvals[item.approvalId] : undefined;
+  if (approval) return approval.where || approval.why;
+  return item.why || '';
+}
 
 /**
- * Single-row bottom `[≡]` navigation button (DESIGN 2, 7; Phone.dc.html):
- * 52×52 circular button matching the composer pill height and carrying the Needs you count pill.
+ * Centered Living Quokka top anchor on the mobile Conversation home screen (DESIGN 2, 9, 11):
+ * Idle BrandMark, Working QuokkaEatingMark + live summary, Needs you single amber count badge,
+ * or offline/signed-out tap-to-reconnect cue. Never shows "已连接" when healthy.
  */
-export function NavOrb({ style }: { style?: StyleProp<ViewStyle> }) {
+export function LivingQuokkaHeader({ onOpenDesk }: { onOpenDesk: () => void }) {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
-  const { state } = useQuokka();
-  const { openSheet } = useMobileNav();
+  const { state, reconnect } = useQuokka();
 
   const needsYouCount = state.items?.length ?? 0;
-  const badgeText = needsYouCount > 99 ? '99+' : String(needsYouCount);
-  const label =
-    needsYouCount > 0
-      ? t('mobile.nav.openMenuNeedsYou', { count: needsYouCount })
-      : t('mobile.nav.openMenu');
+  const replying = Boolean(state.assistant?.replying);
+  const anchor = useMemo(
+    () =>
+      resolveQuokkaHeaderState({
+        connection: state.connection,
+        needsYouCount,
+        tasks: state.tasks,
+        replying,
+      }),
+    [state.connection, needsYouCount, state.tasks, replying],
+  );
 
+  const badgeText = needsYouCount > 99 ? '99+' : String(needsYouCount);
   const prevCountRef = useRef(needsYouCount);
   const badgeScale = useSharedValue(1);
 
@@ -95,56 +85,149 @@ export function NavOrb({ style }: { style?: StyleProp<ViewStyle> }) {
     transform: [{ scale: badgeScale.value }],
   }));
 
+  const workingSummary =
+    anchor.workingTitle ??
+    (anchor.runningCount > 1
+      ? t('shell.hub.workingCount', { count: anchor.runningCount })
+      : t('shell.hub.replying'));
+
+  const accessibilityLabel =
+    anchor.kind === 'offline' || anchor.kind === 'signed-out'
+      ? t('shell.hub.ariaOffline')
+      : anchor.kind === 'needs-you'
+        ? t('shell.hub.ariaNeedsYou', { count: needsYouCount })
+        : anchor.kind === 'working'
+          ? t('shell.hub.ariaWorking', { summary: workingSummary })
+          : t('shell.hub.openDesk');
+
+  const handlePress = () => {
+    void Haptics.selectionAsync().catch(() => {});
+    if (anchor.kind === 'offline') {
+      reconnect();
+    }
+    onOpenDesk();
+  };
+
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={() => {
-        void Haptics.selectionAsync().catch(() => {});
-        openSheet();
-      }}
-      style={({ pressed }) => [
-        styles.orb,
+    <View
+      style={[
+        styles.headerWrap,
         {
-          width: THUMB_ORB_SIZE,
-          height: THUMB_ORB_SIZE,
-          borderRadius: theme.radius.full,
-          backgroundColor: pressed ? theme.color['surface.sunken'] : theme.color['surface.card'],
+          paddingTop: insets.top + theme.space['1'],
+          paddingBottom: theme.space['1'],
+          backgroundColor: theme.color['surface.page'],
         },
-        style,
       ]}
     >
-      <List size={24} color={theme.color['text.primary']} />
-      {needsYouCount > 0 && (
-        <Animated.View
-          style={[
-            styles.orbBadge,
-            badgeAnimatedStyle,
-            {
-              borderRadius: theme.radius.full,
-              backgroundColor: theme.color['status.needsYou'],
-            },
-          ]}
-        >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        onPress={handlePress}
+        style={({ pressed }) => [
+          styles.anchorPill,
+          {
+            minHeight: theme.size.touch,
+            paddingHorizontal: theme.space['3'],
+            borderRadius: theme.radius.full,
+            gap: theme.space['2'],
+            backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
+          },
+        ]}
+      >
+        {anchor.kind === 'working' ? (
+          <QuokkaEatingMark size={24} />
+        ) : (
+          <BrandMark size={22} outlined />
+        )}
+
+        {anchor.kind === 'offline' ? (
+          <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
+            <WorkingRing size={14} borderWidth={2} color={theme.color['status.needsYou']} />
+            <Text
+              numberOfLines={1}
+              style={[
+                textStyle(theme, 'secondary', 'medium'),
+                { color: theme.color['status.needsYou'] },
+              ]}
+            >
+              {t('connection.reconnecting')}
+            </Text>
+          </View>
+        ) : anchor.kind === 'signed-out' ? (
+          <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
+            <View
+              style={[
+                styles.statusDot,
+                {
+                  borderRadius: theme.radius.full,
+                  backgroundColor: theme.color['status.failed'],
+                },
+              ]}
+            />
+            <Text
+              numberOfLines={1}
+              style={[
+                textStyle(theme, 'secondary', 'medium'),
+                { color: theme.color['status.failed'] },
+              ]}
+            >
+              {t('connection.signedOut')}
+            </Text>
+          </View>
+        ) : anchor.kind === 'working' ? (
           <Text
             numberOfLines={1}
             style={[
-              textStyle(theme, 'caption', 'semibold'),
-              styles.badgeText,
-              { color: theme.color['accent.on'] },
+              textStyle(theme, 'secondary', 'medium'),
+              styles.workingLabel,
+              { color: theme.color['text.primary'] },
             ]}
           >
-            {badgeText}
+            {workingSummary}
           </Text>
-        </Animated.View>
-      )}
-    </Pressable>
+        ) : (
+          <Text
+            numberOfLines={1}
+            style={[
+              textStyle(theme, 'secondary', 'medium'),
+              { color: theme.color['text.secondary'] },
+            ]}
+          >
+            {t('app.name')}
+          </Text>
+        )}
+
+        {anchor.kind === 'needs-you' && (
+          <Animated.View
+            style={[
+              styles.orbBadge,
+              badgeAnimatedStyle,
+              {
+                borderRadius: theme.radius.full,
+                backgroundColor: theme.color['status.needsYou'],
+              },
+            ]}
+          >
+            <Text
+              numberOfLines={1}
+              style={[
+                textStyle(theme, 'caption', 'semibold'),
+                styles.badgeText,
+                { color: theme.color['accent.on'] },
+              ]}
+            >
+              {badgeText}
+            </Text>
+          </Animated.View>
+        )}
+      </Pressable>
+    </View>
   );
 }
 
 /**
- * Gesture wrapper for bottom bars: pulling upward opens the navigation sheet;
- * optional horizontal swipe callback lets empty task composers cycle recent tasks and chat.
+ * Horizontal swipe wrapper for task composers (cycles recent tasks & chat when empty).
+ * No longer opens a bottom navigation sheet (replaced by the 1:1 Right-Push Left Desk).
  */
 export function PullUpBar({
   children,
@@ -155,37 +238,31 @@ export function PullUpBar({
   onHorizontalSwipe?: (delta: 1 | -1) => void;
   swipeEnabled?: boolean;
 }) {
-  const { openSheet } = useMobileNav();
-
   const pan = useMemo(() => {
-    const base = Gesture.Pan().enabled(swipeEnabled).runOnJS(true);
-    const configured = onHorizontalSwipe
-      ? base.minDistance(18)
-      : base.activeOffsetY(-18).failOffsetY(12).failOffsetX([-16, 16]);
-    return configured.onEnd((ev) => {
-      const absX = Math.abs(ev.translationX);
-      const absY = Math.abs(ev.translationY);
-      if (ev.translationY < -28 && absY > absX) {
-        void Haptics.selectionAsync().catch(() => {});
-        openSheet();
-        return;
-      }
-      if (onHorizontalSwipe && absX > 44 && absX > absY) {
-        void Haptics.selectionAsync().catch(() => {});
-        onHorizontalSwipe(ev.translationX < 0 ? 1 : -1);
-      }
-    });
-  }, [swipeEnabled, openSheet, onHorizontalSwipe]);
+    if (!onHorizontalSwipe) return undefined;
+    return Gesture.Pan()
+      .enabled(swipeEnabled)
+      .runOnJS(true)
+      .minDistance(18)
+      .onEnd((ev) => {
+        const absX = Math.abs(ev.translationX);
+        const absY = Math.abs(ev.translationY);
+        if (absX > 44 && absX > absY) {
+          void Haptics.selectionAsync().catch(() => {});
+          onHorizontalSwipe(ev.translationX < 0 ? 1 : -1);
+        }
+      });
+  }, [swipeEnabled, onHorizontalSwipe]);
 
+  if (!pan) return <>{children}</>;
   return <GestureDetector gesture={pan}>{children}</GestureDetector>;
 }
 
-function SheetTaskRow({ task, onSelect }: { task: Task; onSelect: () => void }) {
+function DeskTaskRow({ task, onSelect }: { task: Task; onSelect: () => void }) {
   const theme = useTheme();
   const rawLine = taskLine(task);
   const statusLabel = t(`task.status.${task.status}`);
   const summaryText = rawLine && rawLine.trim() !== statusLabel ? rawLine : statusLabel;
-  const isWaiting = task.status === 'waiting';
 
   return (
     <Pressable
@@ -194,11 +271,11 @@ function SheetTaskRow({ task, onSelect }: { task: Task; onSelect: () => void }) 
       style={({ pressed }) => [
         styles.taskRow,
         {
-          minHeight: 60,
-          paddingHorizontal: theme.space['1'],
+          minHeight: 52,
+          paddingHorizontal: theme.space['3'],
           paddingVertical: theme.space['2'],
-          borderRadius: theme.radius.card,
-          gap: theme.space['4'],
+          borderRadius: theme.radius.row,
+          gap: theme.space['3'],
           backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
         },
       ]}
@@ -209,18 +286,13 @@ function SheetTaskRow({ task, onSelect }: { task: Task; onSelect: () => void }) 
       <View style={styles.flex1}>
         <Text
           numberOfLines={1}
-          style={[textStyle(theme, 'body', 'semibold'), { color: theme.color['text.primary'] }]}
+          style={[textStyle(theme, 'secondary', 'medium'), { color: theme.color['text.primary'] }]}
         >
           {task.title}
         </Text>
         <Text
           numberOfLines={1}
-          style={[
-            textStyle(theme, 'secondary', 'regular'),
-            {
-              color: isWaiting ? theme.color['status.needsYou'] : theme.color['text.secondary'],
-            },
-          ]}
+          style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.secondary'] }]}
         >
           {summaryText}
         </Text>
@@ -230,124 +302,157 @@ function SheetTaskRow({ task, onSelect }: { task: Task; onSelect: () => void }) 
 }
 
 /**
- * Global one-handed bottom navigation sheet (PRODUCT 6, DESIGN 2, PhoneNav.jpg):
- * search field, 2 recent tasks, 5 equal tiles (今天 with count, 对话, 任务, 例行, 设置),
- * and centered connection state. Uses useSettle to protect against stray taps on open/close.
+ * Full-height Left Desk revealed by 1:1 right-push swipe or tapping top Quokka (Mobile Mode C):
+ * Search + Offline notice (only when disconnected) + Needs you + In progress + Recent ended
+ * + `全部任务 ›`, anchored at bottom thumb zone by a single `⚙ 设置` row.
  */
-export function QuickSwitchSheet() {
+export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () => void }) {
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const router = useRouter();
-  const pathname = usePathname();
   const settle = useSettle();
   const { state, reconnect } = useQuokka();
-  const { activePage, activeTaskId, sheetOpen, closeSheet, requestHomePage } = useMobileNav();
-
   const [query, setQuery] = useState('');
-  const prevOpenRef = useRef(sheetOpen);
+  const prevOpenRef = useRef(open);
 
   useEffect(() => {
-    if (prevOpenRef.current !== sheetOpen) {
+    if (prevOpenRef.current !== open) {
       settle.moved();
-      prevOpenRef.current = sheetOpen;
-      if (sheetOpen) setQuery('');
+      prevOpenRef.current = open;
+      if (!open) setQuery('');
     }
-  }, [sheetOpen, settle]);
+  }, [open, settle]);
 
-  const needsYouCount = state.items?.length ?? 0;
-  const recentTasks = useMemo(
-    () => (sheetOpen ? selectRecentTasks(state.tasks, 2) : []),
-    [sheetOpen, state.tasks],
+  const items = state.items ?? [];
+  const { active, ended: done } = useMemo(() => groupTasks(state.tasks), [state.tasks]);
+  const runningTasks = useMemo(
+    () => active.filter((task) => task.status !== 'waiting').slice(0, 4),
+    [active],
   );
+  const recentEnded = useMemo(
+    () => [...done].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 4),
+    [done],
+  );
+
   const searchResults = useMemo(
     () =>
-      sheetOpen && query.trim().length > 0
+      query.trim().length > 0
         ? filterMobileSheetSearch({
             tasks: state.tasks,
             routines: state.routines ?? [],
             messages: state.assistant?.messages ?? [],
             query,
-            limit: 4,
+            limit: 8,
           })
         : [],
-    [sheetOpen, state.tasks, state.routines, state.assistant?.messages, query],
+    [state.tasks, state.routines, state.assistant?.messages, query],
   );
 
-  const currentPlace = activeSheetPlace({ pathname, activePage, activeTaskId });
-
-  const goHome = (page: HomePage) => {
+  const pushAndClose = (action: () => void) => {
     void Haptics.selectionAsync().catch(() => {});
-    closeSheet();
-    requestHomePage(page);
-    router.navigate('/');
+    onClose();
+    requestAnimationFrame(action);
   };
 
-  const goTask = (taskId: string) => {
-    void Haptics.selectionAsync().catch(() => {});
-    closeSheet();
-    if (activeTaskId === taskId) return;
-    if (activeTaskId) {
-      router.replace({ pathname: '/tasks/[id]', params: { id: taskId, from: 'tasks' } });
-    } else {
-      router.push({
-        pathname: '/tasks/[id]',
-        params: { id: taskId, from: currentPlace },
-      });
-    }
+  const openNeedsItem = (item: NeedsYouItem) => {
+    pushAndClose(() => {
+      const approval = item.approvalId ? state.approvals[item.approvalId] : undefined;
+      if (approval) {
+        router.push({ pathname: '/decision/[id]', params: { id: approval.id } });
+        return;
+      }
+      if (item.taskId) {
+        router.push({ pathname: '/tasks/[id]', params: { id: item.taskId, from: 'chat' } });
+        return;
+      }
+      router.push('/needs-you');
+    });
   };
 
-  const goRoute = (path: '/chat' | '/routines' | '/settings') => {
-    void Haptics.selectionAsync().catch(() => {});
-    closeSheet();
-    if (pathname === path) return;
-    // Defer push by one frame so the native Modal dismisses before the stack screen mounts.
-    requestAnimationFrame(() => router.push(path));
-  };
-
-  const goPlace = (place: MobilePlace) => {
-    if (place === 'today' || place === 'tasks') {
-      goHome(place);
-      return;
-    }
-    if (place === 'chat') goRoute('/chat');
-    else if (place === 'routines') goRoute('/routines');
-    else goRoute('/settings');
+  const openTask = (taskId: string) => {
+    pushAndClose(() => {
+      router.push({ pathname: '/tasks/[id]', params: { id: taskId, from: 'chat' } });
+    });
   };
 
   const openSearchResult = (item: MobileSheetSearchResult) => {
     if (item.kind === 'task' && item.targetId) {
-      goTask(item.targetId);
+      openTask(item.targetId);
     } else if (item.kind === 'chat') {
-      goRoute('/chat');
+      void Haptics.selectionAsync().catch(() => {});
+      onClose();
+    } else if (item.kind === 'settings') {
+      pushAndClose(() => router.push('/settings'));
     } else {
-      goRoute('/routines');
+      pushAndClose(() => router.push('/routines'));
     }
   };
 
+  const isOffline = state.connection === 'reconnecting' || state.connection === 'signedOut';
+  const hasEventItems = items.some((item) => !item.approvalId && !item.taskId);
+
   return (
-    <BottomSheet open={sheetOpen} onClose={closeSheet}>
-      <View style={{ gap: theme.space['4'], paddingTop: theme.space['1'] }}>
+    <View
+      style={[
+        styles.flex1,
+        {
+          backgroundColor: theme.color['surface.page'],
+          paddingTop: insets.top + theme.space['2'],
+        },
+      ]}
+    >
+      {/* Top brand row */}
+      <View
+        style={[
+          styles.deskHeader,
+          { paddingHorizontal: theme.space['4'], paddingBottom: theme.space['2'] },
+        ]}
+      >
+        <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
+          <BrandMark size={22} outlined />
+          <Text
+            style={[
+              textStyle(theme, 'heading', 'semibold'),
+              { color: theme.color['text.primary'] },
+            ]}
+          >
+            {t('app.name')}
+          </Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('shell.hub.closeDesk')}
+          onPress={onClose}
+          style={[styles.iconBtn, { width: theme.size.touch, height: theme.size.touch }]}
+        >
+          <X size={20} color={theme.color['text.secondary']} />
+        </Pressable>
+      </View>
+
+      {/* Search field */}
+      <View style={{ paddingHorizontal: theme.space['4'], paddingBottom: theme.space['3'] }}>
         <View
           style={[
             styles.searchField,
             {
-              minHeight: 52,
-              paddingHorizontal: theme.space['4'],
+              minHeight: theme.size.touch,
+              paddingHorizontal: theme.space['3'],
               borderRadius: theme.radius.full,
               backgroundColor: theme.color['surface.sunken'],
-              gap: theme.space['3'],
+              gap: theme.space['2'],
             },
           ]}
         >
-          <MagnifyingGlass size={20} color={theme.color['text.muted']} />
+          <MagnifyingGlass size={18} color={theme.color['text.muted']} />
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder={t('command.placeholder')}
+            placeholder={t('shell.hub.searchPlaceholder')}
             placeholderTextColor={theme.color['text.muted']}
-            accessibilityLabel={t('command.placeholder')}
+            accessibilityLabel={t('shell.hub.searchPlaceholder')}
             returnKeyType="search"
             style={[
-              textStyle(theme, 'body', 'regular'),
+              textStyle(theme, 'secondary', 'regular'),
               styles.flex1,
               { minHeight: theme.size.touch, color: theme.color['text.primary'] },
             ]}
@@ -357,20 +462,70 @@ export function QuickSwitchSheet() {
               accessibilityRole="button"
               accessibilityLabel={t('common.cancel')}
               onPress={() => setQuery('')}
-              style={[styles.clearBtn, { width: theme.size.touch, height: theme.size.touch }]}
+              style={[styles.iconBtn, { width: 32, height: 32 }]}
             >
-              <X size={16} color={theme.color['text.muted']} />
+              <X size={14} color={theme.color['text.muted']} />
             </Pressable>
           )}
         </View>
+      </View>
+
+      {/* Scrollable body */}
+      <ScrollView
+        style={styles.flex1}
+        keyboardDismissMode={KEYBOARD_DISMISS_MODE}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{
+          paddingHorizontal: theme.space['3'],
+          paddingBottom: theme.space['4'],
+          gap: theme.space['4'],
+        }}
+      >
+        {isOffline && (
+          <View
+            style={[
+              styles.offlineBox,
+              {
+                borderRadius: theme.radius.card,
+                backgroundColor: theme.color['surface.sunken'],
+                padding: theme.space['3'],
+                gap: theme.space['2'],
+              },
+            ]}
+          >
+            <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
+              {state.connection === 'signedOut' ? (
+                <WarningCircle size={18} color={theme.color['status.failed']} />
+              ) : (
+                <WorkingRing size={14} borderWidth={2} color={theme.color['status.needsYou']} />
+              )}
+              <Text
+                style={[
+                  textStyle(theme, 'secondary', 'semibold'),
+                  styles.flex1,
+                  { color: theme.color['text.primary'] },
+                ]}
+              >
+                {state.connection === 'signedOut'
+                  ? t('shell.hub.signedOutTitle')
+                  : t('shell.hub.offlineTitle')}
+              </Text>
+            </View>
+            {state.connection === 'reconnecting' && (
+              <Button variant="secondary" onPress={reconnect}>
+                {t('chat.offline.reconnect')}
+              </Button>
+            )}
+          </View>
+        )}
 
         {query.trim().length > 0 ? (
-          <View style={{ paddingHorizontal: theme.space['1'] }}>
+          <View style={{ gap: theme.space['1'] }}>
             {searchResults.length === 0 ? (
               <Text
                 style={[
                   textStyle(theme, 'secondary', 'regular'),
-                  { color: theme.color['text.secondary'], paddingVertical: theme.space['2'] },
+                  { color: theme.color['text.secondary'], paddingHorizontal: theme.space['2'] },
                 ]}
               >
                 {t('command.empty')}
@@ -382,12 +537,12 @@ export function QuickSwitchSheet() {
                   accessibilityRole="button"
                   onPress={settle.guard(() => openSearchResult(item))}
                   style={({ pressed }) => [
-                    styles.searchRow,
                     {
-                      minHeight: 56,
-                      paddingHorizontal: theme.space['2'],
+                      minHeight: 52,
+                      paddingHorizontal: theme.space['3'],
                       paddingVertical: theme.space['2'],
                       borderRadius: theme.radius.row,
+                      justifyContent: 'center',
                       backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
                     },
                   ]}
@@ -395,7 +550,7 @@ export function QuickSwitchSheet() {
                   <Text
                     numberOfLines={1}
                     style={[
-                      textStyle(theme, 'body', 'semibold'),
+                      textStyle(theme, 'secondary', 'semibold'),
                       { color: theme.color['text.primary'] },
                     ]}
                   >
@@ -405,7 +560,7 @@ export function QuickSwitchSheet() {
                     <Text
                       numberOfLines={1}
                       style={[
-                        textStyle(theme, 'secondary', 'regular'),
+                        textStyle(theme, 'caption', 'regular'),
                         { color: theme.color['text.secondary'] },
                       ]}
                     >
@@ -417,111 +572,209 @@ export function QuickSwitchSheet() {
             )}
           </View>
         ) : (
-          <View style={{ paddingHorizontal: theme.space['1'] }}>
-            <Text
-              style={[
-                textStyle(theme, 'secondary', 'medium'),
-                { color: theme.color['text.secondary'], paddingVertical: theme.space['1'] },
-              ]}
-            >
-              {t('mobile.nav.recentTasks')}
-            </Text>
+          <>
+            {items.length > 0 && (
+              <View style={{ gap: theme.space['1'] }}>
+                <View style={[styles.sectionHead, { paddingHorizontal: theme.space['2'] }]}>
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'medium'),
+                      { color: theme.color['text.muted'] },
+                    ]}
+                  >
+                    {t('shell.hub.needsYou')}
+                  </Text>
+                  {(items.length > 4 || hasEventItems) && (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={settle.guard(() => pushAndClose(() => router.push('/needs-you')))}
+                      style={[styles.inlineRow, { gap: 2, minHeight: 32 }]}
+                    >
+                      <Text
+                        style={[
+                          textStyle(theme, 'caption', 'medium'),
+                          { color: theme.color['text.secondary'] },
+                        ]}
+                      >
+                        {t('shell.hub.allNeedsYou')}
+                      </Text>
+                      <CaretRight size={12} color={theme.color['text.secondary']} />
+                    </Pressable>
+                  )}
+                </View>
+                {items.slice(0, 4).map((item) => {
+                  const title = itemTitle(item, state.approvals);
+                  const sub = itemSubline(item, state.approvals);
+                  return (
+                    <Pressable
+                      key={item.id}
+                      accessibilityRole="button"
+                      onPress={settle.guard(() => openNeedsItem(item))}
+                      style={({ pressed }) => [
+                        styles.taskRow,
+                        {
+                          minHeight: 52,
+                          paddingHorizontal: theme.space['3'],
+                          paddingVertical: theme.space['2'],
+                          borderRadius: theme.radius.row,
+                          gap: theme.space['3'],
+                          backgroundColor: pressed
+                            ? theme.color['surface.sunken']
+                            : theme.color['status.needsYou.soft'],
+                        },
+                      ]}
+                    >
+                      <View
+                        style={[
+                          styles.statusDot,
+                          {
+                            borderRadius: theme.radius.full,
+                            backgroundColor: theme.color['status.needsYou'],
+                          },
+                        ]}
+                      />
+                      <View style={styles.flex1}>
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            textStyle(theme, 'secondary', 'semibold'),
+                            { color: theme.color['text.primary'] },
+                          ]}
+                        >
+                          {title}
+                        </Text>
+                        {sub.length > 0 && (
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              textStyle(theme, 'caption', 'regular'),
+                              { color: theme.color['text.secondary'] },
+                            ]}
+                          >
+                            {sub}
+                          </Text>
+                        )}
+                      </View>
+                      <CaretRight size={14} color={theme.color['status.needsYou']} />
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
 
-            {recentTasks.length === 0 ? (
-              <Text
-                style={[
-                  textStyle(theme, 'secondary', 'regular'),
-                  { color: theme.color['text.muted'], paddingVertical: theme.space['2'] },
-                ]}
-              >
-                {t('mobile.nav.noRecentTasks')}
-              </Text>
-            ) : (
-              <View>
-                {recentTasks.map((task) => (
-                  <SheetTaskRow
+            {runningTasks.length > 0 && (
+              <View style={{ gap: theme.space['1'] }}>
+                <View style={[styles.sectionHead, { paddingHorizontal: theme.space['2'] }]}>
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'medium'),
+                      { color: theme.color['text.muted'] },
+                    ]}
+                  >
+                    {t('shell.hub.inProgress')}
+                  </Text>
+                </View>
+                {runningTasks.map((task) => (
+                  <DeskTaskRow
                     key={task.id}
                     task={task}
-                    onSelect={settle.guard(() => goTask(task.id))}
+                    onSelect={settle.guard(() => openTask(task.id))}
                   />
                 ))}
               </View>
             )}
-          </View>
-        )}
 
-        <View style={[styles.placeGrid, { gap: theme.space['1'] }]}>
-          {SHEET_PLACES.map((place) => {
-            const { icon: Icon, label } = PLACE_META[place];
-            const selected = currentPlace === place;
-            const badge = mobileNavBadgeCount(place, needsYouCount);
-            const tileLabel = badge > 0 ? t('nav.todayCount', { count: badge }) : label();
-            return (
-              <Pressable
-                key={place}
-                accessibilityRole="button"
-                accessibilityLabel={tileLabel}
-                accessibilityState={{ selected }}
-                onPress={settle.guard(() => goPlace(place))}
-                style={({ pressed }) => [
-                  styles.placeBtn,
-                  {
-                    minHeight: 80,
-                    borderRadius: theme.radius.card,
-                    gap: theme.space['1'],
-                    backgroundColor:
-                      selected || pressed ? theme.color['surface.sunken'] : 'transparent',
-                  },
-                ]}
-              >
-                <Icon
-                  size={24}
-                  weight={selected ? 'duotone' : 'regular'}
-                  color={selected ? theme.color['text.primary'] : theme.color['text.secondary']}
-                />
+            <View style={{ gap: theme.space['1'] }}>
+              <View style={[styles.sectionHead, { paddingHorizontal: theme.space['2'] }]}>
                 <Text
-                  numberOfLines={1}
                   style={[
-                    textStyle(theme, 'secondary', selected ? 'semibold' : 'medium'),
+                    textStyle(theme, 'caption', 'medium'),
+                    { color: theme.color['text.muted'] },
+                  ]}
+                >
+                  {t('shell.hub.recentEnded')}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={settle.guard(() => pushAndClose(() => router.push('/tasks')))}
+                  style={[styles.inlineRow, { gap: 2, minHeight: 32 }]}
+                >
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'medium'),
+                      { color: theme.color['text.secondary'] },
+                    ]}
+                  >
+                    {t('shell.hub.allTasks')}
+                  </Text>
+                  <CaretRight size={12} color={theme.color['text.secondary']} />
+                </Pressable>
+              </View>
+              {recentEnded.length === 0 ? (
+                <Text
+                  style={[
+                    textStyle(theme, 'secondary', 'regular'),
                     {
-                      color: selected ? theme.color['text.primary'] : theme.color['text.secondary'],
+                      color: theme.color['text.muted'],
+                      paddingHorizontal: theme.space['3'],
+                      paddingVertical: theme.space['2'],
                     },
                   ]}
                 >
-                  {label()}
+                  {t('shell.hub.emptyTasks')}
                 </Text>
-                {badge > 0 && (
-                  <View
-                    style={[
-                      styles.tileBadge,
-                      {
-                        borderRadius: theme.radius.full,
-                        backgroundColor: theme.color['status.needsYou'],
-                      },
-                    ]}
-                  >
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        textStyle(theme, 'caption', 'semibold'),
-                        styles.badgeText,
-                        { color: theme.color['accent.on'] },
-                      ]}
-                    >
-                      {badge > 99 ? '99+' : String(badge)}
-                    </Text>
-                  </View>
-                )}
-              </Pressable>
-            );
-          })}
-        </View>
+              ) : (
+                recentEnded.map((task) => (
+                  <DeskTaskRow
+                    key={task.id}
+                    task={task}
+                    onSelect={settle.guard(() => openTask(task.id))}
+                  />
+                ))
+              )}
+            </View>
+          </>
+        )}
+      </ScrollView>
 
-        <View style={styles.footCenter}>
-          <ConnectionState connection={state.connection} onReconnect={reconnect} />
-        </View>
+      {/* Bottom sticky thumb-zone footer: ONLY ONE quiet Settings row (no Routines, no Connected). */}
+      <View
+        style={{
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: theme.color.line,
+          paddingHorizontal: theme.space['3'],
+          paddingTop: theme.space['2'],
+          paddingBottom: Math.max(insets.bottom, theme.space['3']),
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          onPress={settle.guard(() => pushAndClose(() => router.push('/settings')))}
+          style={({ pressed }) => [
+            styles.taskRow,
+            {
+              minHeight: 48,
+              paddingHorizontal: theme.space['3'],
+              borderRadius: theme.radius.row,
+              gap: theme.space['3'],
+              backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
+            },
+          ]}
+        >
+          <GearSix size={20} color={theme.color['text.secondary']} />
+          <Text
+            style={[
+              textStyle(theme, 'body', 'medium'),
+              styles.flex1,
+              { color: theme.color['text.primary'] },
+            ]}
+          >
+            {t('nav.settings')}
+          </Text>
+          <CaretRight size={16} color={theme.color['text.muted']} />
+        </Pressable>
       </View>
-    </BottomSheet>
+    </View>
   );
 }
 
@@ -529,44 +782,57 @@ const styles = StyleSheet.create({
   flex1: {
     flex: 1,
   },
-  orb: {
-    position: 'relative',
+  headerWrap: {
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  anchorPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    maxWidth: '86%',
+  },
+  inlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  workingLabel: {
+    maxWidth: 200,
+  },
+  statusDot: {
+    width: 8,
+    height: 8,
   },
   orbBadge: {
-    position: 'absolute',
-    top: -2,
-    right: -2,
     minWidth: 20,
     height: 20,
-    paddingHorizontal: 4,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  tileBadge: {
-    position: 'absolute',
-    top: 6,
-    right: 6,
-    minWidth: 20,
-    height: 20,
-    paddingHorizontal: 4,
+    paddingHorizontal: 5,
     alignItems: 'center',
     justifyContent: 'center',
   },
   badgeText: {
     fontVariant: ['tabular-nums'],
   },
+  deskHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  iconBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   searchField: {
     flexDirection: 'row',
     alignItems: 'center',
   },
-  clearBtn: {
-    alignItems: 'center',
-    justifyContent: 'center',
+  offlineBox: {
+    width: '100%',
   },
-  searchRow: {
-    justifyContent: 'center',
+  sectionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   taskRow: {
     flexDirection: 'row',
@@ -574,19 +840,6 @@ const styles = StyleSheet.create({
   },
   taskMarkWrap: {
     width: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  placeGrid: {
-    flexDirection: 'row',
-  },
-  placeBtn: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    position: 'relative',
-  },
-  footCenter: {
     alignItems: 'center',
     justifyContent: 'center',
   },

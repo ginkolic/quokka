@@ -32,7 +32,7 @@ interface MobileNavContextValue {
 const MobileNavContext = createContext<MobileNavContextValue | undefined>(undefined);
 
 export function MobileNavProvider({ children }: { children: ReactNode }) {
-  const [activePage, setActivePage] = useState<HomePage>('today');
+  const [activePage, setActivePage] = useState<HomePage>('chat');
   const [pageRequest, setPageRequest] = useState<HomePageRequest | undefined>();
   const [activeTaskId, setActiveTaskId] = useState<string | undefined>();
   const [sheetOpen, setSheetOpen] = useState(false);

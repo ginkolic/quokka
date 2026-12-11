@@ -1,5 +1,6 @@
-// The app's places as URL paths, with the browser's history. Small on purpose: five places, a
-// task's own page under Tasks, and grouped sections under Settings (DESIGN 2).
+// The app's places as URL paths, with the browser's history (DESIGN 2): Conversation is the
+// default home (`/` and `/chat`); Tasks, Needs you (`/today`), and Settings (which houses Routines
+// at `/settings/routines`) open on demand with quiet return links.
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 
 export type Place = 'today' | 'chat' | 'tasks' | 'routines' | 'settings';
@@ -9,6 +10,7 @@ export type SettingsSection =
   | 'workers'
   | 'projects'
   | 'approvals'
+  | 'routines'
   | 'plugins'
   | 'skills'
   | 'memory'
@@ -36,7 +38,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
   {
     id: 'extensions',
     labelKey: 'settings.group.extensions',
-    sections: ['plugins', 'skills', 'memory'],
+    sections: ['routines', 'plugins', 'skills', 'memory'],
   },
   {
     id: 'system',
@@ -74,7 +76,7 @@ export const PATHS: Record<Place, string> = {
   today: '/today',
   chat: '/chat',
   tasks: '/tasks',
-  routines: '/routines',
+  routines: '/settings/routines',
   settings: '/settings',
 };
 
@@ -129,11 +131,12 @@ export function normalizePlace(value: unknown): Place | undefined {
   }
 }
 
-/** Legacy URL redirects (Today redesign §3.1): `/assistant` -> `/chat`, `/needs-you` -> `/today`. */
+/** Legacy URL redirects (DESIGN 2): `/assistant` -> `/chat`, `/needs-you` -> `/today`, `/routines` -> `/settings/routines`. */
 export function redirectOf(pathname: string, search = '', hash = ''): string | undefined {
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
   if (clean === '/assistant') return `/chat${search}${hash}`;
   if (clean === '/needs-you') return `/today${search}${hash}`;
+  if (clean === '/routines') return `/settings/routines${search}${hash}`;
   return undefined;
 }
 
@@ -145,7 +148,7 @@ export function canonicalizePath(path: string): string {
   return redirectOf(pathname, search, hash) ?? path;
 }
 
-/** The route for a path. Today is the default place (DESIGN 2). */
+/** The route for a path. Conversation is the default home (DESIGN 2). */
 export function routeOf(pathname: string, from?: Place): Route {
   const origin = from ? { from } : {};
   const task = pathname.match(/^\/tasks\/([^/]+)\/?$/);
@@ -176,19 +179,19 @@ export function routeOf(pathname: string, from?: Place): Route {
     return { place: 'settings', settingsSection: section, ...origin };
   }
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
-  if (clean === '/' || clean === '/today' || clean === '/needs-you') {
+  if (clean === '/today' || clean === '/needs-you') {
     return { place: 'today', ...origin };
   }
-  if (clean === '/chat' || clean === '/assistant') {
+  if (clean === '/' || clean === '/chat' || clean === '/assistant') {
     return { place: 'chat', ...origin };
   }
   if (clean === '/tasks') {
     return { place: 'tasks', ...origin };
   }
   if (clean === '/routines') {
-    return { place: 'routines', ...origin };
+    return { place: 'settings', settingsSection: 'routines', ...origin };
   }
-  return { place: 'today', ...origin };
+  return { place: 'chat', ...origin };
 }
 
 export const placeOf = (pathname: string): Place => routeOf(pathname).place;

@@ -1,11 +1,60 @@
 // Pure mobile navigation & background event logic (testable in Node without RN runtime).
-import { ended, groupTasks, routinePreview, taskLine } from '@quokka/client-core';
+import { ended, groupTasks, routinePreview, taskLine, type Connection } from '@quokka/client-core';
 import type { Approval, ChatMessage, Routine, Task } from '@quokka/protocol';
 
-export type HomePage = 'today' | 'tasks';
-export type MobilePlace = 'today' | 'chat' | 'tasks' | 'routines' | 'settings';
+export type HomePage = 'chat' | 'today' | 'tasks';
+export type MobilePlace = 'chat' | 'tasks' | 'today' | 'routines' | 'settings';
 export type ActiveScreen = 'today' | 'chat' | 'tasks' | 'needs-you' | 'other';
 export type OrbIndicator = 'needs-you' | 'running' | 'idle';
+export type QuokkaHeaderKind = 'signed-out' | 'offline' | 'needs-you' | 'working' | 'idle';
+
+export interface QuokkaHeaderState {
+  kind: QuokkaHeaderKind;
+  needsYouCount: number;
+  runningCount: number;
+  replying: boolean;
+  workingTitle?: string;
+}
+
+/** Resolve the native Living Quokka header state by priority (DESIGN 2). */
+export function resolveQuokkaHeaderState(params: {
+  connection: Connection;
+  needsYouCount: number;
+  tasks: readonly Task[];
+  replying: boolean;
+}): QuokkaHeaderState {
+  const { connection, needsYouCount, tasks, replying } = params;
+  const activeTasks = tasks.filter((task) => !ended(task));
+  const runningTasks = activeTasks.filter((task) => task.status !== 'waiting');
+  const runningCount = runningTasks.length;
+  const workingTitle = runningTasks[0]?.title;
+
+  if (connection === 'signedOut') {
+    return { kind: 'signed-out', needsYouCount, runningCount, replying };
+  }
+  if (connection === 'reconnecting') {
+    return { kind: 'offline', needsYouCount, runningCount, replying };
+  }
+  if (needsYouCount > 0) {
+    return {
+      kind: 'needs-you',
+      needsYouCount,
+      runningCount,
+      replying,
+      ...(workingTitle ? { workingTitle } : {}),
+    };
+  }
+  if (runningCount > 0 || replying) {
+    return {
+      kind: 'working',
+      needsYouCount: 0,
+      runningCount,
+      replying,
+      ...(workingTitle ? { workingTitle } : {}),
+    };
+  }
+  return { kind: 'idle', needsYouCount: 0, runningCount: 0, replying: false };
+}
 
 export interface MobileEventAlert {
   id: string;
@@ -21,7 +70,7 @@ export interface ActiveViewContext {
 
 export interface MobileSheetSearchResult {
   id: string;
-  kind: 'task' | 'chat' | 'report' | 'routine';
+  kind: 'task' | 'chat' | 'report' | 'routine' | 'settings';
   title: string;
   detail: string;
   targetId?: string;
@@ -51,14 +100,16 @@ export function parseHomePageParam(value: string | string[] | undefined): HomePa
   return undefined;
 }
 
-/** Resolve which place in the 5-tile mobile nav sheet is currently active (DESIGN 2). */
+/** Resolve which place is currently active on mobile (DESIGN 2: Conversation is home `/`). */
 export function activeSheetPlace(ctx: {
   pathname: string;
   activePage: HomePage;
   activeTaskId?: string | undefined;
 }): MobilePlace {
   if (ctx.activeTaskId || ctx.pathname.startsWith('/tasks')) return 'tasks';
-  if (ctx.pathname === '/chat' || ctx.pathname === '/assistant') return 'chat';
+  if (ctx.pathname === '/' || ctx.pathname === '/chat' || ctx.pathname === '/assistant') {
+    return 'chat';
+  }
   if (ctx.pathname === '/routines') return 'routines';
   if (ctx.pathname.startsWith('/settings')) return 'settings';
   if (ctx.pathname === '/needs-you') return 'today';

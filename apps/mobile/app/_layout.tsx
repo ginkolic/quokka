@@ -1,12 +1,11 @@
-// Root layout: SafeArea + QuokkaProvider + MobileNavProvider + global overlays (EventPillHost,
-// QuickSwitchSheet) + AuthGate redirecting unpaired devices to /pair.
+// Root layout: SafeArea + QuokkaProvider + MobileNavProvider + global EventPillHost + AuthGate
+// redirecting unpaired devices to /pair.
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { EventPillHost } from '../src/components/event-pill.tsx';
-import { QuickSwitchSheet } from '../src/components/thumb-nav.tsx';
 import { AppearanceProvider } from '../src/state/appearance.tsx';
 import { MobileNavProvider } from '../src/state/mobile-nav.tsx';
 import { QuokkaProvider, useQuokka } from '../src/state/quokka.tsx';
@@ -53,12 +52,7 @@ function RootNavigator() {
         <Stack.Screen name="settings/appearance" />
         <Stack.Screen name="settings/cleanup" />
       </Stack>
-      {session && (
-        <>
-          <EventPillHost />
-          <QuickSwitchSheet />
-        </>
-      )}
+      {session && <EventPillHost />}
     </>
   );
 }
