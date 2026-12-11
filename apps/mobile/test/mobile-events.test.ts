@@ -14,6 +14,7 @@ import {
   orbIndicator,
   pageToIndex,
   parseHomePageParam,
+  resolveQuokkaHeaderState,
   selectRecentTasks,
   SHEET_PLACES,
 } from '../src/lib/mobile-events.ts';
@@ -61,22 +62,20 @@ test('pageToIndex, indexToPage, and parseHomePageParam map the Today | Tasks swi
   assert.equal(parseHomePageParam('assistant'), undefined);
 });
 
-test('phone home header switches between Today and Tasks on surface.grouped with bottom composer and NavOrb', () => {
+test('phone home lands directly in Conversation with LivingQuokkaHeader and 1:1 Right-Push MobileLeftDesk', () => {
   const indexSource = readFileSync(
     fileURLToPath(new URL('../app/(tabs)/index.tsx', import.meta.url)),
     'utf8',
   );
-  assert.match(indexSource, /surface\.grouped/);
-  assert.match(indexSource, /selectHeaderPage\('today'\)/);
-  assert.match(indexSource, /selectHeaderPage\('tasks'\)/);
-  assert.match(indexSource, /t\('nav\.today'\)/);
-  assert.match(indexSource, /t\('nav\.tasks'\)/);
-  assert.match(indexSource, /t\('today\.composerPlaceholder'\)/);
-  assert.match(indexSource, /router\.push\('\/chat'\)/);
-  assert.match(indexSource, /<NavOrb\s*\/>/);
+  assert.match(indexSource, /<LivingQuokkaHeader\b/);
+  assert.match(indexSource, /<MobileLeftDesk\b/);
+  assert.match(indexSource, /<AssistantPane\b/);
+  assert.doesNotMatch(indexSource, /<NavOrb\b/);
+  assert.match(indexSource, /Gesture\.Pan\(\)/);
+  assert.match(indexSource, /overlay\.scrim/);
 });
 
-test('phone nav sheet has 5 entries, only Today shows count, ≡ opens sheet, and search filters real data', () => {
+test('LivingQuokkaHeader resolves live states, MobileLeftDesk keeps single Settings footer, and search filters real data', () => {
   assert.deepEqual(SHEET_PLACES, ['today', 'chat', 'tasks', 'routines', 'settings']);
   assert.equal(mobileNavBadgeCount('today', 3), 3);
   assert.equal(mobileNavBadgeCount('today', 0), 0);
@@ -84,27 +83,61 @@ test('phone nav sheet has 5 entries, only Today shows count, ≡ opens sheet, an
     assert.equal(mobileNavBadgeCount(place, 3), 0);
   }
 
-  assert.equal(activeSheetPlace({ pathname: '/', activePage: 'today' }), 'today');
-  assert.equal(activeSheetPlace({ pathname: '/', activePage: 'tasks' }), 'tasks');
-  assert.equal(activeSheetPlace({ pathname: '/chat', activePage: 'today' }), 'chat');
-  assert.equal(activeSheetPlace({ pathname: '/routines', activePage: 'today' }), 'routines');
+  assert.equal(activeSheetPlace({ pathname: '/', activePage: 'chat' }), 'chat');
+  assert.equal(activeSheetPlace({ pathname: '/chat', activePage: 'chat' }), 'chat');
+  assert.equal(activeSheetPlace({ pathname: '/routines', activePage: 'chat' }), 'routines');
   assert.equal(
-    activeSheetPlace({ pathname: '/settings/approvals', activePage: 'today' }),
+    activeSheetPlace({ pathname: '/settings/approvals', activePage: 'chat' }),
     'settings',
   );
   assert.equal(
-    activeSheetPlace({ pathname: '/tasks/t1', activePage: 'today', activeTaskId: 't1' }),
+    activeSheetPlace({ pathname: '/tasks/t1', activePage: 'chat', activeTaskId: 't1' }),
     'tasks',
+  );
+
+  const running = [makeTask('t-run', 'running', '2026-12-01T08:00:00Z', '优化查询')];
+  assert.equal(
+    resolveQuokkaHeaderState({ connection: 'live', needsYouCount: 0, tasks: [], replying: false })
+      .kind,
+    'idle',
+  );
+  assert.equal(
+    resolveQuokkaHeaderState({
+      connection: 'live',
+      needsYouCount: 0,
+      tasks: running,
+      replying: false,
+    }).kind,
+    'working',
+  );
+  assert.equal(
+    resolveQuokkaHeaderState({
+      connection: 'live',
+      needsYouCount: 2,
+      tasks: running,
+      replying: false,
+    }).kind,
+    'needs-you',
+  );
+  assert.equal(
+    resolveQuokkaHeaderState({
+      connection: 'reconnecting',
+      needsYouCount: 2,
+      tasks: running,
+      replying: false,
+    }).kind,
+    'offline',
   );
 
   const thumbSource = readFileSync(
     fileURLToPath(new URL('../src/components/thumb-nav.tsx', import.meta.url)),
     'utf8',
   );
-  assert.match(thumbSource, /openSheet\(\)/);
+  assert.match(thumbSource, /LivingQuokkaHeader/);
+  assert.match(thumbSource, /MobileLeftDesk/);
   assert.match(thumbSource, /useSettle\(\)/);
-  assert.match(thumbSource, /selectRecentTasks\(state\.tasks,\s*2\)/);
-  assert.match(thumbSource, /SHEET_PLACES\.map/);
+  assert.match(thumbSource, /router\.push\('\/settings'\)/);
+  assert.doesNotMatch(thumbSource, /connection\.connected/);
 
   const tasks = [makeTask('t1', 'waiting', '2026-12-01T08:00:00Z', '修复 #123 的 CI 失败')];
   const messages: ChatMessage[] = [

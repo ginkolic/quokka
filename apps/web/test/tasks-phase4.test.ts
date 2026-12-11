@@ -658,14 +658,15 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.ok(!noChangeHtml.includes(`aria-label="${t('task.p4.changesTitle')}"`));
   });
 
-  test('TasksPage includes PhoneTasks header with Today link and search toggle', () => {
+  test('TasksPage includes PhoneTasks header with title and search toggle (without Today peer tab)', () => {
     const task = makeTask('t-1', { title: '修复 CI', status: 'running' });
     const html = renderToStaticMarkup(
       createElement(tasksMod.TasksPage, {
         state: makeState({ tasks: [task] }),
       }),
     );
-    assert.ok(html.includes(`href="/today"`));
+    assert.equal(html.includes(`href="/today"`), false);
+    assert.ok(html.includes(t('nav.tasks')));
     assert.ok(html.includes(`aria-label="${t('tasks.p4.searchToggle')}"`));
   });
 

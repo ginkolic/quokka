@@ -217,6 +217,12 @@ function buildSettingsItems(): SearchItem[] {
       keywords: 'approval security permission auto ask full grant',
     },
     {
+      section: 'routines',
+      title: t('settings.nav.routines'),
+      detail: t('command.setting.routines'),
+      keywords: 'routine brief reminder schedule check cron',
+    },
+    {
       section: 'plugins',
       title: t('settings.plugins.title'),
       detail: t('command.setting.plugins'),

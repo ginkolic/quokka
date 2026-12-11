@@ -887,3 +887,23 @@
     width: 304px;
   }
 }
+
+/* Living Quokka organic in-place hub unfold (DESIGN 11): transform and opacity only, <= 200ms. */
+.qk-hub-panel {
+  transform-origin: top center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .qk-hub-panel {
+    transition:
+      opacity var(--qk-motion-panel) var(--qk-ease-standard),
+      transform var(--qk-motion-panel) var(--qk-ease-standard);
+  }
+
+  @starting-style {
+    .qk-hub-panel {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.97);
+    }
+  }
+}

@@ -68,6 +68,7 @@ import {
   Lock,
   Plug,
   Plus,
+  Repeat,
   ShieldCheck,
   SlidersHorizontal,
   Sparkle,
@@ -130,6 +131,7 @@ import { MemorySection } from './settings-memory.tsx';
 import { ProjectsSection } from './settings-repos.tsx';
 import { SkillsSection } from './settings-skills.tsx';
 import { UsageSection } from './settings-usage.tsx';
+import { RoutinesPage } from './routines.tsx';
 
 type Result = { ok: true } | { ok: false; status: number; message?: string };
 const problem = (result: Result) =>
@@ -3248,6 +3250,7 @@ const SECTION_META: Record<SettingsSection, { label: () => string; icon: Phospho
   workers: { label: () => t('settings.nav.workers'), icon: TerminalWindow },
   projects: { label: () => t('settings.nav.projects'), icon: Folders },
   approvals: { label: () => t('settings.nav.approvals'), icon: ShieldCheck },
+  routines: { label: () => t('settings.nav.routines'), icon: Repeat },
   plugins: { label: () => t('settings.plugins.title'), icon: Plug },
   skills: { label: () => t('settings.skills.title'), icon: BookOpenText },
   memory: { label: () => t('settings.memory.title'), icon: Brain },
@@ -3480,7 +3483,13 @@ function SectionNav({ active, onSelect }: { active: SettingsSection; onSelect: (
 }
 
 /** Phone-width grouped settings directory matching the PhoneSettings board (RowLink cards). */
-function PhoneSettingsList({ settings }: { settings: Settings | undefined }) {
+function PhoneSettingsList({
+  settings,
+  enabledRoutinesCount,
+}: {
+  settings: Settings | undefined;
+  enabledRoutinesCount?: number | undefined;
+}) {
   const appearance = useAppearance();
   const readyWorkers = (settings?.workers.runtimes ?? [])
     .filter((r) => r.unavailable === undefined)
@@ -3509,6 +3518,10 @@ function PhoneSettingsList({ settings }: { settings: Settings | undefined }) {
         : settings?.workers.runtime,
     projects: settings ? projectsSummary(settings) : undefined,
     approvals: settings ? t(`settings.mode.${settings.approvals.mode}`) : undefined,
+    routines:
+      enabledRoutinesCount !== undefined
+        ? t('settings.routines.summary', { count: enabledRoutinesCount })
+        : undefined,
     plugins: settings
       ? t('settings.plugins.enabledCount', {
           count: settings.plugins.filter((p) => p.on).length,
@@ -3615,7 +3628,14 @@ export function SettingsPage({
         </a>
       )}
 
-      {showPhoneList && <PhoneSettingsList settings={settings} />}
+      {showPhoneList && (
+        <PhoneSettingsList
+          settings={settings}
+          enabledRoutinesCount={
+            state.routines ? state.routines.filter((r) => r.enabled).length : undefined
+          }
+        />
+      )}
 
       <div
         className={
@@ -3654,6 +3674,14 @@ export function SettingsPage({
                   <DesktopAppSection />
                 </div>
               )}
+            </Section>
+          ) : effectiveSection === 'routines' ? (
+            <Section
+              id="settings-routines"
+              title={t('settings.nav.routines')}
+              subtitle={t('settings.routines.subtitle')}
+            >
+              <RoutinesPage state={state} embedded />
             </Section>
           ) : effectiveSection === 'memory' ? (
             <Section

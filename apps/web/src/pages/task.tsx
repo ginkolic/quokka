@@ -2649,7 +2649,7 @@ export function TaskPage({
                 className={
                   embedded
                     ? 'w-full px-4'
-                    : 'mx-auto w-full max-w-[calc(var(--qk-reading-width)+352px)] pr-4 pl-16 tablet:px-8'
+                    : 'mx-auto w-full max-w-[calc(var(--qk-reading-width)+352px)] px-4 tablet:px-8'
                 }
               >
                 <div className={showRail ? 'qk-task-layout' : ''}>
@@ -2673,7 +2673,7 @@ export function TaskPage({
               className={
                 embedded
                   ? 'w-full'
-                  : 'mx-auto w-full max-w-[calc(var(--qk-reading-width)+352px)] pr-4 pl-16 tablet:px-8'
+                  : 'mx-auto w-full max-w-[calc(var(--qk-reading-width)+352px)] px-4 tablet:px-8'
               }
             >
               <div className={showRail ? 'qk-task-layout' : ''}>

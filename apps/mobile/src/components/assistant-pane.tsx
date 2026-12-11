@@ -95,7 +95,7 @@ import { useMobileSmoothStream } from '../lib/use-smooth-stream.ts';
 import { useAssistantDraft, useNow, useQuokka, useSettledCards } from '../state/quokka.tsx';
 import { markMobileChatSeen } from '../state/since-left-seen.ts';
 import { monoStyle, textStyle, useTheme } from '../theme/index.tsx';
-import { ApprovalCard } from './approval-card.tsx';
+import { ApprovalCard, isMobileDecisionSettling } from './approval-card.tsx';
 import {
   AssistantComposer,
   type MobileComposerInstructPayload,
@@ -109,7 +109,6 @@ import { Markdown } from './markdown.tsx';
 import { MobileMarkdownMediaProvider } from './markdown-context.tsx';
 import { TaskHandoffList } from './task-handoff-card.tsx';
 import { MobileTaskResultCard } from './task-result-card.tsx';
-import { NavOrb, PullUpBar } from './thumb-nav.tsx';
 import {
   bottomBarPadding,
   BottomSheet,
@@ -199,6 +198,7 @@ const MobileLiveReply = memo(function MobileLiveReply({
   now: number;
 }) {
   const theme = useTheme();
+  const router = useRouter();
   const liveDraft = useAssistantDraft();
   const rawLiveActivities = useMemo(
     () => [...livePrefixActivity, ...(liveDraft.activity ?? [])],
@@ -323,6 +323,7 @@ function materializeMobileOutline(
 
 const DayDivider = memo(function DayDivider({ label }: { label: string }) {
   const theme = useTheme();
+  const router = useRouter();
   return (
     <View style={[styles.dayDivider, { gap: theme.space['3'], paddingVertical: theme.space['1'] }]}>
       <View style={[styles.dayLine, { backgroundColor: theme.color.line }]} />
@@ -344,6 +345,7 @@ function MessageActions({
   tightTop?: boolean;
 }) {
   const theme = useTheme();
+  const router = useRouter();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -430,6 +432,7 @@ function IncompleteReplyRow({
   onRetry: () => void;
 }) {
   const theme = useTheme();
+  const router = useRouter();
   const label = reason.trim()
     ? t('chat.failed.withReason', { reason: reason.trim() })
     : t('chat.failed.prefix');
@@ -453,6 +456,7 @@ function IncompleteReplyRow({
 
 function ConversationSettledRow({ approval }: { approval: Approval }) {
   const theme = useTheme();
+  const router = useRouter();
   const approved = approval.state === 'approved';
   const denied = approval.state === 'denied';
   const time = approval.decidedAt ? clockTime(approval.decidedAt) : '';
@@ -510,6 +514,7 @@ function ConversationSettledRow({ approval }: { approval: Approval }) {
 
 function RefsLine({ refs }: { refs: ChatRefs }) {
   const theme = useTheme();
+  const router = useRouter();
   const skills = refs.skills ?? [];
   if (!refs.project && skills.length === 0) return null;
   return (
@@ -772,6 +777,7 @@ function TaskLinks({
 
 function RoutineCheckNotice({ message, onReply }: { message: ChatMessage; onReply?: () => void }) {
   const theme = useTheme();
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const hasInstruction = message.text.trim().length > 0;
   const title = message.routineTitle || t('routine.kind.check');
@@ -930,6 +936,7 @@ const MessageRow = memo(function MessageRow({
   settle?: SettleGuard | undefined;
 }) {
   const theme = useTheme();
+  const router = useRouter();
   const handleLongPressBlock = useCallback(
     (txt: string) => onLongPressPassage?.(message.id, txt),
     [onLongPressPassage, message.id],
@@ -1037,15 +1044,32 @@ const MessageRow = memo(function MessageRow({
               {message.routineTitle}
             </Text>
           </View>
-          <Text
-            style={[
-              textStyle(theme, 'caption', 'regular'),
-              styles.tabular,
-              { color: theme.color['text.muted'] },
-            ]}
-          >
-            {clockTime(message.at)}
-          </Text>
+          <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
+            <Text
+              style={[
+                textStyle(theme, 'caption', 'regular'),
+                styles.tabular,
+                { color: theme.color['text.muted'] },
+              ]}
+            >
+              {clockTime(message.at)}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push('/routines')}
+              style={[styles.inlineRow, { gap: 2 }]}
+            >
+              <Text
+                style={[
+                  textStyle(theme, 'caption', 'medium'),
+                  { color: theme.color['text.muted'] },
+                ]}
+              >
+                {t('shell.hub.manageRoutine')}
+              </Text>
+              <CaretRight size={12} color={theme.color['text.muted']} />
+            </Pressable>
+          </View>
         </View>
         <Markdown
           reading
@@ -1237,6 +1261,7 @@ const GroupedAssistantRow = memo(function GroupedAssistantRow({
   onPreview: (src: MobileImageSource) => void;
 }) {
   const theme = useTheme();
+  const router = useRouter();
   const handleLongPressBlock = useCallback(
     (txt: string) => onLongPressPassage?.(entry.id, txt),
     [onLongPressPassage, entry.id],
@@ -1345,6 +1370,7 @@ const GroupedAssistantRow = memo(function GroupedAssistantRow({
 
 export function AssistantPane({ standalone = false }: { standalone?: boolean } = {}) {
   const theme = useTheme();
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardVisible();
   const now = useNow(30_000);
@@ -2048,7 +2074,6 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
         ]}
       >
         <SkeletonRows />
-        <NavOrb />
       </View>
     );
   }
@@ -2110,11 +2135,6 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
             </View>
           </EmptyState>
         </View>
-        <PullUpBar>
-          <View style={styles.inlineRow}>
-            <NavOrb />
-          </View>
-        </PullUpBar>
       </View>
     );
   }
@@ -2731,173 +2751,242 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
           )}
         </View>
 
-        {/* Bottom dock: back-to-card bar, queued bubbles, Stop bar, floating scroll-to-bottom + composer */}
-        <PullUpBar swipeEnabled={!keyboardVisible && !hasComposerDraft}>
-          <View
-            style={{
-              paddingHorizontal: theme.space['3'],
-              paddingTop: theme.space['1'],
-              paddingBottom: keyboardVisible ? theme.space['2'] : bottomBarPadding(insets.bottom),
-              gap: theme.space['1'],
-              backgroundColor: theme.color['surface.page'],
-            }}
-          >
-            <ScrollToBottomButton
-              visible={showScrollBtn}
-              onPress={() =>
-                applyScrollDirective(
-                  scrollCtrlRef.current.onJumpToBottom(Date.now(), conversation.replying),
-                )
-              }
-            />
-            <AssistantComposer
-              client={client}
-              state={state}
-              offline={offline}
-              active={isFocused}
-              allowOfflineQueue
-              replying={isReplying}
-              stopRequested={stopRequested}
-              vision={conversation.vision}
-              surface="sunken"
-              leading={!keyboardVisible ? <NavOrb /> : undefined}
-              about={about}
-              onAboutChange={setAbout}
-              instructTarget={instructTarget}
-              onClearInstruct={() => setInstructTarget(undefined)}
-              prefillValue={composerPrefill}
-              focusSignal={focusSignal}
-              externalError={error}
-              onExternalErrorChange={setError}
-              onHasDraftChange={setHasComposerDraft}
-              onPreviewImage={setPreviewSrc}
-              onSend={handleComposerSend}
-              onStop={handleStop}
-              onInstruct={handleComposerInstruct}
-              settle={settle}
-              topContent={
-                <>
-                  {/* Back-to-card notice when approval card scrolls out of view. */}
-                  {approvalOutOfView && latestApproval && (
-                    <View
-                      style={[
-                        styles.inlineRow,
-                        {
-                          minHeight: theme.size.touch,
-                          gap: theme.space['2'],
-                          paddingLeft: theme.space['1'],
-                        },
-                      ]}
-                    >
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          textStyle(theme, 'secondary', 'regular'),
-                          styles.flex1,
-                          { color: theme.color['text.secondary'] },
-                        ]}
-                      >
-                        {latestApproval.state === 'waiting'
-                          ? t('chat.approval.waitingBanner', { what: latestApproval.what })
-                          : latestApproval.what}
-                      </Text>
-                      <Button
-                        variant="link"
+        {/* Bottom dock: Needs-you dock, back-to-card bar, queued bubbles, floating scroll-to-bottom + composer */}
+        <View
+          style={{
+            paddingHorizontal: theme.space['3'],
+            paddingTop: theme.space['1'],
+            paddingBottom: keyboardVisible ? theme.space['2'] : bottomBarPadding(insets.bottom),
+            gap: theme.space['1'],
+            backgroundColor: theme.color['surface.page'],
+          }}
+        >
+          <ScrollToBottomButton
+            visible={showScrollBtn}
+            onPress={() =>
+              applyScrollDirective(
+                scrollCtrlRef.current.onJumpToBottom(Date.now(), conversation.replying),
+              )
+            }
+          />
+          <AssistantComposer
+            client={client}
+            state={state}
+            offline={offline}
+            active={isFocused}
+            allowOfflineQueue
+            replying={isReplying}
+            stopRequested={stopRequested}
+            vision={conversation.vision}
+            surface="sunken"
+            about={about}
+            onAboutChange={setAbout}
+            instructTarget={instructTarget}
+            onClearInstruct={() => setInstructTarget(undefined)}
+            prefillValue={composerPrefill}
+            focusSignal={focusSignal}
+            externalError={error}
+            onExternalErrorChange={setError}
+            onHasDraftChange={setHasComposerDraft}
+            onPreviewImage={setPreviewSrc}
+            onSend={handleComposerSend}
+            onStop={handleStop}
+            onInstruct={handleComposerInstruct}
+            settle={settle}
+            isSettlingExtra={isMobileDecisionSettling}
+            topContent={
+              <>
+                {/* One-handed Needs-you strip above composer when items wait outside view. */}
+                {!approvalOutOfView &&
+                  (state.items?.length ?? 0) > 0 &&
+                  cards.length === 0 &&
+                  (() => {
+                    const topItem = state.items![0]!;
+                    const topApproval = topItem.approvalId
+                      ? state.approvals[topItem.approvalId]
+                      : undefined;
+                    const topTitle = topApproval?.what ?? topItem.title;
+                    return (
+                      <Pressable
+                        accessibilityRole="button"
                         onPress={() => {
-                          const ay = approvalYRef.current;
-                          if (ay !== undefined) {
-                            applyScrollDirective(
-                              scrollCtrlRef.current.onJumpToOffset(
-                                Math.max(0, ay - 24),
-                                Date.now(),
-                              ),
-                            );
+                          if (topApproval) {
+                            router.push({
+                              pathname: '/decision/[id]',
+                              params: { id: topApproval.id },
+                            });
+                          } else if (topItem.taskId) {
+                            router.push({
+                              pathname: '/tasks/[id]',
+                              params: { id: topItem.taskId, from: 'chat' },
+                            });
+                          } else {
+                            router.push('/needs-you');
                           }
                         }}
+                        style={({ pressed }) => [
+                          styles.inlineRow,
+                          {
+                            minHeight: theme.size.touch,
+                            borderRadius: theme.radius.row,
+                            paddingHorizontal: theme.space['3'],
+                            gap: theme.space['2'],
+                            backgroundColor: pressed
+                              ? theme.color['surface.sunken']
+                              : theme.color['status.needsYou.soft'],
+                          },
+                        ]}
                       >
-                        {t('chat.approval.backToCard')}
-                      </Button>
-                    </View>
-                  )}
-
-                  {/* Queued messages: muted bubbles with send-now and withdraw actions, guarded by useSettle. */}
-                  {queue.length > 0 &&
-                    (() => {
-                      const queueItems = queue.map((item) => {
-                        const stateLabel =
-                          item.state === 'offline'
-                            ? t('chat.queue.waitingOnline')
-                            : item.state === 'held'
-                              ? t('chat.queue.held')
-                              : t('chat.queue.queued');
-                        return (
-                          <View
-                            key={item.id}
+                        <View
+                          style={{
+                            width: 8,
+                            height: 8,
+                            borderRadius: theme.radius.full,
+                            backgroundColor: theme.color['status.needsYou'],
+                          }}
+                        />
+                        <Text
+                          numberOfLines={1}
+                          style={[
+                            textStyle(theme, 'secondary', 'medium'),
+                            styles.flex1,
+                            { color: theme.color['text.primary'] },
+                          ]}
+                        >
+                          {t('shell.hub.needsYouDock', { title: topTitle })}
+                        </Text>
+                        <View style={[styles.inlineRow, { gap: 2 }]}>
+                          <Text
                             style={[
-                              styles.inlineRow,
-                              {
-                                minHeight: theme.size.touch,
-                                backgroundColor: theme.color['surface.sunken'],
-                                borderRadius: theme.radius.sheet,
-                                paddingLeft: theme.space['4'],
-                                paddingRight: theme.space['1'],
-                                gap: theme.space['2'],
-                              },
+                              textStyle(theme, 'caption', 'medium'),
+                              { color: theme.color['status.needsYou'] },
                             ]}
                           >
-                            <Text
-                              style={[
-                                textStyle(theme, 'secondary', 'regular'),
-                                { color: theme.color['text.muted'] },
-                              ]}
-                            >
-                              {stateLabel}
-                            </Text>
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                textStyle(theme, 'secondary', 'regular'),
-                                styles.flex1,
-                                { color: theme.color['text.primary'] },
-                              ]}
-                            >
-                              {item.text}
-                            </Text>
-                            {!offline && (
-                              <Button
-                                variant="ghost"
-                                onPress={settle.guard(() => handleSendQueuedNow(item))}
-                              >
-                                {t('chat.queue.sendNow')}
-                              </Button>
-                            )}
+                            {t('shell.hub.decideNow')}
+                          </Text>
+                          <CaretRight size={12} color={theme.color['status.needsYou']} />
+                        </View>
+                      </Pressable>
+                    );
+                  })()}
+
+                {/* Back-to-card notice when approval card scrolls out of view. */}
+                {approvalOutOfView && latestApproval && (
+                  <View
+                    style={[
+                      styles.inlineRow,
+                      {
+                        minHeight: theme.size.touch,
+                        gap: theme.space['2'],
+                        paddingLeft: theme.space['1'],
+                      },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        textStyle(theme, 'secondary', 'regular'),
+                        styles.flex1,
+                        { color: theme.color['text.secondary'] },
+                      ]}
+                    >
+                      {latestApproval.state === 'waiting'
+                        ? t('chat.approval.waitingBanner', { what: latestApproval.what })
+                        : latestApproval.what}
+                    </Text>
+                    <Button
+                      variant="link"
+                      onPress={() => {
+                        const ay = approvalYRef.current;
+                        if (ay !== undefined) {
+                          applyScrollDirective(
+                            scrollCtrlRef.current.onJumpToOffset(Math.max(0, ay - 24), Date.now()),
+                          );
+                        }
+                      }}
+                    >
+                      {t('chat.approval.backToCard')}
+                    </Button>
+                  </View>
+                )}
+
+                {/* Queued messages: muted bubbles with send-now and withdraw actions, guarded by useSettle. */}
+                {queue.length > 0 &&
+                  (() => {
+                    const queueItems = queue.map((item) => {
+                      const stateLabel =
+                        item.state === 'offline'
+                          ? t('chat.queue.waitingOnline')
+                          : item.state === 'held'
+                            ? t('chat.queue.held')
+                            : t('chat.queue.queued');
+                      return (
+                        <View
+                          key={item.id}
+                          style={[
+                            styles.inlineRow,
+                            {
+                              minHeight: theme.size.touch,
+                              backgroundColor: theme.color['surface.sunken'],
+                              borderRadius: theme.radius.sheet,
+                              paddingLeft: theme.space['4'],
+                              paddingRight: theme.space['1'],
+                              gap: theme.space['2'],
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              textStyle(theme, 'secondary', 'regular'),
+                              { color: theme.color['text.muted'] },
+                            ]}
+                          >
+                            {stateLabel}
+                          </Text>
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              textStyle(theme, 'secondary', 'regular'),
+                              styles.flex1,
+                              { color: theme.color['text.primary'] },
+                            ]}
+                          >
+                            {item.text}
+                          </Text>
+                          {!offline && (
                             <Button
                               variant="ghost"
-                              accessibilityLabel={t('chat.queue.withdrawAria', { text: item.text })}
-                              onPress={settle.guard(() => handleWithdrawQueued(item.id))}
+                              onPress={settle.guard(() => handleSendQueuedNow(item))}
                             >
-                              {t('chat.queue.withdraw')}
+                              {t('chat.queue.sendNow')}
                             </Button>
-                          </View>
-                        );
-                      });
-                      return queue.length > 2 ? (
-                        <ScrollView
-                          nestedScrollEnabled
-                          style={{ maxHeight: 160 }}
-                          contentContainerStyle={{ gap: theme.space['2'] }}
-                        >
-                          {queueItems}
-                        </ScrollView>
-                      ) : (
-                        queueItems
+                          )}
+                          <Button
+                            variant="ghost"
+                            accessibilityLabel={t('chat.queue.withdrawAria', { text: item.text })}
+                            onPress={settle.guard(() => handleWithdrawQueued(item.id))}
+                          >
+                            {t('chat.queue.withdraw')}
+                          </Button>
+                        </View>
                       );
-                    })()}
-                </>
-              }
-            />
-          </View>
-        </PullUpBar>
+                    });
+                    return queue.length > 2 ? (
+                      <ScrollView
+                        nestedScrollEnabled
+                        style={{ maxHeight: 160 }}
+                        contentContainerStyle={{ gap: theme.space['2'] }}
+                      >
+                        {queueItems}
+                      </ScrollView>
+                    ) : (
+                      queueItems
+                    );
+                  })()}
+              </>
+            }
+          />
+        </View>
 
         {/* Outline bottom sheet grouped by day (Today redesign §5.4). */}
         <BottomSheet

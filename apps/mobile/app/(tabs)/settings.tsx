@@ -11,6 +11,7 @@ import {
   Devices,
   Folders,
   Plug,
+  Repeat,
   ShieldCheck,
   SignOut,
   SlidersHorizontal,
@@ -41,6 +42,7 @@ type SettingsRoute =
   | '/settings/workers'
   | '/settings/projects'
   | '/settings/approvals'
+  | '/routines'
   | '/settings/plugins'
   | '/settings/skills'
   | '/settings/memory'
@@ -152,6 +154,18 @@ export default function SettingsScreen() {
       id: 'extensions',
       labelKey: 'settings.group.extensions',
       rows: [
+        {
+          route: '/routines',
+          title: t('settings.nav.routines'),
+          icon: Repeat,
+          ...(state.routines
+            ? {
+                subtitle: t('settings.routines.summary', {
+                  count: state.routines.filter((r) => r.enabled).length,
+                }),
+              }
+            : {}),
+        },
         {
           route: '/settings/plugins',
           title: t('settings.plugins.title'),

@@ -576,20 +576,28 @@ describe('Phase 2 Today page, states, settle guard, and badge rules', () => {
     assert.deepEqual(actions, ['approve-1', 'open-next-row']);
   });
 
-  test('Needs you count badge appears ONLY on Today entry across rail and page (DESIGN 2)', () => {
+  test('Needs you count badge appears ONLY on the Living Quokka anchor and never on Today page (DESIGN 2)', async () => {
     const state = makeSeededState();
-    const sidebarHtml = renderToStaticMarkup(
-      createElement(appMod.Sidebar, {
-        route: routeOf('/today'),
-        count: state.items!.length,
-        connection: 'live',
-        runtime: state.assistant?.runtime,
-        onOpenCommand: () => {},
+    const hubMod = await loadWebModule<typeof import('../src/components/quokka-hub.tsx')>(
+      '/src/components/quokka-hub.tsx',
+    );
+    const partsMod = await loadWebModule<typeof import('../src/components/parts.tsx')>(
+      '/src/components/parts.tsx',
+    );
+    const topHtml = renderToStaticMarkup(
+      createElement(hubMod.QuokkaTopBar, {
+        route: routeOf('/chat'),
+        state,
+        now: FIXED_NOW,
+        hubMode: 'closed',
+        onHubModeChange: () => {},
+        onOpenPhoneDesk: () => {},
+        needsYouBadge: createElement(partsMod.NeedsYouCount, { count: state.items!.length }),
       }),
     );
 
-    // Exactly one count pill in Sidebar, on Today only.
-    assert.equal((sidebarHtml.match(/bg-status-needs-you/g) ?? []).length, 1);
+    // Exactly one count pill in the Living Quokka anchor.
+    assert.equal((topHtml.match(/bg-status-needs-you/g) ?? []).length, 1);
     assert.equal(navBadgeCount('today', 7), 7);
     for (const place of ['chat', 'tasks', 'routines', 'settings'] as Place[]) {
       assert.equal(navBadgeCount(place, 7), 0);
@@ -605,33 +613,24 @@ describe('Phase 2 Today page, states, settle guard, and badge rules', () => {
     assert.doesNotMatch(todayHtml, /qk-badge-bump/);
   });
 
-  test('shell Header omits duplicate title for IN_PAGE_TITLE_PLACES while keeping frameless drag & safe areas', () => {
-    assert.equal(appMod.IN_PAGE_TITLE_PLACES.has('today'), true);
-    assert.equal(appMod.IN_PAGE_TITLE_PLACES.has('tasks'), true);
-    assert.equal(appMod.IN_PAGE_TITLE_PLACES.has('routines'), true);
-    assert.equal(appMod.IN_PAGE_TITLE_PLACES.has('settings'), true);
-    assert.equal(appMod.IN_PAGE_TITLE_PLACES.has('chat'), false);
-
-    // Web and native desktop omit the header bar completely on in-page-title places.
-    for (const path of ['/today', '/tasks', '/routines', '/settings']) {
-      assert.equal(
-        renderToStaticMarkup(createElement(appMod.Header, { route: routeOf(path) })),
-        '',
-      );
-    }
-    assert.equal(
-      renderToStaticMarkup(
-        createElement(appMod.Header, { route: routeOf('/today'), titleBar: 'native' }),
-      ),
-      '',
+  test('QuokkaTopBar keeps frameless drag regions & safe areas with no duplicate h1', async () => {
+    const state = makeSeededState();
+    const hubMod = await loadWebModule<typeof import('../src/components/quokka-hub.tsx')>(
+      '/src/components/quokka-hub.tsx',
     );
 
     // Frameless Windows overlay preserves drag region and right-side window-control safe area, with no h1.
     const winHtml = renderToStaticMarkup(
-      createElement(appMod.Header, {
-        route: routeOf('/today'),
+      createElement(hubMod.QuokkaTopBar, {
+        route: routeOf('/chat'),
+        state,
+        now: FIXED_NOW,
         titleBar: 'win-overlay',
         reserveWindowControls: true,
+        hubMode: 'closed',
+        onHubModeChange: () => {},
+        onOpenPhoneDesk: () => {},
+        needsYouBadge: null,
       }),
     );
     assert.match(winHtml, /qk-drag/);
@@ -640,31 +639,20 @@ describe('Phase 2 Today page, states, settle guard, and badge rules', () => {
 
     // Frameless macOS inset preserves drag region and left-side traffic-light safe area, with no h1.
     const macHtml = renderToStaticMarkup(
-      createElement(appMod.Header, { route: routeOf('/today'), titleBar: 'mac-inset' }),
+      createElement(hubMod.QuokkaTopBar, {
+        route: routeOf('/chat'),
+        state,
+        now: FIXED_NOW,
+        titleBar: 'mac-inset',
+        hubMode: 'closed',
+        onHubModeChange: () => {},
+        onOpenPhoneDesk: () => {},
+        needsYouBadge: null,
+      }),
     );
     assert.match(macHtml, /qk-drag/);
     assert.match(macHtml, /pl-20/);
     assert.doesNotMatch(macHtml, /<h1/);
-
-    // Chat does not render its own in-page title and still uses the shell header.
-    const chatHtml = renderToStaticMarkup(
-      createElement(appMod.Header, { route: routeOf('/chat') }),
-    );
-    assert.match(chatHtml, new RegExp(`<h1[^>]*>${t('nav.chat')}</h1>`));
-
-    // Frameless Windows Chat keeps outer <header> full-width (no pr-36 shift on mx-auto) while
-    // reserving pr-36 inside the inner row and hiding the duplicate title below desktop.
-    const winChatHtml = renderToStaticMarkup(
-      createElement(appMod.Header, {
-        route: routeOf('/chat'),
-        titleBar: 'win-overlay',
-        reserveWindowControls: true,
-      }),
-    );
-    assert.doesNotMatch(winChatHtml, /^<header[^>]*pr-36/);
-    assert.match(winChatHtml, /pr-36/);
-    assert.match(winChatHtml, /border-b-0 desktop:border-b/);
-    assert.match(winChatHtml, /hidden desktop:inline-flex/);
   });
 
   test('external disappearance of the expanded approval collapses to null and triggers settle guard without auto-opening next card', () => {

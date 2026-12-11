@@ -76,8 +76,9 @@ export function buildElectronNotificationOptions(
 
 function normalizePlacePath(pathname: string): string {
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
-  if (clean === '/' || clean === '/needs-you') return '/today';
-  if (clean === '/assistant') return '/chat';
+  if (clean === '/' || clean === '/assistant') return '/chat';
+  if (clean === '/needs-you') return '/today';
+  if (clean === '/routines') return '/settings/routines';
   return clean;
 }
 
