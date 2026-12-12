@@ -909,3 +909,200 @@ test('contextMessageIds preserves [about] card context and stages attachments fr
   assert.match(capturedPrompt, /find \. -maxdepth 3/);
   assert.equal(capturedImageCount, 1);
 });
+
+const lineup = (pauseAfter = false) => ({
+  title: '登录',
+  goal: '做出登录。',
+  repository: 'acme/web',
+  assignments: [
+    { title: '起草方案', instruction: '写一份登录方案。', runtime: 'pi', pauseAfter },
+    { title: '实现', instruction: '按方案实现登录。', runtime: 'codex' },
+  ],
+});
+
+test('several agents the user named start without a card in Auto, once the whole lineup was checked', async (t) => {
+  const { running, script, say, idle } = await setup(t);
+  let judged = '';
+  script(
+    fauxAssistantMessage([fauxToolCall('start_task', lineup())], { stopReason: 'toolUse' }),
+    (context) => {
+      judged = JSON.stringify(context.messages);
+      return fauxAssistantMessage([fauxText('{"fits": true, "reason": "你说了谁做什么"}')]);
+    },
+    fauxAssistantMessage([fauxText('pi 先起草，然后交给 codex。')]),
+  );
+  await say('让 pi 给 acme/web 起草登录方案，交给 codex 实现');
+  await idle();
+
+  assert.equal(running.gate.list().length, 0);
+  assert.match(judged, /1\. pi：起草方案。写一份登录方案。/);
+  assert.match(judged, /2\. codex：实现。按方案实现登录。/);
+  const [task] = running.ledger.tasks.list();
+  const done = (await running.tasks.settled(task!.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    running.ledger.tasks.turns(task!.id).map((turn) => [turn.runtime, turn.reply]),
+    [
+      ['pi', '已完成调研。'],
+      ['codex', '已修复并补齐测试。'],
+    ],
+  );
+});
+
+test('a lineup card names every agent, and a pause is handed over from the conversation', async (t) => {
+  const { running, script, say, api, idle } = await setup(t);
+  running.gate.setMode('ask');
+  script(
+    fauxAssistantMessage([fauxToolCall('start_task', lineup(true))], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('请确认。')]),
+  );
+  await say('让 pi 起草登录方案，先给我看，再交给 codex 实现');
+  await idle();
+  const [card] = running.gate.list();
+  assert.deepEqual(
+    card!.proposal?.assignments?.map((part) => [part.runtime, part.title, part.pauseAfter]),
+    [
+      ['pi', '起草方案', true],
+      ['codex', '实现', undefined],
+    ],
+  );
+  assert.match(card!.preview, /1\. pi：起草方案（做完先给你看）。/);
+  // codex runs commands by asking, pi never asks: the card says what any of them may ask.
+  assert.ok(card!.proposal?.willAsk.includes('运行终端命令'));
+  const started = (await (
+    await api(`/approvals/${card!.id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ answer: 'once' }),
+    })
+  ).json()) as Approval;
+  const id = started.proposal!.taskId!;
+  assert.equal((await running.tasks.settled(id))!.status, 'waiting');
+
+  running.gate.setMode('full');
+  script(
+    fauxAssistantMessage(
+      [fauxToolCall('instruct_task', { id, instruction: '先做手机端', handover: true })],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage([fauxText('交给 codex 了。')]),
+  );
+  await say('可以，先做手机端');
+  await idle();
+  const done = (await running.tasks.settled(id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    running.ledger.tasks.turns(id).map((turn) => [turn.runtime, turn.prompt]),
+    [
+      ['pi', '做出登录。'],
+      ['codex', '先做手机端'],
+    ],
+  );
+});
+
+test('a lineup with an agent that is not there is refused before anything starts', async (t) => {
+  const { running, script, say, idle } = await setup(t);
+  let told = '';
+  const bad = lineup();
+  bad.assignments[1]!.runtime = 'claude';
+  script(
+    fauxAssistantMessage([fauxToolCall('start_task', bad)], { stopReason: 'toolUse' }),
+    (context) => {
+      told = JSON.stringify(context.messages);
+      return fauxAssistantMessage([fauxText('claude 现在用不了。')]);
+    },
+  );
+  await say('让 pi 起草，claude 实现');
+  await idle();
+  assert.match(told, /没有这个 runtime：claude/);
+  assert.equal(running.gate.list().length, 0);
+  assert.equal(running.ledger.tasks.list().length, 0);
+});
+
+test('another agent joins a finished task from the conversation, judged against what the user said', async (t) => {
+  const { running, script, say, api, idle } = await setup(t);
+  const task = running.tasks.start({ title: '登录', goal: '做出登录。', runtime: 'pi' });
+  await running.tasks.settled(task.id);
+  const add = {
+    id: task.id,
+    assignments: [{ title: '审查', instruction: '审查现有改动。', runtime: 'codex' }],
+  };
+  let judged = '';
+  running.gate.setMode('auto');
+  script(
+    fauxAssistantMessage([fauxToolCall('assign_task', add)], { stopReason: 'toolUse' }),
+    (context) => {
+      judged = JSON.stringify(context.messages);
+      return fauxAssistantMessage([fauxText('{"fits": false, "reason": "你没有说要审查"}')]);
+    },
+    fauxAssistantMessage([fauxText('请确认。')]),
+  );
+  await say('登录做得怎么样');
+  await idle();
+  assert.match(judged, /登录 · pi › codex/);
+  assert.match(judged, /1\. codex：审查。审查现有改动。/);
+  const [card] = running.gate.list();
+  assert.equal(card!.what, '让 codex 接着做任务「登录」');
+  assert.equal(running.ledger.tasks.get(task.id)!.assignments, undefined, 'nothing yet');
+  const answered = await api(`/approvals/${card!.id}/decision`, {
+    method: 'POST',
+    body: JSON.stringify({ answer: 'once' }),
+  });
+  assert.equal(answered.status, 200);
+  await idle();
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    done.assignments?.map((part) => [part.runtime, part.title]),
+    [
+      ['pi', '登录'],
+      ['codex', '审查'],
+    ],
+  );
+  assert.equal(running.ledger.tasks.list().length, 1, 'the same task');
+});
+
+test('agents that work at the same time are named so on the card, and refused where they cannot', async (t) => {
+  const { running, script, say, api, idle } = await setup(t);
+  running.gate.setMode('ask');
+  const together = {
+    title: '方案',
+    goal: '各出一版登录方案。',
+    assignments: [
+      { title: '方案甲', instruction: '出一版。', runtime: 'pi' },
+      { title: '方案乙', instruction: '也出一版。', runtime: 'codex', together: true },
+    ],
+  };
+  script(
+    fauxAssistantMessage([fauxToolCall('start_task', together)], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('请确认。')]),
+  );
+  await say('让 pi 和 codex 各出一版登录方案');
+  await idle();
+  const [card] = running.gate.list();
+  assert.match(card!.preview, /2\. codex：方案乙（和上一个同时）。/);
+  const started = (await (
+    await api(`/approvals/${card!.id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ answer: 'once' }),
+    })
+  ).json()) as Approval;
+  const id = started.proposal!.taskId!;
+  const done = (await running.tasks.settled(id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.match(done.summary!, /## pi 方案甲[^]*## codex 方案乙/);
+
+  // The first added agent follows what is there; it cannot join it halfway.
+  let told = '';
+  const add = { id, assignments: [{ ...together.assignments[1]!, title: '再来' }] };
+  script(
+    fauxAssistantMessage([fauxToolCall('assign_task', add)], { stopReason: 'toolUse' }),
+    (context) => {
+      told = JSON.stringify(context.messages);
+      return fauxAssistantMessage([fauxText('只能接在后面。')]);
+    },
+  );
+  await say('再让 codex 同时出一版');
+  await idle();
+  assert.match(told, /新加的第一个 agent 只能接在现在的后面/);
+  assert.equal(running.gate.list().length, 0);
+});

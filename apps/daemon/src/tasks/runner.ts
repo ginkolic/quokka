@@ -5,7 +5,9 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -17,6 +19,7 @@ import {
   validateTaskResultSummary,
   type ChatAttachment,
   type LocalMountMode,
+  type TaskAssignment,
   type TaskClosure,
   type TaskDraft,
   type TaskNextRequest,
@@ -69,7 +72,33 @@ import {
   type WorkerTurn,
   type WorkerUpdateRun,
 } from './worker.ts';
-import { ENDED, isMultiRepo, type TaskRecord, type TaskRepoRecord } from './store.ts';
+import {
+  attachmentMetas,
+  TaskSchedule,
+  type PendingInstruction,
+  type RunInbox,
+} from './schedule.ts';
+import {
+  assignmentAt,
+  awaitsHandover,
+  ENDED,
+  ASSIGNMENTS_MAX,
+  isMultiRepo,
+  stageAround,
+  type TaskChange,
+  type TaskRecord,
+  type TaskRepoRecord,
+} from './store.ts';
+import {
+  changesNote,
+  copiesFolder,
+  copyWorkspace,
+  followMoved,
+  keepChanges,
+  removeCopy,
+  type WorkspaceCopy,
+} from './copies.ts';
+import { HAND_OVER_TOOL, handOverTool, type HandOver } from './hand-over.ts';
 import { reachesOutside } from './outside-workspace.ts';
 import {
   collectNewWorkspaceImages,
@@ -105,6 +134,7 @@ import {
   snapshotWorkspaceImages,
   stageBriefReferences,
   stageEnabledSkills,
+  stageHandoverOutput,
   stagePriorTurnsFile,
   stageReferencedTaskFiles,
   stageWorkspaceAttachments,
@@ -147,6 +177,11 @@ export interface TaskInput {
   model?: string;
   /** Optional thinking/reasoning level override for this task. */
   thinking?: string;
+  /**
+   * Several agents on this task, in turn, in the same workspace. The first one starts now; `runtime`,
+   * `model` and `thinking` above do not apply.
+   */
+  assignments?: TaskAssignment[];
   /** Reference images and files from the conversation to stage inside the task's workspace. */
   attachments?: TaskAttachmentInput[];
   /** Optional up to 3 prior task ids whose summaries and files are attached as context. */
@@ -170,14 +205,6 @@ export interface TaskInput {
     repository?: string;
     base?: string;
   }[];
-}
-
-function attachmentMetas(
-  attachments?: readonly TaskAttachmentInput[],
-): ChatAttachment[] | undefined {
-  if (!attachments || attachments.length === 0) return undefined;
-  const metas = attachments.flatMap((a) => (a.meta ? [a.meta] : []));
-  return metas.length > 0 ? metas : undefined;
 }
 
 export interface RunnerOptions {
@@ -236,7 +263,8 @@ export class TaskRunner {
     string,
     { stop: AbortController; done: Promise<void>; control: TurnControl }
   >();
-  private readonly queuedAttachments = new Map<string, TaskAttachmentInput[]>();
+  /** What each task has been told and not yet acted on: the one place that says what runs next. */
+  private readonly schedule: TaskSchedule;
   private readonly creatingPr = new Set<string>();
   private readonly directNextControllers = new Map<string, AbortController>();
   private readonly closing = new AbortController();
@@ -333,17 +361,16 @@ export class TaskRunner {
     }
   }
 
-  private clearTaskDrafts(taskId: string): void {
-    for (const [key, timer] of this.draftFlushTimers) {
-      if (key.startsWith(`${taskId}:`)) {
-        clearTimeout(timer);
-        this.draftFlushTimers.delete(key);
-      }
-    }
+  /** Take back what is still being written: by every agent on a task, or in one turn. */
+  private clearTaskDrafts(taskId: string, turn?: number): void {
     const perTask = this.activeDrafts.get(taskId);
     if (!perTask) return;
-    this.activeDrafts.delete(taskId);
-    for (const draft of perTask.values()) {
+    for (const draft of [...perTask.values()]) {
+      if (turn !== undefined && draft.turn !== turn) continue;
+      perTask.delete(draft.itemId);
+      const key = `${taskId}:${draft.itemId}`;
+      clearTimeout(this.draftFlushTimers.get(key));
+      this.draftFlushTimers.delete(key);
       this.broadcastTaskDraft({
         taskId: draft.taskId,
         turn: draft.turn,
@@ -353,25 +380,78 @@ export class TaskRunner {
         done: true,
       });
     }
+    if (perTask.size === 0) this.activeDrafts.delete(taskId);
   }
 
   constructor(options: RunnerOptions) {
     this.options = options;
+    this.schedule = new TaskSchedule(options.ledger.tasks);
     // Tasks that were running when the daemon stopped have lost their worker.
-    for (const task of options.ledger.tasks.interrupted())
+    for (const task of options.ledger.tasks.interrupted()) {
+      const [left] = options.ledger.tasks.unfinishedTogether(task.id);
       options.ledger.tasks.update(task.id, {
         status: 'failed',
         currentStep: null,
         error: t('task.interrupted'),
+        ...(left ? { runtime: left.runtime } : {}),
       });
+    }
+    // Copies of agents that worked at the same time when the daemon stopped: their agents are gone.
+    if (existsSync(options.workspaces))
+      for (const name of readdirSync(options.workspaces))
+        if (name.endsWith('.copies'))
+          rmSync(join(options.workspaces, name), { recursive: true, force: true, maxRetries: 3 });
   }
 
   private resolveRuntime(name: string): WorkerRuntime | undefined {
     return this.options.runtimes[name];
   }
 
+  /** A runtime by name that can run now. */
+  private usableRuntime(name: string): WorkerRuntime {
+    const runtime = this.resolveRuntime(name);
+    if (!runtime) throw new UserError(t('task.unknownRuntime', { runtime: name }));
+    const unavailable = runtime.unavailable?.();
+    if (unavailable) throw new UserError(unavailable);
+    return runtime;
+  }
+
+  /** Each part with an agent that can run now and the model it will use. */
+  private resolveAssignments(parts: readonly TaskAssignment[]): TaskAssignment[] {
+    return parts.map((part, idx) => {
+      const worker = this.usableRuntime(part.runtime);
+      const saved = readWorkerConfig(this.options.ledger, worker.name);
+      const model = part.model?.trim() || saved.model;
+      const thinking = part.thinking?.trim() || saved.thinking;
+      return {
+        title: part.title,
+        instruction: part.instruction,
+        runtime: worker.name,
+        ...(model ? { model } : {}),
+        ...(thinking ? { thinking } : {}),
+        ...(part.pauseAfter ? { pauseAfter: true } : {}),
+        ...(part.together && idx > 0 ? { together: true } : {}),
+      };
+    });
+  }
+
   start(input: TaskInput): TaskRecord {
-    const runtimeName = input.runtime ?? this.options.defaultRuntime();
+    // Every agent must be usable before the first one starts, so a task cannot get halfway and stop
+    // for a reason that was known at the beginning.
+    const assignments =
+      input.assignments && input.assignments.length > 1
+        ? this.resolveAssignments(input.assignments)
+        : undefined;
+    if (assignments && assignments.length > ASSIGNMENTS_MAX)
+      throw new UserError(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
+    if (
+      assignments?.some((part) => part.together) &&
+      ((input.repos?.length ?? 0) > 0 || input.mount?.mode === 'read-write')
+    )
+      throw new UserError(t('task.assignment.togetherNeedsCopy'));
+    // With several agents starting at the same time, the task is on the last of them.
+    const first = assignments?.[stageAround(assignments, 0).end];
+    const runtimeName = first?.runtime ?? input.runtime ?? this.options.defaultRuntime();
     const runtime = this.resolveRuntime(runtimeName);
     if (!runtime) throw new UserError(t('task.unknownRuntime', { runtime: runtimeName }));
     const unavailable = runtime.unavailable?.();
@@ -384,8 +464,8 @@ export class TaskRunner {
       );
     }
     const savedConfig = readWorkerConfig(this.options.ledger, runtime.name);
-    const model = input.model?.trim() || savedConfig.model;
-    const thinking = input.thinking?.trim() || savedConfig.thinking;
+    const model = first ? first.model : input.model?.trim() || savedConfig.model;
+    const thinking = first ? first.thinking : input.thinking?.trim() || savedConfig.thinking;
     const task = this.options.ledger.tasks.create({
       title: input.title,
       goal: input.goal,
@@ -400,13 +480,14 @@ export class TaskRunner {
       ...(input.origin === undefined ? {} : { origin: input.origin }),
       ...(input.project ? { project: input.project } : {}),
       ...(input.repos && input.repos.length > 0 ? { repos: input.repos } : {}),
+      ...(assignments ? { assignments } : {}),
     });
     const firstTurnMetas = attachmentMetas(input.attachments);
-    const firstTurn = this.options.ledger.tasks.startTurn(
-      task.id,
-      input.goal,
-      firstTurnMetas ? { attachments: firstTurnMetas } : {},
-    );
+    const firstTurn = this.options.ledger.tasks.startTurn(task.id, input.goal, {
+      ...(firstTurnMetas ? { attachments: firstTurnMetas } : {}),
+      ...(assignments ? { part: 0 } : {}),
+    });
+    this.startTogether(task.id, { skip: 0 });
     const created = this.options.ledger.tasks.get(task.id)!;
     this.launch(
       created,
@@ -446,10 +527,14 @@ export class TaskRunner {
       attachments?: TaskAttachmentInput[];
       model?: string;
       thinking?: string;
+      /** Hand a task that waits for it to its next agent; `text` is the user's word to that agent. */
+      handover?: boolean;
+      /** On a task that is not running: the runtime that carries on from here. */
+      runtime?: string;
     },
   ): TaskRecord {
     const { ledger } = this.options;
-    const task = ledger.tasks.get(id);
+    let task = ledger.tasks.get(id);
     if (!task) throw new UserError(t('task.notFound'));
     const nextModel =
       options?.model !== undefined
@@ -487,36 +572,33 @@ export class TaskRunner {
       !this.running.has(id) &&
       (ENDED.includes(task.status) ||
         (task.status === 'waiting' && task.closure?.stage === 'pending-next'));
+    if (options?.handover) {
+      if (this.running.has(id) || !awaitsHandover(task))
+        throw new UserError(t('task.assignment.notWaiting'));
+      return this.handOver(task, effectiveSaid, extraAttachments);
+    }
+    const nextRuntime = options?.runtime?.trim();
+    const changesRuntime = Boolean(nextRuntime && nextRuntime !== task.runtime);
+    if (changesRuntime && !idle) throw new UserError(t('task.assignment.changeWhileRunning'));
     if (!effectiveSaid && !idle) throw new UserError(t('task.instructionEmpty'));
 
     if (!idle) {
       if (modelUpdate.model !== undefined || modelUpdate.thinking !== undefined) {
         ledger.tasks.update(id, modelUpdate);
       }
-      if (mode === 'queue') {
-        const queued = ledger.tasks.enqueue(
-          id,
-          effectiveSaid,
-          Date.now(),
-          attachmentMetas(extraAttachments),
-        );
-        if (extraAttachments) this.queuedAttachments.set(queued.id, extraAttachments);
+      // Cutting in would throw away what every agent is doing, so it waits until they are done.
+      if (mode === 'queue' || this.running.get(id)?.control.together) {
+        this.schedule.queue(id, effectiveSaid, extraAttachments);
         return ledger.tasks.get(id)!;
       }
       const entry = this.running.get(id);
       if (!entry) throw new UserError(t('task.cannotRunAgain'));
-      entry.control.interrupts.push({
-        text: effectiveSaid,
-        ...(extraAttachments ? { attachments: extraAttachments } : {}),
-      });
+      entry.control.inbox.interrupt(effectiveSaid, extraAttachments);
       entry.control.phase?.abort();
       return ledger.tasks.get(id)!;
     }
 
-    const runtime = this.resolveRuntime(task.runtime);
-    if (!runtime) throw new UserError(t('task.unknownRuntime', { runtime: task.runtime }));
-    const unavailable = runtime.unavailable?.();
-    if (unavailable) throw new UserError(unavailable);
+    const runtime = this.usableRuntime(changesRuntime ? nextRuntime! : task.runtime);
     if (!task.canRunAgain)
       throw new UserError(
         t(task.workspaceState === 'cleaned' ? 'task.cleanedCannotRunAgain' : 'task.cannotRunAgain'),
@@ -524,12 +606,29 @@ export class TaskRunner {
 
     const now = Date.now();
     this.cancelDirectNext(id);
-    const freshSession = options?.freshSession === true;
+    // Another runtime cannot read this one's session, so it always starts a new one.
+    const freshSession = options?.freshSession === true || changesRuntime;
+    if (changesRuntime) {
+      const saved = readWorkerConfig(ledger, runtime.name);
+      task = ledger.tasks.changeRuntime(
+        id,
+        {
+          runtime: runtime.name,
+          ...(saved.model ? { model: saved.model } : {}),
+          ...(saved.thinking ? { thinking: saved.thinking } : {}),
+        },
+        now,
+      );
+    }
     const turnPrompt =
       effectiveSaid ||
-      (freshSession && task.sessionResumeFailed ? t('task.step.continueFreshSession') : task.goal);
+      (options?.freshSession && task.sessionResumeFailed
+        ? t('task.step.continueFreshSession')
+        : (assignmentAt(task)?.current.instruction ?? task.goal));
     const willStartFresh = freshSession || !task.sessionId || !effectiveSaid;
     ledger.needsYou.remove(reviewItemId(id), now);
+    if (ledger.tasks.unfinishedTogether(id).length > 0)
+      return this.restartTogether(task, effectiveSaid, extraAttachments);
     const extraMetas = attachmentMetas(extraAttachments);
     const nextTurn = ledger.tasks.startTurn(
       id,
@@ -569,6 +668,266 @@ export class TaskRunner {
   }
 
   /**
+   * Add agents to the end of a task that already exists (PRODUCT 3.2). While it works they wait
+   * their turn; once it is finished the first one starts right away. `pauseBefore` lets the user see
+   * what is there before the first added agent starts.
+   */
+  assign(
+    id: string,
+    parts: readonly TaskAssignment[],
+    options: { pauseBefore?: boolean } = {},
+  ): TaskRecord {
+    const { ledger } = this.options;
+    const task = ledger.tasks.get(id);
+    if (!task) throw new UserError(t('task.notFound'));
+    const added = this.checkAdded(task, parts);
+    const entry = this.running.get(id);
+    // Only a push is going on: no turn is left that would hand over once it ends.
+    if (entry?.control.pushing) throw new UserError(t('task.assignment.addWhilePushing'));
+    const finished =
+      !entry &&
+      (task.status === 'done' ||
+        (task.status === 'waiting' && task.closure?.stage === 'pending-next'));
+    // Stopped or failed halfway: the part it is on has to be finished first, by this agent or another.
+    if (!entry && !finished) throw new UserError(t('task.assignment.addUnfinished'));
+    if (finished && !task.canRunAgain)
+      throw new UserError(
+        t(task.workspaceState === 'cleaned' ? 'task.cleanedCannotRunAgain' : 'task.cannotRunAgain'),
+      );
+    const waitsAlready = awaitsHandover(task);
+    if (finished && !waitsAlready) this.cancelDirectNext(id);
+    return ledger.atomic(() => {
+      ledger.tasks.addAssignments(id, added, options);
+      const current = this.addIntent(task, added);
+      if (!finished || waitsAlready) return current;
+      if (options.pauseBefore) return this.waitForHandover(id);
+      return this.handOver(current, '');
+    });
+  }
+
+  /** The parts with the models they will use. Throws when the task cannot take them. */
+  private checkAdded(task: TaskRecord, parts: readonly TaskAssignment[]): TaskAssignment[] {
+    if (parts.length === 0) throw new UserError(t('task.badInput'));
+    if ((task.assignments?.length ?? 1) + parts.length > ASSIGNMENTS_MAX)
+      throw new UserError(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
+    const added = this.resolveAssignments(parts);
+    if (
+      added.some((part) => part.together) &&
+      (isMultiRepo(task) || (task.workspace !== undefined && this.worksInPlace(task)))
+    )
+      throw new UserError(t('task.assignment.togetherNeedsCopy'));
+    return added;
+  }
+
+  /**
+   * The tool with which a working agent brings in others, for one turn. Undefined when there is no
+   * other agent to bring in or no room for one.
+   */
+  private handOverTool(options: {
+    taskId: string;
+    runtime: string;
+    turnNum: number;
+    watched: boolean;
+    signal: AbortSignal;
+    control: TurnControl;
+    onAsk: (what: string) => void;
+    onAskEnd: () => void;
+  }): HandOver | undefined {
+    const { gate, ledger } = this.options;
+    const { taskId, runtime, control } = options;
+    const runtimes = Object.values(this.options.runtimes)
+      .filter((one) => one.unavailable?.() === undefined)
+      .map((one) => one.name);
+    if (!runtimes.some((name) => name !== runtime)) return undefined;
+    if ((ledger.tasks.get(taskId)!.assignments?.length ?? 1) >= ASSIGNMENTS_MAX) return undefined;
+    return handOverTool({
+      gate,
+      runtime,
+      runtimes,
+      watched: options.watched,
+      signal: options.signal,
+      task: () => ledger.tasks.get(taskId)!,
+      worksInPlace: (task) => this.worksInPlace(task),
+      check: (task, parts) => this.checkAdded(task, parts),
+      add: (parts, byUser) => {
+        ledger.atomic(() => {
+          const task = ledger.tasks.get(taskId)!;
+          const added = this.checkAdded(task, parts);
+          ledger.tasks.addAssignments(taskId, added, { next: control.broughtIn ?? 0 });
+          // An agent wrote these words. They count as asked for only once the user has seen them.
+          if (byUser) this.addIntent(task, added);
+          ledger.tasks.step(taskId, {
+            kind: 'tool',
+            title: t('task.handOver.step', {
+              agents: added
+                .map((part) => `${part.runtime} ${part.title}`)
+                .join(t('handoff.listSeparator')),
+            }),
+            status: 'done',
+            turn: options.turnNum,
+          });
+        });
+        control.broughtIn = (control.broughtIn ?? 0) + parts.length;
+      },
+      onAsk: options.onAsk,
+      onAskEnd: options.onAskEnd,
+    });
+  }
+
+  /** What the user agreed to, so the approval model knows these agents are asked for. */
+  private addIntent(task: TaskRecord, added: readonly TaskAssignment[]): TaskRecord {
+    return this.options.ledger.tasks.update(task.id, {
+      intent: [
+        task.intent ?? [task.title, task.goal].join('\n'),
+        added.map((part) => `${part.runtime}：${part.title}。${part.instruction}`).join('\n'),
+      ].join('\n\n'),
+    });
+  }
+
+  /** True when a task changes the user's own folder, so nothing brings the earlier files back. */
+  worksInPlace(task: TaskRecord): boolean {
+    if (isMultiRepo(task))
+      return task.repos.some((repo) => repo.access === 'write' && !repo.baseCommit);
+    return (
+      !task.repositoryPath &&
+      (!task.workspace ||
+        resolve(task.workspace) !== resolve(join(this.options.workspaces, task.id)))
+    );
+  }
+
+  /** Let the user look at what one agent did before the next one starts. */
+  private waitForHandover(id: string, changes: TaskChange = {}): TaskRecord {
+    const { tasks } = this.options.ledger;
+    const part = assignmentAt(tasks.get(id)!)!;
+    const closure: TaskClosure = {
+      stage: 'pending-next',
+      headline: t('task.assignment.ready', {
+        title: part.stage.map((one) => one.title).join(t('handoff.listSeparator')),
+      }),
+      nextActions: [],
+      reviewItemId: reviewItemId(id),
+      updatedAt: new Date().toISOString(),
+    };
+    const waiting = tasks.update(id, { ...changes, status: 'waiting', currentStep: null, closure });
+    this.upsertReviewItem(waiting, closure);
+    return waiting;
+  }
+
+  /**
+   * One new turn for each of the agents that work at the same time and is not done. `skip` already
+   * has one. Returns the last turn's number, or undefined when one agent works alone.
+   */
+  private startTogether(
+    id: string,
+    options: { said?: string; skip?: number; resumed?: boolean; metas?: ChatAttachment[] } = {},
+  ): number | undefined {
+    const { tasks } = this.options.ledger;
+    let last: number | undefined;
+    for (const part of tasks.unfinishedTogether(id)) {
+      if (part.idx === options.skip) continue;
+      last = tasks.startTurn(id, options.said || part.instruction, {
+        part: part.idx,
+        ...(options.resumed ? { resumed: true } : {}),
+        ...(options.metas ? { attachments: options.metas } : {}),
+      }).num;
+    }
+    return last;
+  }
+
+  /** Run the agents that work at the same time again, leaving alone those that are done. */
+  private restartTogether(
+    task: TaskRecord,
+    said = '',
+    attachments?: TaskAttachmentInput[],
+    resumed = false,
+  ): TaskRecord {
+    const { ledger } = this.options;
+    const now = Date.now();
+    const metas = attachmentMetas(attachments);
+    const { turnNum, started } = ledger.atomic(() => {
+      const turnNum = this.startTogether(task.id, {
+        said,
+        resumed,
+        ...(metas ? { metas } : {}),
+      })!;
+      if (said) this.recordInstruction(task.id, task, said, turnNum, now);
+      const started = ledger.tasks.update(
+        task.id,
+        {
+          status: 'queued',
+          currentStep: null,
+          error: null,
+          startedAt: now,
+          sessionResumeFailed: false,
+          closure: null,
+        },
+        now,
+      );
+      return { turnNum, started };
+    });
+    const runtime = this.usableRuntime(task.runtime);
+    this.launch(started, runtime, true, undefined, true, turnNum, undefined, attachments);
+    return started;
+  }
+
+  /** Start the next agent on a task, in the same workspace, with what the user added if anything. */
+  private handOver(
+    task: TaskRecord,
+    said: string,
+    attachments?: TaskAttachmentInput[],
+  ): TaskRecord {
+    const { ledger } = this.options;
+    const next = assignmentAt(task)?.next;
+    if (!next) throw new UserError(t('task.assignment.notWaiting'));
+    for (const part of next) this.usableRuntime(part.runtime);
+    const runtime = this.usableRuntime(next.at(-1)!.runtime);
+    if (!task.canRunAgain)
+      throw new UserError(
+        t(task.workspaceState === 'cleaned' ? 'task.cleanedCannotRunAgain' : 'task.cannotRunAgain'),
+      );
+    const now = Date.now();
+    ledger.needsYou.remove(reviewItemId(task.id), now);
+    const { turnNum } = this.startAssignment(task.id, said, attachments);
+    const started = ledger.tasks.update(
+      task.id,
+      {
+        status: 'queued',
+        currentStep: null,
+        error: null,
+        startedAt: now,
+        closure: null,
+      },
+      now,
+    );
+    this.launch(started, runtime, true, undefined, true, turnNum, undefined, attachments);
+    return started;
+  }
+
+  /**
+   * Record that the next agent takes over: the task's part, runtime and model, and the first turn of
+   * that part. All in one transaction, so a crash leaves the task on one part or the other.
+   */
+  private startAssignment(
+    id: string,
+    said = '',
+    attachments?: TaskAttachmentInput[],
+  ): { task: TaskRecord; turnNum: number } {
+    const { ledger } = this.options;
+    const metas = attachmentMetas(attachments);
+    return ledger.atomic(() => {
+      const task = ledger.tasks.startNextAssignment(id);
+      if (!task) throw new UserError(t('task.assignment.notWaiting'));
+      const turnNum =
+        this.startTogether(id, { said, ...(metas ? { metas } : {}) }) ??
+        ledger.tasks.startTurn(id, said || assignmentAt(task)!.current.instruction, {
+          ...(metas ? { attachments: metas } : {}),
+        }).num;
+      if (said) this.recordInstruction(id, task, said, turnNum);
+      return { task, turnNum };
+    });
+  }
+
+  /**
    * Resume a stopped task in its kept workspace with preserved session context, continuing from
    * where it left off rather than starting over. Refuses with a clear reason if the task is not
    * stopped or its workspace was cleaned or removed.
@@ -579,6 +938,14 @@ export class TaskRunner {
     if (!task) throw new UserError(t('task.notFound'));
     if (task.status !== 'stopped' || this.running.has(id)) {
       throw new UserError(t('task.resume.notStopped'));
+    }
+    if (ledger.tasks.unfinishedTogether(id).length > 0 && existsSync(task.workspace ?? ''))
+      return this.restartTogether(task, '', undefined, true);
+    // Stopped while it waited to be handed over: the agent it stopped after had already finished,
+    // so going on means the next one.
+    if (assignmentAt(task)?.next && existsSync(task.workspace ?? '')) {
+      const last = ledger.tasks.turns(id).at(-1);
+      if (last?.finishedAt && !last.stopped) return this.handOver(task, '');
     }
     const runtime = this.resolveRuntime(task.runtime);
     if (!runtime) throw new UserError(t('task.unknownRuntime', { runtime: task.runtime }));
@@ -622,11 +989,14 @@ export class TaskRunner {
     const { ledger } = this.options;
     const task = ledger.tasks.get(id);
     if (!task) throw new UserError(t('task.notFound'));
-    const item = ledger.tasks.takeQueued(id, queueId);
+    const item = this.schedule.take(id, queueId);
     if (!item) throw new UserError(t('task.queuedNotFound'));
-    const attachments = this.queuedAttachments.get(queueId);
-    this.queuedAttachments.delete(queueId);
-    return this.instruct(id, item.text, 'interrupt', attachments ? { attachments } : undefined);
+    return this.instruct(
+      id,
+      item.text,
+      'interrupt',
+      item.attachments ? { attachments: item.attachments } : undefined,
+    );
   }
 
   /** Cancel one queued instruction before it runs. */
@@ -634,8 +1004,7 @@ export class TaskRunner {
     const { ledger } = this.options;
     const task = ledger.tasks.get(id);
     if (!task) throw new UserError(t('task.notFound'));
-    if (!ledger.tasks.removeQueued(id, queueId)) throw new UserError(t('task.queuedNotFound'));
-    this.queuedAttachments.delete(queueId);
+    if (!this.schedule.cancel(id, queueId)) throw new UserError(t('task.queuedNotFound'));
     return ledger.tasks.get(id)!;
   }
 
@@ -649,6 +1018,7 @@ export class TaskRunner {
       (ENDED.includes(task.status) ||
         (task.status === 'waiting' && task.closure?.stage === 'pending-next'));
     if (!idle) throw new UserError(t('task.pushAlreadyRunning'));
+    if (awaitsHandover(task)) throw new UserError(t('task.assignment.pushWhileWaiting'));
     let branch: string;
     if (isMultiRepo(task)) {
       if (!task.workspace || !existsSync(task.workspace))
@@ -673,7 +1043,7 @@ export class TaskRunner {
     const turnNum = Math.max(1, ledger.tasks.turnCount(id));
     const stop = new AbortController();
     const phase = new AbortController();
-    const control: TurnControl = { phase, interrupts: [] };
+    const control: TurnControl = { phase, inbox: this.schedule.open(id), pushing: true };
     const entry = { stop, control } as {
       stop: AbortController;
       control: TurnControl;
@@ -815,40 +1185,20 @@ export class TaskRunner {
         if (this.running.get(id) === entry) this.running.delete(id);
         let resumedByFollowUp = false;
         if (!signal.aborted) {
-          const pendingInterrupts = control.interrupts.splice(0);
-          if (pendingInterrupts.length > 0) {
-            const [first, ...rest] = pendingInterrupts;
+          const pending = control.inbox.next();
+          if (pending) {
             try {
               this.instruct(
                 id,
-                first!.text,
-                'interrupt',
-                first!.attachments ? { attachments: first!.attachments } : undefined,
+                pending.text,
+                pending.interrupting ? 'interrupt' : 'queue',
+                pending.attachments ? { attachments: pending.attachments } : undefined,
               );
-              if (rest.length > 0) {
-                const nextEntry = this.running.get(id);
-                if (nextEntry) nextEntry.control.interrupts.push(...rest);
-              }
+              const nextEntry = this.running.get(id);
+              if (nextEntry) control.inbox.moveInterruptsTo(nextEntry.control.inbox);
               resumedByFollowUp = true;
             } catch (err) {
               console.error(redact(err instanceof Error ? err.message : String(err)));
-            }
-          } else {
-            const nextQueued = ledger.tasks.dequeue(id);
-            if (nextQueued) {
-              const queuedAtts = this.queuedAttachments.get(nextQueued.id);
-              this.queuedAttachments.delete(nextQueued.id);
-              try {
-                this.instruct(
-                  id,
-                  nextQueued.text,
-                  'queue',
-                  queuedAtts ? { attachments: queuedAtts } : undefined,
-                );
-                resumedByFollowUp = true;
-              } catch (err) {
-                console.error(redact(err instanceof Error ? err.message : String(err)));
-              }
             }
           }
         }
@@ -1050,6 +1400,7 @@ export class TaskRunner {
         );
         ledger.audit.settle(auditId, 'done', undefined, now);
         ledger.needsYou.remove(reviewItemId(id), now);
+        ledger.tasks.dropPendingAssignments(id);
         return ledger.tasks.update(
           id,
           {
@@ -1092,6 +1443,7 @@ export class TaskRunner {
         );
         ledger.audit.settle(auditId, 'done', undefined, now);
         ledger.needsYou.remove(reviewItemId(id), now);
+        ledger.tasks.dropPendingAssignments(id);
         return ledger.tasks.update(
           id,
           {
@@ -1120,6 +1472,7 @@ export class TaskRunner {
       }
       return ledger.atomic(() => {
         ledger.needsYou.remove(reviewItemId(id), now);
+        ledger.tasks.dropPendingAssignments(id);
         return ledger.tasks.update(
           id,
           {
@@ -1384,7 +1737,10 @@ export class TaskRunner {
     skillIds?: string[],
   ): void {
     const stop = new AbortController();
-    const control: TurnControl = { interrupts: [] };
+    const control: TurnControl = {
+      inbox: this.schedule.open(task.id),
+      together: this.options.ledger.tasks.unfinishedTogether(task.id).length > 0,
+    };
     const entry = { stop, control } as {
       stop: AbortController;
       control: TurnControl;
@@ -1494,7 +1850,19 @@ export class TaskRunner {
     if (!task) return undefined;
     if (ENDED.includes(task.status)) throw new UserError(t('task.alreadyEnded'));
     this.cancelDirectNext(id);
-    this.running.get(id)?.stop.abort();
+    const entry = this.running.get(id);
+    // Waiting to be handed over: no agent is running, so the stop is only recorded. Its workspace
+    // and what the earlier agents wrote stay.
+    if (!entry && awaitsHandover(task)) {
+      this.options.ledger.needsYou.remove(reviewItemId(id));
+      return this.options.ledger.tasks.update(id, {
+        status: 'stopped',
+        currentStep: null,
+        closure: null,
+        error: t('task.stopped'),
+      });
+    }
+    entry?.stop.abort();
     return this.options.ledger.tasks.get(id);
   }
 
@@ -1659,21 +2027,17 @@ export class TaskRunner {
         stagedFiles = listStagedWorkspaceFiles(workspace.path);
       };
 
-      const startPendingInterrupt = async (options: {
-        finishCurrentAsInterrupted: boolean;
-        summary?: string;
-      }): Promise<boolean> => {
-        const pending = control.interrupts.shift();
-        if (!pending) return false;
-        const intMetas = attachmentMetas(pending.attachments);
-        if (options.finishCurrentAsInterrupted) {
-          tasks.finishTurn(task.id, turnNum, t('task.turnInterruptedReply'));
-        }
+      /** Turn an instruction into this task's next turn. The loop then runs it. */
+      const startPending = async (
+        pending: PendingInstruction,
+        options: { cutShort?: boolean; summary?: string } = {},
+      ): Promise<void> => {
+        if (options.cutShort) tasks.finishTurn(task.id, turnNum, t('task.turnInterruptedReply'));
         const latest = tasks.get(task.id)!;
         const next = tasks.startTurn(task.id, pending.text || latest.goal, {
-          interruptedPrev: true,
+          ...(pending.interrupting ? { interruptedPrev: true } : {}),
           sessionFresh: !latest.sessionId || !pending.text,
-          ...(intMetas ? { attachments: intMetas } : {}),
+          ...(pending.attachmentMetas ? { attachments: pending.attachmentMetas } : {}),
         });
         turnNum = next.num;
         followUpPrompt = pending.text;
@@ -1683,36 +2047,213 @@ export class TaskRunner {
           ...(options.summary !== undefined ? { summary: options.summary } : {}),
           durationMs: accumulateDuration(),
         });
-        return true;
-      };
-
-      const startNextQueued = async (summary?: string): Promise<boolean> => {
-        const nextQueued = tasks.dequeue(task.id);
-        if (!nextQueued) return false;
-        const queuedAtts = this.queuedAttachments.get(nextQueued.id);
-        this.queuedAttachments.delete(nextQueued.id);
-        const queuedMetas = nextQueued.attachments ?? attachmentMetas(queuedAtts);
-        const latest = tasks.get(task.id)!;
-        const next = tasks.startTurn(task.id, nextQueued.text, {
-          sessionFresh: !latest.sessionId || !nextQueued.text,
-          ...(queuedMetas ? { attachments: queuedMetas } : {}),
-        });
-        turnNum = next.num;
-        followUpPrompt = nextQueued.text;
-        await applyTurnAttachments(queuedAtts);
-        this.recordInstruction(task.id, latest, nextQueued.text, turnNum);
-        set({
-          ...(summary !== undefined ? { summary } : {}),
-          durationMs: accumulateDuration(),
-        });
-        return true;
       };
 
       let restarted = false;
+      let restartStep = t('task.step.newInstruction');
+
+      /**
+       * The user has nothing more to say to this agent, so the next one takes over, unless the user
+       * asked to see this result first. Undefined when no agent is left.
+       */
+      const takeNextAssignment = (
+        replyText: string,
+        resultSummary: TaskResultSummary | undefined,
+        said?: PendingInstruction,
+      ): 'started' | 'waits' | undefined => {
+        const part = assignmentAt(tasks.get(task.id)!);
+        if (!part?.next) return undefined;
+        const changes = {
+          summary: replyText,
+          durationMs: accumulateDuration(),
+          ...(workspace.branch ? { branch: workspace.branch } : {}),
+        };
+        if (part.stage.some((one) => one.pauseAfter)) {
+          const waiting = this.waitForHandover(task.id, {
+            ...changes,
+            resultSummary: resultSummary ?? null,
+          });
+          releaseRunning();
+          this.settleTaskEnded(waiting);
+          return 'waits';
+        }
+        set(changes);
+        const started = this.startAssignment(task.id, said?.text, said?.attachments);
+        control.broughtIn = 0;
+        turnNum = started.turnNum;
+        followUpPrompt = undefined;
+        runtime = this.usableRuntime(started.task.runtime);
+        restartStep = t('task.assignment.handingOver', { runtime: runtimeNames(part.next) });
+        return 'started';
+      };
+
+      /**
+       * Carry on with what the user said while work was going on. It goes to the agent that was
+       * working. What was said to several working at the same time goes to the one after them, which
+       * builds on all of their work, unless the user looks at it first.
+       */
+      const follow = async (
+        pending: PendingInstruction,
+        replyText: string,
+        wasTogether: boolean,
+      ): Promise<void> => {
+        const part = assignmentAt(tasks.get(task.id)!);
+        if (wasTogether && part?.next && !part.stage.some((one) => one.pauseAfter)) {
+          await applyTurnAttachments(pending.attachments);
+          takeNextAssignment(replyText, undefined, pending);
+        } else await startPending(pending, { summary: replyText });
+      };
+
+      /**
+       * The work going on is done and recorded: what comes next? True when there is more to run;
+       * false once the task has settled or waits for the user.
+       */
+      const settleOrGoOn = async (
+        replyText: string,
+        normalizedTurnText: string,
+        wasTogether: boolean,
+      ): Promise<boolean> => {
+        // More to do: an interrupt first, then what the user queued while this turn was running.
+        if (signal.aborted) throw new Stopped();
+        const afterTurn = control.inbox.next();
+        if (afterTurn) {
+          await follow(afterTurn, replyText, wasTogether);
+          return true;
+        }
+
+        const resultSummary = await this.collectResultSummary(
+          workspace,
+          research,
+          replyText,
+          isInPlaceWorkspace,
+        );
+        if (wasTogether && resultSummary)
+          resultSummary.conclusion = t('task.together.done', {
+            runtimes: runtimeNames(assignmentAt(tasks.get(task.id)!)!.stage),
+          });
+        // Lazy branch promotion: detached git worktrees stay branchless while clean (zero local
+        // branch pollution) and automatically attach a task branch once edits or commits appear, so
+        // any task can inspect on Turn 1 and edit/commit/push on Turn 2+ in the same workspace.
+        if (workspace.baseCommit && !workspace.branch && existsSync(workspace.path)) {
+          const changed = await hasWorkspaceChanges(workspace.path, workspace.baseCommit);
+          if (changed) {
+            workspace.branch = await ensureWorkspaceBranch(workspace.path, task.id);
+          }
+        }
+
+        if (signal.aborted) throw new Stopped();
+        const afterSummary = control.inbox.next();
+        if (afterSummary) {
+          await follow(afterSummary, replyText, wasTogether);
+          return true;
+        }
+
+        // What is left to deliver is judged only after the last agent. Nothing may be awaited here
+        // either, for the same reason as below.
+        const moved = takeNextAssignment(replyText, resultSummary);
+        if (moved === 'waits') return false;
+        if (moved === 'started') return true;
+
+        const latestBeforeEval = tasks.get(task.id) ?? task;
+        const currentTurnPrompt = followUpPrompt?.trim() || latestBeforeEval.goal;
+        const evaluated = await evaluateTaskClosure({
+          taskId: task.id,
+          title: latestBeforeEval.title,
+          goal: latestBeforeEval.goal,
+          turnPrompt: currentTurnPrompt,
+          turnNum,
+          replyText: normalizedTurnText || replyText,
+          watched,
+          ...(latestBeforeEval.origin ? { origin: latestBeforeEval.origin } : {}),
+          workspacePath: workspace.path,
+          ...(isInPlaceWorkspace ? { inPlace: true } : {}),
+          ...(workspace.branch ? { branch: workspace.branch } : {}),
+          ...(workspace.baseCommit ? { baseCommit: workspace.baseCommit } : {}),
+          ...(hadCompletedTurnBeforeRun ? { hasPriorCompletedTurn: true } : {}),
+          ...(beforeGit ? { beforeGit } : {}),
+          ...(workspace.repos
+            ? {
+                repos: workspace.repos.map((r) => ({
+                  path: join(workspace.path, r.dir),
+                  baseCommit: r.baseCommit,
+                  ...(r.branch ? { branch: r.branch } : {}),
+                  access: r.access,
+                  ...(r.localFolder ? { localFolder: true } : {}),
+                  ...(beforeReposGit.has(r.dir) ? { beforeGit: beforeReposGit.get(r.dir)! } : {}),
+                })),
+              }
+            : {}),
+          ...(latestBeforeEval.prUrl ? { prUrl: latestBeforeEval.prUrl } : {}),
+          ...(resultSummary ? { resultSummary } : {}),
+          ...(this.options.enabledCapabilities
+            ? { enabledCapabilities: this.options.enabledCapabilities() }
+            : {}),
+          ...(this.options.judgeClosure ? { judgeClosure: this.options.judgeClosure } : {}),
+        });
+        if (evaluated.actualBranch) {
+          workspace.branch = evaluated.actualBranch;
+        }
+
+        // Synchronous critical section: drain any interrupt or queued instruction that arrived
+        // during closure evaluation before marking the task settled and releasing `running`. Nothing
+        // may be awaited between an empty inbox and settling, or an instruction could be left behind.
+        if (signal.aborted) throw new Stopped();
+        const beforeSettling = control.inbox.next();
+        if (beforeSettling) {
+          await follow(beforeSettling, replyText, wasTogether);
+          return true;
+        }
+        // An agent may have been added while that was judged.
+        const movedLate = takeNextAssignment(replyText, resultSummary);
+        if (movedLate === 'waits') return false;
+        if (movedLate === 'started') return true;
+
+        if (evaluated.pendingNext && evaluated.closure) {
+          const pending = set({
+            status: 'waiting',
+            currentStep: null,
+            summary: replyText,
+            resultSummary: resultSummary ?? null,
+            closure: evaluated.closure,
+            ...(evaluated.actualBranch ? { branch: evaluated.actualBranch } : {}),
+            ...(evaluated.pushState ? { pushState: evaluated.pushState } : {}),
+            ...(evaluated.unpushedCommits !== undefined
+              ? { unpushedCommits: evaluated.unpushedCommits }
+              : {}),
+            ...(evaluated.workspaceState ? { workspaceState: evaluated.workspaceState } : {}),
+            durationMs: accumulateDuration(),
+          });
+          this.upsertReviewItem(pending, evaluated.closure);
+          releaseRunning();
+          this.settleTaskEnded(pending);
+          return false;
+        }
+
+        this.options.ledger.needsYou.remove(reviewItemId(task.id));
+        const done = set({
+          status: 'done',
+          currentStep: null,
+          summary: replyText,
+          resultSummary: resultSummary ?? null,
+          closure: null,
+          ...(evaluated.actualBranch ? { branch: evaluated.actualBranch } : {}),
+          ...(evaluated.pushState ? { pushState: evaluated.pushState } : {}),
+          ...(evaluated.unpushedCommits !== undefined
+            ? { unpushedCommits: evaluated.unpushedCommits }
+            : {}),
+          ...(evaluated.workspaceState ? { workspaceState: evaluated.workspaceState } : {}),
+          durationMs: accumulateDuration(),
+        });
+        releaseRunning();
+        this.settleTaskEnded(done);
+        return false;
+      };
+
       // An interrupt that arrived while preparing the workspace supersedes the initial turn
       // before the worker starts, instead of being cleared when entering the loop.
-      if (control.interrupts.length > 0) {
-        await startPendingInterrupt({ finishCurrentAsInterrupted: true });
+      const early = control.inbox.nextInterrupt();
+      if (early) {
+        await startPending(early, { cutShort: true });
         restarted = true;
       }
 
@@ -1722,9 +2263,43 @@ export class TaskRunner {
           turnStartedAt = Date.now();
           set({
             status: 'running',
-            currentStep: t('task.step.newInstruction'),
+            currentStep: restartStep,
             startedAt: turnStartedAt,
           });
+          restartStep = t('task.step.newInstruction');
+        }
+        control.together = tasks.unfinishedTogether(task.id).length > 0;
+        if (control.together) {
+          const outcome = await this.runTogether({
+            task: tasks.get(task.id)!,
+            workspace,
+            watched,
+            signal,
+            control,
+            research,
+            contextTaskIds: effectiveContextTaskIds,
+            stagedContextFiles,
+            stagedSkills,
+            skillIds: effectiveSkillIds,
+          });
+          turnNum = outcome.turnNum;
+          if (signal.aborted) throw new Stopped();
+          control.together = false;
+          turnNewImages = [];
+          turnNewFiles = [];
+          if (outcome.error !== undefined) {
+            const failed = set({
+              status: 'failed',
+              currentStep: null,
+              durationMs: accumulateDuration(),
+              error: outcome.error,
+            });
+            releaseRunning();
+            this.settleTaskEnded(failed);
+            return;
+          }
+          if (!(await settleOrGoOn(outcome.text, outcome.text, true))) return;
+          continue;
         }
         const phase = new AbortController();
         control.phase = phase;
@@ -1733,12 +2308,8 @@ export class TaskRunner {
         const noteDenial = (reason: 'denied' | 'expired' | 'blocked') => {
           turnDenial = reason;
         };
-        const grantedMcp = this.options.mcpGateway?.grantTask({
-          taskId: task.id,
-          runtime: runtime.name,
-          watched,
-          signal: phaseSignal,
-          onAsk: (what) => {
+        const asks = {
+          onAsk: (what: string) => {
             tasks.update(task.id, {
               status: 'waiting',
               currentStep: t('task.waitingFor', { what }),
@@ -1749,6 +2320,23 @@ export class TaskRunner {
               tasks.update(task.id, { status: 'running', currentStep: t('task.step.working') });
             }
           },
+        };
+        const handOver = this.handOverTool({
+          taskId: task.id,
+          runtime: runtime.name,
+          turnNum,
+          watched,
+          signal: phaseSignal,
+          control,
+          ...asks,
+        });
+        const grantedMcp = this.options.mcpGateway?.grantTask({
+          taskId: task.id,
+          runtime: runtime.name,
+          watched,
+          signal: phaseSignal,
+          ...asks,
+          ...(handOver ? { own: [handOver.tool] } : {}),
           onDeny: noteDenial,
         });
         let turnReportedUsage = false;
@@ -1813,22 +2401,26 @@ export class TaskRunner {
           grantedMcp?.revoke();
           throw new Stopped();
         }
-        if (phase.signal.aborted && control.interrupts.length > 0) {
+        const beforeRun = phase.signal.aborted ? control.inbox.nextInterrupt() : undefined;
+        if (beforeRun) {
           control.phase = undefined;
           grantedMcp?.revoke();
-          await startPendingInterrupt({ finishCurrentAsInterrupted: true });
+          await startPending(beforeRun, { cutShort: true });
           continue;
         }
         let runtimeAbortedByInterrupt = false;
         let turn: Awaited<ReturnType<WorkerRuntime['run']>> | undefined;
         try {
           turn = await runtime.run(builtTurn);
+          if (turn.stopReason !== 'end_turn') handOver?.cancel();
+          await handOver?.settled();
         } catch (err) {
+          handOver?.cancel();
           if (
             !signal.aborted &&
             !(err instanceof SessionResumeError) &&
             phase.signal.aborted &&
-            control.interrupts.length > 0
+            control.inbox.interrupted
           ) {
             runtimeAbortedByInterrupt = true;
           } else {
@@ -1856,8 +2448,12 @@ export class TaskRunner {
         }
         if (signal.aborted) throw new Stopped();
         control.phase = undefined;
-        if (runtimeAbortedByInterrupt || (phase.signal.aborted && control.interrupts.length > 0)) {
-          await startPendingInterrupt({ finishCurrentAsInterrupted: true });
+        const duringRun =
+          runtimeAbortedByInterrupt || phase.signal.aborted
+            ? control.inbox.nextInterrupt()
+            : undefined;
+        if (duringRun) {
+          await startPending(duringRun, { cutShort: true });
           continue;
         }
         const completedTurn = turn!;
@@ -1905,11 +2501,12 @@ export class TaskRunner {
             isInPlaceWorkspace,
           );
           if (signal.aborted) throw new Stopped();
-          if (control.interrupts.length > 0) {
-            await startPendingInterrupt({
-              finishCurrentAsInterrupted: false,
-              ...(normalizedTurnText ? { summary: normalizedTurnText } : {}),
-            });
+          const interrupt = control.inbox.nextInterrupt();
+          if (interrupt) {
+            await startPending(
+              interrupt,
+              normalizedTurnText ? { summary: normalizedTurnText } : {},
+            );
             continue;
           }
           const failed = set({
@@ -1946,11 +2543,9 @@ export class TaskRunner {
             isInPlaceWorkspace,
           );
           if (signal.aborted) throw new Stopped();
-          if (control.interrupts.length > 0) {
-            await startPendingInterrupt({
-              finishCurrentAsInterrupted: false,
-              summary: normalizedTurnText,
-            });
+          const interrupt = control.inbox.nextInterrupt();
+          if (interrupt) {
+            await startPending(interrupt, { summary: normalizedTurnText });
             continue;
           }
           const failed = set({
@@ -1966,133 +2561,7 @@ export class TaskRunner {
           return;
         }
 
-        // Immediate interrupts take precedence over queued instructions and must never be lost.
-        if (signal.aborted) throw new Stopped();
-        if (control.interrupts.length > 0) {
-          await startPendingInterrupt({ finishCurrentAsInterrupted: false, summary: replyText });
-          continue;
-        }
-
-        // If the user queued a follow-up while this turn was running, run it next with context!
-        if (tasks.queued(task.id).length > 0) {
-          if (await startNextQueued(replyText)) continue;
-        }
-
-        const resultSummary = await this.collectResultSummary(
-          workspace,
-          research,
-          replyText,
-          isInPlaceWorkspace,
-        );
-        // Lazy branch promotion: detached git worktrees stay branchless while clean (zero local
-        // branch pollution) and automatically attach a task branch once edits or commits appear, so
-        // any task can inspect on Turn 1 and edit/commit/push on Turn 2+ in the same workspace.
-        if (workspace.baseCommit && !workspace.branch && existsSync(workspace.path)) {
-          const changed = await hasWorkspaceChanges(workspace.path, workspace.baseCommit);
-          if (changed) {
-            workspace.branch = await ensureWorkspaceBranch(workspace.path, task.id);
-          }
-        }
-
-        if (signal.aborted) throw new Stopped();
-        if (control.interrupts.length > 0) {
-          await startPendingInterrupt({ finishCurrentAsInterrupted: false, summary: replyText });
-          continue;
-        }
-        if (tasks.queued(task.id).length > 0) {
-          if (await startNextQueued(replyText)) continue;
-        }
-
-        const latestBeforeEval = tasks.get(task.id) ?? task;
-        const currentTurnPrompt = followUpPrompt?.trim() || latestBeforeEval.goal;
-        const evaluated = await evaluateTaskClosure({
-          taskId: task.id,
-          title: latestBeforeEval.title,
-          goal: latestBeforeEval.goal,
-          turnPrompt: currentTurnPrompt,
-          turnNum,
-          replyText: normalizedTurnText || replyText,
-          watched,
-          ...(latestBeforeEval.origin ? { origin: latestBeforeEval.origin } : {}),
-          workspacePath: workspace.path,
-          ...(isInPlaceWorkspace ? { inPlace: true } : {}),
-          ...(workspace.branch ? { branch: workspace.branch } : {}),
-          ...(workspace.baseCommit ? { baseCommit: workspace.baseCommit } : {}),
-          ...(hadCompletedTurnBeforeRun ? { hasPriorCompletedTurn: true } : {}),
-          ...(beforeGit ? { beforeGit } : {}),
-          ...(workspace.repos
-            ? {
-                repos: workspace.repos.map((r) => ({
-                  path: join(workspace.path, r.dir),
-                  baseCommit: r.baseCommit,
-                  ...(r.branch ? { branch: r.branch } : {}),
-                  access: r.access,
-                  ...(r.localFolder ? { localFolder: true } : {}),
-                  ...(beforeReposGit.has(r.dir) ? { beforeGit: beforeReposGit.get(r.dir)! } : {}),
-                })),
-              }
-            : {}),
-          ...(latestBeforeEval.prUrl ? { prUrl: latestBeforeEval.prUrl } : {}),
-          ...(resultSummary ? { resultSummary } : {}),
-          ...(this.options.enabledCapabilities
-            ? { enabledCapabilities: this.options.enabledCapabilities() }
-            : {}),
-          ...(this.options.judgeClosure ? { judgeClosure: this.options.judgeClosure } : {}),
-        });
-        if (evaluated.actualBranch) {
-          workspace.branch = evaluated.actualBranch;
-        }
-
-        // Synchronous critical section: drain any interrupt or queued instruction that arrived
-        // during closure evaluation before marking the task settled and releasing `running`.
-        if (signal.aborted) throw new Stopped();
-        if (control.interrupts.length > 0) {
-          await startPendingInterrupt({ finishCurrentAsInterrupted: false, summary: replyText });
-          continue;
-        }
-        if (tasks.queued(task.id).length > 0) {
-          if (await startNextQueued(replyText)) continue;
-        }
-
-        if (evaluated.pendingNext && evaluated.closure) {
-          const pending = set({
-            status: 'waiting',
-            currentStep: null,
-            summary: replyText,
-            resultSummary: resultSummary ?? null,
-            closure: evaluated.closure,
-            ...(evaluated.actualBranch ? { branch: evaluated.actualBranch } : {}),
-            ...(evaluated.pushState ? { pushState: evaluated.pushState } : {}),
-            ...(evaluated.unpushedCommits !== undefined
-              ? { unpushedCommits: evaluated.unpushedCommits }
-              : {}),
-            ...(evaluated.workspaceState ? { workspaceState: evaluated.workspaceState } : {}),
-            durationMs: accumulateDuration(),
-          });
-          this.upsertReviewItem(pending, evaluated.closure);
-          releaseRunning();
-          this.settleTaskEnded(pending);
-          return;
-        }
-
-        this.options.ledger.needsYou.remove(reviewItemId(task.id));
-        const done = set({
-          status: 'done',
-          currentStep: null,
-          summary: replyText,
-          resultSummary: resultSummary ?? null,
-          closure: null,
-          ...(evaluated.actualBranch ? { branch: evaluated.actualBranch } : {}),
-          ...(evaluated.pushState ? { pushState: evaluated.pushState } : {}),
-          ...(evaluated.unpushedCommits !== undefined
-            ? { unpushedCommits: evaluated.unpushedCommits }
-            : {}),
-          ...(evaluated.workspaceState ? { workspaceState: evaluated.workspaceState } : {}),
-          durationMs: accumulateDuration(),
-        });
-        releaseRunning();
-        this.settleTaskEnded(done);
-        return;
+        if (!(await settleOrGoOn(replyText, normalizedTurnText, false))) return;
       }
     } catch (err) {
       control.phase = undefined;
@@ -2100,7 +2569,9 @@ export class TaskRunner {
       let settled: TaskRecord;
       if (err instanceof Stopped || signal.aborted) {
         tasks.stopTurn(task.id, turnNum);
-        const hasPriorDone = tasks.hasCompletedTurn(task.id, turnNum);
+        // With several agents, an earlier agent's finished turn does not make the task finished.
+        const hasPriorDone =
+          !tasks.get(task.id)?.assignments && tasks.hasCompletedTurn(task.id, turnNum);
         settled = hasPriorDone
           ? set({
               status: 'done',
@@ -2147,6 +2618,291 @@ export class TaskRunner {
       releaseRunning();
       this.settleTaskEnded(settled);
     }
+  }
+
+  /**
+   * Run the agents that work at the same time, each in its own copy of the workspace, until all of
+   * them are done or have failed. One that fails does not cut the others short, and what is done
+   * stays done when the rest is tried again.
+   */
+  private async runTogether(run: {
+    task: TaskRecord;
+    workspace: Workspace;
+    watched: boolean;
+    signal: AbortSignal;
+    control: TurnControl;
+    research: ResearchTracker;
+    contextTaskIds: string[];
+    stagedContextFiles: Map<string, { path: string; stagedPath: string }[]>;
+    stagedSkills: readonly StagedSkill[];
+    skillIds: readonly string[] | undefined;
+  }): Promise<{ text: string; turnNum: number; error?: string }> {
+    const { task, workspace, signal } = run;
+    const { tasks, usage } = this.options.ledger;
+    const turns = tasks.turns(task.id);
+    const open = tasks
+      .unfinishedTogether(task.id)
+      .map((part) => ({ part, turnNum: turns.findLast((tr) => tr.assignment === part.idx)!.num }));
+    const folder = copiesFolder(this.options.workspaces, task.id);
+
+    // The task waits for the user while any of its agents does.
+    const asking = new Map<number, string>();
+    const working = t('task.together.working', { runtimes: runtimeNames(open.map((o) => o.part)) });
+    const showAsking = () => {
+      const [what] = asking.values();
+      if (signal.aborted) return;
+      tasks.update(
+        task.id,
+        what === undefined
+          ? { status: 'running', currentStep: working }
+          : { status: 'waiting', currentStep: t('task.waitingFor', { what }) },
+      );
+    };
+    const copies = new Map<number, WorkspaceCopy>();
+
+    const runOne = async (
+      part: TaskAssignment & { idx: number },
+      turnNum: number,
+    ): Promise<string | undefined> => {
+      const copy = copies.get(part.idx)!;
+      const runtime = this.usableRuntime(part.runtime);
+      let denial: 'denied' | 'expired' | 'blocked' | undefined;
+      const onDeny = (reason: 'denied' | 'expired' | 'blocked') => {
+        denial = reason;
+      };
+      const hooks = {
+        ask: (what: string) => {
+          asking.set(turnNum, what);
+          showAsking();
+        },
+        answered: () => {
+          if (asking.delete(turnNum)) showAsking();
+        },
+      };
+      const asks = { onAsk: hooks.ask, onAskEnd: hooks.answered };
+      const handOver = this.handOverTool({
+        taskId: task.id,
+        runtime: runtime.name,
+        turnNum,
+        watched: run.watched,
+        signal,
+        control: run.control,
+        ...asks,
+      });
+      const grant = this.options.mcpGateway?.grantTask({
+        taskId: task.id,
+        runtime: runtime.name,
+        watched: run.watched,
+        signal,
+        ...asks,
+        ...(handOver ? { own: [handOver.tool] } : {}),
+        onDeny,
+      });
+      let reported = false;
+      const onUsage: NonNullable<WorkerTurn['onUsage']> = (sample) => {
+        try {
+          const sum =
+            Math.max(0, sample.input) +
+            Math.max(0, sample.output) +
+            Math.max(0, sample.cacheRead ?? 0) +
+            Math.max(0, sample.cacheWrite ?? 0);
+          const total = sum > 0 ? sum : Math.max(0, sample.total ?? 0);
+          if (total <= 0) return;
+          reported = true;
+          const model = sample.model ?? part.model;
+          usage.record({
+            source: 'task',
+            runtime: runtime.name,
+            ...(sample.provider ? { provider: sample.provider } : {}),
+            ...(model ? { model } : {}),
+            taskId: task.id,
+            turnNum,
+            reported: true,
+            input: sample.input,
+            output: sample.output,
+            cacheRead: sample.cacheRead ?? 0,
+            cacheWrite: sample.cacheWrite ?? 0,
+            total,
+            calls: sample.calls ?? 1,
+          });
+        } catch {
+          // Usage tracking must never disrupt worker execution.
+        }
+      };
+      let result: Awaited<ReturnType<WorkerRuntime['run']>>;
+      try {
+        result = await runtime.run(
+          await this.turn(
+            task.id,
+            runtime,
+            copy,
+            run.watched,
+            signal,
+            false,
+            turnNum,
+            undefined,
+            listStagedWorkspaceImages(copy.path),
+            listStagedWorkspaceFiles(copy.path),
+            readStagedBriefReferences(copy.path),
+            run.contextTaskIds,
+            run.stagedContextFiles,
+            run.stagedSkills,
+            run.skillIds,
+            [],
+            [],
+            grant,
+            run.research,
+            onDeny,
+            onUsage,
+            { idx: part.idx, ...hooks },
+          ),
+        );
+        if (result.stopReason !== 'end_turn') handOver?.cancel();
+        await handOver?.settled();
+      } finally {
+        handOver?.cancel();
+        hooks.answered();
+        grant?.revoke();
+      }
+      if (!reported)
+        usage.record({
+          source: 'task',
+          runtime: runtime.name,
+          ...(part.model ? { model: part.model } : {}),
+          taskId: task.id,
+          turnNum,
+          reported: false,
+        });
+      if (signal.aborted) throw new Stopped();
+      const written = result.text ? rewriteWorkspaceMarkdownImagePaths(result.text, copy.path) : '';
+      const problem =
+        result.stopReason === 'cancelled' || (denial !== undefined && !written)
+          ? t(
+              denial === 'denied'
+                ? 'task.cancelledByDenial'
+                : denial === 'expired'
+                  ? 'task.cancelledByExpiry'
+                  : denial === 'blocked'
+                    ? 'task.cancelledByBlock'
+                    : 'task.cancelledByWorker',
+            )
+          : result.stopReason === 'refusal'
+            ? t('task.refused')
+            : result.stopReason === 'max_turn_requests'
+              ? t('task.tooManyTurns')
+              : undefined;
+      if (problem) {
+        tasks.finishTurn(task.id, turnNum, written || problem);
+        return problem;
+      }
+      const kept = await keepChanges(workspace, copy, part.idx, runtime.name);
+      if (signal.aborted) throw new Stopped();
+      const reply = (kept ? followMoved(written, kept.moved) : written) || t('task.noSummary');
+      if (written)
+        tasks.step(task.id, {
+          kind: 'message',
+          title: t('task.step.reply'),
+          status: 'done',
+          detail: reply,
+          turn: turnNum,
+        });
+      if (kept)
+        tasks.step(task.id, {
+          kind: 'tool',
+          title: t(copy.baseTree ? 'task.together.keptPatch' : 'task.together.keptFiles', {
+            count: kept.files,
+            path: kept.path,
+          }),
+          status: 'done',
+          turn: turnNum,
+        });
+      const images = kept
+        ? collectNewWorkspaceImages(workspace.path, new Map()).filter((image) =>
+            [...kept.moved.values()].includes(image.path),
+          )
+        : [];
+      tasks.finishTurn(task.id, turnNum, reply, Date.now(), images);
+      tasks.finishTogether(task.id, part.idx);
+      return undefined;
+    };
+
+    const problems: { part: TaskAssignment & { idx: number }; message: string }[] = [];
+    try {
+      tasks.update(task.id, { currentStep: working });
+      // One after another: git locks the repository while it adds a worktree.
+      for (const { part } of open) {
+        if (signal.aborted) throw new Stopped();
+        copies.set(part.idx, await copyWorkspace(workspace, join(folder, String(part.idx + 1))));
+      }
+      await Promise.all(
+        open.map(async ({ part, turnNum }) => {
+          let message: string | undefined;
+          try {
+            message = await runOne(part, turnNum);
+          } catch (err) {
+            if (signal.aborted) return;
+            message = err instanceof UserError ? err.message : t('task.failed');
+            if (!(err instanceof UserError))
+              tasks.step(task.id, {
+                kind: 'tool',
+                title: t('task.step.error'),
+                status: 'failed',
+                detail: (err as Error).message,
+                turn: turnNum,
+              });
+            tasks.finishTurn(task.id, turnNum, undefined);
+          } finally {
+            // Only now that the reply is kept, so the text does not vanish in between.
+            this.clearTaskDrafts(task.id, turnNum);
+          }
+          if (message !== undefined) problems.push({ part, message });
+        }),
+      );
+    } finally {
+      if (signal.aborted)
+        for (const { part, turnNum } of open)
+          if (tasks.unfinishedTogether(task.id).some((left) => left.idx === part.idx))
+            tasks.stopTurn(task.id, turnNum);
+      for (const copy of copies.values()) await removeCopy(workspace, copy.path).catch(() => {});
+      rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+    }
+
+    const left = tasks.unfinishedTogether(task.id);
+    // The task shows the agent that is not done, so trying another one means instead of it.
+    if (left[0]) tasks.update(task.id, { runtime: left[0].runtime });
+    // A stop closes this turn, so it must be one that was not done.
+    const turnNum = open.find((o) => left.some((p) => p.idx === o.part.idx))?.turnNum;
+    if (problems.length > 0) {
+      return {
+        text: '',
+        turnNum: turnNum!,
+        error: problems
+          .map(({ part, message }) =>
+            t('task.together.failed', { runtime: part.runtime, reason: message }),
+          )
+          .join('\n'),
+      };
+    }
+    const current = tasks.get(task.id)!;
+    const { stage, idx } = assignmentAt(current)!;
+    const last = stage.at(-1)!;
+    // From here on the task is on the last of them, in its own workspace and a new session.
+    tasks.update(task.id, {
+      runtime: last.runtime,
+      model: last.model ?? null,
+      thinking: last.thinking ?? null,
+      sessionId: null,
+      sessionKept: false,
+    });
+    const replies = tasks.turns(task.id);
+    const text = stage
+      .map((part, offset) => {
+        const at = idx - stage.length + 1 + offset;
+        const reply = replies.findLast((tr) => tr.assignment === at && tr.reply)?.reply ?? '';
+        return `## ${part.runtime} ${part.title}\n\n${reply}`;
+      })
+      .join('\n\n');
+    return { text, turnNum: turnNum ?? open.at(-1)!.turnNum };
   }
 
   /** Collect structured concise result summary (conclusion + changed/output file counts) at turn end. */
@@ -2405,14 +3161,55 @@ export class TaskRunner {
     research?: ResearchTracker,
     onDeny?: (reason: 'denied' | 'expired' | 'blocked') => void,
     onUsage?: WorkerTurn['onUsage'],
+    /** For one of several agents that work at the same time: its part, and who hears it ask. */
+    own?: { idx: number; ask: (what: string) => void; answered: () => void },
   ): Promise<WorkerTurn> {
     const { gate, ledger } = this.options;
     const tasks = ledger.tasks;
     const current = tasks.get(taskId)!;
-    const priorTurns = tasks
-      .turns(taskId)
-      .filter((tr) => tr.num < turnNum && Boolean(tr.reply))
-      .map((tr) => ({ num: tr.num, prompt: tr.prompt, reply: tr.reply! }));
+    // Agents that run at the same time may name their steps alike.
+    const stepId = (id: string) => (own ? `${turnNum}:${id}` : id);
+    const turns = tasks.turns(taskId).filter((tr) => tr.num < turnNum && Boolean(tr.reply));
+    const part = own
+      ? { idx: own.idx, current: current.assignments![own.idx]! }
+      : assignmentAt(current);
+    const stage = own ? stageAround(current.assignments!, own.idx) : undefined;
+    // This agent's own earlier turns. What the agents before it wrote comes in full, separately.
+    const ownTurns = part ? turns.filter((tr) => tr.assignment === part.idx) : turns;
+    const assignment = part
+      ? {
+          instruction: part.current.instruction,
+          earlier: await Promise.all(
+            current.assignments!.slice(0, stage?.start ?? part.idx).map(async (earlier, idx) => ({
+              runtime: earlier.runtime,
+              title: earlier.title,
+              ...((note) => (note ? { changes: note } : {}))(changesNote(workspace.path, idx)),
+              ...(await stageHandoverOutput(
+                workspace,
+                idx,
+                turns.filter(
+                  (tr) =>
+                    tr.assignment === idx &&
+                    !tr.stopped &&
+                    tr.reply !== t('task.turnInterruptedReply'),
+                ),
+              )),
+            })),
+          ),
+          later: current
+            .assignments!.slice((stage?.end ?? part.idx) + 1)
+            .map((later) => ({ runtime: later.runtime, title: later.title })),
+          ...(stage
+            ? {
+                alongside: current
+                  .assignments!.slice(stage.start, stage.end + 1)
+                  .filter((_one, offset) => stage.start + offset !== part.idx)
+                  .map((one) => ({ runtime: one.runtime, title: one.title })),
+              }
+            : {}),
+        }
+      : undefined;
+    const priorTurns = ownTurns.map((tr) => ({ num: tr.num, prompt: tr.prompt, reply: tr.reply! }));
     const needsPriorTurnsFile =
       priorTurns.length > PRIOR_SUMMARY_INLINE_COUNT ||
       priorTurns.some((tr) => tr.reply.trim().length > PRIOR_SUMMARY_INLINE_MAX);
@@ -2438,9 +3235,11 @@ export class TaskRunner {
       }
     }
 
+    if (part) again = ownTurns.length > 0;
     const hasContinuation = again || recentSummaries.length > 0 || laterInstructions.length > 0;
     const brief: TaskBrief = {
       goal: current.goal,
+      ...(assignment ? { assignment } : {}),
       references,
       referencedTasks,
       images,
@@ -2471,6 +3270,7 @@ export class TaskRunner {
         : {}),
     };
 
+    const setup = own ? part!.current : current;
     const prompt = renderTaskBrief(brief, runtime.briefProfile ?? DEFAULT_BRIEF_PROFILE);
     const effectiveFollowUp = followUpPrompt
       ? renderFollowUpDelta(followUpPrompt, {
@@ -2490,9 +3290,9 @@ export class TaskRunner {
       ...(mcpGateway ? { mcpGateway } : {}),
       ...(effectiveFollowUp ? { followUpPrompt: effectiveFollowUp } : {}),
       ...(turnNewImages.length > 0 ? { followUpImages: [...turnNewImages] } : {}),
-      ...(current.sessionId ? { sessionId: current.sessionId } : {}),
-      ...(current.model ? { model: current.model } : {}),
-      ...(current.thinking ? { thinking: current.thinking } : {}),
+      ...(current.sessionId && !own ? { sessionId: current.sessionId } : {}),
+      ...(setup.model ? { model: setup.model } : {}),
+      ...(setup.thinking ? { thinking: setup.thinking } : {}),
       approvalMode: gate.mode(),
       ...(readWorkerConfig(ledger, runtime.name).approvalMode
         ? { workerApprovalMode: readWorkerConfig(ledger, runtime.name).approvalMode! }
@@ -2523,16 +3323,18 @@ export class TaskRunner {
         ledger.audit.settle(auditId, entry.outcome, entry.detail);
       },
       onSessionId: (sessionId) => {
+        // The task has room for one session, and this one belongs to a copy that goes away.
+        if (own) return;
         tasks.update(taskId, { sessionId, sessionKept: true });
       },
       onSessionState: (state) => {
-        if (turnNum > 1) {
+        if (turnNum > 1 && !own) {
           tasks.setTurnSessionFresh(taskId, turnNum, state === 'fresh');
         }
       },
       onRuntimeMeta: (meta) => {
         const latest = tasks.get(taskId);
-        if (!latest) return;
+        if (!latest || own) return;
         const change: { model?: string; thinking?: string } = {};
         if (meta.model && meta.model !== latest.model) change.model = meta.model;
         if (meta.thinking && meta.thinking !== latest.thinking) change.thinking = meta.thinking;
@@ -2549,6 +3351,7 @@ export class TaskRunner {
             watched,
             signal,
             onAsk: () => {
+              if (own) return own.ask(action.what);
               tasks.update(taskId, {
                 status: 'waiting',
                 currentStep: t('task.waitingFor', { what: action.what }),
@@ -2557,7 +3360,8 @@ export class TaskRunner {
           },
         );
         // Once answered, the "waiting for you" step goes right away, not when the task ends.
-        if (tasks.get(taskId)?.status === 'waiting')
+        if (own) own.answered();
+        else if (tasks.get(taskId)?.status === 'waiting')
           tasks.update(taskId, { status: 'running', currentStep: t('task.step.working') });
         if (!outcome.run) {
           if (
@@ -2576,6 +3380,8 @@ export class TaskRunner {
       },
       step: (step) => {
         const kind = step.kind ?? 'tool';
+        // Every CLI writes a tool's name its own way; this one is ours, so it gets plain words.
+        const title = step.title.includes(HAND_OVER_TOOL) ? t('task.handOver.calling') : step.title;
         // The title names the command or file; while a step runs its detail is the tool's input.
         // Once it settles the detail is output, which can name any path, so it is not read then.
         const outsideWorkspace =
@@ -2589,10 +3395,10 @@ export class TaskRunner {
             ? rewriteWorkspaceMarkdownImagePaths(step.detail, workspace.path)
             : step.detail;
         tasks.step(taskId, {
-          externalId: step.id,
+          externalId: stepId(step.id),
           kind,
           ...(step.category ? { category: step.category } : {}),
-          title: step.title,
+          title,
           status: step.status,
           ...(stepDetail === undefined ? {} : { detail: stepDetail }),
           turn: turnNum,
@@ -2600,29 +3406,31 @@ export class TaskRunner {
         });
         if ((kind === 'text' || kind === 'thought') && step.status !== 'running') {
           this.pushTaskDraftDelta(taskId, turnNum, {
-            itemId: step.id,
+            itemId: stepId(step.id),
             kind: kind === 'thought' ? 'thought' : 'text',
             delta: '',
             done: true,
           });
         } else if (kind === 'tool' && step.status !== 'running') {
           this.pushTaskDraftDelta(taskId, turnNum, {
-            itemId: step.id,
+            itemId: stepId(step.id),
             kind: 'tool_output',
             delta: '',
             done: true,
           });
         }
-        if (kind === 'tool' && step.status === 'running' && step.title)
-          tasks.update(taskId, { currentStep: step.title });
+        // With several at work, the step names them rather than whoever moved last.
+        if (kind === 'tool' && step.status === 'running' && step.title && !own)
+          tasks.update(taskId, { currentStep: title });
         if (kind === 'tool' && (step.status === 'done' || step.status === 'failed')) {
           research?.checkFile();
         }
       },
       onDelta: (delta) => {
-        this.pushTaskDraftDelta(taskId, turnNum, delta);
+        this.pushTaskDraftDelta(taskId, turnNum, { ...delta, itemId: stepId(delta.itemId) });
       },
       onPlan: (entries) => {
+        if (own) return;
         research?.setNativePlan(entries);
       },
       onSources: (sources) => {
@@ -2995,16 +3803,21 @@ export class TaskRunner {
 
 class Stopped extends Error {}
 
-interface PendingInterrupt {
-  text: string;
-  attachments?: TaskAttachmentInput[] | undefined;
-}
-
 /**
  * How an interrupting instruction reaches a running task: it stops the current phase (the worker's
  * turn, or the push waiting on its card) and carries pending instructions for immediate follow-up.
  */
+/** `claude、codex`, for what several agents do at the same time. */
+const runtimeNames = (parts: readonly Pick<TaskAssignment, 'runtime'>[]): string =>
+  parts.map((part) => part.runtime).join(t('handoff.listSeparator'));
+
 interface TurnControl {
   phase?: AbortController | undefined;
-  interrupts: PendingInterrupt[];
+  inbox: RunInbox;
+  /** Only pushes what is there; no agent is working. */
+  pushing?: boolean;
+  /** Several agents are working at the same time. */
+  together?: boolean;
+  /** How many parts the agents at work have brought in, so the next ones go after those. */
+  broughtIn?: number;
 }

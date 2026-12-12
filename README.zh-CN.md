@@ -7,7 +7,7 @@
 
 > 持续开发中：守护进程（daemon）与 Web、桌面端（Electron）、移动端（Expo / Android）均可运行，支持设备配对与远程访问。目前尚未发布正式稳定版，滚动预发布安装包见 [GitHub Releases](https://github.com/ginkolic/quokka/releases)。
 
-一个运行在你自己电脑或服务器上的个人助手。你只需要和一位助手对话；它帮你盯着重要事项，把具体工作分派给合适的外部 Agent（目前已接入 `agy`、`pi`、`Codex`，复用你本地已配好的 CLI），只在需要你拍板或审批时才来找你。
+一个运行在你自己电脑或服务器上的个人助手。你只需要和一位助手对话；它帮你盯着重要事项，把具体工作分派给合适的外部 Agent（目前已接入 `agy`、`pi`、`Codex`、`Claude Code`，复用你本地已配好的 CLI），只在需要你拍板或审批时才来找你。
 
 ![Quokka 今天页预览](apps/web/test/screens/baseline/today-desktop-light.png)
 

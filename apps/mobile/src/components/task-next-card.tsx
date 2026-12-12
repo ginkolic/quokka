@@ -2,6 +2,7 @@
 // Mirrors web's TaskNextCard using native Expo tokens: amber-bordered card for `pending-next`
 // with full-width primary dynamic action, quiet alternative rows, and two-column universal
 // closure buttons (settle / discard); quiet external-wait card for `watching`.
+import { pendingHandover } from '@quokka/client-core';
 import type { DynamicNextAction, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import * as WebBrowser from 'expo-web-browser';
@@ -37,7 +38,8 @@ export function MobileTaskNextCard({ task, offline = false }: MobileTaskNextCard
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [error, setError] = useState<string | undefined>();
 
-  if (!closure) return null;
+  // Waiting between two agents is one row above the composer, not a choice at the end.
+  if (!closure || pendingHandover(task)) return null;
 
   const busy = busyId !== undefined;
   const canDiscard = task.workspaceState !== 'cleaned';

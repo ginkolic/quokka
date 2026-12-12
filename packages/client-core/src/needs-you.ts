@@ -555,9 +555,14 @@ export const instructTask = (
     attachmentIds?: string[];
     model?: string;
     thinking?: string;
+    /** Start the next agent on a task that waits to be handed over; `text` goes to that agent. */
+    handover?: boolean;
+    /** On a task that is not running: the agent that carries on from here. */
+    runtime?: string;
   } = {},
 ) => {
-  const { mode, freshSession, attachmentIds, model, thinking, ...callOpts } = options;
+  const { mode, freshSession, attachmentIds, model, thinking, handover, runtime, ...callOpts } =
+    options;
   const body: {
     text?: string;
     mode?: 'queue' | 'interrupt';
@@ -565,7 +570,11 @@ export const instructTask = (
     attachmentIds?: string[];
     model?: string;
     thinking?: string;
+    handover?: boolean;
+    runtime?: string;
   } = {};
+  if (handover) body.handover = true;
+  if (runtime) body.runtime = runtime;
   if (text) body.text = text;
   if (mode) body.mode = mode;
   if (freshSession !== undefined) body.freshSession = freshSession;
@@ -1505,6 +1514,8 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
         attachmentIds?: string[];
         model?: string;
         thinking?: string;
+        handover?: boolean;
+        runtime?: string;
       },
     ) => instructTask(id, text, opts(o)),
     promoteQueuedInstruction: (id: string, queueId: string, o?: CallOptions) =>

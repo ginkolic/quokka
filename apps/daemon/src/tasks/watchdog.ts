@@ -78,7 +78,7 @@ interface WatchdogTaskRow {
   closure: string | null;
 }
 
-const NON_AUTONOMOUS_MODES = new Set(['ask', 'default', 'untrusted', 'on-request']);
+const NON_AUTONOMOUS_MODES = new Set(['ask', 'default', 'untrusted', 'on-request', 'acceptEdits']);
 
 function defaultIsAutonomousMode(ledger: Ledger, runtime: string): boolean {
   if (runtime === 'builtin') {
@@ -89,6 +89,7 @@ function defaultIsAutonomousMode(ledger: Ledger, runtime: string): boolean {
   if (configured) return !NON_AUTONOMOUS_MODES.has(configured);
   if (runtime === 'agy') return true; // agy defaults to `auto`
   if (runtime === 'codex') return false; // codex defaults to `on-request`
+  if (runtime === 'claude') return false; // claude defaults to `acceptEdits`
   const globalMode = ledger.setting('approval.mode') ?? 'ask';
   return globalMode === 'auto' || globalMode === 'full';
 }

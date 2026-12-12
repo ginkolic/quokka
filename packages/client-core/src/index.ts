@@ -119,6 +119,18 @@ export {
   type WatcherHandle,
 } from './needs-you.ts';
 export {
+  assignmentGroups,
+  isAssignmentPrompt,
+  lineupLabel,
+  otherRuntime,
+  pendingHandover,
+  startedLineup,
+  taskLineup,
+  worksTogether,
+  type AssignmentGroup,
+  type LineupItem,
+} from './lineup.ts';
+export {
   BRIEF_CONFIRM_ID,
   SINCE_LEFT_LIMIT,
   answered,

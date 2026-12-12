@@ -369,6 +369,19 @@ function renderRows(
           if (isActive && task.currentStep) {
             bodyLines.push(`Current step: ${escapeClosingTag(task.currentStep, 'task-result')}`);
           }
+          if (task.assignments) {
+            bodyLines.push(
+              `Workers (> in turn, & at the same time): ${escapeClosingTag(
+                task.assignments
+                  .map(
+                    (part, idx) =>
+                      `${idx === 0 ? '' : part.together ? ' & ' : ' > '}${part.runtime}: ${part.title} (${part.state})`,
+                  )
+                  .join(''),
+                'task-result',
+              )}`,
+            );
+          }
           if (task.closure) {
             const reason = task.closure.reasonLabel ? ` (${task.closure.reasonLabel})` : '';
             bodyLines.push(

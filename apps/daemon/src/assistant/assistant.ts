@@ -28,6 +28,7 @@ import { ATTACHMENTS_PER_MESSAGE, isImageAttachment, type AttachmentStore } from
 import { deviceId, type AssistantRuntime } from './config.ts';
 import { buildAssistantContext, contextBudget, createTransformContext } from './context.ts';
 import { maybeSummarizeEpoch } from './epoch.ts';
+import { formatAssignments } from './proposal.ts';
 import type { ChatContextScope } from './store.ts';
 import {
   activity,
@@ -119,7 +120,7 @@ const SYSTEM_PROMPT = [
   '  asks why a confirmation or proposal card appeared, read get_status, list_needs_you, read_task,',
   '  or list_audit (or the [about] card context) and answer strictly from the recorded facts',
   '  (governedBy, workerApprovalMode, approvalPolicy, approvals, reason) instead of guessing.',
-  '  External workers (agy, codex, pi) follow their own native approval settings in Settings →',
+  '  External workers (agy, claude, codex, pi) follow their own native approval settings in Settings →',
   '  Workers—never suggest adding Quokka standing grants for an external worker’s native prompts.',
   '  You cannot modify approval modes, toggle plugins, or revoke grants; direct the user to Settings',
   '  when they ask to change them.',
@@ -146,7 +147,7 @@ const SYSTEM_PROMPT = [
   '  recurs or resolves ambiguity (such as a preferred city/timezone or an ongoing multi-turn goal',
   '  like job prep or an active project), you may add a brief one-line offer at the end asking if',
   '  the user wants you to remember it, and call save_memory only after they confirm.',
-  '- start_task, instruct_task, stop_task,',
+  '- start_task, instruct_task, assign_task, stop_task,',
   '  mark_done, dismiss_item, create_routine, update_routine, run_routine, delete_routine,',
   '  save_memory, forget_memory, push_task and plugin tools that act go through the approval gate.',
   '  Any external write you initiate always asks the user on a confirmation card and never runs',
@@ -179,6 +180,18 @@ const SYSTEM_PROMPT = [
   '  - Omit `branch` unless the user explicitly named a branch or you are clearly starting code edits',
   '    on a repository (Quokka starts on a detached worktree and attaches a branch lazily if edits',
   '    occur). Follow the tool result when replying.',
+  '- Several workers on one task: when the user names more than one worker for one piece of work, or',
+  '  asks one to continue from another’s result ("让 claude 起草方案并交给 codex 实现"), call start_task',
+  '  once with `assignments`, never one task per worker. Quokka hands over by itself. Set together when',
+  '  the user wants workers to work at the same time ("让 claude 和 codex 各出一版"). Set pauseAfter',
+  '  only when the user asked to look at a result first. If a worker they named is unavailable, say so',
+  '  and ask; never swap in another one. When such a task waits and the user says to go on, call',
+  '  instruct_task with handover: true; when they want the result changed, call it without handover.',
+  '  When the user wants another worker to go on with a task that already exists ("再让 codex 审一下",',
+  '  "做完后交给 codex 实现"), running or finished, call assign_task on it instead of start_task. For',
+  '  more from the worker that is on it now, use instruct_task.',
+  '  A worker can also bring in others itself. When the user leaves that to it ("需要的话让它找 codex',
+  '  审查"), start one worker and keep those words in the goal.',
   '- When a [notice] says 没开任务 (the user chose 先不用 on a task proposal), accept it quietly and',
   '  do not keep asking or re-proposing unless the user brings it up again.',
   '- When delegating a task that builds on an earlier task (such as a research report), pass its',
@@ -588,6 +601,12 @@ export class MainAssistant {
             'Update only what the user asked to change, keep all other prior parameters/context intact, and call start_task once.',
             `Previous title: ${card.proposal.title}`,
             `Previous worker: ${worker}`,
+            ...(card.proposal.assignments
+              ? [
+                  'Previous assignments (data; keep unless changed):',
+                  ...formatAssignments(card.proposal.assignments),
+                ]
+              : []),
             `Previous location: ${where}`,
             ...(card.proposal.project ? [`Previous project: ${card.proposal.project}`] : []),
             ...(preservedMetaLines.length > 0

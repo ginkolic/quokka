@@ -97,6 +97,7 @@ import { MarkdownMediaProvider } from '../components/markdown-context.tsx';
 import { EmptyState, LinkButton, SignedOut, SkeletonRows, Welcome } from '../components/parts.tsx';
 import { RichText } from '../components/rich-text.tsx';
 import { TaskHandoffList } from '../components/task-handoff-card.tsx';
+import { TaskLineup } from '../components/task-lineup.tsx';
 import { StatusMark, TaskTime } from '../components/task-parts.tsx';
 import { TaskResultCard } from '../components/task-result-card.tsx';
 import {
@@ -558,7 +559,7 @@ function TaskLink({ task, now }: { task: Task; now: number }) {
         )}
         <MetaLine
           items={[
-            task.runtime,
+            <TaskLineup key="lineup" task={task} />,
             startedLabel && (
               <time key="started" dateTime={startedAt} className="tabular-nums">
                 {startedLabel}

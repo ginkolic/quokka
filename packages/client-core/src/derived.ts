@@ -27,6 +27,7 @@ import {
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { ConversationState, NeedsYouState } from './needs-you.ts';
+import { listeningRuntime, openTurnNums } from './lineup.ts';
 import { clockTime, duration, relativeTime } from './time.ts';
 
 /** The item that asks to confirm the brief's time, as the daemon names it. */
@@ -1389,6 +1390,7 @@ export function taskTurnView(
         ? t('task.step.working')
         : undefined);
 
+  const openTurns = openTurnNums(task, resolvedTurns);
   const turnEntries: TaskTurnEntry[] = resolvedTurns.map((turn) => {
     const isLatest = turn.num === activeTurnNum;
     return {
@@ -1396,8 +1398,10 @@ export function taskTurnView(
       toolSteps: stepsByTurn.get(turn.num) ?? [],
       isLatest,
       isInFlight:
-        isLatest && (task.status === 'queued' || task.status === 'running') && !turn.reply,
-      isWaiting: isLatest && task.status === 'waiting',
+        openTurns.has(turn.num) &&
+        (task.status === 'queued' || task.status === 'running') &&
+        !turn.reply,
+      isWaiting: openTurns.has(turn.num) && task.status === 'waiting',
     };
   });
 
@@ -1543,15 +1547,17 @@ export function buildTaskSessionStream(input: {
   const liveToolOutputs = activeDraftList.filter((d) => d.kind === 'tool_output' && d.text);
 
   let hasStreamingDraft = false;
+  const openTurns = openTurnNums(task, view.turns);
 
   const sessionTurns: TaskSessionTurn[] = view.turns.map((turn, idx) => {
     const isFirst = idx === 0;
     const isLatest = turn.num === view.activeTurnNum;
+    const isOpen = openTurns.has(turn.num);
     const isInFlight =
-      isLatest && (task.status === 'queued' || task.status === 'running') && !turn.reply;
-    const isWaiting = isLatest && task.status === 'waiting';
+      isOpen && (task.status === 'queued' || task.status === 'running') && !turn.reply;
+    const isWaiting = isOpen && task.status === 'waiting';
     const turnSteps = stepsByTurn.get(turn.num) ?? [];
-    const latestToolOutput = isLatest
+    const latestToolOutput = isOpen
       ? liveToolOutputs.findLast((d) => d.turn === turn.num)?.text
       : undefined;
     // Attach live command output to the last running command (or running tool) step.
@@ -1611,7 +1617,7 @@ export function buildTaskSessionStream(input: {
     flushGroup();
 
     let hasStreamingText = false;
-    if (isLatest && activeDraftList.length > 0) {
+    if (isOpen && activeDraftList.length > 0) {
       for (const draft of activeDraftList) {
         if (draft.turn !== turn.num) continue;
         if (draft.kind === 'tool_output') continue;
@@ -1843,7 +1849,10 @@ export function defaultDiffPreviewMode(file: Pick<DiffFile, 'path' | 'status'>):
 
 /** Contextual placeholder for the task follow-up composer, disclosing reclaimed detached copies (#249). */
 export function composerPlaceholder(
-  task: Pick<Task, 'status' | 'repository' | 'branch' | 'workspaceState' | 'closure'>,
+  task: Pick<
+    Task,
+    'status' | 'repository' | 'branch' | 'workspaceState' | 'closure' | 'assignments'
+  >,
   opts?: { phone?: boolean },
 ): string {
   const over =
@@ -1854,6 +1863,8 @@ export function composerPlaceholder(
   if (over && Boolean(task.repository) && task.workspaceState === 'cleaned' && !task.branch) {
     return t('task.p4.composerReclaimed');
   }
+  const agent = listeningRuntime(task);
+  if (agent) return t('task.composerTell', { runtime: agent });
   if (opts?.phone) return t('task.p4.composerPhone');
   return t(over ? 'task.p4.composerEnded' : 'task.p4.composerActive');
 }
@@ -2100,6 +2111,7 @@ function isOperationalTaskNoticeText(text: string): boolean {
     splitTemplate(t('assistant.notice.instructed', { title: TEMPLATE_SENTINEL }))[0],
     splitTemplate(t('assistant.notice.instructedQueued', { title: TEMPLATE_SENTINEL }))[0],
     splitTemplate(t('assistant.notice.instructedInterrupt', { title: TEMPLATE_SENTINEL }))[0],
+    splitTemplate(t('assistant.notice.assigned', { title: TEMPLATE_SENTINEL }))[0],
     splitTemplate(t('assistant.notice.pushed', { title: TEMPLATE_SENTINEL, branch: '' }))[0],
     splitTemplate(t('assistant.notice.stopped', { title: TEMPLATE_SENTINEL }))[0],
     splitTemplate(t('assistant.notice.denied', { what: TEMPLATE_SENTINEL }))[0],
@@ -2270,6 +2282,7 @@ function isTaskInstructedNoticeText(text: string): boolean {
     t('assistant.notice.instructed', { title: TEMPLATE_SENTINEL }),
     t('assistant.notice.instructedQueued', { title: TEMPLATE_SENTINEL }),
     t('assistant.notice.instructedInterrupt', { title: TEMPLATE_SENTINEL }),
+    t('assistant.notice.assigned', { title: TEMPLATE_SENTINEL }),
   ];
   return templates.some((tpl) => {
     const [prefix, suffix] = splitTemplate(tpl);

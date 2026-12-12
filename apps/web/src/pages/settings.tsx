@@ -1291,11 +1291,15 @@ export function ApprovalModes({ approvals }: { approvals: Settings['approvals'] 
 
 const WORKER_BODY: Record<
   string,
-  'settings.workers.agy' | 'settings.workers.pi' | 'settings.workers.codex'
+  | 'settings.workers.agy'
+  | 'settings.workers.pi'
+  | 'settings.workers.codex'
+  | 'settings.workers.claude'
 > = {
   agy: 'settings.workers.agy',
   pi: 'settings.workers.pi',
   codex: 'settings.workers.codex',
+  claude: 'settings.workers.claude',
 };
 
 const THINKING_LABELS = {

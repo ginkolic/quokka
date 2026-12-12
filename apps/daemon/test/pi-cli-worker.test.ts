@@ -577,7 +577,7 @@ test('commonCliDirs discovers CLIs installed outside PATH and detects additional
   };
 
   const piExe = makeExe('pi');
-  makeExe('claude');
+  makeExe('opencode');
 
   const env: NodeJS.ProcessEnv = {
     PATH: '',
@@ -593,8 +593,7 @@ test('commonCliDirs discovers CLIs installed outside PATH and detects additional
 
   const detected = detectExternalAgents(env);
   assert.deepEqual(detected, [
-    { name: 'claude', installed: true },
-    { name: 'opencode', installed: false },
+    { name: 'opencode', installed: true },
     { name: 'gemini', installed: false },
   ]);
 });
@@ -656,11 +655,11 @@ test('GET /api/settings includes detected external agents alongside wired runtim
   ).json()) as Settings;
   assert.deepEqual(
     settings.workers.runtimes.map((r) => r.name),
-    ['agy', 'pi', 'codex'],
+    ['agy', 'pi', 'codex', 'claude'],
   );
   assert.ok(Array.isArray(settings.workers.detected));
   assert.deepEqual(
     settings.workers.detected!.map((a) => a.name),
-    ['claude', 'opencode', 'gemini'],
+    ['opencode', 'gemini'],
   );
 });

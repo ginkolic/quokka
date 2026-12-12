@@ -9,6 +9,7 @@ import {
   canContinueTaskResult,
   formatTaskStartedAt,
   isPendingNextTask,
+  pendingHandover,
 } from '@quokka/client-core';
 import type { DynamicNextAction, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -16,6 +17,7 @@ import { ArrowBendUpRight, CaretRight } from '@phosphor-icons/react';
 import { memo, useState } from 'react';
 import { taskPath } from '../lib/router.ts';
 import { useShell } from '../lib/shell-context.ts';
+import { TaskLineup } from './task-lineup.tsx';
 import { StatusMark } from './task-parts.tsx';
 import { Alert, Button, cardClass, MetaLine } from './ui.tsx';
 
@@ -39,6 +41,8 @@ export const TaskResultCard = memo(function TaskResultCard({
   const [actionError, setActionError] = useState<string | undefined>();
   const pendingNext = isPendingNextTask(task);
   const closure = pendingNext ? task.closure : undefined;
+  // The result cannot be read here, so handing the task over happens on its page (DESIGN 4).
+  const handover = pendingHandover(task) !== undefined;
   const summaryView = buildTaskCardSummary(task);
   const canContinue = !offline && Boolean(onContinueTask) && canContinueTaskResult(task);
   const turnCount = task.turnCount ?? 1;
@@ -54,7 +58,7 @@ export const TaskResultCard = memo(function TaskResultCard({
 
   const metaItems = [
     summaryView.statusLabel,
-    task.runtime,
+    <TaskLineup key="lineup" task={task} />,
     startedLabel && (
       <time key="started" dateTime={startedAt} className="tabular-nums">
         {startedLabel}
@@ -180,7 +184,7 @@ export const TaskResultCard = memo(function TaskResultCard({
             >
               {task.title}
             </a>
-            {pendingNext ? (
+            {pendingNext && !handover ? (
               <span className="shrink-0 rounded-mark bg-status-needs-you-soft px-2 py-0.5 text-caption font-medium text-status-needs-you">
                 {closure?.reasonLabel
                   ? t('task.closure.pendingBadgeWithReason', { reason: closure.reasonLabel })
@@ -213,7 +217,7 @@ export const TaskResultCard = memo(function TaskResultCard({
         </div>
       )}
 
-      {pendingNext ? (
+      {handover ? null : pendingNext ? (
         <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-t border-line px-3 py-2">
           <div className="flex flex-wrap items-center gap-2">
             {quickActions.map((act, idx) => (

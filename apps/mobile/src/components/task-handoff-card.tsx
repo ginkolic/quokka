@@ -28,6 +28,7 @@ import {
   formatHandoffWhyAsk,
   formatHandoffWillAsk,
   formatHandoffWorker,
+  startedLineup,
   HANDOFF_FEEDBACK_MAX,
   HANDOFF_GOAL_MAX,
   hasDistinctProposalGoal,
@@ -40,6 +41,7 @@ import { useQuokka } from '../state/quokka.tsx';
 import { monoStyle, textStyle, useTheme } from '../theme/index.tsx';
 import { Markdown } from './markdown.tsx';
 import { HandoffRepos } from './task-handoff-repos.tsx';
+import { TaskLineup } from './task-lineup.tsx';
 import { MobileTaskResultCard } from './task-result-card.tsx';
 import {
   Alert,
@@ -163,7 +165,6 @@ export function TaskHandoffCard({
   if (proposal.state === 'started') {
     const task = proposal.taskId ? tasks.find((item) => item.id === proposal.taskId) : undefined;
     const title = task?.title ?? proposal.title;
-    const runtime = task?.runtime ?? proposal.runtime;
     const effectiveNow = now ?? Date.now();
 
     // Once the task has ended, yield silently when the conversation's MobileTaskResultCard
@@ -236,7 +237,7 @@ export function TaskHandoffCard({
           </Text>
           <MetaLine
             items={[
-              runtime,
+              <TaskLineup key="lineup" task={task ?? startedLineup(proposal)} />,
               startedLabel,
               showStatus && statusLabel,
               turnCount > 1 && t('task.turnDivider', { num: turnCount }),

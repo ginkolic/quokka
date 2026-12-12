@@ -12,6 +12,7 @@ import { t } from '@quokka/strings';
 import { UserError } from './shared/errors.ts';
 import { acpRuntime, runAcpTurn, type AcpRuntime } from './tasks/acp-worker.ts';
 import { codexRuntime } from './tasks/codex-worker.ts';
+import { claudeRuntime } from './tasks/claude-worker.ts';
 import { detectExternalAgents } from './tasks/detect.ts';
 import { piCliRuntime } from './tasks/pi-cli-worker.ts';
 import type { WorkerRuntime } from './tasks/worker.ts';
@@ -99,7 +100,7 @@ export interface DaemonOptions {
   mobileOtaBaseUrl?: string;
   /** Gate options. */
   gate?: GateOptions;
-  /** The runtimes workers can use; agy, pi, and codex by default. */
+  /** The runtimes workers can use; agy, pi, codex, and claude by default. */
   runtimes?: Record<string, WorkerRuntime>;
   /** The worker when the user has not picked one in Settings; the first runtime by default. */
   defaultRuntime?: string;
@@ -287,6 +288,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       agy: acpRuntime(AGY, options.runTurn),
       pi: piCliRuntime({ stateRoot: paths.root }),
       codex: codexRuntime(),
+      claude: claudeRuntime(),
     };
     const skills = new SkillRegistry({
       ledger,

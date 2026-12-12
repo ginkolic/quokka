@@ -28,6 +28,14 @@ export interface GatewayTaskGrant {
   onAsk?: (what: string) => void;
   onAskEnd?: () => void;
   onDeny?: (reason: 'denied' | 'expired' | 'blocked') => void;
+  /** Tools that belong to this turn only. They go through the approval gate by themselves. */
+  own?: readonly GatewayOwnTool[];
+}
+
+export interface GatewayOwnTool {
+  descriptor: GatewayToolDescriptor;
+  /** The answer for the agent; throws when the call cannot be carried out. */
+  call: (args: Record<string, unknown>) => Promise<string>;
 }
 
 export interface GatewayToolDescriptor {
@@ -157,7 +165,7 @@ export class QuokkaMcpGateway {
       name: MCP_GATEWAY_NAME,
       url: `${origin}${MCP_GATEWAY_PATH}`,
       token,
-      tools: this.listTools(),
+      tools: this.listTools(grant),
       revoke: () => {
         grant.signal.removeEventListener('abort', onAbort);
         revoke();
@@ -171,8 +179,8 @@ export class QuokkaMcpGateway {
   }
 
   /** Current MCP tool descriptors exposed to workers (enabled plugins + read-only skills). */
-  listTools(): GatewayToolDescriptor[] {
-    const out: GatewayToolDescriptor[] = [];
+  listTools(grant?: GatewayTaskGrant): GatewayToolDescriptor[] {
+    const out: GatewayToolDescriptor[] = (grant?.own ?? []).map((one) => one.descriptor);
     for (const { tool } of this.plugins.tools()) {
       out.push({
         name: tool.name,
@@ -223,6 +231,14 @@ export class QuokkaMcpGateway {
     name: string,
     rawArgs: Record<string, unknown>,
   ): Promise<{ content: { type: 'text'; text: string }[]; isError?: boolean }> {
+    const own = grant.own?.find((one) => one.descriptor.name === name);
+    if (own) {
+      try {
+        return { content: [{ type: 'text', text: await own.call(rawArgs) }] };
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+      }
+    }
     if (name === 'quokka_list_skills' && this.skills) {
       const enabled = this.skills.list().filter((s) => s.enabled);
       return { content: [{ type: 'text', text: serializeToolResult(enabled) }] };
@@ -380,7 +396,7 @@ export class QuokkaMcpGateway {
           return;
         }
         if (method === 'tools/list') {
-          sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: this.listTools() } });
+          sendJson(res, 200, { jsonrpc: '2.0', id, result: { tools: this.listTools(grant) } });
           return;
         }
         if (method === 'tools/call') {

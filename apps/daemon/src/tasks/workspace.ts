@@ -36,7 +36,12 @@ import { REFERENCE_INLINE_MAX, type BriefReference } from './brief.ts';
 import type { WorkerFileAttachment, WorkerImage } from './worker.ts';
 
 /** Run git with workspace-execution guards; resolves with trimmed output, rejects with first complaint line. */
-export function git(cwd: string, args: string[], timeout = 60_000): Promise<string> {
+export function git(
+  cwd: string,
+  args: string[],
+  timeout = 60_000,
+  env: Record<string, string> = {},
+): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       'git',
@@ -47,7 +52,7 @@ export function git(cwd: string, args: string[], timeout = 60_000): Promise<stri
         timeout,
         maxBuffer: 16 << 20,
         // Never wait on a credential prompt nobody can see.
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env },
       },
       (err, stdout, stderr) => {
         if (!err) return resolve(String(stdout).trim());
@@ -566,6 +571,39 @@ export async function stagePriorTurnsFile(
   } catch {
     return undefined;
   }
+}
+
+/** Above this an agent's output is too long to repeat in the next agent's prompt. */
+const HANDOVER_INLINE_MAX = 60_000;
+
+/**
+ * Everything one agent wrote, for the agent after it: in full in the prompt, and also as a file when
+ * it is very long.
+ */
+export async function stageHandoverOutput(
+  workspace: Workspace,
+  idx: number,
+  turns: readonly { prompt: string; reply?: string }[],
+): Promise<{ output?: string; outputPath?: string }> {
+  const replies = turns.filter((turn) => Boolean(turn.reply?.trim()));
+  if (replies.length === 0) return {};
+  const output =
+    replies.length === 1
+      ? replies[0]!.reply!.trim()
+      : replies
+          .map((turn, n) =>
+            n === 0
+              ? turn.reply!.trim()
+              : `[The user then said: ${turn.prompt.trim()}]\n\n${turn.reply!.trim()}`,
+          )
+          .join('\n\n---\n\n');
+  if (output.length <= HANDOVER_INLINE_MAX) return { output };
+  const outputPath = `.quokka/context/agent-${idx + 1}-output.md`;
+  const file = join(workspace.path, outputPath);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${output}\n`, { mode: 0o600 });
+  await ensureQuokkaGitExcluded(workspace);
+  return { output: `${output.slice(0, HANDOVER_INLINE_MAX).trimEnd()}…`, outputPath };
 }
 
 /**

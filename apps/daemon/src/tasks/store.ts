@@ -7,6 +7,8 @@ import {
   type ChatAttachment,
   type QueuedInstruction,
   type Task,
+  type TaskAssignment,
+  type TaskAssignmentState,
   type TaskClosure,
   type TaskOrigin,
   type TaskOutputImage,
@@ -69,7 +71,111 @@ interface Row {
   origin: string | null;
   closure: string | null;
   project: string | null;
+  /** The part a task with several agents is on; null for any other task. */
+  assignment: number | null;
 }
+
+/** How many agents one task can be handed between. */
+export const ASSIGNMENTS_MAX = 5;
+/** A part is named in a few words, so a lineup stays readable. */
+export const ASSIGNMENT_TITLE_MAX = 24;
+export const ASSIGNMENT_INSTRUCTION_MAX = 600;
+
+interface AssignmentRow {
+  task_id: string;
+  idx: number;
+  title: string;
+  instruction: string;
+  runtime: string;
+  model: string | null;
+  thinking: string | null;
+  pause_after: number;
+  together: number;
+  /** Only kept for parts that run at the same time as others. */
+  finished: number;
+}
+
+const toAssignment = (row: AssignmentRow): TaskAssignment => ({
+  title: row.title,
+  instruction: row.instruction,
+  runtime: row.runtime,
+  ...(row.model === null ? {} : { model: row.model }),
+  ...(row.thinking === null ? {} : { thinking: row.thinking }),
+  ...(row.pause_after ? { pauseAfter: true } : {}),
+  ...(row.together ? { together: true } : {}),
+});
+
+const toStored = (row: AssignmentRow): StoredAssignment => ({
+  ...toAssignment(row),
+  ...(row.finished ? { finished: true } : {}),
+});
+
+/** The first and last part of the stage `idx` is in: parts that run at the same time. */
+export function stageAround(
+  parts: readonly Pick<TaskAssignment, 'together'>[],
+  idx: number,
+): { start: number; end: number } {
+  let start = idx;
+  while (start > 0 && parts[start]!.together) start--;
+  let end = idx;
+  while (parts[end + 1]?.together) end++;
+  return { start, end };
+}
+
+/**
+ * Where each part is, from the part the task is on. While several agents work at the same time, the
+ * task is on the last of them: it hears what the user says once they are all done.
+ */
+function assignmentStates(
+  assignments: readonly StoredAssignment[],
+  current: number,
+  status: TaskStatus,
+): TaskAssignmentState[] {
+  const { start, end } = stageAround(assignments, current);
+  const allDone = assignments.slice(start, end + 1).every((part) => part.finished);
+  return assignments.map(({ finished, ...assignment }, idx) => ({
+    ...assignment,
+    state:
+      idx > current
+        ? 'pending'
+        : idx < start || status === 'done' || (finished && !(allDone && idx === current))
+          ? 'done'
+          : 'current',
+  }));
+}
+
+type StoredAssignment = TaskAssignment & { finished?: boolean };
+
+/** The part a task is on, the ones running with it, and what comes after, for several agents. */
+export function assignmentAt(task: TaskRecord):
+  | {
+      idx: number;
+      current: TaskAssignmentState;
+      /** The part the task is on and those that run at the same time, in order. */
+      stage: TaskAssignmentState[];
+      /** The parts that start next, at the same time. */
+      next?: [TaskAssignmentState, ...TaskAssignmentState[]];
+    }
+  | undefined {
+  const parts = task.assignments;
+  if (!parts || parts.length === 0) return undefined;
+  const pending = parts.findIndex((part) => part.state === 'pending');
+  const idx = (pending < 0 ? parts.length : pending) - 1;
+  const { start } = stageAround(parts, idx);
+  const next = pending < 0 ? [] : parts.slice(pending, stageAround(parts, pending).end + 1);
+  return {
+    idx,
+    current: parts[idx]!,
+    stage: parts.slice(start, idx + 1),
+    ...(next.length > 0 ? { next: next as [TaskAssignmentState, ...TaskAssignmentState[]] } : {}),
+  };
+}
+
+/** True while a task waits for the user to hand one agent's result to the next. */
+export const awaitsHandover = (task: TaskRecord): boolean =>
+  task.status === 'waiting' &&
+  task.closure?.stage === 'pending-next' &&
+  assignmentAt(task)?.next !== undefined;
 
 interface RepoRow {
   task_id: string;
@@ -196,6 +302,7 @@ function toRecord(
     research?: TaskResearch;
     usage?: TaskUsageSummary;
     repos?: TaskRepoRecord[];
+    assignments?: StoredAssignment[];
   },
 ): TaskRecord {
   const origin = row.origin ? (JSON.parse(row.origin) as TaskOrigin) : undefined;
@@ -240,6 +347,9 @@ function toRecord(
     canRunAgain,
     canResume,
     ...(origin ? { origin } : {}),
+    ...(extra.assignments && extra.assignments.length > 0
+      ? { assignments: assignmentStates(extra.assignments, row.assignment ?? 0, row.status) }
+      : {}),
     ...(extra.queued.length > 0 ? { queued: extra.queued } : {}),
     ...(extra.research ? { research: extra.research } : {}),
     ...(extra.usage ? { usage: extra.usage } : {}),
@@ -266,6 +376,7 @@ export function publicTask({
 
 export interface TaskChange {
   goal?: string;
+  runtime?: string;
   model?: string | null;
   thinking?: string | null;
   repository?: string;
@@ -324,6 +435,7 @@ export class TaskStore {
         repository?: string;
         base?: string;
       }[];
+      assignments?: StoredAssignment[];
     },
     now = Date.now(),
   ): TaskRecord {
@@ -333,8 +445,8 @@ export class TaskStore {
         .prepare(
           `INSERT INTO task
              (id, title, goal, status, runtime, model, thinking, repository, repo_name, base, branch, intent, origin,
-              project, created_at, updated_at, started_at, duration_ms)
-           VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+              project, assignment, created_at, updated_at, started_at, duration_ms)
+           VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         )
         .run(
           id,
@@ -350,10 +462,14 @@ export class TaskStore {
           input.intent ?? null,
           input.origin ? JSON.stringify(input.origin) : null,
           input.project ?? null,
+          input.assignments && input.assignments.length > 0
+            ? stageAround(input.assignments, 0).end
+            : null,
           now,
           now,
           now,
         );
+      this.insertAssignments(id, input.assignments ?? [], 0);
       const dirs = repoDirs((input.repos ?? []).map((r) => r.name));
       (input.repos ?? []).forEach((repo, idx) => {
         this.ledger.db
@@ -387,6 +503,7 @@ export class TaskStore {
     return toRecord(row, {
       turnCount: this.turnCount(id),
       repos: this.repos(id),
+      assignments: this.assignments(id),
       queued: this.queued(id),
       ...(research ? { research } : {}),
       ...(usage ? { usage } : {}),
@@ -415,6 +532,17 @@ export class TaskStore {
       const list = reposByTask.get(r.task_id) ?? [];
       list.push(toRepo(r));
       reposByTask.set(r.task_id, list);
+    }
+
+    const assignmentsByTask = new Map<string, StoredAssignment[]>();
+    for (const r of this.ledger.db
+      .prepare(
+        `SELECT * FROM task_assignment WHERE task_id IN (${placeholders}) ORDER BY task_id, idx`,
+      )
+      .all(...ids) as unknown as AssignmentRow[]) {
+      const list = assignmentsByTask.get(r.task_id) ?? [];
+      list.push(toStored(r));
+      assignmentsByTask.set(r.task_id, list);
     }
 
     const queuedByTask = new Map<string, QueuedInstruction[]>();
@@ -456,6 +584,7 @@ export class TaskStore {
       return toRecord(row, {
         turnCount: turnCounts.get(row.id) ?? 0,
         repos: reposByTask.get(row.id) ?? [],
+        assignments: assignmentsByTask.get(row.id) ?? [],
         queued: queuedByTask.get(row.id) ?? [],
         ...(research ? { research } : {}),
         ...(usage ? { usage } : {}),
@@ -469,6 +598,189 @@ export class TaskStore {
       .stmt('SELECT * FROM task ORDER BY created_at DESC, id LIMIT ?')
       .all(limit) as unknown as Row[];
     return this.hydrateRows(rows, true);
+  }
+
+  /** Each agent's part of a task, in order; empty for a task with one agent. */
+  private assignments(taskId: string): StoredAssignment[] {
+    return (
+      this.ledger.db
+        .prepare('SELECT * FROM task_assignment WHERE task_id = ? ORDER BY idx')
+        .all(taskId) as unknown as AssignmentRow[]
+    ).map(toStored);
+  }
+
+  private insertAssignments(id: string, parts: readonly TaskAssignment[], from: number): void {
+    parts.forEach((part, offset) => {
+      this.ledger.db
+        .prepare(
+          `INSERT INTO task_assignment
+             (task_id, idx, title, instruction, runtime, model, thinking, pause_after, together)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          from + offset,
+          part.title,
+          part.instruction,
+          part.runtime,
+          part.model ?? null,
+          part.thinking ?? null,
+          part.pauseAfter ? 1 : 0,
+          part.together ? 1 : 0,
+        );
+    });
+  }
+
+  /**
+   * Add parts after the last one a task has. A task with one agent becomes a task with several:
+   * everything done so far is its first part. `pauseBefore` makes the task wait for the user before
+   * the first added part. With `next` they go before the parts still waiting instead, after `next`
+   * parts that were put there the same way.
+   */
+  addAssignments(
+    id: string,
+    parts: readonly TaskAssignment[],
+    options: { pauseBefore?: boolean; next?: number } = {},
+    now = Date.now(),
+  ): TaskRecord {
+    return this.ledger.atomic(() => {
+      const task = this.get(id)!;
+      const { db } = this.ledger;
+      if (!task.assignments) {
+        this.insertAssignments(
+          id,
+          [
+            {
+              title:
+                task.title.length > ASSIGNMENT_TITLE_MAX
+                  ? `${task.title.slice(0, ASSIGNMENT_TITLE_MAX)}…`
+                  : task.title,
+              instruction: task.goal,
+              runtime: task.runtime,
+              ...(task.model ? { model: task.model } : {}),
+              ...(task.thinking ? { thinking: task.thinking } : {}),
+            },
+          ],
+          0,
+        );
+        db.prepare('UPDATE task SET assignment = 0 WHERE id = ?').run(id);
+        db.prepare('UPDATE task_turn SET assignment = 0 WHERE task_id = ?').run(id);
+      }
+      const count = task.assignments?.length ?? 1;
+      if (options.pauseBefore)
+        db.prepare('UPDATE task_assignment SET pause_after = 1 WHERE task_id = ? AND idx = ?').run(
+          id,
+          count - 1,
+        );
+      const at =
+        options.next === undefined
+          ? count
+          : Math.min(count, (assignmentAt(task)?.idx ?? 0) + 1 + options.next);
+      // None of these has started, so no turn points at them. Last first, so no two share a place.
+      const move = db.prepare('UPDATE task_assignment SET idx = ? WHERE task_id = ? AND idx = ?');
+      for (let idx = count - 1; idx >= at; idx--) move.run(idx + parts.length, id, idx);
+      this.insertAssignments(id, parts, at);
+      db.prepare('UPDATE task SET updated_at = ? WHERE id = ?').run(now, id);
+      return this.announce(id, now);
+    });
+  }
+
+  /**
+   * Move a task on to its next part, or to the parts that run at the same time: those agents, each
+   * with its own new session. Undefined when there is no next part.
+   */
+  startNextAssignment(id: string, now = Date.now()): TaskRecord | undefined {
+    return this.ledger.atomic(() => {
+      const at = assignmentAt(this.get(id)!);
+      if (!at?.next) return undefined;
+      const last = at.next.at(-1)!;
+      this.ledger.db
+        .prepare('UPDATE task SET assignment = ? WHERE id = ?')
+        .run(at.idx + at.next.length, id);
+      return this.update(
+        id,
+        {
+          runtime: last.runtime,
+          model: last.model ?? null,
+          thinking: last.thinking ?? null,
+          sessionId: null,
+          sessionKept: false,
+          sessionResumeFailed: false,
+        },
+        now,
+      );
+    });
+  }
+
+  /** Let another runtime carry on with the part a task is on, in a new session. */
+  changeRuntime(
+    id: string,
+    to: { runtime: string; model?: string; thinking?: string },
+    now = Date.now(),
+  ): TaskRecord {
+    return this.ledger.atomic(() => {
+      const at = assignmentAt(this.get(id)!);
+      // Of several that worked at the same time, the one that did not get its part done.
+      const idx = this.unfinishedTogether(id)[0]?.idx ?? at?.idx;
+      if (idx !== undefined)
+        this.ledger.db
+          .prepare(
+            `UPDATE task_assignment SET runtime = ?, model = ?, thinking = ?
+             WHERE task_id = ? AND idx = ?`,
+          )
+          .run(to.runtime, to.model ?? null, to.thinking ?? null, id, idx);
+      return this.update(
+        id,
+        {
+          runtime: to.runtime,
+          model: to.model ?? null,
+          thinking: to.thinking ?? null,
+          sessionId: null,
+          sessionKept: false,
+          sessionResumeFailed: false,
+        },
+        now,
+      );
+    });
+  }
+
+  /**
+   * Of the parts that run at the same time now, those that still have to be done, with their place.
+   * Empty when one agent works alone.
+   */
+  unfinishedTogether(id: string): (TaskAssignment & { idx: number })[] {
+    const parts = this.assignments(id);
+    const { assignment: at } = this.ledger.db
+      .prepare('SELECT assignment FROM task WHERE id = ?')
+      .get(id) as { assignment: number | null };
+    if (at === null || parts.length === 0) return [];
+    const { start } = stageAround(parts, at);
+    if (start === at) return [];
+    return parts.flatMap(({ finished, ...part }, idx) =>
+      idx >= start && idx <= at && !finished ? [{ ...part, idx }] : [],
+    );
+  }
+
+  /** One of the agents that work at the same time has done its part. */
+  finishTogether(id: string, idx: number, now = Date.now()): void {
+    this.ledger.atomic(() => {
+      this.ledger.db
+        .prepare('UPDATE task_assignment SET finished = 1 WHERE task_id = ? AND idx = ?')
+        .run(id, idx);
+      // Clients read a task's turns again when it changed, and this one now has its reply.
+      this.ledger.db.prepare('UPDATE task SET updated_at = ? WHERE id = ?').run(now, id);
+      this.announce(id, now);
+    });
+  }
+
+  /** The user ended the task here, so the parts that never started are not part of it any more. */
+  dropPendingAssignments(id: string): void {
+    this.ledger.db
+      .prepare(
+        `DELETE FROM task_assignment
+         WHERE task_id = ? AND idx > (SELECT assignment FROM task WHERE id = ?)`,
+      )
+      .run(id, id);
   }
 
   /** The repositories of a task on several repositories, in order; empty for any other task. */
@@ -586,6 +898,7 @@ export class TaskStore {
   update(id: string, change: TaskChange, now = Date.now()): TaskRecord {
     const columns: [string, string | number | null][] = [];
     if (change.goal !== undefined) columns.push(['goal', change.goal]);
+    if (change.runtime !== undefined) columns.push(['runtime', change.runtime]);
     if (change.model !== undefined) columns.push(['model', change.model]);
     if (change.thinking !== undefined) columns.push(['thinking', change.thinking]);
     if (change.repository !== undefined) columns.push(['repository', change.repository]);
@@ -794,6 +1107,8 @@ export class TaskStore {
       session_fresh: number;
       stopped: number;
       resumed: number;
+      runtime: string | null;
+      assignment: number | null;
     }[];
     const usageByTurn = this.ledger.usage.forTaskTurns(taskId);
     return rows.map((row) => {
@@ -812,6 +1127,8 @@ export class TaskStore {
         ...(row.session_fresh ? { sessionFresh: true } : {}),
         ...(row.stopped ? { stopped: true } : {}),
         ...(row.resumed ? { resumed: true } : {}),
+        ...(row.runtime === null ? {} : { runtime: row.runtime }),
+        ...(row.assignment === null ? {} : { assignment: row.assignment }),
         ...(usage ? { usage } : {}),
       };
     });
@@ -824,7 +1141,10 @@ export class TaskStore {
     return row.n;
   }
 
-  /** Record the start of a new turn (1-based) and return it. */
+  /**
+   * Record the start of a new turn (1-based) and return it. It belongs to the runtime and the part
+   * the task is on now, so change those first.
+   */
   startTurn(
     taskId: string,
     prompt: string,
@@ -833,6 +1153,8 @@ export class TaskStore {
       sessionFresh?: boolean;
       resumed?: boolean;
       attachments?: ChatAttachment[];
+      /** One of the parts that run at the same time, by its place; otherwise the one the task is on. */
+      part?: number;
     } = {},
     now = Date.now(),
   ): TaskTurn {
@@ -847,8 +1169,11 @@ export class TaskStore {
         options.attachments && options.attachments.length > 0 ? options.attachments : undefined;
       this.ledger.db
         .prepare(
-          `INSERT INTO task_turn (task_id, num, at, prompt, interrupted_prev, session_fresh, resumed, attachments)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO task_turn (task_id, num, at, prompt, interrupted_prev, session_fresh, resumed, attachments,
+                                  runtime, assignment)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(a.runtime, task.runtime), COALESCE(a.idx, assignment)
+           FROM task LEFT JOIN task_assignment a ON a.task_id = task.id AND a.idx = ?
+           WHERE id = ?`,
         )
         .run(
           taskId,
@@ -859,6 +1184,8 @@ export class TaskStore {
           sessionFresh ? 1 : 0,
           resumed ? 1 : 0,
           attachments ? JSON.stringify(attachments) : null,
+          options.part ?? null,
+          taskId,
         );
       if (attachments) {
         this.ledger.chat.bindAttachmentsToTask(attachments.map((a) => a.id));

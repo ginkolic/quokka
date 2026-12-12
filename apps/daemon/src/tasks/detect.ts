@@ -1,5 +1,5 @@
-// Detects additional external coding agent CLIs installed on this machine (such as claude, codex,
-// opencode, gemini) so Settings can report what is already present even before an adapter ships.
+// Detects additional external coding agent CLIs installed on this machine (such as opencode,
+// gemini) so Settings can report what is already present even before an adapter ships.
 import type { DetectedAgent } from '@quokka/protocol';
 import { findCommand, type FindCommandOptions } from './cli.ts';
 
@@ -10,7 +10,6 @@ export interface ExternalAgentSpec {
 
 /** Well-known external agent CLIs scanned beyond the currently wired worker runtimes. */
 export const EXTERNAL_AGENTS: readonly ExternalAgentSpec[] = [
-  { name: 'claude', command: 'claude' },
   { name: 'opencode', command: 'opencode' },
   { name: 'gemini', command: 'gemini' },
 ];

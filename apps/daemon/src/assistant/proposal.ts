@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   ApprovalMode,
   ApprovalReasonCode,
+  TaskAssignment,
   TaskProposal,
   TaskProposalState,
   TaskRepository,
@@ -46,6 +47,7 @@ export interface TaskProposalRow {
   handoff_meta?: string | null;
   project?: string | null;
   repositories?: string | null;
+  assignments?: string | null;
   state: TaskProposalState;
   task_id: string | null;
   feedback: string | null;
@@ -122,6 +124,15 @@ export function toTaskProposal(row: TaskProposalRow): TaskProposal {
       repositories = [];
     }
   }
+  let assignments: TaskAssignment[] = [];
+  if (row.assignments) {
+    try {
+      const parsed = JSON.parse(row.assignments);
+      if (Array.isArray(parsed)) assignments = parsed as TaskAssignment[];
+    } catch {
+      assignments = [];
+    }
+  }
   const reasonCode: ApprovalReasonCode | undefined = isApprovalReasonCode(row.reason_code)
     ? row.reason_code
     : undefined;
@@ -143,6 +154,7 @@ export function toTaskProposal(row: TaskProposalRow): TaskProposal {
     ...(row.branch === null ? {} : { branch: row.branch }),
     ...(row.project ? { project: row.project } : {}),
     ...(repositories.length > 0 ? { repositories } : {}),
+    ...(assignments.length > 0 ? { assignments } : {}),
     where: row.where_label,
     ...(handoffMeta.inPlaceWrite ? { inPlaceWrite: true } : {}),
     summary: row.summary,
@@ -304,7 +316,8 @@ export function inferProposalWillAsk(input: InferWillAskInput): string[] {
 
   // Derive terminal-command prompting honestly from the runtime's actual configured native mode
   // (#248, #249): `pi` has no built-in approval; `agy` prompts in `default`/`accept-edits` (not
-  // `auto`/`full-access`); `codex` prompts in `untrusted`/`on-request` (not `auto-review`/`full-access`).
+  // `auto`/`full-access`); `codex` prompts in `untrusted`/`on-request` (not `auto-review`/`full-access`);
+  // `claude` prompts in `default`/`acceptEdits` (not `auto`/`bypassPermissions`).
   const nativeMode = input.workerApprovalMode?.trim();
   const asksOnShell =
     input.runtime === 'pi'
@@ -313,7 +326,9 @@ export function inferProposalWillAsk(input: InferWillAskInput): string[] {
         ? nativeMode === 'default' || nativeMode === 'accept-edits'
         : input.runtime === 'codex'
           ? nativeMode === undefined || nativeMode === 'untrusted' || nativeMode === 'on-request'
-          : input.approvalMode === 'ask';
+          : input.runtime === 'claude'
+            ? nativeMode === undefined || nativeMode === 'default' || nativeMode === 'acceptEdits'
+            : input.approvalMode === 'ask';
   if (asksOnShell && !hasTopic(/命令|终端|shell|command|bash|powershell/i)) {
     add(t('taskProposal.willAsk.runCommand'));
   }
@@ -412,9 +427,35 @@ export function buildProposalContextItems(input: {
   return items;
 }
 
+/** Each agent's part on a line of its own, for a preview, the approval model and the assistant. */
+export function formatAssignments(parts: readonly TaskAssignment[]): string[] {
+  return parts.map((part, idx) => {
+    const worker = [part.runtime, part.model, part.thinking].filter(Boolean).join(' · ');
+    const notes = [
+      ...(part.together ? [t('handoff.assignment.together')] : []),
+      ...(part.pauseAfter ? [t('handoff.assignment.pause')] : []),
+    ];
+    const note = notes.length > 0 ? `（${notes.join('，')}）` : '';
+    return `${idx + 1}. ${worker}：${part.title}${note}。${part.instruction}`;
+  });
+}
+
+/** `claude、codex › pi`: 、 between agents that work at the same time, › from one to the next. */
+export function formatLineup(
+  parts: readonly Pick<TaskAssignment, 'runtime' | 'together'>[],
+): string {
+  return parts
+    .map((part, idx) => (idx === 0 ? '' : part.together ? '、' : ' › ') + part.runtime)
+    .join('');
+}
+
 /** Plain-text fallback preview for non-handoff surfaces such as Feishu cards. */
 export function formatProposalPreview(proposal: TaskProposalInput, imageNote = ''): string {
-  const worker = [proposal.runtime, proposal.model, proposal.thinking].filter(Boolean).join(' · ');
+  const parts = proposal.assignments ?? [];
+  const worker =
+    parts.length > 0
+      ? formatLineup(parts)
+      : [proposal.runtime, proposal.model, proposal.thinking].filter(Boolean).join(' · ');
   const whereBase = proposal.repository
     ? proposal.branch
       ? `${proposal.repository} · ${proposal.branch}`
@@ -431,6 +472,8 @@ export function formatProposalPreview(proposal: TaskProposalInput, imageNote = '
         `- ${r.name}${r.access === 'readonly' ? ` (${t('projects.readonlyMark')})` : proposal.branch ? ` · ${proposal.branch}` : ''}`,
     ),
     '',
+    // Before the goal, so a long goal never pushes a worker out of what the approval model reads.
+    ...(parts.length > 0 ? [...formatAssignments(parts), ''] : []),
     proposal.goal,
     ...(proposal.contextItems && proposal.contextItems.length > 0
       ? [
@@ -465,5 +508,6 @@ export function proposalIntent(proposal: TaskProposalInput): string {
   if (proposal.repositories && proposal.repositories.length > 0)
     lines.push(proposal.repositories.map((r) => r.name).join(', '));
   if (summary && summary !== title) lines.push(summary);
+  for (const part of proposal.assignments ?? []) lines.push(`${part.runtime}：${part.title}`);
   return lines.join('\n');
 }

@@ -1480,9 +1480,13 @@ function taskRoutes(
             attachmentIds?: unknown;
             model?: unknown;
             thinking?: unknown;
+            handover?: unknown;
+            runtime?: unknown;
           };
           const text = parsed.text;
           const mode = parsed.mode;
+          const handover = parsed.handover;
+          const runtime = parsed.runtime;
           const freshSession = parsed.freshSession;
           const attachmentIds = parsed.attachmentIds;
           const model = parsed.model;
@@ -1492,6 +1496,10 @@ function taskRoutes(
           if (mode !== undefined && mode !== 'queue' && mode !== 'interrupt')
             return problem(res, 400, t('api.badBody'));
           if (freshSession !== undefined && typeof freshSession !== 'boolean')
+            return problem(res, 400, t('api.badBody'));
+          if (handover !== undefined && typeof handover !== 'boolean')
+            return problem(res, 400, t('api.badBody'));
+          if (runtime !== undefined && (typeof runtime !== 'string' || runtime.length > 64))
             return problem(res, 400, t('api.badBody'));
           if (model !== undefined && (typeof model !== 'string' || model.length > 200))
             return problem(res, 400, t('api.badBody'));
@@ -1529,9 +1537,13 @@ function taskRoutes(
             freshSession === undefined &&
             taskAttachments.length === 0 &&
             model === undefined &&
-            thinking === undefined
+            thinking === undefined &&
+            handover === undefined &&
+            runtime === undefined
               ? undefined
               : {
+                  ...(handover ? { handover } : {}),
+                  ...(runtime !== undefined ? { runtime } : {}),
                   ...(freshSession !== undefined ? { freshSession } : {}),
                   ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
                   ...(model !== undefined ? { model } : {}),

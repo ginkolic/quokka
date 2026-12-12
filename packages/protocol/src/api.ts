@@ -2802,14 +2802,13 @@ export interface components {
             /** Format: date-time */
             checkedAt?: string;
         };
-        /** @description One concrete job the main assistant hands to a worker. */
         Task: {
             id: string;
             title: string;
             /** @description What done looks like, in the user's words or the assistant's restatement. */
             goal: string;
             status: components["schemas"]["TaskStatus"];
-            /** @description The runtime doing the work, such as `agy`, `pi`, or `codex`. */
+            /** @description The runtime doing the work, such as `agy`, `pi`, `codex`, or `claude`. */
             runtime: string;
             /** @description The model used by the worker for this task, when chosen or reported by the runtime. */
             model?: string;
@@ -2878,6 +2877,12 @@ export interface components {
             canResume?: boolean;
             /** @description Where the task came from. */
             origin?: components["schemas"]["TaskOrigin"];
+            /**
+             * @description For a task several agents work on in turn: each one's part, in order. Absent for any other
+             *     task. A `waiting` task in `pending-next` with a part still `pending` waits for the user to
+             *     hand it over.
+             */
+            assignments?: components["schemas"]["TaskAssignmentState"][];
             /** @description Follow-up instructions queued to run after the current turn ends. */
             queued?: components["schemas"]["QueuedInstruction"][];
             /** @description Structured research progress (real plan steps), findings, caveat and read sources. */
@@ -2894,6 +2899,30 @@ export interface components {
              */
             repositories?: components["schemas"]["TaskRepository"][];
         };
+        /** @description One concrete job the main assistant hands to a worker.One agent's part of a task that several agents work on in turn. */
+        TaskAssignment: {
+            /** @description A few words naming this part, such as `起草方案`. */
+            title: string;
+            /** @description What this agent is asked to do. */
+            instruction: string;
+            /** @description The runtime doing this part. */
+            runtime: string;
+            model?: string;
+            thinking?: string;
+            /** @description The user asked to see this part's result before the next agent starts. */
+            pauseAfter?: boolean;
+            /** @description Runs at the same time as the part before it, in a copy of the workspace of its own. */
+            together?: boolean;
+        };
+        /** @description An agent's part of a running task, and how far it is. */
+        TaskAssignmentState: {
+            /**
+             * @description `current` is the part being worked on, waiting to be handed over, or where the task ended. With
+             *     agents working at the same time, every one that is not finished is `current`.
+             * @enum {string}
+             */
+            state: "pending" | "current" | "done";
+        } & components["schemas"]["TaskAssignment"];
         /** @description Universal post-turn closure and dynamic next-action state on a Task. */
         TaskClosure: {
             stage: components["schemas"]["TaskClosureStage"];
@@ -2986,6 +3015,16 @@ export interface components {
             model?: string;
             /** @description Optional thinking/reasoning level override applied from this follow-up turn onward. */
             thinking?: string;
+            /**
+             * @description When the task waits for the user to hand it over: start the next agent. `text`, if any, goes to
+             *     that agent as the user's own instruction. 409 when the task is not waiting for this.
+             */
+            handover?: boolean;
+            /**
+             * @description On a task that is not running: let this runtime carry on instead, in the same workspace, from
+             *     this turn onward. 409 when the task is running or the runtime cannot be used.
+             */
+            runtime?: string;
         };
         TaskNextRequest: {
             /** @enum {string} */
@@ -3049,6 +3088,8 @@ export interface components {
             project?: string;
             /** @description For a task on several repositories: each one and whether the task may change it. */
             repositories?: components["schemas"]["TaskRepository"][];
+            /** @description For a task several agents work on in turn: each one's part, in order. */
+            assignments?: components["schemas"]["TaskAssignment"][];
             /** @description Display location: repository slug, local project/directory label, or standalone workspace. */
             where: string;
             /** @description True when edits happen directly inside an in-place host directory with no git branch isolation. */
@@ -3243,6 +3284,13 @@ export interface components {
             stopped?: boolean;
             /** @description True when this turn was started by the system "resume" action rather than a user message. */
             resumed?: boolean;
+            /** @description The runtime that ran this turn. */
+            runtime?: string;
+            /**
+             * Format: int32
+             * @description Which of the task's `assignments` this turn belongs to (0-based), for a task with several.
+             */
+            assignment?: number;
             /** @description Token usage recorded for this turn, when available. */
             usage?: components["schemas"]["TaskUsageSummary"];
         };
@@ -3402,7 +3450,7 @@ export interface components {
         WorkerChange: {
             runtime: string;
         };
-        /** @description A worker runtime tasks can use, such as agy, pi, or codex. */
+        /** @description A worker runtime tasks can use, such as agy, pi, codex, or claude. */
         WorkerChoice: {
             name: string;
             /** @description Why it cannot run now, such as not installed or not configured; unset when it can. */

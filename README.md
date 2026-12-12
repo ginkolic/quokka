@@ -7,7 +7,7 @@ English | [简体中文](README.zh-CN.md)
 
 > Active development: the daemon and the web, desktop, and phone apps work, with device pairing and remote access. There is no stable release yet; rolling pre-releases are published on [GitHub Releases](https://github.com/ginkolic/quokka/releases).
 
-A personal assistant that runs on your own computer or server. You talk to one assistant; it keeps an eye on what matters, hands work to the right agent (`agy`, `pi`, and `Codex` today, through the CLIs you already have set up), and comes to you only when it needs a decision.
+A personal assistant that runs on your own computer or server. You talk to one assistant; it keeps an eye on what matters, hands work to the right agent (`agy`, `pi`, `Codex` and `Claude Code` today, through the CLIs you already have set up), and comes to you only when it needs a decision.
 
 ![Quokka Today view](apps/web/test/screens/baseline/today-desktop-light.png)
 

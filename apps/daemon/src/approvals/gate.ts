@@ -859,9 +859,9 @@ export class ApprovalGate {
             `INSERT INTO task_proposal
                (approval_id, message_id, title, runtime, model, thinking, repository, branch,
                 mandate, where_label, summary, goal, context, will_ask, context_items,
-                handoff_meta, project, repositories,
+                handoff_meta, project, repositories, assignments,
                 state, task_id, feedback, settled_at, reason_code, reason, approval_mode)
-             VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NULL, NULL, NULL, ?, ?, ?)`,
+             VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NULL, NULL, NULL, ?, ?, ?)`,
           )
           .run(
             id,
@@ -884,6 +884,9 @@ export class ApprovalGate {
             op.proposal.project ?? null,
             op.proposal.repositories && op.proposal.repositories.length > 0
               ? JSON.stringify(op.proposal.repositories)
+              : null,
+            op.proposal.assignments && op.proposal.assignments.length > 0
+              ? JSON.stringify(op.proposal.assignments)
               : null,
             reasonCode,
             reasonDetail ?? null,
