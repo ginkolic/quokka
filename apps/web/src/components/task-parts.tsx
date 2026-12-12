@@ -2,17 +2,11 @@
 // ring, a task that needs you a filled needs-you dot, done a check, failed an X, stopped a muted
 // dot. Rows follow DESIGN 4 ("a task row says each fact once") and Today redesign §5.5.
 import {
-  cleanStepTitle,
-  clockTime,
-  dayHeading,
-  dayKey,
   ended,
   selectVisibleTaskSteps,
   TASK_RECENT_STEPS_LIMIT,
   taskElapsedMs,
   taskLine,
-  taskLineSaysStatus,
-  taskRowTime,
   type ConversationState,
   type TaskStepsSummaryView,
 } from '@quokka/client-core';
@@ -24,8 +18,7 @@ import type {
   TaskResearchSourceKind,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { CaretRight, Check, X, XCircle } from '@phosphor-icons/react';
-import { onLinkClick, taskPath, type Place } from '../lib/router.ts';
+import { Check, X, XCircle } from '@phosphor-icons/react';
 import { duration, relativeTime } from '../lib/time.ts';
 import { BackLink } from './ui.tsx';
 
@@ -100,53 +93,6 @@ export function extractTaskQuestionThreads(
     });
   }
   return pairs;
-}
-
-/** Concise right-column time for desktop task rows (Today redesign §5.5, Tasks.dc.html). */
-export function formatTaskRowWhen(task: Task, now: number): { short: string; full: string } {
-  const base = taskRowTime(task, now);
-  if (!ended(task)) return base;
-  const sameDay = dayKey(task.updatedAt) === dayKey(new Date(now).toISOString());
-  if (sameDay) {
-    return { short: clockTime(task.updatedAt), full: base.full };
-  }
-  return { short: dayHeading(task.updatedAt, now), full: base.full };
-}
-
-/**
- * Concise right-column origin (`codex · acme/web`, `pi`, or `支付 · 6 个仓库 · codex` for a task on
- * several repositories, which names the project rather than any one repository).
- */
-export function formatTaskWhere(task: Task): string {
-  const repos = task.repositories?.length;
-  if (repos)
-    return `${
-      task.project
-        ? t('task.repos.whereProject', { project: task.project, count: repos })
-        : t('task.repos.where', { count: repos })
-    } · ${task.runtime}`;
-  return task.repository ? `${task.runtime} · ${task.repository}` : task.runtime;
-}
-
-/** Single-line detail under a task row's title (says each fact once, DESIGN 4). */
-export function formatTaskRowDetail(task: Task): string | undefined {
-  const raw = taskLine(task);
-  const statusLabel = t(`task.status.${task.status}`);
-  const line = raw && raw.trim() !== statusLabel ? raw.trim() : undefined;
-
-  if (task.status === 'stopped') {
-    if (!line || line === t('task.stopped')) return t('tasks.p4.stoppedBare');
-    if (line.includes(t('tasks.p4.stoppedBare')) || line.includes(t('task.status.stopped'))) {
-      return line;
-    }
-    return t('tasks.p4.stoppedSummary', { summary: line });
-  }
-  if (task.status === 'done' && task.pushState === 'unpushed' && line) {
-    if (!line.includes(t('tasks.unpushed'))) {
-      return t('tasks.p4.doneUnpushed', { summary: line });
-    }
-  }
-  return line ?? statusLabel;
 }
 
 export function StatusMark({
@@ -280,129 +226,5 @@ export function TaskTime({
     <time dateTime={stamp} title={abs}>
       {t(multi ? 'task.elapsedTurn' : 'task.elapsed', { time: elapsed })}
     </time>
-  );
-}
-
-export function TaskRow({
-  task,
-  now,
-  from,
-  selected = false,
-  hideChevron = false,
-  compact = false,
-  onSelect,
-}: {
-  task: Task;
-  now: number;
-  from?: Place;
-  selected?: boolean;
-  hideChevron?: boolean;
-  /** Compact layout for narrow desktop split sidebars (keeps title wide and stacks metadata). */
-  compact?: boolean;
-  onSelect?: ((task: Task) => void) | undefined;
-}) {
-  const statusLabel = t(`task.status.${task.status}`);
-  const detail = formatTaskRowDetail(task);
-  const detailClass =
-    task.status === 'waiting'
-      ? `truncate ${compact ? 'text-caption' : 'text-secondary'} text-status-needs-you`
-      : task.status === 'failed'
-        ? `truncate ${compact ? 'text-caption' : 'text-secondary'} text-status-failed`
-        : `truncate ${compact ? 'text-caption' : 'text-secondary'} text-text-secondary`;
-  const time = formatTaskRowWhen(task, now);
-  const where = formatTaskWhere(task);
-  const showSrStatus = !taskLineSaysStatus(task) && detail !== statusLabel;
-
-  return (
-    <li>
-      <a
-        href={taskPath(task.id)}
-        aria-current={selected ? 'true' : undefined}
-        onClick={(event) => {
-          if (
-            onSelect &&
-            event.button === 0 &&
-            !event.metaKey &&
-            !event.ctrlKey &&
-            !event.shiftKey &&
-            !event.altKey
-          ) {
-            event.preventDefault();
-            onSelect(task);
-            return;
-          }
-          onLinkClick(taskPath(task.id), from)(event);
-        }}
-        className={
-          (compact
-            ? 'group flex min-h-14 items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-surface-sunken focus-visible:-outline-offset-2 '
-            : 'group flex min-h-19 items-center gap-4 px-5 py-3 transition-colors hover:bg-surface-sunken focus-visible:-outline-offset-2 tablet:min-h-16 tablet:pr-4 tablet:pl-5 ') +
-          (selected ? 'bg-surface-sunken' : '')
-        }
-      >
-        <span
-          className={
-            'flex size-5 shrink-0 items-center justify-center ' + (compact ? 'mt-0.5' : '')
-          }
-        >
-          <StatusMark status={task.status} phoneScale={!compact} />
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex items-baseline gap-2">
-            <span
-              className={
-                'min-w-0 flex-1 line-clamp-2 font-semibold [overflow-wrap:anywhere] text-text-primary ' +
-                (compact ? 'text-secondary' : '')
-              }
-            >
-              {task.title}
-            </span>
-            <time
-              dateTime={ended(task) ? task.updatedAt : (task.startedAt ?? task.createdAt)}
-              title={time.full}
-              className={
-                'shrink-0 text-caption text-text-muted tabular-nums ' +
-                (compact ? '' : 'tablet:hidden')
-              }
-            >
-              <span aria-hidden>{time.short}</span>
-              <span className="sr-only">{time.full}</span>
-            </time>
-          </span>
-          {showSrStatus && <span className="sr-only">{statusLabel}</span>}
-          {detail && (
-            <span className={detailClass} title={detail}>
-              {detail}
-            </span>
-          )}
-          {compact && (
-            <span className="truncate font-mono text-caption text-text-muted" title={where}>
-              {where}
-            </span>
-          )}
-        </span>
-        {!compact && (
-          <span className="hidden shrink-0 flex-col items-end text-caption text-text-muted tabular-nums tablet:flex">
-            <time
-              dateTime={ended(task) ? task.updatedAt : (task.startedAt ?? task.createdAt)}
-              title={time.full}
-            >
-              <span aria-hidden>{time.short}</span>
-              <span className="sr-only">{time.full}</span>
-            </time>
-            <span className="max-w-52 truncate font-mono" title={where}>
-              {where}
-            </span>
-          </span>
-        )}
-        {!hideChevron && !compact && (
-          <CaretRight
-            aria-hidden
-            size={16}
-            className="hidden shrink-0 text-text-muted tablet:block"
-          />
-        )}
-      </a>
-    </li>
   );
 }

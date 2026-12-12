@@ -1392,7 +1392,7 @@ export default function TaskDetailScreen() {
             ? t('nav.routines')
             : from === 'settings'
               ? t('nav.settings')
-              : t('nav.tasks');
+              : t('nav.chat');
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -1415,7 +1415,7 @@ export default function TaskDetailScreen() {
       router.replace('/settings');
       return;
     }
-    requestHomePage(from === 'today' ? 'today' : 'tasks');
+    requestHomePage(from === 'today' ? 'today' : 'chat');
     router.replace('/');
   };
 
@@ -1426,7 +1426,7 @@ export default function TaskDetailScreen() {
       if (nextId === null) {
         router.navigate('/chat');
       } else if (nextId !== task.id) {
-        router.replace({ pathname: '/tasks/[id]', params: { id: nextId, from: 'tasks' } });
+        router.replace({ pathname: '/tasks/[id]', params: { id: nextId, from: 'chat' } });
       }
     },
     [task, state.tasks, router],

@@ -37,7 +37,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { type Place } from '../lib/router.ts';
+import { type PagePlace } from '../lib/router.ts';
 import { splitReport } from '../lib/task-report.ts';
 import { RichText } from './rich-text.tsx';
 import { StatusMark } from './task-parts.tsx';
@@ -1079,7 +1079,7 @@ export function TaskStickyBar({
 }: {
   task: Task;
   embedded: boolean;
-  effectiveBack: Place | undefined;
+  effectiveBack: PagePlace | undefined;
   hasHistory: boolean;
   over: boolean;
   offline: boolean;

@@ -2352,16 +2352,9 @@ export function TodayPage({
         <span className="text-secondary text-text-muted">{dateLabel}</span>
       </header>
 
-      {/* Phone-width web header (<640px): Today | Tasks matching Phone.jpg */}
+      {/* Phone-width web header (<640px) */}
       <header className="flex items-center gap-4 px-1 tablet:hidden">
         <h1 className="text-display font-semibold text-text-primary">{t('nav.today')}</h1>
-        <a
-          href={PATHS.tasks}
-          onClick={onLinkClick('tasks')}
-          className="flex min-h-11 items-center text-display font-semibold text-text-muted"
-        >
-          {t('nav.tasks')}
-        </a>
       </header>
 
       {/* Offline banner (Offline.jpg) */}

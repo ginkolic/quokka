@@ -647,9 +647,6 @@
   .qk-indeterminate-bar {
     transform: translateX(75%);
   }
-  .qk-scrollbar-on-demand {
-    transition: none;
-  }
 }
 
 /* Compact icon-only message actions: 32x32 visual controls with extended hit area, expanding to
@@ -718,60 +715,6 @@
 }
 .pa-no-scrollbar::-webkit-scrollbar {
   display: none;
-}
-
-/* On-demand thin scrollbar (DESIGN 1.1, 7, 8, 11, 14): hidden at rest, revealed on pointer enter
-   or active scroll via .qk-scrollbar-visible, with stable gutter to prevent horizontal layout
-   shift. High contrast keeps the system's own scrollbar. */
-@property --qk-scrollbar-alpha {
-  syntax: '<number>';
-  inherits: true;
-  initial-value: 0;
-}
-
-.qk-scrollbar-on-demand {
-  scrollbar-gutter: stable;
-}
-
-@media (forced-colors: none) {
-  .qk-scrollbar-on-demand {
-    --qk-scrollbar-alpha: 0;
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(
-        in srgb,
-        var(--qk-color-text-muted) calc(var(--qk-scrollbar-alpha) * 100%),
-        transparent
-      )
-      transparent;
-    transition: --qk-scrollbar-alpha var(--qk-motion-panel) var(--qk-ease-standard);
-  }
-  .qk-scrollbar-on-demand.qk-scrollbar-visible {
-    --qk-scrollbar-alpha: 0.42;
-  }
-  @supports selector(::-webkit-scrollbar) {
-    .qk-scrollbar-on-demand {
-      scrollbar-width: auto;
-      scrollbar-color: auto;
-    }
-    .qk-scrollbar-on-demand::-webkit-scrollbar {
-      width: 6px;
-      height: 6px;
-    }
-    .qk-scrollbar-on-demand::-webkit-scrollbar-track {
-      background: transparent;
-    }
-    .qk-scrollbar-on-demand::-webkit-scrollbar-thumb {
-      border-radius: var(--qk-radius-full);
-      background-color: color-mix(
-        in srgb,
-        var(--qk-color-text-muted) calc(var(--qk-scrollbar-alpha) * 100%),
-        transparent
-      );
-    }
-    .qk-scrollbar-on-demand.qk-scrollbar-visible::-webkit-scrollbar-thumb:hover {
-      background-color: color-mix(in srgb, var(--qk-color-text-muted) 75%, transparent);
-    }
-  }
 }
 
 /* Frameless desktop title bar drag regions (DESIGN 7: safe areas in desktop windows). */

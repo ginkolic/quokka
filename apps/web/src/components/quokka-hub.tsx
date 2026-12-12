@@ -162,11 +162,11 @@ function HubOverviewBody({
   const { items, runningTasks, recentEnded } = useMemo(() => splitHubData(state), [state]);
 
   const maxNeedsYou = compact ? 2 : 4;
-  const maxRunning = compact ? 2 : 4;
   const maxEnded = compact ? 2 : 4;
 
   const shownNeeds = items.slice(0, maxNeedsYou);
-  const shownRunning = runningTasks.slice(0, maxRunning);
+  // The full hub lists every running task: there is no separate task list to fall back on.
+  const shownRunning = compact ? runningTasks.slice(0, 2) : runningTasks;
   const shownEnded =
     compact && (shownNeeds.length > 0 || shownRunning.length > 0)
       ? []
@@ -267,19 +267,6 @@ function HubOverviewBody({
             <span className="text-caption font-medium text-text-muted">
               {t('shell.hub.inProgress')}
             </span>
-            {compact && shownEnded.length === 0 && (
-              <a
-                href={PATHS.tasks}
-                onClick={(event) => {
-                  onClose();
-                  onLinkClick('tasks', currentPlace)(event);
-                }}
-                className="inline-flex items-center gap-0.5 text-caption font-medium text-text-secondary transition-colors hover:text-text-primary"
-              >
-                <span>{t('shell.hub.allTasks')}</span>
-                <CaretRight aria-hidden size={12} />
-              </a>
-            )}
           </div>
           <ul className="flex flex-col gap-0.5">
             {shownRunning.map((task) => {
@@ -320,17 +307,6 @@ function HubOverviewBody({
             <span className="text-caption font-medium text-text-muted">
               {t('shell.hub.recentEnded')}
             </span>
-            <a
-              href={PATHS.tasks}
-              onClick={(event) => {
-                onClose();
-                onLinkClick('tasks', currentPlace)(event);
-              }}
-              className="inline-flex min-h-8 items-center gap-0.5 rounded-mark px-1.5 text-caption font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-            >
-              <span>{t('shell.hub.allTasks')}</span>
-              <CaretRight aria-hidden size={12} />
-            </a>
           </div>
           {shownEnded.length === 0 ? (
             <p className="px-3 py-2 text-secondary text-text-muted">{t('shell.hub.emptyTasks')}</p>
@@ -450,7 +426,7 @@ function HubSearchResults({
  * - Calm `BrandMark` at rest, `QuokkaEatingMark` + live summary when working, single amber
  *   `NeedsYouCount` badge when items wait, and quiet disconnect cue ONLY when offline/signed out.
  * - Desktop/tablet: hover ~170ms peeks in place; click or `Cmd/Ctrl+K` unfolds full pure hub
- *   (Search + Needs you + In progress + Recent ended + `全部任务 ›`, never Settings/Routines).
+ *   (Search + Needs you + In progress + Recent ended, never Settings/Routines).
  * - Phone-width web: tap opens the 1:1 Right-Push Left Desk.
  */
 export function QuokkaTopBar({
@@ -845,7 +821,7 @@ export function BottomLeftSettingsButton({
 /**
  * Phone-width (<640px) Left Desk panel revealed by 1:1 right-push swipe or tapping top Quokka
  * (Mobile Mode C): Search + Offline notice (when disconnected) + Needs you + In progress + Recent
- * + `全部任务 ›`, anchored at bottom thumb zone by a single `⚙ 设置` row.
+ * ended, anchored at bottom thumb zone by a single `⚙ 设置` row.
  */
 export function PhoneLeftDesk({
   open,

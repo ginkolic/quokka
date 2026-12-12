@@ -53,7 +53,7 @@ import {
   PATHS,
   PLACE_LABEL_KEYS,
   routineReportPath,
-  type Place,
+  type PagePlace,
 } from '../lib/router.ts';
 import { markRoutinesSeen } from '../lib/since-left-seen.ts';
 import { dayAndTime } from '../lib/time.ts';
@@ -1032,7 +1032,7 @@ export function RoutinesPage({
   const isPhone = useIsPhone();
   const readMap = useRoutineReadMap();
   const [openId, setOpenId] = useState<string | null>(null);
-  const [browserFrom, setBrowserFrom] = useState<Place | undefined>(() =>
+  const [browserFrom, setBrowserFrom] = useState<PagePlace | undefined>(() =>
     typeof window !== 'undefined' ? openedFrom() : undefined,
   );
   const { routines, connection } = state;
@@ -1099,7 +1099,7 @@ export function RoutinesPage({
   const notSet = state.assistant !== undefined && state.assistant.runtime === undefined;
   const remindersId = 'routines-reminders-heading';
   const pausedId = 'routines-paused-heading';
-  const phoneBack: Place = browserFrom ?? 'chat';
+  const phoneBack: PagePlace = browserFrom ?? 'chat';
   const phoneBackLabel = t(PLACE_LABEL_KEYS[phoneBack]);
 
   return (

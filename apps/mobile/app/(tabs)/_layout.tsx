@@ -1,5 +1,5 @@
 // Primary mobile stack (PRODUCT 6, DESIGN 2): Conversation-first home (`/` with Living Quokka
-// header + 1:1 Right-Push Left Desk), plus standalone Tasks, Needs you, Routines, and Settings
+// header + 1:1 Right-Push Left Desk), plus standalone Needs you, Routines, and Settings
 // screens. Connection status appears in stack headers ONLY when disconnected or signed out.
 import { t } from '@quokka/strings';
 import { Stack } from 'expo-router';
@@ -40,13 +40,7 @@ export default function HomeStackLayout() {
       <Stack.Screen name="index" options={{ headerShown: false }} />
       <Stack.Screen name="chat" options={{ headerShown: false }} />
       <Stack.Screen name="needs-you" options={{ headerShown: false }} />
-      <Stack.Screen
-        name="tasks"
-        options={{
-          headerShown: true,
-          title: t('nav.tasks'),
-        }}
-      />
+      <Stack.Screen name="tasks" options={{ headerShown: false }} />
       <Stack.Screen
         name="routines"
         options={{

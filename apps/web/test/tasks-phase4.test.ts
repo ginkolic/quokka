@@ -1,4 +1,4 @@
-// Phase 4 (#115) tests: Tasks list (SegmentedControl, search, grouping, composer), Task detail
+// Phase 4 (#115) tests: Task detail
 // (all 6 states, Stop-left-of-Ask-Assistant header, origin BackLink, in-place Ask Assistant,
 // #108/#111 feature gating), and 500ms settle-guard double-click safety on Stop and Delete.
 import assert from 'node:assert/strict';
@@ -11,7 +11,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { loadWebModule } from './ssr-loader.ts';
 import { createSettleGuard, SETTLE_MS } from '../src/lib/ui-primitives.ts';
 
-type TasksModule = typeof import('../src/pages/tasks.tsx');
 type TaskModule = typeof import('../src/pages/task.tsx');
 type TaskPartsModule = typeof import('../src/components/task-parts.tsx');
 type DetailPartsModule = typeof import('../src/components/task-detail-parts.tsx');
@@ -66,96 +65,19 @@ function makeState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
   } as NeedsYouState;
 }
 
-describe('Phase 4: Tasks list and Task detail', () => {
-  let tasksMod: TasksModule;
+describe('Phase 4: Task detail', () => {
   let taskMod: TaskModule;
   let partsMod: TaskPartsModule;
   let detailPartsMod: DetailPartsModule;
   let handoffMod: HandoffModule;
 
   before(async () => {
-    tasksMod = await loadWebModule<TasksModule>('/src/pages/tasks.tsx');
     taskMod = await loadWebModule<TaskModule>('/src/pages/task.tsx');
     partsMod = await loadWebModule<TaskPartsModule>('/src/components/task-parts.tsx');
     detailPartsMod = await loadWebModule<DetailPartsModule>(
       '/src/components/task-detail-parts.tsx',
     );
     handoffMod = await loadWebModule<HandoffModule>('/src/components/task-handoff-card.tsx');
-  });
-
-  test('TasksPage renders title, worker subtitle, SegmentedControl, active/ended sections, and bottom composer', () => {
-    const waitingTask = makeTask('t-wait', {
-      title: '修复 #123 的 CI 失败',
-      status: 'waiting',
-      currentStep: '等你批准推送',
-      runtime: 'codex',
-      repository: 'acme/web',
-    });
-    const runningTask = makeTask('t-run', {
-      title: '调研三种本地向量数据库',
-      status: 'running',
-      currentStep: '正在读 sqlite-vec 的文档',
-      runtime: 'pi',
-      repository: '',
-    });
-    const doneTask = makeTask('t-done', {
-      title: '给登录页补上键盘导航测试',
-      status: 'done',
-      summary: '补了 6 个键盘导航用例',
-      pushState: 'unpushed',
-      runtime: 'codex',
-      repository: 'acme/web',
-    });
-    const failedTask = makeTask('t-fail', {
-      title: '升级依赖到最新小版本',
-      status: 'failed',
-      error: '安装依赖时超时',
-    });
-    const stoppedTask = makeTask('t-stop', {
-      title: '把截图批量转成 WebP',
-      status: 'stopped',
-      summary: '转好 40 张，还剩 22 张',
-      repository: '',
-    });
-
-    const allTasks = [waitingTask, runningTask, doneTask, failedTask, stoppedTask];
-    assert.equal(tasksMod.filterTasks(allTasks, 'all', '').length, 5);
-    assert.deepEqual(
-      tasksMod.filterTasks(allTasks, 'active', '').map((x) => x.id),
-      ['t-wait', 't-run'],
-    );
-    assert.deepEqual(
-      tasksMod.filterTasks(allTasks, 'failed', '').map((x) => x.id),
-      ['t-fail', 't-stop'],
-    );
-    assert.deepEqual(
-      tasksMod.filterTasks(allTasks, 'all', '向量数据库').map((x) => x.id),
-      ['t-run'],
-    );
-    assert.deepEqual(
-      tasksMod.filterTasks(allTasks, 'all', '超时').map((x) => x.id),
-      ['t-fail'],
-    );
-
-    const html = renderToStaticMarkup(
-      createElement(tasksMod.TasksPage, {
-        state: makeState({ tasks: allTasks }),
-      }),
-    );
-
-    assert.ok(html.includes(`<h1`), 'TasksPage should render in-page h1');
-    assert.ok(html.includes(t('nav.tasks')));
-    assert.ok(html.includes('codex'));
-    assert.ok(html.includes('pi'));
-    assert.match(html, /role="radiogroup"/);
-    assert.ok(html.includes(t('tasks.filterAll')));
-    assert.ok(html.includes(t('tasks.filterActive')));
-    assert.ok(html.includes(t('tasks.filterFailed')));
-    assert.ok(html.includes(t('tasks.p4.searchPlaceholder')));
-    assert.ok(html.includes(t('tasks.groupActive')));
-    assert.ok(html.includes(t('tasks.groupEnded')));
-    assert.ok(html.includes('codex · acme/web'));
-    assert.ok(html.includes(t('tasks.p4.composerPlaceholder')));
   });
 
   test('TaskPage common header places Stop strictly left of Ask Assistant and BackLink returns to origin', () => {
@@ -222,7 +144,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     assert.equal(headerHtml.includes('运行全部测试'), false);
     assert.ok(headerHtml.includes(t('task.p4.composerActive')));
 
-    // Back link also honors other origins (e.g. chat, tasks).
+    // Back link also honors other origins (e.g. chat).
     const fromChat = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: task.id,
@@ -383,7 +305,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const repoSourcesHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: repoWithSourcesTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [repoWithSourcesTask] }),
       }),
     );
@@ -407,7 +329,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const doneHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: doneTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [doneTask] }),
       }),
     );
@@ -446,7 +368,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const failedHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: failedTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [failedTask] }),
         initialSteps: failedSteps,
       }),
@@ -471,7 +393,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const prepFailedHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: prepFailedTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [prepFailedTask] }),
         initialSteps: [],
       }),
@@ -494,7 +416,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const stoppedHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: stoppedTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [stoppedTask] }),
       }),
     );
@@ -512,7 +434,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const stoppedWithResume = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: resumableStoppedTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [resumableStoppedTask] }),
       }),
     );
@@ -651,23 +573,11 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const noChangeHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: noChangeTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [noChangeTask] }),
       }),
     );
     assert.ok(!noChangeHtml.includes(`aria-label="${t('task.p4.changesTitle')}"`));
-  });
-
-  test('TasksPage includes PhoneTasks header with title and search toggle (without Today peer tab)', () => {
-    const task = makeTask('t-1', { title: '修复 CI', status: 'running' });
-    const html = renderToStaticMarkup(
-      createElement(tasksMod.TasksPage, {
-        state: makeState({ tasks: [task] }),
-      }),
-    );
-    assert.equal(html.includes(`href="/today"`), false);
-    assert.ok(html.includes(t('nav.tasks')));
-    assert.ok(html.includes(`aria-label="${t('tasks.p4.searchToggle')}"`));
   });
 
   test('TaskPage multi-turn keeps chronological order across done, running, and waiting states (DESIGN 4)', () => {
@@ -686,7 +596,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const doneHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: baseMulti.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [baseMulti] }),
         initialTurns: [
           {
@@ -724,7 +634,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const runningHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: runningTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [runningTask] }),
         initialTurns: [
           {
@@ -781,7 +691,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const waitingHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: waitingTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [waitingTask] }),
         initialTurns: [
           {
@@ -822,7 +732,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const failedHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: resumeFailedTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [resumeFailedTask] }),
       }),
     );
@@ -840,7 +750,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const freshHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: freshFollowUpTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [freshFollowUpTask] }),
         initialTurns: [
           {
@@ -884,7 +794,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const stepsHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: longStepsTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [longStepsTask] }),
         initialSteps: manySteps,
       }),
@@ -922,7 +832,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const researchHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: longResearchTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [longResearchTask] }),
       }),
     );
@@ -967,7 +877,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const doneHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: doneTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({
           tasks: [doneTask],
           approvals: { [pendingCard.id]: pendingCard },
@@ -1041,7 +951,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const doneRichHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: doneRich.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({
           tasks: [doneRich],
           assistant: {
@@ -1099,7 +1009,7 @@ describe('Phase 4: Tasks list and Task detail', () => {
     const fromNeedsYouHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: doneRich.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({
           tasks: [{ ...doneRich, origin: { kind: 'needs-you', label: '来自需要你' } }],
           assistant: {

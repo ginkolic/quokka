@@ -9,7 +9,6 @@ import { loadWebModule } from './ssr-loader.ts';
 import { routeOf } from '../src/lib/router.ts';
 
 type TaskModule = typeof import('../src/pages/task.tsx');
-type TasksModule = typeof import('../src/pages/tasks.tsx');
 
 function makeTask(id: string, overrides: Partial<Task> = {}): Task {
   return {
@@ -56,11 +55,9 @@ function makeState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
 
 describe('Single-session task UI', () => {
   let taskMod: TaskModule;
-  let tasksMod: TasksModule;
 
   before(async () => {
     taskMod = await loadWebModule<TaskModule>('/src/pages/task.tsx');
-    tasksMod = await loadWebModule<TasksModule>('/src/pages/tasks.tsx');
   });
 
   test('router resolves /tasks/:id cleanly without a separate new-session route', () => {
@@ -278,23 +275,5 @@ describe('Single-session task UI', () => {
     );
     assert.equal(doneHtml.includes(t('task.p4.workspaceActive')), false);
     assert.equal(doneHtml.includes(t('task.p4.workspaceCleanShort')), false);
-  });
-
-  test('TasksPage omits New Session button and directs empty state to Chat', () => {
-    const emptyHtml = renderToStaticMarkup(
-      createElement(tasksMod.TasksPage, {
-        state: makeState({ tasks: [] }),
-      }),
-    );
-    assert.equal(emptyHtml.includes(t('tasks.newSession')), false);
-    assert.ok(emptyHtml.includes(t('tasks.emptyAction')));
-
-    const listHtml = renderToStaticMarkup(
-      createElement(tasksMod.TasksPage, {
-        state: makeState({ tasks: [makeTask('t-1')] }),
-        split: true,
-      }),
-    );
-    assert.equal(listHtml.includes(t('tasks.newSession')), false);
   });
 });

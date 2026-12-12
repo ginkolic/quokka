@@ -10,7 +10,6 @@ import { loadWebModule } from './ssr-loader.ts';
 
 type ChatModule = typeof import('../src/pages/chat.tsx');
 type TodayModule = typeof import('../src/pages/today.tsx');
-type TasksModule = typeof import('../src/pages/tasks.tsx');
 type ComposerModule = typeof import('../src/components/composer.tsx');
 
 function makeState(messages: ChatMessage[]): NeedsYouState {
@@ -74,13 +73,11 @@ function makeState(messages: ChatMessage[]): NeedsYouState {
 describe('Web composer references (+ menu and message RefsLine)', () => {
   let chatMod: ChatModule;
   let todayMod: TodayModule;
-  let tasksMod: TasksModule;
   let composerMod: ComposerModule;
 
   before(async () => {
     chatMod = await loadWebModule<ChatModule>('/src/pages/chat.tsx');
     todayMod = await loadWebModule<TodayModule>('/src/pages/today.tsx');
-    tasksMod = await loadWebModule<TasksModule>('/src/pages/tasks.tsx');
     composerMod = await loadWebModule<ComposerModule>('/src/components/composer.tsx');
   });
 
@@ -162,7 +159,7 @@ describe('Web composer references (+ menu and message RefsLine)', () => {
     assert.match(html, /帮我查一下登录接口的报错/);
   });
 
-  test('TodayPage and TasksPage share the same Composer with unified + trigger and multiline textarea', () => {
+  test('TodayPage uses the shared Composer with unified + trigger and multiline textarea', () => {
     const state = makeState([]);
     const todayQuietHtml = renderToStaticMarkup(
       createElement(todayMod.TodayPage, {
@@ -185,11 +182,6 @@ describe('Web composer references (+ menu and message RefsLine)', () => {
     assert.ok(todayFirstDayHtml.includes(t('chat.composer.plusAria')));
     assert.ok(todayFirstDayHtml.includes(t('today.firstDayPlaceholder')));
     assert.match(todayFirstDayHtml, /<textarea\b/);
-
-    const tasksHtml = renderToStaticMarkup(createElement(tasksMod.TasksPage, { state }));
-    assert.ok(tasksHtml.includes(t('chat.composer.plusAria')));
-    assert.ok(tasksHtml.includes(t('tasks.p4.composerPlaceholder')));
-    assert.match(tasksHtml, /<textarea\b/);
   });
 
   test('setAssistantPrefill preserves text, refs, and uploaded attachments across navigation', () => {

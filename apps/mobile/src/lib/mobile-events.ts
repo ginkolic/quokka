@@ -2,9 +2,9 @@
 import { ended, groupTasks, routinePreview, taskLine, type Connection } from '@quokka/client-core';
 import type { Approval, ChatMessage, Routine, Task } from '@quokka/protocol';
 
-export type HomePage = 'chat' | 'today' | 'tasks';
+export type HomePage = 'chat' | 'today';
 export type MobilePlace = 'chat' | 'tasks' | 'today' | 'routines' | 'settings';
-export type ActiveScreen = 'today' | 'chat' | 'tasks' | 'needs-you' | 'other';
+export type ActiveScreen = 'today' | 'chat' | 'needs-you' | 'other';
 export type OrbIndicator = 'needs-you' | 'running' | 'idle';
 export type QuokkaHeaderKind = 'signed-out' | 'offline' | 'needs-you' | 'working' | 'idle';
 
@@ -76,7 +76,6 @@ export interface MobileSheetSearchResult {
   targetId?: string;
 }
 
-export const HOME_PAGES: readonly HomePage[] = ['today', 'tasks'];
 export const SHEET_PLACES: readonly MobilePlace[] = [
   'today',
   'chat',
@@ -85,18 +84,9 @@ export const SHEET_PLACES: readonly MobilePlace[] = [
   'settings',
 ];
 
-export function pageToIndex(page: HomePage): number {
-  const idx = HOME_PAGES.indexOf(page);
-  return idx >= 0 ? idx : 0;
-}
-
-export function indexToPage(index: number): HomePage {
-  return index >= 1 ? 'tasks' : 'today';
-}
-
 export function parseHomePageParam(value: string | string[] | undefined): HomePage | undefined {
   const raw = Array.isArray(value) ? value[0] : value;
-  if (raw === 'today' || raw === 'tasks') return raw;
+  if (raw === 'today') return raw;
   return undefined;
 }
 

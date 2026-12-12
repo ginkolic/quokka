@@ -32,7 +32,7 @@ import {
   type RefObject,
 } from 'react';
 import { formatAttachmentSize } from '../lib/image.ts';
-import { navigate, PATHS, PLACE_LABEL_KEYS, type Place } from '../lib/router.ts';
+import { navigate, PATHS, PLACE_LABEL_KEYS, type PagePlace } from '../lib/router.ts';
 import { RichText } from './rich-text.tsx';
 import {
   buttonClass,
@@ -477,7 +477,7 @@ export function RowLink({
 
 export interface BackLinkProps {
   /** Place this page was opened from; renders nothing when undefined. */
-  from?: Place | undefined;
+  from?: PagePlace | undefined;
   /** True when `from` came from in-app navigation history so clicking uses history.back(). */
   hasHistory?: boolean;
   onBack?: () => void;

@@ -58,7 +58,7 @@ import {
   PATHS,
   routeOf,
   routineReportPath,
-  type Place,
+  type PagePlace,
 } from '../lib/router.ts';
 import { dayAndTime } from '../lib/time.ts';
 import { useNow } from '../lib/use-now.ts';
@@ -322,7 +322,7 @@ export interface ReportPageProps {
   runId: string;
   state: NeedsYouState;
   /** Explicit origin override for BackLink (defaults to browser history origin or 'routines'). */
-  from?: Place | undefined;
+  from?: PagePlace | undefined;
   /** Optional past-runs fixture (ready for daemon issue 110; hidden when <= 1 run). */
   runs?: readonly RoutineRun[] | undefined;
 }
@@ -335,7 +335,7 @@ export function ReportPage({
   runs: runsProp,
 }: ReportPageProps) {
   const now = useNow(30_000);
-  const [browserFrom, setBrowserFrom] = useState<Place | undefined>(() =>
+  const [browserFrom, setBrowserFrom] = useState<PagePlace | undefined>(() =>
     typeof window !== 'undefined' ? openedFrom() : undefined,
   );
   const [quoting, setQuoting] = useState(true);

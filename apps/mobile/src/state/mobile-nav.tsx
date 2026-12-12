@@ -1,6 +1,5 @@
-// Shared mobile shell navigation state (PRODUCT 6, DESIGN 2): coordinates the 2-page horizontal
-// swipe home pager (Today | Tasks), the one-handed bottom navigation sheet, and active screen
-// context for background event pills.
+// Shared mobile shell navigation state (PRODUCT 6, DESIGN 2): coordinates the home page, the
+// one-handed bottom navigation sheet, and active screen context for background event pills.
 import {
   createContext,
   useCallback,

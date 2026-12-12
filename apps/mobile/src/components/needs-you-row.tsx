@@ -303,9 +303,9 @@ export function NeedsYouRow({
     } else if (item.url.startsWith('/today') || item.url.startsWith('/needs-you')) {
       requestHomePage('today');
       router.navigate('/');
-    } else if (item.url.startsWith('/tasks')) {
-      requestHomePage('tasks');
-      router.navigate('/');
+    } else if (item.url.startsWith('/tasks/')) {
+      const id = decodeURIComponent(item.url.slice('/tasks/'.length));
+      router.push({ pathname: '/tasks/[id]', params: { id, from: 'needs-you' } });
     } else if (item.url.startsWith('/routines')) router.push('/routines');
     else if (item.url.startsWith('/settings')) router.push('/settings');
     else if (item.url.startsWith('http://') || item.url.startsWith('https://'))
