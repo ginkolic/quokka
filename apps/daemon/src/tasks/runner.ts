@@ -69,6 +69,12 @@ import {
   type WorkerTurn,
   type WorkerUpdateRun,
 } from './worker.ts';
+import {
+  attachmentMetas,
+  TaskSchedule,
+  type PendingInstruction,
+  type RunInbox,
+} from './schedule.ts';
 import { ENDED, isMultiRepo, type TaskRecord, type TaskRepoRecord } from './store.ts';
 import { reachesOutside } from './outside-workspace.ts';
 import {
@@ -172,14 +178,6 @@ export interface TaskInput {
   }[];
 }
 
-function attachmentMetas(
-  attachments?: readonly TaskAttachmentInput[],
-): ChatAttachment[] | undefined {
-  if (!attachments || attachments.length === 0) return undefined;
-  const metas = attachments.flatMap((a) => (a.meta ? [a.meta] : []));
-  return metas.length > 0 ? metas : undefined;
-}
-
 export interface RunnerOptions {
   ledger: Ledger;
   gate: ApprovalGate;
@@ -236,7 +234,8 @@ export class TaskRunner {
     string,
     { stop: AbortController; done: Promise<void>; control: TurnControl }
   >();
-  private readonly queuedAttachments = new Map<string, TaskAttachmentInput[]>();
+  /** What each task has been told and not yet acted on: the one place that says what runs next. */
+  private readonly schedule: TaskSchedule;
   private readonly creatingPr = new Set<string>();
   private readonly directNextControllers = new Map<string, AbortController>();
   private readonly closing = new AbortController();
@@ -357,6 +356,7 @@ export class TaskRunner {
 
   constructor(options: RunnerOptions) {
     this.options = options;
+    this.schedule = new TaskSchedule(options.ledger.tasks);
     // Tasks that were running when the daemon stopped have lost their worker.
     for (const task of options.ledger.tasks.interrupted())
       options.ledger.tasks.update(task.id, {
@@ -494,21 +494,12 @@ export class TaskRunner {
         ledger.tasks.update(id, modelUpdate);
       }
       if (mode === 'queue') {
-        const queued = ledger.tasks.enqueue(
-          id,
-          effectiveSaid,
-          Date.now(),
-          attachmentMetas(extraAttachments),
-        );
-        if (extraAttachments) this.queuedAttachments.set(queued.id, extraAttachments);
+        this.schedule.queue(id, effectiveSaid, extraAttachments);
         return ledger.tasks.get(id)!;
       }
       const entry = this.running.get(id);
       if (!entry) throw new UserError(t('task.cannotRunAgain'));
-      entry.control.interrupts.push({
-        text: effectiveSaid,
-        ...(extraAttachments ? { attachments: extraAttachments } : {}),
-      });
+      entry.control.inbox.interrupt(effectiveSaid, extraAttachments);
       entry.control.phase?.abort();
       return ledger.tasks.get(id)!;
     }
@@ -622,11 +613,14 @@ export class TaskRunner {
     const { ledger } = this.options;
     const task = ledger.tasks.get(id);
     if (!task) throw new UserError(t('task.notFound'));
-    const item = ledger.tasks.takeQueued(id, queueId);
+    const item = this.schedule.take(id, queueId);
     if (!item) throw new UserError(t('task.queuedNotFound'));
-    const attachments = this.queuedAttachments.get(queueId);
-    this.queuedAttachments.delete(queueId);
-    return this.instruct(id, item.text, 'interrupt', attachments ? { attachments } : undefined);
+    return this.instruct(
+      id,
+      item.text,
+      'interrupt',
+      item.attachments ? { attachments: item.attachments } : undefined,
+    );
   }
 
   /** Cancel one queued instruction before it runs. */
@@ -634,8 +628,7 @@ export class TaskRunner {
     const { ledger } = this.options;
     const task = ledger.tasks.get(id);
     if (!task) throw new UserError(t('task.notFound'));
-    if (!ledger.tasks.removeQueued(id, queueId)) throw new UserError(t('task.queuedNotFound'));
-    this.queuedAttachments.delete(queueId);
+    if (!this.schedule.cancel(id, queueId)) throw new UserError(t('task.queuedNotFound'));
     return ledger.tasks.get(id)!;
   }
 
@@ -673,7 +666,7 @@ export class TaskRunner {
     const turnNum = Math.max(1, ledger.tasks.turnCount(id));
     const stop = new AbortController();
     const phase = new AbortController();
-    const control: TurnControl = { phase, interrupts: [] };
+    const control: TurnControl = { phase, inbox: this.schedule.open(id) };
     const entry = { stop, control } as {
       stop: AbortController;
       control: TurnControl;
@@ -815,40 +808,20 @@ export class TaskRunner {
         if (this.running.get(id) === entry) this.running.delete(id);
         let resumedByFollowUp = false;
         if (!signal.aborted) {
-          const pendingInterrupts = control.interrupts.splice(0);
-          if (pendingInterrupts.length > 0) {
-            const [first, ...rest] = pendingInterrupts;
+          const pending = control.inbox.next();
+          if (pending) {
             try {
               this.instruct(
                 id,
-                first!.text,
-                'interrupt',
-                first!.attachments ? { attachments: first!.attachments } : undefined,
+                pending.text,
+                pending.interrupting ? 'interrupt' : 'queue',
+                pending.attachments ? { attachments: pending.attachments } : undefined,
               );
-              if (rest.length > 0) {
-                const nextEntry = this.running.get(id);
-                if (nextEntry) nextEntry.control.interrupts.push(...rest);
-              }
+              const nextEntry = this.running.get(id);
+              if (nextEntry) control.inbox.moveInterruptsTo(nextEntry.control.inbox);
               resumedByFollowUp = true;
             } catch (err) {
               console.error(redact(err instanceof Error ? err.message : String(err)));
-            }
-          } else {
-            const nextQueued = ledger.tasks.dequeue(id);
-            if (nextQueued) {
-              const queuedAtts = this.queuedAttachments.get(nextQueued.id);
-              this.queuedAttachments.delete(nextQueued.id);
-              try {
-                this.instruct(
-                  id,
-                  nextQueued.text,
-                  'queue',
-                  queuedAtts ? { attachments: queuedAtts } : undefined,
-                );
-                resumedByFollowUp = true;
-              } catch (err) {
-                console.error(redact(err instanceof Error ? err.message : String(err)));
-              }
             }
           }
         }
@@ -1384,7 +1357,7 @@ export class TaskRunner {
     skillIds?: string[],
   ): void {
     const stop = new AbortController();
-    const control: TurnControl = { interrupts: [] };
+    const control: TurnControl = { inbox: this.schedule.open(task.id) };
     const entry = { stop, control } as {
       stop: AbortController;
       control: TurnControl;
@@ -1659,21 +1632,17 @@ export class TaskRunner {
         stagedFiles = listStagedWorkspaceFiles(workspace.path);
       };
 
-      const startPendingInterrupt = async (options: {
-        finishCurrentAsInterrupted: boolean;
-        summary?: string;
-      }): Promise<boolean> => {
-        const pending = control.interrupts.shift();
-        if (!pending) return false;
-        const intMetas = attachmentMetas(pending.attachments);
-        if (options.finishCurrentAsInterrupted) {
-          tasks.finishTurn(task.id, turnNum, t('task.turnInterruptedReply'));
-        }
+      /** Turn an instruction into this task's next turn. The loop then runs it. */
+      const startPending = async (
+        pending: PendingInstruction,
+        options: { cutShort?: boolean; summary?: string } = {},
+      ): Promise<void> => {
+        if (options.cutShort) tasks.finishTurn(task.id, turnNum, t('task.turnInterruptedReply'));
         const latest = tasks.get(task.id)!;
         const next = tasks.startTurn(task.id, pending.text || latest.goal, {
-          interruptedPrev: true,
+          ...(pending.interrupting ? { interruptedPrev: true } : {}),
           sessionFresh: !latest.sessionId || !pending.text,
-          ...(intMetas ? { attachments: intMetas } : {}),
+          ...(pending.attachmentMetas ? { attachments: pending.attachmentMetas } : {}),
         });
         turnNum = next.num;
         followUpPrompt = pending.text;
@@ -1683,36 +1652,14 @@ export class TaskRunner {
           ...(options.summary !== undefined ? { summary: options.summary } : {}),
           durationMs: accumulateDuration(),
         });
-        return true;
-      };
-
-      const startNextQueued = async (summary?: string): Promise<boolean> => {
-        const nextQueued = tasks.dequeue(task.id);
-        if (!nextQueued) return false;
-        const queuedAtts = this.queuedAttachments.get(nextQueued.id);
-        this.queuedAttachments.delete(nextQueued.id);
-        const queuedMetas = nextQueued.attachments ?? attachmentMetas(queuedAtts);
-        const latest = tasks.get(task.id)!;
-        const next = tasks.startTurn(task.id, nextQueued.text, {
-          sessionFresh: !latest.sessionId || !nextQueued.text,
-          ...(queuedMetas ? { attachments: queuedMetas } : {}),
-        });
-        turnNum = next.num;
-        followUpPrompt = nextQueued.text;
-        await applyTurnAttachments(queuedAtts);
-        this.recordInstruction(task.id, latest, nextQueued.text, turnNum);
-        set({
-          ...(summary !== undefined ? { summary } : {}),
-          durationMs: accumulateDuration(),
-        });
-        return true;
       };
 
       let restarted = false;
       // An interrupt that arrived while preparing the workspace supersedes the initial turn
       // before the worker starts, instead of being cleared when entering the loop.
-      if (control.interrupts.length > 0) {
-        await startPendingInterrupt({ finishCurrentAsInterrupted: true });
+      const early = control.inbox.nextInterrupt();
+      if (early) {
+        await startPending(early, { cutShort: true });
         restarted = true;
       }
 
@@ -1813,10 +1760,11 @@ export class TaskRunner {
           grantedMcp?.revoke();
           throw new Stopped();
         }
-        if (phase.signal.aborted && control.interrupts.length > 0) {
+        const beforeRun = phase.signal.aborted ? control.inbox.nextInterrupt() : undefined;
+        if (beforeRun) {
           control.phase = undefined;
           grantedMcp?.revoke();
-          await startPendingInterrupt({ finishCurrentAsInterrupted: true });
+          await startPending(beforeRun, { cutShort: true });
           continue;
         }
         let runtimeAbortedByInterrupt = false;
@@ -1828,7 +1776,7 @@ export class TaskRunner {
             !signal.aborted &&
             !(err instanceof SessionResumeError) &&
             phase.signal.aborted &&
-            control.interrupts.length > 0
+            control.inbox.interrupted
           ) {
             runtimeAbortedByInterrupt = true;
           } else {
@@ -1856,8 +1804,12 @@ export class TaskRunner {
         }
         if (signal.aborted) throw new Stopped();
         control.phase = undefined;
-        if (runtimeAbortedByInterrupt || (phase.signal.aborted && control.interrupts.length > 0)) {
-          await startPendingInterrupt({ finishCurrentAsInterrupted: true });
+        const duringRun =
+          runtimeAbortedByInterrupt || phase.signal.aborted
+            ? control.inbox.nextInterrupt()
+            : undefined;
+        if (duringRun) {
+          await startPending(duringRun, { cutShort: true });
           continue;
         }
         const completedTurn = turn!;
@@ -1905,11 +1857,12 @@ export class TaskRunner {
             isInPlaceWorkspace,
           );
           if (signal.aborted) throw new Stopped();
-          if (control.interrupts.length > 0) {
-            await startPendingInterrupt({
-              finishCurrentAsInterrupted: false,
-              ...(normalizedTurnText ? { summary: normalizedTurnText } : {}),
-            });
+          const interrupt = control.inbox.nextInterrupt();
+          if (interrupt) {
+            await startPending(
+              interrupt,
+              normalizedTurnText ? { summary: normalizedTurnText } : {},
+            );
             continue;
           }
           const failed = set({
@@ -1946,11 +1899,9 @@ export class TaskRunner {
             isInPlaceWorkspace,
           );
           if (signal.aborted) throw new Stopped();
-          if (control.interrupts.length > 0) {
-            await startPendingInterrupt({
-              finishCurrentAsInterrupted: false,
-              summary: normalizedTurnText,
-            });
+          const interrupt = control.inbox.nextInterrupt();
+          if (interrupt) {
+            await startPending(interrupt, { summary: normalizedTurnText });
             continue;
           }
           const failed = set({
@@ -1966,16 +1917,12 @@ export class TaskRunner {
           return;
         }
 
-        // Immediate interrupts take precedence over queued instructions and must never be lost.
+        // More to do: an interrupt first, then what the user queued while this turn was running.
         if (signal.aborted) throw new Stopped();
-        if (control.interrupts.length > 0) {
-          await startPendingInterrupt({ finishCurrentAsInterrupted: false, summary: replyText });
+        const afterTurn = control.inbox.next();
+        if (afterTurn) {
+          await startPending(afterTurn, { summary: replyText });
           continue;
-        }
-
-        // If the user queued a follow-up while this turn was running, run it next with context!
-        if (tasks.queued(task.id).length > 0) {
-          if (await startNextQueued(replyText)) continue;
         }
 
         const resultSummary = await this.collectResultSummary(
@@ -1995,12 +1942,10 @@ export class TaskRunner {
         }
 
         if (signal.aborted) throw new Stopped();
-        if (control.interrupts.length > 0) {
-          await startPendingInterrupt({ finishCurrentAsInterrupted: false, summary: replyText });
+        const afterSummary = control.inbox.next();
+        if (afterSummary) {
+          await startPending(afterSummary, { summary: replyText });
           continue;
-        }
-        if (tasks.queued(task.id).length > 0) {
-          if (await startNextQueued(replyText)) continue;
         }
 
         const latestBeforeEval = tasks.get(task.id) ?? task;
@@ -2044,14 +1989,13 @@ export class TaskRunner {
         }
 
         // Synchronous critical section: drain any interrupt or queued instruction that arrived
-        // during closure evaluation before marking the task settled and releasing `running`.
+        // during closure evaluation before marking the task settled and releasing `running`. Nothing
+        // may be awaited between an empty inbox and settling, or an instruction could be left behind.
         if (signal.aborted) throw new Stopped();
-        if (control.interrupts.length > 0) {
-          await startPendingInterrupt({ finishCurrentAsInterrupted: false, summary: replyText });
+        const beforeSettling = control.inbox.next();
+        if (beforeSettling) {
+          await startPending(beforeSettling, { summary: replyText });
           continue;
-        }
-        if (tasks.queued(task.id).length > 0) {
-          if (await startNextQueued(replyText)) continue;
         }
 
         if (evaluated.pendingNext && evaluated.closure) {
@@ -2995,16 +2939,11 @@ export class TaskRunner {
 
 class Stopped extends Error {}
 
-interface PendingInterrupt {
-  text: string;
-  attachments?: TaskAttachmentInput[] | undefined;
-}
-
 /**
  * How an interrupting instruction reaches a running task: it stops the current phase (the worker's
  * turn, or the push waiting on its card) and carries pending instructions for immediate follow-up.
  */
 interface TurnControl {
   phase?: AbortController | undefined;
-  interrupts: PendingInterrupt[];
+  inbox: RunInbox;
 }
