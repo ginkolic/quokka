@@ -10,6 +10,7 @@ import {
   formatTaskStartedAt,
   isPendingNextTask,
   pendingHandover,
+  taskRounds,
 } from '@quokka/client-core';
 import type { DynamicNextAction, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -45,7 +46,7 @@ export const TaskResultCard = memo(function TaskResultCard({
   const handover = pendingHandover(task) !== undefined;
   const summaryView = buildTaskCardSummary(task);
   const canContinue = !offline && Boolean(onContinueTask) && canContinueTaskResult(task);
-  const turnCount = task.turnCount ?? 1;
+  const turnCount = taskRounds(task);
   const startedAt = task.createdAt || task.startedAt;
   const startedLabel = formatTaskStartedAt(startedAt);
   const keyHighlights: string[] = [];

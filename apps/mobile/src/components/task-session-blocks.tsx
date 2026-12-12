@@ -302,9 +302,12 @@ function MobileStepOutputBox({ output, failed }: { output: string; failed: boole
 export function MobileTaskStepsInfoRow({
   steps,
   liveOutputs,
+  headings,
 }: {
   steps: readonly TaskStep[];
   liveOutputs?: Readonly<Record<number, string>> | undefined;
+  /** Whose turn each one is, when several agents work on the task. */
+  headings?: ReadonlyMap<number, string> | undefined;
 }) {
   const theme = useTheme();
   const [modalOpen, setModalOpen] = useState(false);
@@ -523,7 +526,7 @@ export function MobileTaskStepsInfoRow({
                       { color: theme.color['text.muted'] },
                     ]}
                   >
-                    {t('task.session.stepsTurnHeading', { num })}
+                    {headings?.get(num) ?? t('task.session.stepsTurnHeading', { num })}
                   </Text>
                   <View>{renderSteps(steps.filter((s) => (s.turn ?? 1) === num))}</View>
                 </View>

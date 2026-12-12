@@ -12,6 +12,7 @@ import {
   repoChoices,
   taskLineSaysStatus,
   taskResultKey,
+  taskRounds,
 } from '@quokka/client-core';
 import type { Approval, Task, TaskProposal } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -225,7 +226,7 @@ export function TaskHandoffCard({
     const statusLabel = t(`task.status.${task?.status ?? 'queued'}`);
     const startedAt = task?.createdAt || proposal.settledAt;
     const startedLabel = formatTaskStartedAt(startedAt);
-    const turnCount = task?.turnCount ?? 1;
+    const turnCount = task ? taskRounds(task) : 1;
     const prLabel = task ? buildTaskCardSummary(task).prLabel : undefined;
     const liveBody = (
       <>

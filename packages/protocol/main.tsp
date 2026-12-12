@@ -251,6 +251,12 @@ model Task {
   /** How many turns this task has run. */
   turnCount?: int32;
 
+  /**
+   * How many rounds that is to the user: agents that started at the same time share one. Only when
+   * it differs from `turnCount`.
+   */
+  roundCount?: int32;
+
   /** Whether the worker's session context is preserved across turns. */
   sessionKept?: boolean;
 

@@ -28,6 +28,7 @@ import {
   routinePreview,
   taskElapsedMs,
   taskLineSaysStatus,
+  taskRounds,
   toNewChatMessageRefs,
   type ConversationEntry,
   type ResolvedTaskResult,
@@ -683,7 +684,7 @@ function TaskLinks({
       ? cleanStepTitle(task.currentStep)
       : t('handoff.startedPreparing');
     const startedLabel = formatTaskStartedAt(task.createdAt || task.startedAt);
-    const turnCount = task.turnCount ?? 1;
+    const turnCount = taskRounds(task);
     const prLabel = buildTaskCardSummary(task).prLabel;
     const timeText = t(turnCount > 1 ? 'task.elapsedTurn' : 'task.elapsed', {
       time: duration(taskElapsedMs(task, now)),

@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import type { Task, TaskAssignment, TaskTurn } from '@quokka/protocol';
 import { startDaemon } from '../src/daemon.ts';
 import type { WorkerTurn, TurnResult } from '../src/tasks/worker.ts';
@@ -519,8 +520,12 @@ test('two agents work at the same time in copies of their own, and the next one 
     assignments: both(),
   });
   assert.deepEqual(states(task), ['claude:current', 'codex:current', 'claude:pending']);
+  // Two turns, but one round to the user, however the task is read.
+  assert.deepEqual([task.turnCount, task.roundCount], [2, 1]);
   const done = (await running.tasks.settled(task.id))!;
   assert.equal(done.status, 'done', done.error);
+  assert.deepEqual([done.turnCount, done.roundCount], [3, 2]);
+  assert.equal(running.ledger.tasks.list().find((row) => row.id === task.id)!.roundCount, 2);
   assert.equal(done.summary, '做好了。');
   assert.deepEqual(states(done), ['claude:done', 'codex:done', 'claude:done']);
 
@@ -678,6 +683,8 @@ test('stopping stops all of them, and going on runs only what was not done', asy
     ['claude', 'codex', 'codex', 'claude'],
   );
   assert.match(ran[3]!.turn.prompt, /甲[^]*乙/);
+  // Both, the one that was stopped again, and the last.
+  assert.deepEqual([done.turnCount, done.roundCount], [4, 3]);
 });
 
 test('what the user says meanwhile goes to the agent after them, or the last one when they look first', async (t) => {
@@ -1022,4 +1029,66 @@ test('agents brought in by ones working at the same time come after all of them,
   const alone = running.tasks.start({ title: '甲', goal: '甲。', runtime: 'claude' });
   await running.tasks.settled(alone.id);
   assert.doesNotMatch(told.at(-1)!, /quokka_add_agents/);
+});
+
+test('what an agent says about its files still leads to them once its copy is gone', async (t) => {
+  const says = (turn: WorkerTurn) =>
+    [
+      `写好了 [a.mjs](${pathToFileURL(join(turn.cwd, 'a.mjs'))})，测试在 \`${join(turn.cwd, 'src', 'a.test.mjs')}\`。`,
+      `说明见 ${join(turn.cwd, 'my notes.md')}，原稿 ${join(turn.cwd, 'PLAN.md')}。`,
+      `运行：cd ${turn.cwd} && node --test`,
+    ].join('\n');
+  const writes: Script = (turn) => {
+    mkdirSync(join(turn.cwd, 'src'));
+    for (const file of ['a.mjs', 'src/a.test.mjs', 'my notes.md'])
+      writeFileSync(join(turn.cwd, file), file);
+    turn.step({ id: 'text:1', kind: 'text', title: '', status: 'done', detail: says(turn) });
+    return reply(says(turn));
+  };
+  const { running, repo, turns, ran } = await setup(t, {
+    claude: [
+      (turn) => {
+        writeFileSync(join(turn.cwd, 'PLAN.md'), '方案');
+        return reply('方案好了。');
+      },
+      writes,
+      writes,
+    ],
+    codex: [() => reply('乙'), () => reply('乙')],
+  });
+  const [first, second] = both();
+  const alone = running.tasks.start({
+    title: '甲',
+    goal: '甲。',
+    assignments: [{ ...first!, title: '计划' }, first!, second!],
+  });
+  const done = (await running.tasks.settled(alone.id))!;
+  assert.equal(done.status, 'done', done.error);
+  const kept = [
+    '写好了 [a.mjs](claude/a.mjs)，测试在 `claude/src/a.test.mjs`。',
+    '说明见 claude/my notes.md，原稿 PLAN.md。',
+    '运行：cd claude/ && node --test',
+  ].join('\n');
+  assert.equal(turns(alone.id)[1]!.reply, kept);
+  const text = running.ledger.tasks.steps(alone.id).find((step) => step.kind === 'text');
+  assert.equal(text!.detail, kept);
+  assert.equal(existsSync(join(done.workspace!, 'claude/src/a.test.mjs')), true);
+
+  // In a repository the changes are a patch, so files go by their place in it.
+  const onRepo = running.tasks.start({
+    title: '乙',
+    goal: '乙。',
+    repository: repo,
+    assignments: both().slice(0, 2),
+  });
+  await running.tasks.settled(onRepo.id);
+  assert.equal(
+    turns(onRepo.id)[0]!.reply,
+    [
+      '写好了 [a.mjs](a.mjs)，测试在 `src/a.test.mjs`。',
+      '说明见 my notes.md，原稿 PLAN.md。',
+      '运行：cd . && node --test',
+    ].join('\n'),
+  );
+  assert.equal(ran.length, 5);
 });

@@ -2844,6 +2844,12 @@ export interface components {
              * @description How many turns this task has run.
              */
             turnCount?: number;
+            /**
+             * Format: int32
+             * @description How many rounds that is to the user: agents that started at the same time share one. Only when
+             *     it differs from `turnCount`.
+             */
+            roundCount?: number;
             /** @description Whether the worker's session context is preserved across turns. */
             sessionKept?: boolean;
             /**

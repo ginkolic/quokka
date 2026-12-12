@@ -7,6 +7,7 @@ import {
   TASK_RECENT_STEPS_LIMIT,
   taskElapsedMs,
   taskLine,
+  taskRounds,
   type ConversationState,
   type TaskStepsSummaryView,
 } from '@quokka/client-core';
@@ -221,7 +222,7 @@ export function TaskTime({
     );
   }
   const elapsed = duration(taskElapsedMs(task, now));
-  const multi = (task.turnCount ?? 1) > 1;
+  const multi = taskRounds(task) > 1;
   return (
     <time dateTime={stamp} title={abs}>
       {t(multi ? 'task.elapsedTurn' : 'task.elapsed', { time: elapsed })}

@@ -234,9 +234,12 @@ function StepOutputBlock({ output, failed }: { output: string; failed: boolean }
 export function TaskStepsList({
   steps,
   liveOutputs,
+  headings,
 }: {
   steps: readonly TaskStep[];
   liveOutputs?: Readonly<Record<number, string>> | undefined;
+  /** Whose turn each one is, when several agents work on the task. */
+  headings?: ReadonlyMap<number, string> | undefined;
 }) {
   const [openStepIds, setOpenStepIds] = useState<Record<number, boolean>>({});
 
@@ -331,7 +334,7 @@ export function TaskStepsList({
       {turnNumbers.map((num) => (
         <section key={num} className="flex min-w-0 flex-col gap-2">
           <h3 className="text-caption font-semibold text-text-muted">
-            {t('task.session.stepsTurnHeading', { num })}
+            {headings?.get(num) ?? t('task.session.stepsTurnHeading', { num })}
           </h3>
           {renderList(steps.filter((s) => (s.turn ?? 1) === num))}
         </section>

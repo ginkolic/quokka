@@ -3,6 +3,7 @@
 // shared selectVisibleTaskSteps, preserved research sources & origin links, task metadata/audit,
 // and task-scoped bottom composer.
 import {
+  agentTurnHeadings,
   approvalModeText,
   approvalReasonText,
   assignmentGroups,
@@ -35,6 +36,7 @@ import {
   shouldShowWorkspaceRow,
   taskElapsedMs,
   taskLineup,
+  taskRounds,
   worksTogether,
   taskOriginMessage,
 } from '@quokka/client-core';
@@ -187,10 +189,10 @@ function formatHeaderTime(task: Task, steps: readonly TaskStep[] | undefined, no
 
   if (!over) {
     const elapsed = taskElapsedMs(task, now);
-    if (elapsed < 60_000 && (task.turnCount ?? 1) <= 1 && (steps?.length ?? 0) <= 2) {
+    if (elapsed < 60_000 && taskRounds(task) <= 1 && (steps?.length ?? 0) <= 2) {
       return t('task.p4.justStarted');
     }
-    const multi = (task.turnCount ?? 1) > 1;
+    const multi = taskRounds(task) > 1;
     return t(multi ? 'task.elapsedTurn' : 'task.elapsed', { time: duration(elapsed) });
   }
   if (task.status === 'done' && task.durationMs !== undefined && task.durationMs >= 1000) {
@@ -2533,7 +2535,7 @@ export default function TaskDetailScreen() {
                     </View>
                   )}
 
-                  {((task.turnCount ?? 1) > 1 || task.sessionKept) && (
+                  {(taskRounds(task) > 1 || task.sessionKept) && (
                     <View
                       style={[
                         styles.inlineRow,
@@ -2562,10 +2564,10 @@ export default function TaskDetailScreen() {
                           { color: theme.color['text.primary'] },
                         ]}
                       >
-                        {(task.turnCount ?? 1) > 1 && task.sessionKept
-                          ? `${t('task.p4.turnsCount', { count: task.turnCount ?? 1 })} · ${t('task.p4.sessionKeptValue')}`
-                          : (task.turnCount ?? 1) > 1
-                            ? t('task.p4.turnsCount', { count: task.turnCount ?? 1 })
+                        {taskRounds(task) > 1 && task.sessionKept
+                          ? `${t('task.p4.turnsCount', { count: taskRounds(task) })} · ${t('task.p4.sessionKeptValue')}`
+                          : taskRounds(task) > 1
+                            ? t('task.p4.turnsCount', { count: taskRounds(task) })
                             : t('task.p4.sessionKeptValue')}
                       </Text>
                     </View>
@@ -2574,7 +2576,11 @@ export default function TaskDetailScreen() {
                   {task.usage && <MobileTaskUsageRow usage={task.usage} />}
 
                   {toolSteps.length > 0 && (
-                    <MobileTaskStepsInfoRow steps={toolSteps} liveOutputs={liveStepOutputs} />
+                    <MobileTaskStepsInfoRow
+                      steps={toolSteps}
+                      liveOutputs={liveStepOutputs}
+                      headings={agentTurnHeadings(task, turns ?? [], now)}
+                    />
                   )}
 
                   {startupAudit && <MobileTaskStartupAuditRow entry={startupAudit} />}

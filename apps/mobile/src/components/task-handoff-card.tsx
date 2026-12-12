@@ -13,6 +13,7 @@ import {
   repoChoices,
   taskElapsedMs,
   taskLineSaysStatus,
+  taskRounds,
 } from '@quokka/client-core';
 import type { Approval, Task, TaskProposal } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -190,7 +191,7 @@ export function TaskHandoffCard({
     const statusLabel = t(`task.status.${status}`);
     const showStatus = task ? !taskLineSaysStatus(task) : true;
     const startedLabel = formatTaskStartedAt(task?.createdAt || proposal.settledAt);
-    const turnCount = task?.turnCount ?? 1;
+    const turnCount = task ? taskRounds(task) : 1;
     const prLabel = task ? buildTaskCardSummary(task).prLabel : undefined;
     const timeText = task
       ? t(turnCount > 1 ? 'task.elapsedTurn' : 'task.elapsed', {

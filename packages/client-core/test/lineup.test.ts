@@ -3,6 +3,7 @@ import type { Task, TaskAssignmentState, TaskTurn } from '@quokka/protocol';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  agentTurnHeadings,
   assignmentGroups,
   composerPlaceholder,
   formatHandoffWorker,
@@ -10,6 +11,7 @@ import {
   otherRuntime,
   pendingHandover,
   taskLineup,
+  taskRounds,
   buildTaskSessionStream,
   worksTogether,
 } from '../src/index.ts';
@@ -297,4 +299,25 @@ test('a handover to two agents names both', () => {
     assignments: parts3,
   });
   assert.equal(waiting?.toRuntimes, 'codex、pi');
+});
+
+test('agents that started at the same time share a round, and their steps go by name', () => {
+  assert.equal(taskRounds({}), 1);
+  assert.equal(taskRounds({ turnCount: 3 }), 3);
+  assert.equal(taskRounds({ turnCount: 2, roundCount: 1 }), 1);
+
+  const turns = [
+    entry({ num: 1, runtime: 'claude', assignment: 0 }).turn,
+    entry({ num: 2, runtime: 'codex', assignment: 1 }).turn,
+  ];
+  const [first, second] = parts('current', 'current');
+  const task = { assignments: [first!, { ...second!, together: true }] };
+  assert.deepEqual(
+    [...agentTurnHeadings(task, turns, NOW)!],
+    [
+      [1, 'claude 起草方案 · 14:00'],
+      [2, 'codex 实现 · 14:00'],
+    ],
+  );
+  assert.equal(agentTurnHeadings({}, turns, NOW), undefined);
 });

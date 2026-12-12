@@ -110,6 +110,20 @@ const toStored = (row: AssignmentRow): StoredAssignment => ({
   ...(row.finished ? { finished: true } : {}),
 });
 
+/**
+ * SQL for whether turn `t` started together with the one before it, as a part that runs at the same
+ * time. Those turns are one round to the user.
+ */
+export const sameRoundSql = (t: string): string => `EXISTS (
+  SELECT 1 FROM task_turn prev
+  WHERE prev.task_id = ${t}.task_id AND prev.num = ${t}.num - 1 AND prev.assignment < ${t}.assignment
+    AND NOT EXISTS (
+      SELECT 1 FROM task_assignment part
+      WHERE part.task_id = ${t}.task_id AND part.together = 0
+        AND part.idx > prev.assignment AND part.idx <= ${t}.assignment
+    )
+)`;
+
 /** The first and last part of the stage `idx` is in: parts that run at the same time. */
 export function stageAround(
   parts: readonly Pick<TaskAssignment, 'together'>[],
@@ -298,6 +312,7 @@ function toRecord(
   row: Row,
   extra: {
     turnCount: number;
+    roundCount: number;
     queued: QueuedInstruction[];
     research?: TaskResearch;
     usage?: TaskUsageSummary;
@@ -338,6 +353,7 @@ function toRecord(
     ...(row.intent === null ? {} : { intent: row.intent }),
     ...(row.session_id === null ? {} : { sessionId: row.session_id }),
     ...(extra.turnCount > 0 ? { turnCount: extra.turnCount } : {}),
+    ...(extra.roundCount !== extra.turnCount ? { roundCount: extra.roundCount } : {}),
     ...(row.session_kept ? { sessionKept: true } : {}),
     ...(row.session_resume_failed ? { sessionResumeFailed: true } : {}),
     ...(row.push_state === null ? {} : { pushState: row.push_state }),
@@ -502,6 +518,7 @@ export class TaskStore {
     const usage = this.ledger.usage.forTask(id);
     return toRecord(row, {
       turnCount: this.turnCount(id),
+      roundCount: this.roundCount(id),
       repos: this.repos(id),
       assignments: this.assignments(id),
       queued: this.queued(id),
@@ -516,13 +533,14 @@ export class TaskStore {
     const ids = rows.map((r) => r.id);
     const placeholders = ids.map(() => '?').join(', ');
 
-    const turnCounts = new Map<string, number>();
+    const turnCounts = new Map<string, { turns: number; rounds: number }>();
     for (const r of this.ledger.db
       .prepare(
-        `SELECT task_id, COUNT(*) AS n FROM task_turn WHERE task_id IN (${placeholders}) GROUP BY task_id`,
+        `SELECT task_id, COUNT(*) AS n, SUM(NOT ${sameRoundSql('tt')}) AS rounds
+         FROM task_turn tt WHERE task_id IN (${placeholders}) GROUP BY task_id`,
       )
-      .all(...ids) as unknown as { task_id: string; n: number }[]) {
-      turnCounts.set(r.task_id, Number(r.n));
+      .all(...ids) as unknown as { task_id: string; n: number; rounds: number }[]) {
+      turnCounts.set(r.task_id, { turns: Number(r.n), rounds: Number(r.rounds) });
     }
 
     const reposByTask = new Map<string, TaskRepoRecord[]>();
@@ -582,7 +600,8 @@ export class TaskStore {
       const research = researchByTask.get(row.id);
       const usage = usageByTask?.get(row.id);
       return toRecord(row, {
-        turnCount: turnCounts.get(row.id) ?? 0,
+        turnCount: turnCounts.get(row.id)?.turns ?? 0,
+        roundCount: turnCounts.get(row.id)?.rounds ?? 0,
         repos: reposByTask.get(row.id) ?? [],
         assignments: assignmentsByTask.get(row.id) ?? [],
         queued: queuedByTask.get(row.id) ?? [],
@@ -1031,6 +1050,28 @@ export class TaskStore {
     });
   }
 
+  /** Change what an agent wrote along the way in one turn, where `change` makes a difference. */
+  rewriteTexts(
+    taskId: string,
+    turn: number,
+    change: (text: string) => string,
+    now = Date.now(),
+  ): void {
+    this.ledger.atomic(() => {
+      const rows = this.ledger
+        .stmt(
+          "SELECT id, detail FROM task_step WHERE task_id = ? AND turn = ? AND kind = 'text' AND detail IS NOT NULL",
+        )
+        .all(taskId, turn) as unknown as { id: number; detail: string }[];
+      for (const row of rows) {
+        const detail = change(row.detail);
+        if (detail === row.detail) continue;
+        this.ledger.stmt('UPDATE task_step SET detail = ? WHERE id = ?').run(detail, row.id);
+        this.ledger.events.append({ type: 'task.step', step: this.stepById(row.id)! }, now);
+      }
+    });
+  }
+
   private stepById(id: number): TaskStep | undefined {
     const row = this.ledger.stmt('SELECT * FROM task_step WHERE id = ?').get(id) as
       | {
@@ -1137,6 +1178,16 @@ export class TaskStore {
   turnCount(taskId: string): number {
     const row = this.ledger.db
       .prepare('SELECT COUNT(*) AS n FROM task_turn WHERE task_id = ?')
+      .get(taskId) as { n: number };
+    return row.n;
+  }
+
+  /** Turns as the user counts them: agents that started at the same time share one. */
+  roundCount(taskId: string): number {
+    const row = this.ledger.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM task_turn tt WHERE task_id = ? AND NOT ${sameRoundSql('tt')}`,
+      )
       .get(taskId) as { n: number };
     return row.n;
   }
