@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path';
 import type { RepoProvider, TaskReferenceInput } from '@quokka/plugin-sdk';
 import {
   extractStructuredConclusion,
+  earlierRoundResults,
   TASK_SUMMARY_MAX_OUTPUTS,
   validateTaskResultSummary,
   type ChatAttachment,
@@ -27,6 +28,7 @@ import {
   type TaskOutputImage,
   type TaskPrRequest,
   type TaskResultSummary,
+  type TaskStep,
   type WorkerModelCatalog,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -2126,6 +2128,7 @@ export class TaskRunner {
           research,
           replyText,
           isInPlaceWorkspace,
+          task.id,
         );
         if (wasTogether && resultSummary)
           resultSummary.conclusion = t('task.together.done', {
@@ -2472,9 +2475,17 @@ export class TaskRunner {
         // Causal turn outcome: external CLIs may end a turn with `end_turn` and empty output
         // after a permission denial/expiry/block rather than returning `stopReason: 'cancelled'`.
         // Treat an empty turn following a denial as failed so it never reports a false "done".
+        // A CLI can also refuse an action itself, which Quokka never hears about; then the only
+        // signs are no reply and no work that succeeded, or a last action that failed.
+        const endedEmpty =
+          completedTurn.stopReason === 'end_turn' &&
+          turnDenial === undefined &&
+          !normalizedTurnText &&
+          endedWithoutResult(tasks.steps(task.id), turnNum);
         if (
           completedTurn.stopReason === 'cancelled' ||
-          (turnDenial !== undefined && !normalizedTurnText)
+          (turnDenial !== undefined && !normalizedTurnText) ||
+          endedEmpty
         ) {
           const error =
             turnDenial === 'denied'
@@ -2483,7 +2494,9 @@ export class TaskRunner {
                 ? t('task.cancelledByExpiry')
                 : turnDenial === 'blocked'
                   ? t('task.cancelledByBlock')
-                  : t('task.cancelledByWorker');
+                  : endedEmpty
+                    ? t('task.endedWithoutResult')
+                    : t('task.cancelledByWorker');
           if (normalizedTurnText)
             tasks.step(task.id, {
               kind: 'message',
@@ -2499,6 +2512,7 @@ export class TaskRunner {
             research,
             normalizedTurnText,
             isInPlaceWorkspace,
+            task.id,
           );
           if (signal.aborted) throw new Stopped();
           const interrupt = control.inbox.nextInterrupt();
@@ -2541,6 +2555,7 @@ export class TaskRunner {
             research,
             normalizedTurnText,
             isInPlaceWorkspace,
+            task.id,
           );
           if (signal.aborted) throw new Stopped();
           const interrupt = control.inbox.nextInterrupt();
@@ -2776,21 +2791,26 @@ export class TaskRunner {
       if (signal.aborted) throw new Stopped();
       const written = result.text ? rewriteWorkspaceMarkdownImagePaths(result.text, copy.path) : '';
       const problem =
-        result.stopReason === 'cancelled' || (denial !== undefined && !written)
-          ? t(
-              denial === 'denied'
-                ? 'task.cancelledByDenial'
-                : denial === 'expired'
-                  ? 'task.cancelledByExpiry'
-                  : denial === 'blocked'
-                    ? 'task.cancelledByBlock'
-                    : 'task.cancelledByWorker',
-            )
-          : result.stopReason === 'refusal'
-            ? t('task.refused')
-            : result.stopReason === 'max_turn_requests'
-              ? t('task.tooManyTurns')
-              : undefined;
+        result.stopReason === 'end_turn' &&
+        denial === undefined &&
+        !written &&
+        endedWithoutResult(tasks.steps(task.id), turnNum)
+          ? t('task.endedWithoutResult')
+          : result.stopReason === 'cancelled' || (denial !== undefined && !written)
+            ? t(
+                denial === 'denied'
+                  ? 'task.cancelledByDenial'
+                  : denial === 'expired'
+                    ? 'task.cancelledByExpiry'
+                    : denial === 'blocked'
+                      ? 'task.cancelledByBlock'
+                      : 'task.cancelledByWorker',
+              )
+            : result.stopReason === 'refusal'
+              ? t('task.refused')
+              : result.stopReason === 'max_turn_requests'
+                ? t('task.tooManyTurns')
+                : undefined;
       if (problem) {
         tasks.finishTurn(task.id, turnNum, leaveCopy(written, copy.path, undefined) || problem);
         return problem;
@@ -2912,7 +2932,8 @@ export class TaskRunner {
     workspace: Workspace,
     research: ResearchTracker,
     replyText: string | undefined,
-    inPlace = false,
+    inPlace: boolean,
+    taskId: string,
   ): Promise<TaskResultSummary | undefined> {
     const conclusion = extractStructuredConclusion({
       researchConclusion: research.getConclusion(),
@@ -2920,6 +2941,8 @@ export class TaskRunner {
       replyText,
       noSummarySentinel: t('task.noSummary'),
     });
+    const tasks = this.options.ledger.tasks;
+    const task = tasks.get(taskId);
     let outputFilesCount: number | undefined;
     let changedFilesCount: number | undefined;
     let outputs: string[] | undefined;
@@ -2954,6 +2977,16 @@ export class TaskRunner {
         ...(outputFilesCount !== undefined ? { outputFilesCount } : {}),
         ...(changedFilesCount !== undefined ? { changedFilesCount } : {}),
         ...(outputs ? { outputs } : {}),
+        // With several agents each turn is one agent's part, not an answer to the user.
+        ...(task && !task.assignments
+          ? {
+              earlier: earlierRoundResults(
+                tasks.turns(taskId),
+                task.turnCount ?? 1,
+                t('task.noSummary'),
+              ),
+            }
+          : {}),
       },
       { noSummarySentinel: t('task.noSummary') },
     );
@@ -3804,6 +3837,20 @@ export class TaskRunner {
 }
 
 class Stopped extends Error {}
+
+/**
+ * Whether a turn that ended without a reply has nothing to show for it: it said nothing, and none
+ * of its actions succeeded or the last one failed. Reporting that as done would be untrue.
+ */
+export function endedWithoutResult(
+  steps: readonly Pick<TaskStep, 'kind' | 'status' | 'turn'>[],
+  turnNum: number,
+): boolean {
+  const own = steps.filter((step) => step.turn === turnNum);
+  if (own.some((step) => step.kind === 'text' || step.kind === 'message')) return false;
+  const actions = own.filter((step) => step.kind === 'tool');
+  return actions.at(-1)?.status === 'failed' || !actions.some((step) => step.status === 'done');
+}
 
 /**
  * How an interrupting instruction reaches a running task: it stops the current phase (the worker's

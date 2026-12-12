@@ -6,6 +6,8 @@
 import {
   canAskAssistant,
   dayAndTime,
+  finishedRoutineLabel,
+  isFinishedRoutine,
   latestRoutineRunMs,
   resolveLiveReplyPhase,
   routinePreview,
@@ -967,7 +969,7 @@ function RoutineSettingsSheet({
               {t('routines.runNow')}
             </Button>
           )}
-          {!offline && (
+          {!offline && !isFinishedRoutine(routine, Date.now()) && (
             <Button
               variant="ghost"
               disabled={busy}
@@ -1150,7 +1152,9 @@ export default function RoutinesScreen() {
   useTabScrollToTop(scrollRef);
 
   const activeReports = useMemo(() => {
-    const items = (routines ?? []).filter((r) => r.enabled && r.kind !== 'reminder');
+    const items = (routines ?? []).filter(
+      (r) => r.enabled && r.kind !== 'reminder' && !isFinishedRoutine(r, now),
+    );
     const rank = (r: Routine): number => {
       const unread =
         r.hasUnreadRun !== false &&
@@ -1170,13 +1174,23 @@ export default function RoutinesScreen() {
       if (d !== 0) return d;
       return (b.lastRunAt ?? b.createdAt).localeCompare(a.lastRunAt ?? a.createdAt);
     });
-  }, [routines, readMap]);
+  }, [routines, readMap, now]);
 
   const reminders = useMemo(
-    () => (routines ?? []).filter((r) => r.enabled && r.kind === 'reminder'),
-    [routines],
+    () =>
+      (routines ?? []).filter(
+        (r) => r.enabled && r.kind === 'reminder' && !isFinishedRoutine(r, now),
+      ),
+    [routines, now],
   );
-  const paused = useMemo(() => (routines ?? []).filter((r) => !r.enabled), [routines]);
+  const finished = useMemo(
+    () => (routines ?? []).filter((r) => isFinishedRoutine(r, now)),
+    [routines, now],
+  );
+  const paused = useMemo(
+    () => (routines ?? []).filter((r) => !r.enabled && !isFinishedRoutine(r, now)),
+    [routines, now],
+  );
   const subtitle = useMemo(
     () => (routines ? nextSummary(routines, now) : undefined),
     [routines, now],
@@ -1638,6 +1652,64 @@ export default function RoutinesScreen() {
                         </Button>
                       )}
                     </View>
+                  ))}
+                </View>
+              </View>
+            )}
+
+            {/* One-offs whose time has passed: over, not paused. The row opens its details, with delete. */}
+            {finished.length > 0 && (
+              <View style={{ gap: theme.space['3'] }}>
+                <Text
+                  style={[
+                    textStyle(theme, 'heading', 'semibold'),
+                    { color: theme.color['text.primary'], paddingHorizontal: theme.space['1'] },
+                  ]}
+                >
+                  {t('routines.finished.section')}
+                </Text>
+                <View
+                  style={{
+                    borderRadius: theme.radius.card,
+                    backgroundColor: theme.color['surface.card'],
+                    overflow: 'hidden',
+                  }}
+                >
+                  {finished.map((routine, idx) => (
+                    <Pressable
+                      key={routine.id}
+                      accessibilityRole="button"
+                      onPress={() => setSettingsRoutine(routine)}
+                      style={[
+                        styles.compactRow,
+                        {
+                          paddingVertical: theme.space['3'],
+                          paddingHorizontal: theme.space['4'] + theme.space['1'],
+                          gap: theme.space['3'],
+                          borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
+                          borderTopColor: theme.color.line,
+                        },
+                      ]}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          textStyle(theme, 'body', 'regular'),
+                          styles.flex1,
+                          { color: theme.color['text.secondary'] },
+                        ]}
+                      >
+                        {routine.title}
+                      </Text>
+                      <Text
+                        style={[
+                          textStyle(theme, 'secondary', 'regular'),
+                          { color: theme.color['text.muted'], flexShrink: 0 },
+                        ]}
+                      >
+                        {finishedRoutineLabel(routine)}
+                      </Text>
+                    </Pressable>
                   ))}
                 </View>
               </View>

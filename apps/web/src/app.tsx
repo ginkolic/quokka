@@ -494,8 +494,9 @@ export function App() {
                   (isWinOverlay ? 'pr-40' : '')
                 }
               >
-                <span className="min-w-0 truncate text-secondary font-semibold text-text-primary">
-                  {needsYou.tasks.find((tk) => tk.id === panelTaskId)?.title ?? t('nav.tasks')}
+                {/* The task page right below says the title, and its sticky bar keeps it in view. */}
+                <span className="min-w-0 truncate text-secondary font-medium text-text-secondary">
+                  {t('nav.tasks')}
                 </span>
                 <div className="flex shrink-0 items-center gap-1">
                   <a

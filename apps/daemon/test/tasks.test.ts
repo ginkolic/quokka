@@ -279,7 +279,7 @@ test('a call agy ran on its own is classified by what it did, with workspace pat
   );
   assert.deepEqual(
     [sandboxed.tool, sandboxed.effect, sandboxed.reasonCode, sandboxed.outcome],
-    ['acp.execute', 'local-write', 'auto_allowed_worker_autonomous', 'failed'],
+    ['acp.execute', 'read-only', 'auto_allowed_worker_autonomous', 'failed'],
   );
   assert.equal(sandboxed.scope, 'acp.execute:gh api repos/o/r/languages');
   assert.match(sandboxed.detail ?? '', /Access is denied/);
@@ -758,10 +758,10 @@ test('acpRuntime full-access auto-approves residual prompts with external-write 
         sessionId: 's1',
         toolCall: {
           toolCallId: 'c-exec',
-          title: 'find .',
+          title: 'npm install',
           kind: 'execute',
           status: 'pending',
-          rawInput: { CommandLine: 'find .' },
+          rawInput: { CommandLine: 'npm install' },
         },
         options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
       });
@@ -970,7 +970,7 @@ test('acpRuntime passes worker native mode, audits autonomous steps, and surface
   assert.equal(allowedExec[0]!.reasonCode, 'auto_allowed_worker_autonomous');
   assert.equal(allowedExec[0]!.approvalMode, 'auto');
   assert.equal(allowedExec[0]!.effect, 'local-write');
-  assert.equal(allowedExec[0]!.canAskNextTime, true);
+  assert.equal(allowedExec[0]!.canAskNextTime, false, 'only agy’s own mode can make it ask');
   const editAudits = auditRes.entries.filter((e) => e.tool === 'acp.edit');
   assert.equal(editAudits.length, 1, 'the edit was recorded once, though agy reported it twice');
   assert.equal(editAudits[0]!.reasonCode, 'auto_allowed_workspace');

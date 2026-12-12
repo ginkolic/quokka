@@ -300,10 +300,13 @@ function MobileStepOutputBox({ output, failed }: { output: string; failed: boole
  * modal with the full per-turn execution step record (DESIGN 1.1, 4, 15).
  */
 export function MobileTaskStepsInfoRow({
+  taskFailed,
   steps,
   liveOutputs,
   headings,
 }: {
+  /** A step that failed on the way to a finished task is a detail, not its outcome. */
+  taskFailed: boolean;
   steps: readonly TaskStep[];
   liveOutputs?: Readonly<Record<number, string>> | undefined;
   /** Whose turn each one is, when several agents work on the task. */
@@ -444,7 +447,10 @@ export function MobileTaskStepsInfoRow({
             style={[
               textStyle(theme, 'secondary', 'medium'),
               {
-                color: failedCount > 0 ? theme.color['status.failed'] : theme.color['text.primary'],
+                color:
+                  failedCount > 0 && taskFailed
+                    ? theme.color['status.failed']
+                    : theme.color['text.primary'],
                 fontVariant: ['tabular-nums'],
               },
             ]}

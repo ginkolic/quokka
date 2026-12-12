@@ -286,6 +286,23 @@ function MarkdownImage({
   );
 }
 
+/** A link to a file in the task's workspace opens it on the page; any other unsafe link is text. */
+function WorkspaceFileLink({ href, children }: { href?: string | undefined; children: ReactNode }) {
+  const { fileForLink, onOpenFile } = useMarkdownMedia();
+  const path = href && onOpenFile ? fileForLink?.(href) : undefined;
+  if (!path || !onOpenFile) return <span>{children}</span>;
+  return (
+    <button
+      type="button"
+      title={path}
+      onClick={() => onOpenFile(path)}
+      className="inline cursor-pointer text-left break-all text-accent underline"
+    >
+      {children}
+    </button>
+  );
+}
+
 function buildComponents(options: {
   reading: boolean;
   nested: boolean;
@@ -330,7 +347,7 @@ function buildComponents(options: {
           {children}
         </a>
       ) : (
-        <span>{children}</span>
+        <WorkspaceFileLink href={href}>{children}</WorkspaceFileLink>
       );
     },
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,

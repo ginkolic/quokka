@@ -257,7 +257,12 @@ export class RoutineStore {
       const routine = this.get(id);
       if (!routine) return undefined;
       const schedule = change.schedule ?? routine.schedule;
-      const enabled = change.enabled ?? routine.enabled;
+      // A finished one-off that gets a new time is wanted again.
+      const revived =
+        change.schedule !== undefined &&
+        routine.schedule.type === 'once' &&
+        nextRun(routine.schedule, now) === undefined;
+      const enabled = change.enabled ?? (revived || routine.enabled);
       const quietWhenOk =
         routine.kind === 'check' ? (change.quietWhenOk ?? routine.quietWhenOk === true) : false;
       const title = change.title ?? routine.title;

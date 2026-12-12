@@ -170,7 +170,9 @@ export const TaskResultCard = memo(function TaskResultCard({
         (pendingNext ? ' border-status-needs-you' : '')
       }
     >
-      <div className={`flex items-start gap-3 px-4 pt-3 ${cardConclusion ? 'pb-2' : 'pb-3'}`}>
+      <div
+        className={`flex items-start gap-3 px-4 pt-3 ${cardConclusion || summaryView.earlier.length > 0 ? 'pb-2' : 'pb-3'}`}
+      >
         <span className="mt-1 flex size-4 shrink-0 items-center justify-center">
           <StatusMark status={task.status} />
         </span>
@@ -199,15 +201,25 @@ export const TaskResultCard = memo(function TaskResultCard({
         </div>
       </div>
 
-      {cardConclusion && (
-        <div className="px-4 pb-3">
+      {(cardConclusion || summaryView.earlier.length > 0) && (
+        <div className="flex flex-col gap-1 px-4 pb-3">
+          {summaryView.earlier.map((line) => (
+            <p
+              key={line}
+              className="line-clamp-2 text-secondary [overflow-wrap:anywhere] text-text-muted"
+            >
+              {line}
+            </p>
+          ))}
           <p
             className={
               'line-clamp-2 text-secondary [overflow-wrap:anywhere] ' +
               (task.status === 'failed' ? 'text-status-failed' : 'text-text-secondary')
             }
           >
-            {cardConclusion}
+            {cardConclusion && summaryView.earlier.length > 0
+              ? t('task.result.earlierRound', { round: turnCount, text: cardConclusion })
+              : cardConclusion}
           </p>
         </div>
       )}

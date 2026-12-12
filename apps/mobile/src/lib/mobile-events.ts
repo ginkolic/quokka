@@ -213,6 +213,7 @@ export function filterMobileSheetSearch(params: {
         kind: 'chat',
         title,
         detail: replyText,
+        targetId: String(msg.id),
       });
     }
     if (results.length >= limit) return results;

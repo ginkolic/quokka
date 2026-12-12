@@ -13,6 +13,7 @@ import {
   taskLineSaysStatus,
   taskResultKey,
   taskRounds,
+  repositoryLabel,
 } from '@quokka/client-core';
 import type { Approval, Task, TaskProposal } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -369,7 +370,7 @@ export function TaskHandoffCard({
                 </div>
               ) : proposal.repository ? (
                 <>
-                  <span className="font-mono">{proposal.repository}</span>
+                  <span className="font-mono">{repositoryLabel(proposal.repository)}</span>
                   {' · '}
                   {proposal.branch ? (
                     <>

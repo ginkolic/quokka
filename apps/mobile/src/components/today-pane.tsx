@@ -327,8 +327,9 @@ export function TodayPane({
       });
     }
 
-    return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, SINCE_LEFT_LIMIT);
+    return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   }, [state.routines, state.tasks, today]);
+  const [showAllResults, setShowAllResults] = useState(false);
 
   const openDecision = (approvalId: string) => {
     void Haptics.selectionAsync().catch(() => {});
@@ -1203,7 +1204,10 @@ export function TodayPane({
                     )}
 
                   {isQuiet &&
-                    todayResultEntries.map((entry, idx) => {
+                    (showAllResults
+                      ? todayResultEntries
+                      : todayResultEntries.slice(0, SINCE_LEFT_LIMIT)
+                    ).map((entry, idx) => {
                       const metaLine = entry.metaItems.join(' · ');
                       return (
                         <View
@@ -1311,6 +1315,11 @@ export function TodayPane({
                       );
                     })}
                 </View>
+                {isQuiet && !showAllResults && todayResultEntries.length > SINCE_LEFT_LIMIT && (
+                  <Button variant="ghost" onPress={() => setShowAllResults(true)}>
+                    {t('today.moreItems', { count: todayResultEntries.length - SINCE_LEFT_LIMIT })}
+                  </Button>
+                )}
               </View>
             )}
           </>

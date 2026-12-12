@@ -39,7 +39,9 @@ import {
   taskRounds,
   worksTogether,
   taskOriginMessage,
+  taskOutputFiles,
   taskSteps,
+  workspaceFileForLink,
   taskTurns,
   uploadAttachment,
   type DiffFile,
@@ -1168,7 +1170,6 @@ export function TaskPage({
   const now = useNow(15_000);
   const [turnsRefreshKey, setTurnsRefreshKey] = useState(0);
   const [previewSrc, setPreviewSrc] = useState<string | undefined>();
-  const markdownMedia = useMemo(() => ({ taskId: id, onPreviewImage: setPreviewSrc }), [id]);
   const [optimisticQueued, setOptimisticQueued] = useState<
     { id: string; text: string; attachments?: ChatAttachment[] }[]
   >([]);
@@ -1199,6 +1200,19 @@ export function TaskPage({
     return fromStat.files.length > 0 ? fromStat : undefined;
   }, [effectiveDiff]);
   const files = useWorkspaceFiles(task);
+  const outputFiles = useMemo(() => (task ? taskOutputFiles(task, files) : []), [task, files]);
+  // A link in a reply to a file this page can show opens it here, in the diff or among the files.
+  const markdownMedia = useMemo(() => {
+    const changed = parsedDiff?.files.map((file) => file.path) ?? [];
+    const tab = changed.length > 0 ? ('diff' as const) : ('files' as const);
+    const paths = changed.length > 0 ? changed : outputFiles.map((file) => file.path);
+    return {
+      taskId: id,
+      onPreviewImage: setPreviewSrc,
+      fileForLink: (href: string) => workspaceFileForLink(href, paths),
+      onOpenFile: (path: string) => setWorkbench({ tab, index: Math.max(0, paths.indexOf(path)) }),
+    };
+  }, [id, parsedDiff, outputFiles]);
   const startupAudit = useTaskStartupAudit(task, initialStartupAudit);
 
   const cleanSettle = useSettle(settleNow ? { now: settleNow } : undefined);
@@ -1253,15 +1267,17 @@ export function TaskPage({
   );
   const hasSources = Boolean(researchData?.sources && researchData.sources.length > 0);
   const hasSteps = toolSteps.length > 0;
-  const hasArtifacts = hasDiff || hasSources;
+  const hasFiles = !hasDiff && outputFiles.length > 0;
+  const hasArtifacts = hasDiff || hasFiles || hasSources;
 
   // Keep workbench state consistent if diff/sources disappear (e.g., workspace cleanup).
   useEffect(() => {
     if (!workbench) return;
     if (workbench.tab === 'diff' && !hasDiff) setWorkbench(null);
+    else if (workbench.tab === 'files' && !hasFiles) setWorkbench(null);
     else if (workbench.tab === 'sources' && !hasSources) setWorkbench(null);
     else if (workbench.tab === 'steps' && !hasSteps) setWorkbench(null);
-  }, [workbench, hasDiff, hasSources, hasSteps]);
+  }, [workbench, hasDiff, hasFiles, hasSources, hasSteps]);
 
   // Before the early returns below, so every render calls the same hooks.
   const { away: scrollAway, scrollToBottom } = useScrollAway(scrollRef, {
@@ -1432,6 +1448,7 @@ export function TaskPage({
       return;
     }
     if (hasDiff) setWorkbench({ tab: 'diff', index: 0 });
+    else if (hasFiles) setWorkbench({ tab: 'files', index: 0 });
     else if (hasSources) setWorkbench({ tab: 'sources', index: 0 });
   };
 
@@ -1476,7 +1493,11 @@ export function TaskPage({
           </>
         ) : (
           <span>
-            {t('task.artifact.headerSourcesToggle', { count: researchData?.sources?.length ?? 0 })}
+            {hasFiles
+              ? t('task.artifact.headerFilesToggle', { count: outputFiles.length })
+              : t('task.artifact.headerSourcesToggle', {
+                  count: researchData?.sources?.length ?? 0,
+                })}
           </span>
         )}
       </button>
@@ -1601,6 +1622,7 @@ export function TaskPage({
               canPreviewWorkspace={task.workspaceState !== 'cleaned' && task.canRunAgain !== false}
               hasRepository={Boolean(task.repository)}
               workspaceFiles={files}
+              outputFiles={outputFiles}
               toolSteps={toolSteps}
               liveStepOutputs={liveStepOutputs}
               stepHeadings={stepHeadings}
@@ -1850,6 +1872,7 @@ export function TaskPage({
                     }
                     hasRepository={Boolean(task.repository)}
                     workspaceFiles={files}
+                    outputFiles={outputFiles}
                     activeWorkbench={workbench}
                     compact={embedded || isPhone}
                     onOpen={openWorkbench}
@@ -2032,6 +2055,7 @@ export function TaskPage({
             canPreviewWorkspace={task.workspaceState !== 'cleaned' && task.canRunAgain !== false}
             hasRepository={Boolean(task.repository)}
             workspaceFiles={files}
+            outputFiles={outputFiles}
             toolSteps={toolSteps}
             liveStepOutputs={liveStepOutputs}
             stepHeadings={stepHeadings}

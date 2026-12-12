@@ -7,7 +7,7 @@ import type { RequestPermissionRequest, ToolKind } from '@agentclientprotocol/sd
 import type { ApprovalReasonCode, EffectKind } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { Operation } from '../approvals/gate.ts';
-import { isReadOnlyGhApiCommand } from '../approvals/command-classify.ts';
+import { isReadOnlyGhApiCommand, isReadOnlyShellCommand } from '../approvals/command-classify.ts';
 import { reasonShortText } from '../approvals/reason.ts';
 import { PROTECTED_WRITES } from '../platform/process.ts';
 
@@ -367,7 +367,16 @@ export function autonomousAudit(
   const isMcp = mcpToolInfo(call) !== undefined;
   const sandboxed =
     !isMcp && ctx.sandboxed !== false && call.kind === 'execute' && !bypassesSandbox(call.rawInput);
-  const effect: EffectKind = sandboxed ? 'local-write' : op.effect;
+  // Looking at files is not leaving the workspace, with or without a sandbox. A path outside it is
+  // marked on its own (`reachesOutside`).
+  const readsOnly =
+    !isMcp &&
+    call.kind === 'execute' &&
+    !bypassesSandbox(call.rawInput) &&
+    isReadOnlyShellCommand(
+      text(raw['CommandLine']) ?? text(raw['command']) ?? text(raw['cmd']) ?? call.title ?? '',
+    );
+  const effect: EffectKind = readsOnly ? 'read-only' : sandboxed ? 'local-write' : op.effect;
   // agy reports a command that exited non-zero as a completed tool call; it still failed.
   const exit = isMcp ? null : /Command exited with code (-?\d+)/.exec(output ?? '');
   const failed = outcome === 'failed' || (exit !== null && exit[1] !== '0');

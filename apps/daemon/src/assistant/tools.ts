@@ -43,7 +43,7 @@ import type { WatchdogAlert } from '../tasks/watchdog.ts';
 import type { PluginTool, TaskReferenceInput } from '@quokka/plugin-sdk';
 import { doneOperation } from '../needs-you/actions.ts';
 import type { PluginHost } from '../plugins/host.ts';
-import { describeSchedule, parseSchedule } from '../routines/schedule.ts';
+import { assertCanResume, describeSchedule, parseSchedule } from '../routines/schedule.ts';
 import { BRIEF_CONFIRM_ID } from '../routines/store.ts';
 import type { Routine } from '@quokka/protocol';
 import type { HistorySearchScope } from '../memory/history.ts';
@@ -2379,6 +2379,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             : undefined;
         if (schedule?.type === 'once' && Date.parse(schedule.at) <= Date.now())
           throw new Error(t('routine.inThePast'));
+        if (p.enabled === true && !schedule) assertCanResume(routine.schedule);
         if (routine.kind === 'brief' && (p.title !== undefined || p.text !== undefined))
           throw new Error(t('routine.briefFixedContent'));
         if (routine.kind !== 'check' && p.quietWhenOk !== undefined)

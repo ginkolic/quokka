@@ -1,6 +1,6 @@
 // One collapsed row in Today / Needs you (DESIGN 3, Today redesign §5.1):
 // - Event-source rows carry a needs-you dot, title, single meta line, and exactly one Chip action
-//   ("修复这个 CI", "让助手草拟回复", "交给助手", "就用这个时间", or "查看修复进度").
+//   ("修复这个 CI", "让助手草拟回复", "交给助手", "就用这个时间", "知道了", or "查看修复进度").
 // - Collapsed approval rows carry a needs-you dot, title, runtime · time · effect (confirm-floor
 //   irreversible in status.needsYou), and a single accent "查看并决定" link label.
 import { Dialog } from '@base-ui/react/dialog';
@@ -73,6 +73,7 @@ function ItemAction({
   compact = false,
   offline = false,
   settle,
+  onDismissed,
 }: {
   item: NeedsYouItem;
   task: Task | undefined;
@@ -81,6 +82,7 @@ function ItemAction({
   compact?: boolean;
   offline?: boolean;
   settle?: SettleGuard | undefined;
+  onDismissed?: ((item: NeedsYouItem) => void) | undefined;
 }) {
   const { openTaskPanel } = useShell();
   const [sending, setSending] = useState(false);
@@ -153,9 +155,26 @@ function ItemAction({
     );
   };
 
+  const onAcknowledge = () => {
+    void run(
+      () => dismissItem(item.id),
+      () => onDismissed?.(item),
+    );
+  };
+
   return (
     <div className="flex flex-col items-end gap-1">
-      {action === 'keep-brief' && brief ? (
+      {action === 'acknowledge' ? (
+        <Chip
+          surface="page"
+          loading={sending}
+          loadingLabel={t('common.processing')}
+          disabled={offline}
+          onClick={settle ? settle.guard(onAcknowledge, { moves: true }) : onAcknowledge}
+        >
+          {t('needsYou.acknowledge')}
+        </Chip>
+      ) : action === 'keep-brief' && brief ? (
         <Chip
           surface="page"
           loading={sending}
@@ -512,9 +531,10 @@ export function NeedsYouRow({
             compact={compact}
             offline={offline}
             settle={settle}
+            onDismissed={onDismissed}
           />
         )}
-        {showMenu && item.source && (
+        {showMenu && item.source && action !== 'acknowledge' && (
           <ItemMenu
             item={item}
             showAsk={github && canAsk && action !== 'ask'}

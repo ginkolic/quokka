@@ -10,6 +10,7 @@ import {
   clockTime,
   formatTokens,
   isGithubRepo,
+  repositoryLabel,
   isPendingNextTask,
   isWatchingTask,
   plainGoalPreview,
@@ -55,6 +56,7 @@ import {
   cardClass,
   CollapsibleText,
   dialogPopupMotionClass,
+  MetaLine,
   type SettleGuard,
 } from './ui.tsx';
 
@@ -1174,12 +1176,6 @@ export function TaskHeaderMetaStrip({
     });
   };
 
-  const sep = (
-    <span aria-hidden className="text-text-muted">
-      ·
-    </span>
-  );
-
   const hasInteractiveMeta = Boolean(
     usage || toolSteps.length > 0 || (startupAudit && auditSummary) || workspaceText,
   );
@@ -1188,37 +1184,37 @@ export function TaskHeaderMetaStrip({
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-caption text-text-secondary">
         {/* Group 1: Calm factual context (repo · branch · worker · time) */}
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          {githubRepo ? (
-            <a
-              href={`https://github.com/${githubRepo}`}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex min-w-0 max-w-full items-center gap-1 py-0.5 font-mono [overflow-wrap:anywhere] text-accent hover:underline pointer-coarse:min-h-11"
-            >
-              <span>{githubRepo}</span>
-              <ArrowSquareOut aria-hidden size={13} className="shrink-0" />
-            </a>
-          ) : task.repository ? (
-            <span className="min-w-0 max-w-full font-mono [overflow-wrap:anywhere]">
-              {task.repository}
-            </span>
-          ) : task.repositories?.length ? (
-            <span className="min-w-0 max-w-full [overflow-wrap:anywhere]">
-              {task.project
-                ? t('task.repos.whereProject', {
-                    project: task.project,
-                    count: task.repositories.length,
-                  })
-                : t('task.repos.where', { count: task.repositories.length })}
-            </span>
-          ) : (
-            <span className="text-text-muted">{t('task.standaloneWorkspace')}</span>
-          )}
+        <MetaLine
+          className="text-caption text-text-secondary"
+          items={[
+            githubRepo ? (
+              <a
+                href={`https://github.com/${githubRepo}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-w-0 max-w-full items-center gap-1 py-0.5 font-mono [overflow-wrap:anywhere] text-accent hover:underline pointer-coarse:min-h-11"
+              >
+                <span>{githubRepo}</span>
+                <ArrowSquareOut aria-hidden size={13} className="shrink-0" />
+              </a>
+            ) : task.repository ? (
+              <span className="min-w-0 max-w-full font-mono [overflow-wrap:anywhere]">
+                {repositoryLabel(task.repository)}
+              </span>
+            ) : task.repositories?.length ? (
+              <span className="min-w-0 max-w-full [overflow-wrap:anywhere]">
+                {task.project
+                  ? t('task.repos.whereProject', {
+                      project: task.project,
+                      count: task.repositories.length,
+                    })
+                  : t('task.repos.where', { count: task.repositories.length })}
+              </span>
+            ) : (
+              <span className="text-text-muted">{t('task.standaloneWorkspace')}</span>
+            ),
 
-          {task.branch && (
-            <>
-              {sep}
+            task.branch && (
               <span className="inline-flex min-w-0 max-w-full items-center gap-1">
                 <span
                   className="max-w-44 truncate font-mono text-text-secondary"
@@ -1240,44 +1236,34 @@ export function TaskHeaderMetaStrip({
                   )}
                 </button>
               </span>
-            </>
-          )}
+            ),
 
-          {sep}
-          {limitNote ? (
-            <button
-              type="button"
-              aria-expanded={expandedDetail === 'limit'}
-              title={t('task.p4.mandateNoteToggle')}
-              onClick={() => toggleDetail('limit')}
-              className={
-                'inline-flex cursor-pointer items-center gap-1 rounded-mark px-1 py-0.5 font-mono transition-colors pointer-coarse:min-h-11 ' +
-                (expandedDetail === 'limit'
-                  ? 'bg-surface-sunken text-text-primary'
-                  : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
-              }
-            >
-              <span>{lineup ?? runtimeLabel}</span>
-              <Info aria-hidden size={13} className="shrink-0 text-text-muted" />
-              <span className="sr-only">{t('task.p4.mandateNoteToggle')}</span>
-            </button>
-          ) : (
-            <span className="font-mono text-text-secondary">{lineup ?? runtimeLabel}</span>
-          )}
+            limitNote ? (
+              <button
+                type="button"
+                aria-expanded={expandedDetail === 'limit'}
+                title={t('task.p4.mandateNoteToggle')}
+                onClick={() => toggleDetail('limit')}
+                className={
+                  'inline-flex cursor-pointer items-center gap-1 rounded-mark px-1 py-0.5 font-mono transition-colors pointer-coarse:min-h-11 ' +
+                  (expandedDetail === 'limit'
+                    ? 'bg-surface-sunken text-text-primary'
+                    : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                }
+              >
+                <span>{lineup ?? runtimeLabel}</span>
+                <Info aria-hidden size={13} className="shrink-0 text-text-muted" />
+                <span className="sr-only">{t('task.p4.mandateNoteToggle')}</span>
+              </button>
+            ) : (
+              <span className="font-mono text-text-secondary">{lineup ?? runtimeLabel}</span>
+            ),
 
-          {sep}
-          <span className="text-text-muted tabular-nums">{headerTime}</span>
+            <span className="text-text-muted tabular-nums">{headerTime}</span>,
 
-          {sessionText && (
-            <>
-              {sep}
-              <span className="text-text-muted">{sessionText}</span>
-            </>
-          )}
+            sessionText && <span className="text-text-muted">{sessionText}</span>,
 
-          {task.origin?.kind === 'assistant' && effectiveBack !== 'chat' && (
-            <>
-              {sep}
+            task.origin?.kind === 'assistant' && effectiveBack !== 'chat' && (
               <a
                 href={PATHS.chat}
                 onClick={onLinkClick('chat')}
@@ -1291,12 +1277,9 @@ export function TaskHeaderMetaStrip({
                 <span>{t('task.p4.originChatShort')}</span>
                 <CaretRight aria-hidden size={12} />
               </a>
-            </>
-          )}
+            ),
 
-          {task.origin && task.origin.kind !== 'assistant' && task.origin.url && (
-            <>
-              {sep}
+            task.origin && task.origin.kind !== 'assistant' && task.origin.url && (
               <a
                 href={task.origin.url}
                 target="_blank"
@@ -1306,14 +1289,9 @@ export function TaskHeaderMetaStrip({
                 <span className="min-w-0 truncate">{task.origin.label}</span>
                 <ArrowSquareOut aria-hidden size={13} className="shrink-0" />
               </a>
-            </>
-          )}
-        </div>
-
-        {/* Hairline divider on wide widths only; wraps cleanly flush-left on phone with zero stray dots */}
-        {hasInteractiveMeta && (
-          <span aria-hidden className="hidden h-3 w-px bg-line tablet:inline-block" />
-        )}
+            ),
+          ]}
+        />
 
         {/* Group 2: Quiet inspectable metadata triggers (Tokens, Execution Steps, Approval Mode, Workspace) */}
         {hasInteractiveMeta && (
@@ -1355,7 +1333,8 @@ export function TaskHeaderMetaStrip({
                 onClick={onOpenSteps}
                 className={
                   '-mx-1 inline-flex cursor-pointer items-center gap-1 rounded-mark px-1 py-0.5 font-medium tabular-nums transition-colors hover:bg-surface-sunken pointer-coarse:min-h-11 ' +
-                  (failedSteps > 0
+                  // A step that failed on the way to a finished task is a detail, not its outcome.
+                  (failedSteps > 0 && task.status === 'failed'
                     ? 'text-status-failed'
                     : 'text-text-secondary hover:text-text-primary')
                 }

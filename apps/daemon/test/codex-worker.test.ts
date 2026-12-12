@@ -566,7 +566,7 @@ test('runCodexTurn in Auto mode uses on-request, audits sandbox-autonomous actio
   );
 });
 
-test('daemon Auto mode audits Codex sandbox-autonomous commands and "ask me next time" drops subsequent turns to untrusted', async (t: TestContext) => {
+test('daemon Auto mode audits Codex sandbox-autonomous commands and switching its approval mode makes it ask', async (t: TestContext) => {
   const dir = tempDir(t);
   const record1 = join(dir, 'run1.json');
   const record2 = join(dir, 'run2.json');
@@ -630,7 +630,11 @@ test('daemon Auto mode audits Codex sandbox-autonomous commands and "ask me next
   const cmdAudit = auditPage.entries.find((e) => e.tool === 'codex.command')!;
   assert.ok(cmdAudit, 'sandbox-autonomous command appears in audit trail');
   assert.equal(cmdAudit.allowReason, 'workspace');
-  assert.equal(cmdAudit.canAskNextTime, true);
+  // Codex ran it on its own, so only its approval setting can make it ask; a rule here could not.
+  assert.equal(cmdAudit.canAskNextTime, false);
+  const askAnyway = await call(`/audit/${cmdAudit.id}/ask-next-time`, 'POST');
+  assert.equal(askAnyway.status, 409);
+  assert.equal(running.gate.askRules().length, 0);
 
   // User switches Codex's own native approval mode to `untrusted` in Settings → Workers.
   const cfgRes = await fetch(`${running.url}/api/settings/workers/codex`, {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  earlierRoundResults,
   extractStructuredConclusion,
   sanitizeTaskConclusion,
   TASK_CONCLUSION_MAX_CHARS,
@@ -141,4 +142,23 @@ test('extractStructuredConclusion prefers structured sources and never blindly t
     }),
     undefined,
   );
+});
+
+test('earlierRoundResults keeps what earlier rounds concluded, newest last', () => {
+  const rounds = [
+    { num: 1, reply: '# 标题\n\n登录失败是因为令牌过期没有刷新。' },
+    { num: 2, reply: '半截', stopped: true },
+    { num: 3, reply: '改完了刷新逻辑，测试全部通过。' },
+    { num: 4, reply: '这是当前这一轮的回答内容。' },
+  ];
+  assert.deepEqual(earlierRoundResults(rounds, 4), [
+    { round: 1, conclusion: '登录失败是因为令牌过期没有刷新。' },
+    { round: 3, conclusion: '改完了刷新逻辑，测试全部通过。' },
+  ]);
+  assert.deepEqual(earlierRoundResults(rounds, 1), []);
+  const summary = validateTaskResultSummary({
+    conclusion: '这是当前这一轮的回答内容。',
+    earlier: earlierRoundResults(rounds, 4),
+  });
+  assert.equal(summary?.earlier?.length, 2);
 });

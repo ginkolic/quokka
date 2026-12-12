@@ -113,6 +113,15 @@ model TaskResultSummary {
   changedFilesCount?: int32;
   /** Bounded list (up to 5) of output or changed file paths. */
   outputs?: string[];
+  /** What the latest earlier rounds answered (up to 2, oldest first), so a follow-up's answer never hides them. */
+  earlier?: TaskEarlierResult[];
+}
+
+/** The answer of one earlier round of a task, in one sentence. */
+model TaskEarlierResult {
+  /** The round it belongs to, counted from 1. */
+  round: int32;
+  conclusion: string;
 }
 
 /** Orthogonal closure stage of a task (zero domain hardcoding; pairs with the 6-word TaskStatus). */

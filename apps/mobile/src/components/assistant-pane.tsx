@@ -29,6 +29,9 @@ import {
   taskElapsedMs,
   taskLineSaysStatus,
   taskRounds,
+  isNoticeItem,
+  onChatJump,
+  takeChatJump,
   toNewChatMessageRefs,
   type ConversationEntry,
   type ResolvedTaskResult,
@@ -1975,6 +1978,20 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
     ],
   );
 
+  // A search result in the Left Desk shows its message here once the desk has slid away.
+  const jumpToMessageRef = useRef(jumpToMessage);
+  jumpToMessageRef.current = jumpToMessage;
+  useEffect(() => {
+    const follow = () => {
+      requestAnimationFrame(() => {
+        const messageId = takeChatJump();
+        if (messageId !== undefined) jumpToMessageRef.current(messageId);
+      });
+    };
+    follow();
+    return onChatJump(follow);
+  }, []);
+
   const replyToMessage = useCallback(
     (target: { id: number; role: ChatMessage['role']; text?: string; routineTitle?: string }) => {
       const title = messageQuoteTitle(
@@ -2111,6 +2128,16 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
             >
               {t('assistant.notSetBody')}
             </Text>
+            <Button variant="primary" onPress={() => router.push('/settings/assistant')}>
+              <Text
+                style={[
+                  textStyle(theme, 'secondary', 'medium'),
+                  { color: theme.color['accent.on'] },
+                ]}
+              >
+                {t('assistant.openSettings')}
+              </Text>
+            </Button>
             <Text
               style={[
                 textStyle(theme, 'caption', 'regular'),
@@ -2864,7 +2891,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                               { color: theme.color['status.needsYou'] },
                             ]}
                           >
-                            {t('shell.hub.decideNow')}
+                            {t(isNoticeItem(topItem) ? 'shell.hub.viewNow' : 'shell.hub.decideNow')}
                           </Text>
                           <CaretRight size={12} color={theme.color['status.needsYou']} />
                         </View>

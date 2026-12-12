@@ -52,6 +52,11 @@ export function nextRun(schedule: RoutineSchedule, after: number): number | unde
   return undefined;
 }
 
+/** Switching a one-off back on after its time would leave it on and never run it. */
+export function assertCanResume(schedule: RoutineSchedule, now = Date.now()): void {
+  if (nextRun(schedule, now) === undefined) throw new UserError(t('routine.resumeInThePast'));
+}
+
 const pad = (n: number) => String(n).padStart(2, '0');
 
 /** "工作日 09:00", "每 60 分钟", "11月27日 15:00". */

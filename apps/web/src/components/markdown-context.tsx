@@ -5,6 +5,10 @@ export interface MarkdownMediaContextValue {
   taskId?: string | undefined;
   /** Open the surface's full-size image preview dialog when a Markdown image is clicked. */
   onPreviewImage?: ((src: string, alt?: string) => void) | undefined;
+  /** The task file a link points at, if the page can show it. */
+  fileForLink?: ((href: string) => string | undefined) | undefined;
+  /** Show that file beside the stream. */
+  onOpenFile?: ((path: string) => void) | undefined;
 }
 
 const MarkdownMediaContext = createContext<MarkdownMediaContextValue>({});

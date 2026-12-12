@@ -263,6 +263,10 @@ export function NeedsYouRow({
     if (busy || offline) return;
     swipeableRef.current?.close();
     setMenuOpen(false);
+    if (action === 'acknowledge') {
+      handleDismiss();
+      return;
+    }
     if (action === 'view-fix' && task) {
       router.push({ pathname: '/tasks/[id]', params: { id: task.id, from: 'needs-you' } });
       return;
@@ -334,7 +338,9 @@ export function NeedsYouRow({
           ? t('routines.keepTime')
           : action === 'ask'
             ? t(isReplyPromptItem(item) ? 'needsYou.draftReply' : 'needsYou.askAssistant')
-            : undefined;
+            : action === 'acknowledge'
+              ? t('needsYou.acknowledge')
+              : undefined;
 
   const chipLabel =
     action === 'fix-ci'
@@ -345,7 +351,9 @@ export function NeedsYouRow({
           ? t('routines.keepTime')
           : action === 'ask'
             ? t(isReplyPromptItem(item) ? 'today.shortDraftReply' : 'needsYou.askAssistant')
-            : undefined;
+            : action === 'acknowledge'
+              ? t('needsYou.acknowledge')
+              : undefined;
 
   const a11yActions: AccessibilityActionInfo[] = [
     ...(action && suggestedLabel && !offline ? [{ name: 'suggested', label: suggestedLabel }] : []),

@@ -5,6 +5,8 @@
 import {
   canAskAssistant,
   deleteRoutine,
+  finishedRoutineLabel,
+  isFinishedRoutine,
   latestRoutineRunMs,
   runRoutine,
   sendMessage,
@@ -836,10 +838,13 @@ function ReminderRow({
 function PausedRoutineRow({
   routine,
   offline,
+  finished = false,
   onDeleted,
 }: {
   routine: Routine;
   offline: boolean;
+  /** A one-off whose time has passed: it is over, so there is nothing to resume. */
+  finished?: boolean;
   onDeleted?: ((title: string) => void) | undefined;
 }) {
   const [resuming, setResuming] = useState(false);
@@ -876,28 +881,34 @@ function PausedRoutineRow({
             {routine.title}
           </span>
           <span className="rounded-mark bg-surface-sunken px-2 py-0.5 text-caption text-text-muted">
-            {t('routines.paused')}
+            {finished
+              ? `${finishedRoutineLabel(routine)} · ${formatRoutineSchedule(routine)}`
+              : t('routines.paused')}
           </span>
         </div>
         {!offline && (
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            <Button
-              variant="ghost"
-              loading={running}
-              loadingLabel={t('common.processing')}
-              onClick={handleRunNow}
-            >
-              {t('routines.runNow')}
-            </Button>
-            <Button
-              variant="secondary"
-              loading={resuming}
-              loadingLabel={t('common.processing')}
-              onClick={handleResume}
-              className="shrink-0 rounded-full tablet:rounded-button"
-            >
-              {t('routines.resume')}
-            </Button>
+            {!finished && (
+              <>
+                <Button
+                  variant="ghost"
+                  loading={running}
+                  loadingLabel={t('common.processing')}
+                  onClick={handleRunNow}
+                >
+                  {t('routines.runNow')}
+                </Button>
+                <Button
+                  variant="secondary"
+                  loading={resuming}
+                  loadingLabel={t('common.processing')}
+                  onClick={handleResume}
+                  className="shrink-0 rounded-full tablet:rounded-button"
+                >
+                  {t('routines.resume')}
+                </Button>
+              </>
+            )}
             <Button variant="ghost" disabled={deleting} onClick={() => setConfirmDelete(true)}>
               {t('routines.delete')}
             </Button>
@@ -1071,17 +1082,29 @@ export function RoutinesPage({
   const activeReports = useMemo(
     () =>
       sortActiveRoutines(
-        (routines ?? []).filter((r) => r.enabled && r.kind !== 'reminder'),
+        (routines ?? []).filter(
+          (r) => r.enabled && r.kind !== 'reminder' && !isFinishedRoutine(r, now),
+        ),
         readMap,
         isPhone,
       ),
-    [routines, readMap, isPhone],
+    [routines, readMap, isPhone, now],
   );
   const reminders = useMemo(
-    () => (routines ?? []).filter((r) => r.enabled && r.kind === 'reminder'),
-    [routines],
+    () =>
+      (routines ?? []).filter(
+        (r) => r.enabled && r.kind === 'reminder' && !isFinishedRoutine(r, now),
+      ),
+    [routines, now],
   );
-  const paused = useMemo(() => (routines ?? []).filter((r) => !r.enabled), [routines]);
+  const finished = useMemo(
+    () => (routines ?? []).filter((r) => isFinishedRoutine(r, now)),
+    [routines, now],
+  );
+  const paused = useMemo(
+    () => (routines ?? []).filter((r) => !r.enabled && !isFinishedRoutine(r, now)),
+    [routines, now],
+  );
   const desktopSummary = useMemo(
     () => (routines ? nextRoutineSummary(routines, now, false) : undefined),
     [routines, now],
@@ -1099,6 +1122,7 @@ export function RoutinesPage({
   const notSet = state.assistant !== undefined && state.assistant.runtime === undefined;
   const remindersId = 'routines-reminders-heading';
   const pausedId = 'routines-paused-heading';
+  const finishedId = 'routines-finished-heading';
   const phoneBack: PagePlace = browserFrom ?? 'chat';
   const phoneBackLabel = t(PLACE_LABEL_KEYS[phoneBack]);
 
@@ -1258,6 +1282,28 @@ export function RoutinesPage({
                       key={routine.id}
                       routine={routine}
                       offline={offline}
+                      onDeleted={setDeletedTitle}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {finished.length > 0 && (
+              <section aria-labelledby={finishedId} className="flex flex-col gap-3 tablet:gap-0">
+                <h2
+                  id={finishedId}
+                  className="px-1 text-heading font-semibold text-text-primary tablet:border-b tablet:border-line tablet:px-0 tablet:pb-2 tablet:text-secondary tablet:font-medium tablet:text-text-muted"
+                >
+                  {t('routines.finished.section')}
+                </h2>
+                <div className="flex flex-col divide-y divide-line overflow-hidden rounded-card bg-surface-card tablet:divide-y-0 tablet:overflow-visible tablet:rounded-none tablet:bg-transparent">
+                  {finished.map((routine) => (
+                    <PausedRoutineRow
+                      key={routine.id}
+                      routine={routine}
+                      offline={offline}
+                      finished
                       onDeleted={setDeletedTitle}
                     />
                   ))}

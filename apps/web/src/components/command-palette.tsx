@@ -8,8 +8,8 @@ import { t } from '@quokka/strings';
 import { MagnifyingGlass } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDesktopOverlayScrim } from '../lib/desktop.ts';
-import { navigateTo, PATHS, type Place } from '../lib/router.ts';
-import { buildSearchGroups, type SearchItem } from '../lib/search.ts';
+import { PATHS, type Place } from '../lib/router.ts';
+import { buildSearchGroups, openSearchItem, type SearchItem } from '../lib/search.ts';
 import { isSearchShortcut } from '../lib/shell-nav.ts';
 import { SkeletonRows } from './parts.tsx';
 import { backdropClass, Button, dialogPopupMotionClass } from './ui.tsx';
@@ -67,7 +67,7 @@ export function CommandPalette({
   const select = (item: SearchItem) => {
     onOpenChange(false);
     const samePlace = currentPlace !== 'tasks' && item.targetPath === PATHS[currentPlace];
-    navigateTo(item.targetPath, samePlace ? undefined : currentPlace);
+    openSearchItem(item, samePlace ? undefined : currentPlace);
   };
 
   return (

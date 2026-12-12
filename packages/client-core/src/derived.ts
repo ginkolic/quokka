@@ -125,6 +125,14 @@ export const needsGithubHint = (state: Pick<NeedsYouState, 'settings'>): boolean
 export const isGithubRepo = (repository: string | undefined): boolean =>
   repository !== undefined && GITHUB_REPO.test(repository);
 
+const MOUNT_PREFIX = 'mount:';
+
+/** Where a task works, in words: a local folder is kept as `mount:<alias>`, which nobody typed. */
+export const repositoryLabel = (repository: string): string =>
+  repository.startsWith(MOUNT_PREFIX)
+    ? t('mounts.where', { alias: repository.slice(MOUNT_PREFIX.length) })
+    : repository;
+
 /** Elapsed active time in ms for a running/waiting task (uses the current turn's start when set). */
 export const taskElapsedMs = (task: Task, now: number): number =>
   Math.max(0, now - Date.parse(task.startedAt ?? task.createdAt));
@@ -702,7 +710,29 @@ export const canMarkItemDone = (item: Pick<NeedsYouItem, 'id' | 'source'>): bool
   item.source === 'github' && GITHUB_NOTIFICATION_ID.test(item.id);
 
 /** The one suggested action a Needs you row shows, by what the item is. */
-export type SuggestedAction = 'view-fix' | 'fix-ci' | 'keep-brief' | 'ask';
+export type SuggestedAction = 'view-fix' | 'fix-ci' | 'keep-brief' | 'ask' | 'acknowledge';
+
+/** A reminder, brief or missed run: it only has to be seen, so there is nothing to decide. */
+export const isNoticeItem = (item: Pick<NeedsYouItem, 'id' | 'source'>): boolean =>
+  item.source === 'routine' && item.id !== BRIEF_CONFIRM_ID;
+
+/**
+ * A one-off whose time has passed. It never runs again unless it gets a new time, so it is over
+ * rather than paused, whether or not it is still switched on.
+ */
+export function isFinishedRoutine(routine: Routine, now: number): boolean {
+  if (routine.schedule.type !== 'once' || routine.running) return false;
+  if (routine.enabled && routine.nextRunAt) return false;
+  return Date.parse(routine.schedule.at) <= now;
+}
+
+/** How a finished one-off ended, in a word or two. */
+export function finishedRoutineLabel(routine: Routine): string {
+  if (routine.lastStatus === 'missed') return t('routines.finished.missed');
+  if (routine.lastStatus === 'failed') return t('routines.finished.failed');
+  if (!routine.lastRunAt) return t('routines.finished.passed');
+  return t(routine.kind === 'reminder' ? 'routines.finished.reminded' : 'routines.finished.ran');
+}
 
 export function suggestedAction(
   item: NeedsYouItem,
@@ -714,6 +744,7 @@ export function suggestedAction(
   if (item.action === 'fix-ci') return 'fix-ci';
   if (brief) return 'keep-brief';
   if (item.source === 'github' && canAsk) return 'ask';
+  if (isNoticeItem(item)) return 'acknowledge';
   return undefined;
 }
 
@@ -1649,7 +1680,10 @@ export function buildTaskSessionStream(input: {
             ...(turn.reply !== undefined ? { summary: turn.reply } : {}),
           })
         : (turn.reply?.trim() ?? '');
-    if (!hasCommittedText && !hasStreamingText && replyText) {
+    // The recovery card below the stream already says why the task failed.
+    const saidByRecovery =
+      isLatest && task.status === 'failed' && replyText === (task.error?.trim() ?? '');
+    if (!hasCommittedText && !hasStreamingText && replyText && !saidByRecovery) {
       blocks.push({
         kind: 'text',
         id: `reply-${turn.num}`,
@@ -2081,6 +2115,47 @@ export function previewableSourceFilePath(
   if (source.kind !== 'file' && source.kind !== 'readme') return undefined;
   if (looksLikeBareWebHostRef(ref)) return undefined;
   return ref;
+}
+
+/**
+ * The files a task left in its own workspace, when nothing else on the page shows them: repository
+ * work has its diff, and a task in the user's own folder must not list what was there before.
+ */
+export function taskOutputFiles(
+  task: Pick<Task, 'resultSummary' | 'workspaceState'>,
+  files: readonly TaskFile[] | undefined,
+): readonly TaskFile[] {
+  if (task.workspaceState === 'cleaned' || !task.resultSummary?.outputFilesCount) return [];
+  return files ?? [];
+}
+
+/**
+ * The workspace file a Markdown link means, if it is one of `paths`. Workers write such links as
+ * `report.md`, `./report.md`, or the full path on disk (`file:///…/report.md`), sometimes with a
+ * line number. Anything else is undefined, so no link can open a file the page does not list.
+ */
+export function workspaceFileForLink(
+  href: string | undefined,
+  paths: readonly string[],
+): string | undefined {
+  if (!href || paths.length === 0) return undefined;
+  let path = href.trim();
+  if (/^file:\/\//i.test(path)) path = path.replace(/^file:\/\/(?:localhost)?/i, '');
+  else if (/^[a-z][a-z0-9+.-]+:/i.test(path) || path.startsWith('//')) return undefined;
+  path = path.replace(/[?#].*$/, '');
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // A stray percent sign: take the path as written.
+  }
+  path = path.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
+  const find = (wanted: string) =>
+    /^(?:\/|[A-Za-z]:\/)/.test(wanted)
+      ? [...paths]
+          .sort((a, b) => b.length - a.length)
+          .find((candidate) => wanted.endsWith(`/${candidate}`))
+      : paths.find((candidate) => candidate === wanted);
+  return find(path) ?? find(path.replace(/(?::\d+){1,2}$/, ''));
 }
 
 const TEMPLATE_SENTINEL = '\0';
@@ -2829,6 +2904,8 @@ export function classifyTaskFilePreview(filePath: string): TaskFilePreviewKind {
 export interface TaskCardSummaryView {
   /** One-sentence structured conclusion (omitted if empty or too short; never truncated prose). */
   conclusion?: string;
+  /** What earlier rounds answered, oldest first, as ready-to-show lines. */
+  earlier: string[];
   /** Localized status label (`task.status.<status>`). */
   statusLabel: string;
   /** Formatted duration text (`耗时 ...`), when `durationMs >= 1000`. */
@@ -2917,6 +2994,9 @@ export function buildTaskCardSummary(
 
   return {
     ...(conclusion ? { conclusion } : {}),
+    earlier: (structured?.earlier ?? []).map((item) =>
+      t('task.result.earlierRound', { round: item.round, text: item.conclusion }),
+    ),
     statusLabel: t(`task.status.${task.status}`),
     ...(durationText ? { durationText } : {}),
     ...(outputText ? { outputText } : {}),

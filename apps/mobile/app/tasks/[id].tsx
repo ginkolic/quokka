@@ -22,6 +22,8 @@ import {
   formatTokens,
   isAssignmentPrompt,
   isGithubRepo,
+  repositoryLabel,
+  taskOutputFiles,
   isPendingNextTask,
   mergeTaskSteps,
   otherRuntime,
@@ -659,6 +661,101 @@ function ResearchSourcesBlock({
         )}
       </View>
 
+      <TaskFilePreviewModal preview={preview} onClose={() => setPreview(undefined)} />
+    </>
+  );
+}
+
+/** What the task produced, opened in place: images full screen, text and Markdown in the reader. */
+function TaskOutputFilesBlock({
+  taskId,
+  files,
+  imageSource,
+  onPreviewImage,
+}: {
+  taskId: string;
+  files: readonly TaskFile[];
+  imageSource: (path: string) => MobileImageSource | undefined;
+  onPreviewImage: (source: MobileImageSource) => void;
+}) {
+  const theme = useTheme();
+  const { client } = useQuokka();
+  const [preview, setPreview] = useState<TaskFileContent | undefined>();
+  const [loadingPath, setLoadingPath] = useState<string | undefined>();
+  const [error, setError] = useState<string | undefined>();
+  if (files.length === 0) return null;
+
+  const openFile = async (path: string) => {
+    setError(undefined);
+    if (classifyTaskFilePreview(path) === 'image') {
+      const source = imageSource(path);
+      if (source) onPreviewImage(source);
+      return;
+    }
+    if (!client) return;
+    setLoadingPath(path);
+    const res = await client.taskFile(taskId, path);
+    setLoadingPath(undefined);
+    if (res.ok) setPreview(res.value);
+    else setError(res.message ?? t('task.filesNotFound'));
+  };
+
+  return (
+    <>
+      <View style={{ gap: theme.space['2'] }}>
+        <SectionLabel text={t('task.artifact.filesTitle', { count: files.length })} />
+        <Alert message={error} />
+        <Card style={{ borderWidth: 0, overflow: 'hidden' }}>
+          {files.map((file, idx) => {
+            // The phone app has no reader for these and no way to save them.
+            const openable = classifyTaskFilePreview(file.path) !== 'binary';
+            return (
+              <Pressable
+                key={file.path}
+                accessibilityRole="button"
+                disabled={!openable || loadingPath !== undefined}
+                onPress={() => void openFile(file.path)}
+                style={({ pressed }) => [
+                  styles.inlineRow,
+                  {
+                    minHeight: theme.size.touch,
+                    paddingHorizontal: theme.space['4'],
+                    paddingVertical: theme.space['2'],
+                    gap: theme.space['2'],
+                    borderTopWidth: idx > 0 ? StyleSheet.hairlineWidth : 0,
+                    borderTopColor: theme.color.line,
+                    backgroundColor: pressed
+                      ? theme.color['surface.sunken']
+                      : theme.color['surface.card'],
+                  },
+                ]}
+              >
+                <FileText size={16} color={theme.color['text.muted']} />
+                <Text
+                  numberOfLines={1}
+                  ellipsizeMode="middle"
+                  style={[
+                    monoStyle(theme, 'secondary'),
+                    styles.flex1,
+                    { color: theme.color['text.primary'] },
+                  ]}
+                >
+                  {file.path}
+                </Text>
+                <Text
+                  style={[
+                    textStyle(theme, 'caption', 'regular'),
+                    { color: theme.color['text.muted'] },
+                  ]}
+                >
+                  {openable ? formatBytes(file.size) : t('task.artifact.filesOnComputer')}
+                </Text>
+                {openable && <CaretRight size={14} color={theme.color['text.muted']} />}
+              </Pressable>
+            );
+          })}
+        </Card>
+      </View>
       <TaskFilePreviewModal preview={preview} onClose={() => setPreview(undefined)} />
     </>
   );
@@ -1842,7 +1939,7 @@ export default function TaskDetailScreen() {
                         { color: theme.color['text.secondary'] },
                       ]}
                     >
-                      {`· ${task.repository}`}
+                      {`· ${repositoryLabel(task.repository)}`}
                     </Text>
                   ) : task.repositories?.length ? (
                     <Text
@@ -2404,6 +2501,15 @@ export default function TaskDetailScreen() {
                 <DiffView taskId={task.id} diff={effectiveDiff} parsed={parsedDiff} borderless />
               )}
 
+              {!effectiveDiff && (
+                <TaskOutputFilesBlock
+                  taskId={task.id}
+                  files={taskOutputFiles(task, files)}
+                  imageSource={(path) => taskOutputImageSource(task.id, path)}
+                  onPreviewImage={setPreviewSrc}
+                />
+              )}
+
               {researchData && (
                 <ResearchSourcesBlock
                   taskId={task.id}
@@ -2577,6 +2683,7 @@ export default function TaskDetailScreen() {
 
                   {toolSteps.length > 0 && (
                     <MobileTaskStepsInfoRow
+                      taskFailed={task.status === 'failed'}
                       steps={toolSteps}
                       liveOutputs={liveStepOutputs}
                       headings={agentTurnHeadings(task, turns ?? [], now)}
