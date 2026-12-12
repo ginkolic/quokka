@@ -719,7 +719,7 @@ const startParams = obj({
   runtime: opt(
     str({
       description:
-        'The worker to use, such as agy, pi, or codex, only when the user named one; otherwise the one set in Settings.',
+        'The worker to use, such as agy, pi, codex, or claude, only when the user named one; otherwise the one set in Settings.',
     }),
   ),
   model: opt(

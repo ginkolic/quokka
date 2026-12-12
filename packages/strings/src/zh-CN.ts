@@ -855,6 +855,7 @@ export const zhCN = {
   'settings.workers.agy': '用你的 agy 订阅；生效的是 agy 自身的沙箱与审批机制',
   'settings.workers.pi': '用本机安装的 pi CLI 和你的模型、技能与扩展；无内置审批机制，工具直接执行',
   'settings.workers.codex': '用本机 OpenAI Codex CLI；生效的是 Codex 自身的沙箱与审批机制',
+  'settings.workers.claude': '用本机 Claude Code CLI；生效的是 Claude Code 自身的审批机制',
   'settings.workers.other': '外部 CLI',
   'settings.workers.ready': '已就绪',
   'settings.workers.update': '更新',
@@ -899,6 +900,16 @@ export const zhCN = {
   'worker.mode.codex.autoReview.desc': '由 Codex 自带审查机制评估请求，高风险操作再询问你。',
   'worker.mode.codex.fullAccess.label': '完全放行（full-access）',
   'worker.mode.codex.fullAccess.desc': '关闭沙箱与审批，编辑、命令和联网均直接执行。',
+  'worker.mode.claude.default.label': '每次询问（default）',
+  'worker.mode.claude.default.desc':
+    '修改文件和执行命令前由 Claude Code 发起确认，只读操作直接执行。',
+  'worker.mode.claude.acceptEdits.label': '自动接受编辑（acceptEdits）',
+  'worker.mode.claude.acceptEdits.desc':
+    '工作区内的文件改动自动通过，执行其他命令或越出工作区前询问。',
+  'worker.mode.claude.auto.label': 'Claude 自动判断（auto）',
+  'worker.mode.claude.auto.desc': '由 Claude Code 自带的检查判断每个操作，风险高的再询问你。',
+  'worker.mode.claude.bypassPermissions.label': '完全放行（bypassPermissions）',
+  'worker.mode.claude.bypassPermissions.desc': '关闭审批，编辑、命令和联网均直接执行。',
   'approval.onceOnly': '这个请求来自执行器自身审批，只能选择允许一次或拒绝',
   'settings.workers.collapse': '收起',
   'settings.workers.refresh': '刷新模型列表',
@@ -1008,7 +1019,7 @@ export const zhCN = {
   'settings.assistant.fastModelNotReady': '这个已保存的模型还没准备好密钥、登录或网关地址',
   'settings.approvals.title': '审批方式',
   'settings.approvals.scopeNote':
-    '这里控制助手和 Quokka 插件的审批方式；外部执行器（agy、codex、pi）按各自在「执行器」页的原生审批机制运行。',
+    '这里控制助手和 Quokka 插件的审批方式；外部执行器（agy、claude、codex、pi）按各自在「执行器」页的原生审批机制运行。',
   'settings.mode.ask': '每次都问',
   'settings.mode.askBody': '工作区里的改动撤得回，不问；离开工作区的操作都先问你',
   'settings.mode.auto': '自动',
@@ -1060,6 +1071,12 @@ export const zhCN = {
   'piWorker.what.write': '写入 {path}',
   'piWorker.what.edit': '修改 {path}',
   'piWorker.what.run': '运行 {command}',
+  'claudeWorker.notInstalled':
+    '本机没找到 claude CLI。先安装 Claude Code 并运行 claude auth login 登录后再选用。',
+  'claudeWorker.notSignedIn':
+    'Claude Code 还没有登录。先在终端运行 claude auth login 登录，再让任务继续。',
+  'claudeWorker.limit': 'Claude Code 暂时用不了：{detail}',
+  'claudeWorker.noReply': 'Claude Code 没有返回结果',
   'codexWorker.notInstalled':
     '本机没找到 codex CLI。先安装 OpenAI Codex CLI 并运行 codex login 登录后再选用。',
   'codexWorker.noReply': 'Codex 没有返回结果',
@@ -2969,7 +2986,7 @@ export const zhCN = {
   'settings.skills.importLoaded': '已从文件载入：{name}',
   'command.settings': '设置',
   'command.setting.assistant': '配置助手模型、API 密钥、本地网关或订阅',
-  'command.setting.workers': '选择默认外部执行器（agy、codex、pi）、模型与原生审批权限',
+  'command.setting.workers': '选择默认外部执行器（agy、claude、codex、pi）、模型与原生审批权限',
   'command.setting.projects': '新建或管理电脑项目，每个项目可包含一个或多个本地文件夹',
   'command.setting.approvals': '切换自动/询问/完全放开审批模式、已授权限与确认底线',
   'command.setting.plugins': '开关与配置 GitHub、飞书、联网搜索与自定义 MCP 插件',

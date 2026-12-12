@@ -304,7 +304,8 @@ export function inferProposalWillAsk(input: InferWillAskInput): string[] {
 
   // Derive terminal-command prompting honestly from the runtime's actual configured native mode
   // (#248, #249): `pi` has no built-in approval; `agy` prompts in `default`/`accept-edits` (not
-  // `auto`/`full-access`); `codex` prompts in `untrusted`/`on-request` (not `auto-review`/`full-access`).
+  // `auto`/`full-access`); `codex` prompts in `untrusted`/`on-request` (not `auto-review`/`full-access`);
+  // `claude` prompts in `default`/`acceptEdits` (not `auto`/`bypassPermissions`).
   const nativeMode = input.workerApprovalMode?.trim();
   const asksOnShell =
     input.runtime === 'pi'
@@ -313,7 +314,9 @@ export function inferProposalWillAsk(input: InferWillAskInput): string[] {
         ? nativeMode === 'default' || nativeMode === 'accept-edits'
         : input.runtime === 'codex'
           ? nativeMode === undefined || nativeMode === 'untrusted' || nativeMode === 'on-request'
-          : input.approvalMode === 'ask';
+          : input.runtime === 'claude'
+            ? nativeMode === undefined || nativeMode === 'default' || nativeMode === 'acceptEdits'
+            : input.approvalMode === 'ask';
   if (asksOnShell && !hasTopic(/命令|终端|shell|command|bash|powershell/i)) {
     add(t('taskProposal.willAsk.runCommand'));
   }

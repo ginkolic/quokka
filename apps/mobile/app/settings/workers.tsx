@@ -36,11 +36,15 @@ import { monoStyle, textStyle, useTheme } from '../../src/theme/index.tsx';
 
 const WORKER_BODY: Record<
   string,
-  'settings.workers.agy' | 'settings.workers.pi' | 'settings.workers.codex'
+  | 'settings.workers.agy'
+  | 'settings.workers.pi'
+  | 'settings.workers.codex'
+  | 'settings.workers.claude'
 > = {
   agy: 'settings.workers.agy',
   pi: 'settings.workers.pi',
   codex: 'settings.workers.codex',
+  claude: 'settings.workers.claude',
 };
 
 const DETECTED_BODY: Record<

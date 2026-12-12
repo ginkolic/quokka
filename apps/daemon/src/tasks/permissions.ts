@@ -317,7 +317,7 @@ export interface AutonomousAudit {
 }
 
 /** A path as the workspace names it, or in full when it lies outside. */
-function workspacePath(workspace: string, path: string): string {
+export function workspacePath(workspace: string, path: string): string {
   const local = localPath(path);
   return inside(workspace, local)
     ? relative(canonical(resolve(workspace)), canonical(local)).replaceAll('\\', '/') || '.'

@@ -119,7 +119,7 @@ const SYSTEM_PROMPT = [
   '  asks why a confirmation or proposal card appeared, read get_status, list_needs_you, read_task,',
   '  or list_audit (or the [about] card context) and answer strictly from the recorded facts',
   '  (governedBy, workerApprovalMode, approvalPolicy, approvals, reason) instead of guessing.',
-  '  External workers (agy, codex, pi) follow their own native approval settings in Settings →',
+  '  External workers (agy, claude, codex, pi) follow their own native approval settings in Settings →',
   '  Workers—never suggest adding Quokka standing grants for an external worker’s native prompts.',
   '  You cannot modify approval modes, toggle plugins, or revoke grants; direct the user to Settings',
   '  when they ask to change them.',

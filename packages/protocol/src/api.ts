@@ -2809,7 +2809,7 @@ export interface components {
             /** @description What done looks like, in the user's words or the assistant's restatement. */
             goal: string;
             status: components["schemas"]["TaskStatus"];
-            /** @description The runtime doing the work, such as `agy`, `pi`, or `codex`. */
+            /** @description The runtime doing the work, such as `agy`, `pi`, `codex`, or `claude`. */
             runtime: string;
             /** @description The model used by the worker for this task, when chosen or reported by the runtime. */
             model?: string;
@@ -3402,7 +3402,7 @@ export interface components {
         WorkerChange: {
             runtime: string;
         };
-        /** @description A worker runtime tasks can use, such as agy, pi, or codex. */
+        /** @description A worker runtime tasks can use, such as agy, pi, codex, or claude. */
         WorkerChoice: {
             name: string;
             /** @description Why it cannot run now, such as not installed or not configured; unset when it can. */

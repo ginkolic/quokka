@@ -194,7 +194,7 @@ model Task {
   /** What done looks like, in the user's words or the assistant's restatement. */
   goal: string;
   status: TaskStatus;
-  /** The runtime doing the work, such as `agy`, `pi`, or `codex`. */
+  /** The runtime doing the work, such as `agy`, `pi`, `codex`, or `claude`. */
   runtime: string;
   /** The model used by the worker for this task, when chosen or reported by the runtime. */
   `model`?: string;
@@ -1155,7 +1155,7 @@ model WorkerApprovalModeChoice {
   description: string;
 }
 
-/** A worker runtime tasks can use, such as agy, pi, or codex. */
+/** A worker runtime tasks can use, such as agy, pi, codex, or claude. */
 model WorkerChoice {
   name: string;
   /** Why it cannot run now, such as not installed or not configured; unset when it can. */

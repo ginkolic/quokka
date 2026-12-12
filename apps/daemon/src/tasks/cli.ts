@@ -107,6 +107,7 @@ export function commonCliDirs(
   add('/usr/local/bin');
   if (home) {
     add(join(home, '.local', 'bin'));
+    add(join(home, '.claude', 'local'));
     add(join(home, '.npm-global', 'bin'));
     add(join(home, '.npm', 'bin'));
     add(join(home, '.bun', 'bin'));
