@@ -821,3 +821,204 @@ test('after the daemon stopped halfway, only the agent that was not done runs ag
   );
   assert.match(ran[3]!.turn.prompt, /甲[^]*乙/);
 });
+
+/** Call a Quokka tool the way a worker CLI does, over the gateway of its turn. */
+async function callTool(turn: WorkerTurn, args: unknown, name = 'quokka_add_agents') {
+  const res = await fetch(turn.mcpGateway!.url, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${turn.mcpGateway!.token}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    }),
+  });
+  const { result } = (await res.json()) as {
+    result: { content: { text: string }[]; isError?: boolean };
+  };
+  return { text: result.content[0]!.text, isError: result.isError === true };
+}
+
+const askReview = { agent: 'codex', title: '审查', instruction: '审查刚才的改动。' };
+const fix = { agent: 'claude', title: '按意见改', instruction: '按审查意见修改。' };
+
+test('a working agent brings in others, and they run after it and before what was planned', async (t) => {
+  const answers: { text: string; isError: boolean }[] = [];
+  const { running, ran, turns, states, repo } = await setup(t, {
+    claude: [
+      async (turn) => {
+        answers.push(await callTool(turn, { agents: [askReview] }));
+        answers.push(await callTool(turn, { agents: [fix] }));
+        // Asking again does not add them twice.
+        answers.push(await callTool(turn, { agents: [askReview] }));
+        return reply('初稿做好了。');
+      },
+      () => reply('改好了。'),
+    ],
+    codex: [() => reply('有一处问题。'), () => reply('文档写好了。')],
+  });
+  running.gate.setMode('full');
+  const task = running.tasks.start({
+    title: '登录',
+    goal: '做登录，再写文档。',
+    repository: repo,
+    assignments: [
+      { title: '实现', instruction: '实现登录。', runtime: 'claude' },
+      { title: '文档', instruction: '写文档。', runtime: 'codex' },
+    ],
+  });
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    answers.map((answer) => [answer.isError, answer.text.split(/[:.]/)[0]]),
+    [
+      [false, 'Added'],
+      [false, 'Added'],
+      [false, 'Already planned'],
+    ],
+  );
+  assert.deepEqual(
+    done.assignments?.map((part) => part.title),
+    ['实现', '审查', '按意见改', '文档'],
+  );
+  assert.deepEqual(states(done), ['claude:done', 'codex:done', 'claude:done', 'codex:done']);
+  assert.deepEqual(
+    turns(task.id).map((turn) => [turn.assignment, turn.reply]),
+    [
+      [0, '初稿做好了。'],
+      [1, '有一处问题。'],
+      [2, '改好了。'],
+      [3, '文档写好了。'],
+    ],
+  );
+  assert.match(ran[2]!.turn.prompt, /初稿做好了。[^]*有一处问题。/);
+  // Nobody showed these words to the user, so they do not count as what the user asked for.
+  assert.doesNotMatch(done.intent ?? '', /审查/);
+  assert.ok(
+    running.ledger.tasks
+      .steps(task.id)
+      .some((step) => step.title === '安排后面接着做：codex 审查' && step.turn === 1),
+  );
+});
+
+test('the user is asked first, and the answer counts even when the agent was done before it came', async (t) => {
+  const { running, repo, states } = await setup(t, {
+    claude: [
+      (turn) => {
+        // The CLI gave up waiting for the tool, or never waited.
+        void callTool(turn, { agents: [askReview] }).catch(() => {});
+        return new Promise((resolve) => setTimeout(() => resolve(reply('做好了。')), 150));
+      },
+      async (turn) => reply((await callTool(turn, { agents: [askReview] })).text),
+    ],
+    codex: [() => reply('没问题。')],
+  });
+  running.gate.setMode('ask');
+  const start = () =>
+    running.tasks.start({ title: '登录', goal: '做登录。', repository: repo, runtime: 'claude' });
+  const yes = start();
+  await until(() => running.gate.list().length === 1, 'the card');
+  const [card] = running.gate.list();
+  assert.equal(card!.what, 'claude 想让 codex 接着做');
+  assert.match(card!.preview, /^claude › codex\n\n1\. codex：审查。审查刚才的改动。$/);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(running.ledger.tasks.get(yes.id)!.status, 'waiting');
+  running.gate.decide(card!.id, 'once');
+  const done = (await running.tasks.settled(yes.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(states(done), ['claude:done', 'codex:done']);
+  assert.match(done.intent!, /审查刚才的改动/);
+
+  // Refused: the agent carries on by itself and the task still ends well.
+  const no = start();
+  await until(() => running.gate.list().length === 1, 'the second card');
+  running.gate.decide(running.gate.list()[0]!.id, 'deny');
+  const alone = (await running.tasks.settled(no.id))!;
+  assert.equal(alone.status, 'done', alone.error);
+  assert.equal(alone.assignments, undefined);
+  assert.match(alone.summary!, /^Not allowed \(denied\)/);
+});
+
+test('a card for more agents goes away when the user cuts in or the turn fails', async (t) => {
+  const asks: Script = (turn) => {
+    void callTool(turn, { agents: [askReview] }).catch(() => {});
+    return new Promise((_resolve, reject) =>
+      turn.signal.addEventListener('abort', () => reject(new Error('cut')), { once: true }),
+    );
+  };
+  const { running, repo } = await setup(t, {
+    claude: [
+      asks,
+      () => reply('改了方向。'),
+      async (turn) => {
+        void callTool(turn, { agents: [askReview] }).catch(() => {});
+        await until(() => running.gate.list().length === 1, 'the card');
+        throw new Error('crashed');
+      },
+    ],
+  });
+  running.gate.setMode('ask');
+  const task = running.tasks.start({
+    title: '登录',
+    goal: '做登录。',
+    repository: repo,
+    runtime: 'claude',
+  });
+  await until(() => running.gate.list().length === 1, 'the card');
+  running.tasks.instruct(task.id, '换个方向', 'interrupt');
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.equal(running.gate.list().length, 0);
+  assert.equal(done.assignments, undefined);
+  running.tasks.instruct(task.id, '再来');
+  assert.equal((await running.tasks.settled(task.id))!.status, 'failed');
+  assert.equal(running.gate.list().length, 0);
+});
+
+test('agents brought in by ones working at the same time come after all of them, within the limits', async (t) => {
+  const told: string[] = [];
+  const { running, repo, missing } = await setup(t, {
+    claude: [
+      async (turn) => {
+        told.push((await callTool(turn, { agents: [{ ...askReview, together: true }] })).text);
+        told.push((await callTool(turn, { agents: [{ ...askReview, agent: 'pi' }] })).text);
+        told.push((await callTool(turn, { agents: 'codex' })).text);
+        told.push((await callTool(turn, { agents: [askReview, fix, askReview] })).text);
+        told.push((await callTool(turn, { agents: [askReview] })).text);
+        return reply('甲');
+      },
+      () => reply('做好了。'),
+      (turn) => {
+        told.push(turn.mcpGateway!.tools.map((tool) => tool.name).join());
+        return reply('一个人做。');
+      },
+    ],
+    codex: [() => reply('乙'), () => reply('审查了。')],
+  });
+  running.gate.setMode('full');
+  const task = running.tasks.start({
+    title: '登录',
+    goal: '做登录。',
+    repository: repo,
+    assignments: both(),
+  });
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    done.assignments?.map((part) => part.title),
+    ['方案甲', '方案乙', '审查', '实现'],
+  );
+  assert.match(told[0]!, /只能接在现在的后面/);
+  assert.match(told[1]!, /没有这个 runtime：pi/);
+  assert.match(told[3]!, /最多分给 5 个 agent/);
+
+  // With nobody else to bring in, the agent is not offered the tool.
+  missing.add('codex');
+  const alone = running.tasks.start({ title: '甲', goal: '甲。', runtime: 'claude' });
+  await running.tasks.settled(alone.id);
+  assert.doesNotMatch(told.at(-1)!, /quokka_add_agents/);
+});

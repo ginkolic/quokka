@@ -190,6 +190,8 @@ const SYSTEM_PROMPT = [
   '  When the user wants another worker to go on with a task that already exists ("再让 codex 审一下",',
   '  "做完后交给 codex 实现"), running or finished, call assign_task on it instead of start_task. For',
   '  more from the worker that is on it now, use instruct_task.',
+  '  A worker can also bring in others itself. When the user leaves that to it ("需要的话让它找 codex',
+  '  审查"), start one worker and keep those words in the goal.',
   '- When a [notice] says 没开任务 (the user chose 先不用 on a task proposal), accept it quietly and',
   '  do not keep asking or re-proposing unless the user brings it up again.',
   '- When delegating a task that builds on an earlier task (such as a research report), pass its',

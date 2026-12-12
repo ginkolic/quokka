@@ -82,6 +82,7 @@ import {
   assignmentAt,
   awaitsHandover,
   ENDED,
+  ASSIGNMENTS_MAX,
   isMultiRepo,
   stageAround,
   type TaskChange,
@@ -97,6 +98,7 @@ import {
   removeCopy,
   type WorkspaceCopy,
 } from './copies.ts';
+import { HAND_OVER_TOOL, handOverTool, type HandOver } from './hand-over.ts';
 import { reachesOutside } from './outside-workspace.ts';
 import {
   collectNewWorkspaceImages,
@@ -250,8 +252,6 @@ export interface PushOptions {
 
 /** The longest instruction the user can give a task. */
 export const INSTRUCTION_MAX = 4000;
-/** How many agents one task can be handed between. */
-export const ASSIGNMENTS_MAX = 5;
 const PR_TITLE_MAX = 120;
 const PR_BODY_MAX = 10_000;
 const RESUME_FOLLOW_UP_PROMPT =
@@ -680,15 +680,7 @@ export class TaskRunner {
     const { ledger } = this.options;
     const task = ledger.tasks.get(id);
     if (!task) throw new UserError(t('task.notFound'));
-    if (parts.length === 0) throw new UserError(t('task.badInput'));
-    if ((task.assignments?.length ?? 1) + parts.length > ASSIGNMENTS_MAX)
-      throw new UserError(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
-    const added = this.resolveAssignments(parts);
-    if (
-      added.some((part) => part.together) &&
-      (isMultiRepo(task) || (task.workspace !== undefined && this.worksInPlace(task)))
-    )
-      throw new UserError(t('task.assignment.togetherNeedsCopy'));
+    const added = this.checkAdded(task, parts);
     const entry = this.running.get(id);
     // Only a push is going on: no turn is left that would hand over once it ends.
     if (entry?.control.pushing) throw new UserError(t('task.assignment.addWhilePushing'));
@@ -706,16 +698,89 @@ export class TaskRunner {
     if (finished && !waitsAlready) this.cancelDirectNext(id);
     return ledger.atomic(() => {
       ledger.tasks.addAssignments(id, added, options);
-      // What the user agreed to, so the approval model knows these agents are asked for.
-      const current = ledger.tasks.update(id, {
-        intent: [
-          task.intent ?? [task.title, task.goal].join('\n'),
-          added.map((part) => `${part.runtime}：${part.title}。${part.instruction}`).join('\n'),
-        ].join('\n\n'),
-      });
+      const current = this.addIntent(task, added);
       if (!finished || waitsAlready) return current;
       if (options.pauseBefore) return this.waitForHandover(id);
       return this.handOver(current, '');
+    });
+  }
+
+  /** The parts with the models they will use. Throws when the task cannot take them. */
+  private checkAdded(task: TaskRecord, parts: readonly TaskAssignment[]): TaskAssignment[] {
+    if (parts.length === 0) throw new UserError(t('task.badInput'));
+    if ((task.assignments?.length ?? 1) + parts.length > ASSIGNMENTS_MAX)
+      throw new UserError(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
+    const added = this.resolveAssignments(parts);
+    if (
+      added.some((part) => part.together) &&
+      (isMultiRepo(task) || (task.workspace !== undefined && this.worksInPlace(task)))
+    )
+      throw new UserError(t('task.assignment.togetherNeedsCopy'));
+    return added;
+  }
+
+  /**
+   * The tool with which a working agent brings in others, for one turn. Undefined when there is no
+   * other agent to bring in or no room for one.
+   */
+  private handOverTool(options: {
+    taskId: string;
+    runtime: string;
+    turnNum: number;
+    watched: boolean;
+    signal: AbortSignal;
+    control: TurnControl;
+    onAsk: (what: string) => void;
+    onAskEnd: () => void;
+  }): HandOver | undefined {
+    const { gate, ledger } = this.options;
+    const { taskId, runtime, control } = options;
+    const runtimes = Object.values(this.options.runtimes)
+      .filter((one) => one.unavailable?.() === undefined)
+      .map((one) => one.name);
+    if (!runtimes.some((name) => name !== runtime)) return undefined;
+    if ((ledger.tasks.get(taskId)!.assignments?.length ?? 1) >= ASSIGNMENTS_MAX) return undefined;
+    return handOverTool({
+      gate,
+      runtime,
+      runtimes,
+      watched: options.watched,
+      signal: options.signal,
+      task: () => ledger.tasks.get(taskId)!,
+      worksInPlace: (task) => this.worksInPlace(task),
+      check: (task, parts) => this.checkAdded(task, parts),
+      add: (parts, byUser) => {
+        ledger.atomic(() => {
+          const task = ledger.tasks.get(taskId)!;
+          const added = this.checkAdded(task, parts);
+          ledger.tasks.addAssignments(taskId, added, { next: control.broughtIn ?? 0 });
+          // An agent wrote these words. They count as asked for only once the user has seen them.
+          if (byUser) this.addIntent(task, added);
+          ledger.tasks.step(taskId, {
+            kind: 'tool',
+            title: t('task.handOver.step', {
+              agents: added
+                .map((part) => `${part.runtime} ${part.title}`)
+                .join(t('handoff.listSeparator')),
+            }),
+            status: 'done',
+            turn: options.turnNum,
+          });
+        });
+        control.broughtIn = (control.broughtIn ?? 0) + parts.length;
+      },
+      onAsk: options.onAsk,
+      onAskEnd: options.onAskEnd,
+    });
+  }
+
+  /** What the user agreed to, so the approval model knows these agents are asked for. */
+  private addIntent(task: TaskRecord, added: readonly TaskAssignment[]): TaskRecord {
+    return this.options.ledger.tasks.update(task.id, {
+      intent: [
+        task.intent ?? [task.title, task.goal].join('\n'),
+        added.map((part) => `${part.runtime}：${part.title}。${part.instruction}`).join('\n'),
+      ].join('\n\n'),
     });
   }
 
@@ -2014,6 +2079,7 @@ export class TaskRunner {
         }
         set(changes);
         const started = this.startAssignment(task.id, said?.text, said?.attachments);
+        control.broughtIn = 0;
         turnNum = started.turnNum;
         followUpPrompt = undefined;
         runtime = this.usableRuntime(started.task.runtime);
@@ -2209,6 +2275,7 @@ export class TaskRunner {
             workspace,
             watched,
             signal,
+            control,
             research,
             contextTaskIds: effectiveContextTaskIds,
             stagedContextFiles,
@@ -2241,12 +2308,8 @@ export class TaskRunner {
         const noteDenial = (reason: 'denied' | 'expired' | 'blocked') => {
           turnDenial = reason;
         };
-        const grantedMcp = this.options.mcpGateway?.grantTask({
-          taskId: task.id,
-          runtime: runtime.name,
-          watched,
-          signal: phaseSignal,
-          onAsk: (what) => {
+        const asks = {
+          onAsk: (what: string) => {
             tasks.update(task.id, {
               status: 'waiting',
               currentStep: t('task.waitingFor', { what }),
@@ -2257,6 +2320,23 @@ export class TaskRunner {
               tasks.update(task.id, { status: 'running', currentStep: t('task.step.working') });
             }
           },
+        };
+        const handOver = this.handOverTool({
+          taskId: task.id,
+          runtime: runtime.name,
+          turnNum,
+          watched,
+          signal: phaseSignal,
+          control,
+          ...asks,
+        });
+        const grantedMcp = this.options.mcpGateway?.grantTask({
+          taskId: task.id,
+          runtime: runtime.name,
+          watched,
+          signal: phaseSignal,
+          ...asks,
+          ...(handOver ? { own: [handOver.tool] } : {}),
           onDeny: noteDenial,
         });
         let turnReportedUsage = false;
@@ -2332,7 +2412,10 @@ export class TaskRunner {
         let turn: Awaited<ReturnType<WorkerRuntime['run']>> | undefined;
         try {
           turn = await runtime.run(builtTurn);
+          if (turn.stopReason !== 'end_turn') handOver?.cancel();
+          await handOver?.settled();
         } catch (err) {
+          handOver?.cancel();
           if (
             !signal.aborted &&
             !(err instanceof SessionResumeError) &&
@@ -2547,6 +2630,7 @@ export class TaskRunner {
     workspace: Workspace;
     watched: boolean;
     signal: AbortSignal;
+    control: TurnControl;
     research: ResearchTracker;
     contextTaskIds: string[];
     stagedContextFiles: Map<string, { path: string; stagedPath: string }[]>;
@@ -2595,13 +2679,23 @@ export class TaskRunner {
           if (asking.delete(turnNum)) showAsking();
         },
       };
+      const asks = { onAsk: hooks.ask, onAskEnd: hooks.answered };
+      const handOver = this.handOverTool({
+        taskId: task.id,
+        runtime: runtime.name,
+        turnNum,
+        watched: run.watched,
+        signal,
+        control: run.control,
+        ...asks,
+      });
       const grant = this.options.mcpGateway?.grantTask({
         taskId: task.id,
         runtime: runtime.name,
         watched: run.watched,
         signal,
-        onAsk: hooks.ask,
-        onAskEnd: hooks.answered,
+        ...asks,
+        ...(handOver ? { own: [handOver.tool] } : {}),
         onDeny,
       });
       let reported = false;
@@ -2663,7 +2757,10 @@ export class TaskRunner {
             { idx: part.idx, ...hooks },
           ),
         );
+        if (result.stopReason !== 'end_turn') handOver?.cancel();
+        await handOver?.settled();
       } finally {
+        handOver?.cancel();
         hooks.answered();
         grant?.revoke();
       }
@@ -3283,6 +3380,8 @@ export class TaskRunner {
       },
       step: (step) => {
         const kind = step.kind ?? 'tool';
+        // Every CLI writes a tool's name its own way; this one is ours, so it gets plain words.
+        const title = step.title.includes(HAND_OVER_TOOL) ? t('task.handOver.calling') : step.title;
         // The title names the command or file; while a step runs its detail is the tool's input.
         // Once it settles the detail is output, which can name any path, so it is not read then.
         const outsideWorkspace =
@@ -3299,7 +3398,7 @@ export class TaskRunner {
           externalId: stepId(step.id),
           kind,
           ...(step.category ? { category: step.category } : {}),
-          title: step.title,
+          title,
           status: step.status,
           ...(stepDetail === undefined ? {} : { detail: stepDetail }),
           turn: turnNum,
@@ -3322,7 +3421,7 @@ export class TaskRunner {
         }
         // With several at work, the step names them rather than whoever moved last.
         if (kind === 'tool' && step.status === 'running' && step.title && !own)
-          tasks.update(taskId, { currentStep: step.title });
+          tasks.update(taskId, { currentStep: title });
         if (kind === 'tool' && (step.status === 'done' || step.status === 'failed')) {
           research?.checkFile();
         }
@@ -3719,4 +3818,6 @@ interface TurnControl {
   pushing?: boolean;
   /** Several agents are working at the same time. */
   together?: boolean;
+  /** How many parts the agents at work have brought in, so the next ones go after those. */
+  broughtIn?: number;
 }

@@ -75,8 +75,11 @@ interface Row {
   assignment: number | null;
 }
 
+/** How many agents one task can be handed between. */
+export const ASSIGNMENTS_MAX = 5;
 /** A part is named in a few words, so a lineup stays readable. */
 export const ASSIGNMENT_TITLE_MAX = 24;
+export const ASSIGNMENT_INSTRUCTION_MAX = 600;
 
 interface AssignmentRow {
   task_id: string;
@@ -631,12 +634,13 @@ export class TaskStore {
   /**
    * Add parts after the last one a task has. A task with one agent becomes a task with several:
    * everything done so far is its first part. `pauseBefore` makes the task wait for the user before
-   * the first added part.
+   * the first added part. With `next` they go before the parts still waiting instead, after `next`
+   * parts that were put there the same way.
    */
   addAssignments(
     id: string,
     parts: readonly TaskAssignment[],
-    options: { pauseBefore?: boolean } = {},
+    options: { pauseBefore?: boolean; next?: number } = {},
     now = Date.now(),
   ): TaskRecord {
     return this.ledger.atomic(() => {
@@ -668,7 +672,14 @@ export class TaskStore {
           id,
           count - 1,
         );
-      this.insertAssignments(id, parts, count);
+      const at =
+        options.next === undefined
+          ? count
+          : Math.min(count, (assignmentAt(task)?.idx ?? 0) + 1 + options.next);
+      // None of these has started, so no turn points at them. Last first, so no two share a place.
+      const move = db.prepare('UPDATE task_assignment SET idx = ? WHERE task_id = ? AND idx = ?');
+      for (let idx = count - 1; idx >= at; idx--) move.run(idx + parts.length, id, idx);
+      this.insertAssignments(id, parts, at);
       db.prepare('UPDATE task SET updated_at = ? WHERE id = ?').run(now, id);
       return this.announce(id, now);
     });

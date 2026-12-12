@@ -322,6 +322,11 @@ export const zhCN = {
   'task.together.failed': '{runtime} 没有做完：{reason}',
   'task.together.keptPatch': '改了 {count} 个文件，没有合并，补丁留在 {path}',
   'task.together.keptFiles': '写了 {count} 个文件，放在 {path}',
+  'task.handOver.what': '{runtime} 想让 {runtimes} 接着做',
+  'task.handOver.why':
+    '它做完自己的部分后，会在同一个工作区里运行这些 agent，用的是它们各自的额度；不同意的话，它会自己做完',
+  'task.handOver.calling': '想让别的 agent 接着做',
+  'task.handOver.step': '安排后面接着做：{agents}',
   'task.assignment.addWhilePushing': '正在推送，推送完再加后续 agent',
   'task.assignment.addUnfinished': '这件任务停在半路，先重试或换 agent 做完，再加后续 agent',
   'task.assignment.pushWhileWaiting': '还有 agent 没做完，都做完后再推送',

@@ -66,7 +66,7 @@ The first version is not for teams or enterprises.
 
 #### Several agents on one task
 
-> Built: up to five agents on one task, named when it starts or added later, working in turn or at the same time. Not built yet: a worker handing part of its work to another agent.
+> Built: up to five agents on one task, named when it starts, added later or brought in by an agent at work, working in turn or at the same time.
 
 The user can split one task between agents in plain language: "let claude draft the plan, then hand it to codex to implement". It stays one task, with one goal, one page, one card and one result. What is added is the **assignment**: what to do, which agent does it, and which earlier assignments it needs.
 
@@ -102,6 +102,14 @@ The user can split one task between agents in plain language: "let claude draft 
 - While an agent works, the added one waits its turn. On a finished task it starts right away, in the same workspace. If the user wants to look first, the task waits in **Needs you** before the added agent starts.
 - Adding is judged like starting: the approval model checks the added agents against the user's own words, and a standing answer covers only those agents on that task.
 - A task that stopped or failed halfway takes no new agent. Its current assignment is finished first, by the same agent or another. A task whose workspace was cleaned takes none either.
+
+**When an agent brings in another**
+
+- A working agent can ask for others to go on after it, for example to have its change reviewed. It is told to do so only when the user asked for another agent or left that to it.
+- It proposes, like the main assistant does, and the daemon decides. The request goes through the approval gate as an action of Quokka's, in every mode, and not through the CLI's own approvals. In **Auto** it goes ahead only when the user's own words call for it; otherwise a card shows the new lineup and what each agent would do. If the user refuses, the agent finishes by itself.
+- The added agents start once the one at work is done, before the ones that were already planned. An agent does not wait for another's answer in the middle of its work. To act on the result it puts itself in the lineup again: `claude › codex › claude`. We chose this over running one agent inside another because stopping, retrying, approvals and the task page then work as they do for any lineup, and no agent runs where the user cannot see it.
+- The task does not move on while such a card is open, so a late "yes" still counts. The card goes away if the user cuts in, stops the task, or the agent fails.
+- What the agent wrote counts as the user's request only once the user approved it on a card. The limit of five covers these agents too.
 
 **Stopping to look first**
 

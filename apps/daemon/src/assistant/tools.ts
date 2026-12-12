@@ -21,14 +21,11 @@ import { UserError } from '../shared/errors.ts';
 import type { RepoTasks } from '../tasks/repo-tasks.ts';
 import { resolveRepoSet, type RepoChoice } from '../tasks/repo-set.ts';
 import { listCachedRepos } from '../tasks/repos.ts';
-import {
-  ASSIGNMENTS_MAX,
-  INSTRUCTION_MAX,
-  type PushSettlement,
-  type TaskRunner,
-} from '../tasks/runner.ts';
+import { INSTRUCTION_MAX, type PushSettlement, type TaskRunner } from '../tasks/runner.ts';
 import {
   assignmentAt,
+  ASSIGNMENTS_MAX,
+  ASSIGNMENT_INSTRUCTION_MAX,
   ASSIGNMENT_TITLE_MAX,
   awaitsHandover,
   ENDED,
@@ -128,7 +125,6 @@ export interface ToolDeps {
 
 const TITLE_MAX = 120;
 /** Short enough that the approval model always reads every worker's part in full. */
-const ASSIGNMENT_INSTRUCTION_MAX = 600;
 const GOAL_MAX = 4000;
 const CONTEXT_MAX = 12_000;
 const CONTEXT_MESSAGES_MAX = 6;
