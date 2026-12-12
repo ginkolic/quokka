@@ -371,10 +371,13 @@ function renderRows(
           }
           if (task.assignments) {
             bodyLines.push(
-              `Workers in turn: ${escapeClosingTag(
+              `Workers (> in turn, & at the same time): ${escapeClosingTag(
                 task.assignments
-                  .map((part) => `${part.runtime}: ${part.title} (${part.state})`)
-                  .join(' > '),
+                  .map(
+                    (part, idx) =>
+                      `${idx === 0 ? '' : part.together ? ' & ' : ' > '}${part.runtime}: ${part.title} (${part.state})`,
+                  )
+                  .join(''),
                 'task-result',
               )}`,
             );

@@ -24,9 +24,9 @@ export function TaskLineup({ task }: { task: Pick<Task, 'runtime' | 'assignments
     <span>
       <span className="sr-only">{lineupLabel(lineup)}</span>
       <span aria-hidden>
-        {lineup.map((item, idx) => (
+        {lineup.map((item) => (
           <Fragment key={item.key}>
-            {idx > 0 && <span className="text-text-muted"> › </span>}
+            {item.separator && <span className="text-text-muted">{item.separator}</span>}
             <span
               className={
                 item.state === 'current' ? 'font-semibold text-text-primary' : 'text-text-muted'

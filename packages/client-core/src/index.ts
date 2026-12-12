@@ -126,6 +126,7 @@ export {
   pendingHandover,
   startedLineup,
   taskLineup,
+  worksTogether,
   type AssignmentGroup,
   type LineupItem,
 } from './lineup.ts';

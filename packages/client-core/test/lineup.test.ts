@@ -10,6 +10,8 @@ import {
   otherRuntime,
   pendingHandover,
   taskLineup,
+  buildTaskSessionStream,
+  worksTogether,
 } from '../src/index.ts';
 
 const NOW = new Date(2026, 11, 2, 15, 0).getTime();
@@ -189,4 +191,110 @@ test('adding an agent to a task keeps the part that is on the page', () => {
   assert.equal(during[0]!.key, before[0]!.key);
   assert.equal(after[0]!.key, before[0]!.key);
   assert.equal(after.length, 2);
+});
+
+const three = (
+  ...states: [
+    TaskAssignmentState['state'],
+    TaskAssignmentState['state'],
+    TaskAssignmentState['state'],
+  ]
+): TaskAssignmentState[] => [
+  { title: '方案甲', instruction: '甲。', runtime: 'claude', state: states[0] },
+  { title: '方案乙', instruction: '乙。', runtime: 'codex', together: true, state: states[1] },
+  { title: '实现', instruction: '做。', runtime: 'pi', state: states[2] },
+];
+
+test('agents that work at the same time stand side by side, and hear nothing one by one', () => {
+  const task = { status: 'running' as const, assignments: three('current', 'current', 'pending') };
+  assert.equal(
+    taskLineup(task)!
+      .map((item) => item.separator + item.runtime)
+      .join(''),
+    'claude、codex › pi',
+  );
+  assert.equal(worksTogether(task), true);
+  // What is said now goes to the agent after them, unless the person looks at their work first.
+  assert.equal(composerPlaceholder(task), '告诉 pi');
+  const looks = { ...task, assignments: task.assignments.map((p) => ({ ...p })) };
+  looks.assignments[1]!.pauseAfter = true;
+  assert.equal(composerPlaceholder(looks), '告诉 codex');
+  const next = { status: 'running' as const, assignments: three('done', 'done', 'current') };
+  assert.equal(worksTogether(next), false);
+  assert.equal(composerPlaceholder(next), '告诉 pi');
+});
+
+test('both agents are live at once and neither folds until the one after them starts', () => {
+  const turns = [
+    { num: 1, at: at(14, 0), prompt: '做登录', runtime: 'claude', assignment: 0 },
+    { num: 2, at: at(14, 0), prompt: '乙。', runtime: 'codex', assignment: 1 },
+  ];
+  const task = {
+    id: 't',
+    title: '登录',
+    goal: '做登录',
+    status: 'running',
+    runtime: 'codex',
+    createdAt: at(14, 0),
+    updatedAt: at(14, 0),
+    assignments: three('current', 'current', 'pending'),
+  } as Task;
+  const draft = (turn: number) => ({
+    taskId: 't',
+    turn,
+    itemId: `${turn}:a`,
+    kind: 'text' as const,
+    text: `第 ${turn} 个`,
+  });
+  const stream = buildTaskSessionStream({
+    task,
+    turns,
+    steps: [],
+    drafts: { a: draft(1), b: draft(2) },
+  });
+  assert.deepEqual(
+    stream.turns.map((turn) => [turn.isInFlight, turn.blocks.length]),
+    [
+      [true, 1],
+      [true, 1],
+    ],
+  );
+  assert.deepEqual(
+    assignmentGroups(task, stream.turns, NOW).map((group) => group.finished),
+    [undefined, undefined],
+  );
+  // The first is done and the second still works.
+  const half = buildTaskSessionStream({
+    task: { ...task, assignments: three('done', 'current', 'pending') },
+    turns: [{ ...turns[0]!, reply: '甲', finishedAt: at(14, 2) }, turns[1]!],
+    steps: [],
+  });
+  assert.deepEqual(
+    half.turns.map((turn) => turn.isInFlight),
+    [false, true],
+  );
+  const after = assignmentGroups(
+    { assignments: three('done', 'done', 'current') },
+    [...turns, { num: 3, at: at(14, 5), prompt: '做。', runtime: 'pi', assignment: 2 }].map(
+      (turn) => ({ turn }),
+    ),
+    NOW,
+  );
+  assert.deepEqual(
+    after.map((group) => group.completed),
+    [true, true, undefined],
+  );
+});
+
+test('a handover to two agents names both', () => {
+  const parts3 = three('current', 'pending', 'pending').map((part, idx) => ({
+    ...part,
+    together: idx === 2,
+  }));
+  const waiting = pendingHandover({
+    status: 'waiting',
+    closure: closure('pending-next'),
+    assignments: parts3,
+  });
+  assert.equal(waiting?.toRuntimes, 'codex、pi');
 });

@@ -35,6 +35,7 @@ import {
   taskFiles,
   taskImageUrl,
   taskLineup,
+  worksTogether,
   taskOriginMessage,
   taskSteps,
   taskTurns,
@@ -756,7 +757,7 @@ function TaskComposer({
       {handover && (
         <HandoverRow
           headline={task.closure!.headline}
-          runtime={handover.to.runtime}
+          runtime={handover.toRuntimes}
           withNote={hasDraft}
           busy={sending === 'handover'}
           disabled={offline || uploading || sending !== undefined}
@@ -935,7 +936,8 @@ function TaskComposer({
               {t('task.handover.sendBack', { runtime: handover.from.runtime })}
             </span>
           )}
-          {canStop && hasDraft && !handover && (
+          {/* Cutting in would end what every agent is doing, so with several there is only Send. */}
+          {canStop && hasDraft && !handover && !worksTogether(task) && (
             <Button
               type="button"
               variant="ghost"
@@ -1888,21 +1890,25 @@ export function TaskPage({
                           )}
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5 pr-1 text-caption text-text-muted">
                             <span>{t('task.queuedLabel')}</span>
-                            <span aria-hidden>·</span>
-                            <button
-                              type="button"
-                              disabled={actionBusy !== undefined || offline}
-                              onClick={actionSettle.guard(
-                                () =>
-                                  void runAction(`promote:${item.id}`, () =>
-                                    promoteQueuedInstruction(task.id, item.id),
-                                  ),
-                                { moves: true },
-                              )}
-                              className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-status-needs-you transition-colors hover:bg-surface-sunken disabled:opacity-50"
-                            >
-                              {t('task.queuedRunNow')}
-                            </button>
+                            {!worksTogether(task) && (
+                              <>
+                                <span aria-hidden>·</span>
+                                <button
+                                  type="button"
+                                  disabled={actionBusy !== undefined || offline}
+                                  onClick={actionSettle.guard(
+                                    () =>
+                                      void runAction(`promote:${item.id}`, () =>
+                                        promoteQueuedInstruction(task.id, item.id),
+                                      ),
+                                    { moves: true },
+                                  )}
+                                  className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-status-needs-you transition-colors hover:bg-surface-sunken disabled:opacity-50"
+                                >
+                                  {t('task.queuedRunNow')}
+                                </button>
+                              </>
+                            )}
                             <span aria-hidden>·</span>
                             <button
                               type="button"

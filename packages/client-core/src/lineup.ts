@@ -1,6 +1,12 @@
 // Several agents on one task (DESIGN 4): who works on it in which order, whose output is whose, and
 // whether the task waits for the person to hand it over. Shared by web and mobile.
-import type { Task, TaskAssignmentState, TaskProposal, TaskTurn } from '@quokka/protocol';
+import type {
+  Task,
+  TaskAssignment,
+  TaskAssignmentState,
+  TaskProposal,
+  TaskTurn,
+} from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { clockTime, dayAndTime, dayKey, duration } from './time.ts';
 
@@ -8,11 +14,70 @@ export interface LineupItem {
   key: string;
   runtime: string;
   state: TaskAssignmentState['state'];
+  /** What stands before it: `›` after the agent it follows, `、` after one it works with. */
+  separator: string;
   /** For screen readers, because weight and color are not the only signal. */
   label: string;
 }
 
 type WithAssignments = Pick<Task, 'assignments'>;
+type Parts = readonly Pick<TaskAssignment, 'together'>[];
+
+/** The first of the agents that work at the same time as the one at `idx`. */
+function stageStart(parts: Parts, idx: number): number {
+  while (idx > 0 && parts[idx]?.together) idx--;
+  return idx;
+}
+
+/** The last of them. */
+function stageEnd(parts: Parts, idx: number): number {
+  while (parts[idx + 1]?.together) idx++;
+  return idx;
+}
+
+/** True while several agents work at the same time, so nothing can cut in on just one of them. */
+export function worksTogether(task: Pick<Task, 'status' | 'closure' | 'assignments'>): boolean {
+  if (!['queued', 'running', 'waiting'].includes(task.status) || task.closure) return false;
+  const parts = task.assignments ?? [];
+  const at = parts.findLastIndex((part) => part.state !== 'pending');
+  if (at < 0) return false;
+  const stage = parts.slice(stageStart(parts, at), at + 1);
+  // The daemon leaves only the last of them current once all are done.
+  return (
+    stage.length > 1 &&
+    (stage.slice(0, -1).some((part) => part.state === 'current') || parts[at]!.state === 'current')
+  );
+}
+
+/**
+ * The agent that hears what the person types: the one that works or was last to work. What is said
+ * to several at the same time goes to the agent after them, which builds on all of their work.
+ */
+export function listeningRuntime(
+  task: Pick<Task, 'status' | 'closure' | 'assignments'>,
+): string | undefined {
+  const parts = task.assignments;
+  if (!parts || parts.length < 2) return undefined;
+  const at = parts.findLastIndex((part) => part.state !== 'pending');
+  const next = parts[at + 1];
+  const paused = parts.slice(stageStart(parts, at), at + 1).some((part) => part.pauseAfter);
+  return worksTogether(task) && next && !paused ? next.runtime : parts[at]?.runtime;
+}
+
+/** The turns that are being worked on, or wait for an approval: several when agents work together. */
+export function openTurnNums(
+  task: Pick<Task, 'status' | 'closure' | 'assignments'>,
+  turns: readonly TaskTurn[],
+): Set<number> {
+  const last = turns.at(-1);
+  if (!last) return new Set();
+  if (!worksTogether(task)) return new Set([last.num]);
+  const open = task.assignments!.flatMap((part, idx) => {
+    const turn = turns.findLast((one) => one.assignment === idx);
+    return part.state === 'current' && turn && !turn.finishedAt ? [turn.num] : [];
+  });
+  return new Set(open.length > 0 ? open : [last.num]);
+}
 
 /** The agents of a task, or of a task that has not started yet, in order; undefined for one agent. */
 export function taskLineup(task: WithAssignments): LineupItem[] | undefined {
@@ -22,6 +87,7 @@ export function taskLineup(task: WithAssignments): LineupItem[] | undefined {
     key: `${idx}-${part.runtime}`,
     runtime: part.runtime,
     state: part.state,
+    separator: idx === 0 ? '' : t(part.together ? 'task.lineup.together' : 'task.lineup.next'),
     label: t(`task.lineup.${part.state}`, { runtime: part.runtime, title: part.title }),
   }));
 }
@@ -37,13 +103,14 @@ export function lineupLabel(lineup: readonly LineupItem[]): string {
 export function startedLineup(
   proposal: Pick<TaskProposal, 'runtime' | 'assignments'>,
 ): Pick<Task, 'runtime' | 'assignments'> {
+  const parts = proposal.assignments;
   return {
     runtime: proposal.runtime,
-    ...(proposal.assignments
+    ...(parts
       ? {
-          assignments: proposal.assignments.map((part, idx) => ({
+          assignments: parts.map((part, idx) => ({
             ...part,
-            state: idx === 0 ? ('current' as const) : ('pending' as const),
+            state: idx <= stageEnd(parts, 0) ? ('current' as const) : ('pending' as const),
           })),
         }
       : {}),
@@ -53,11 +120,19 @@ export function startedLineup(
 /** Who a waiting handover is between; undefined when the task does not wait for one. */
 export function pendingHandover(
   task: Pick<Task, 'status' | 'closure' | 'assignments'>,
-): { from: TaskAssignmentState; to: TaskAssignmentState } | undefined {
+): { from: TaskAssignmentState; to: TaskAssignmentState; toRuntimes: string } | undefined {
   if (task.status !== 'waiting' || task.closure?.stage !== 'pending-next') return undefined;
   const next = task.assignments?.findIndex((part) => part.state === 'pending') ?? -1;
   if (next < 1) return undefined;
-  return { from: task.assignments![next - 1]!, to: task.assignments![next]! };
+  const parts = task.assignments!;
+  return {
+    from: parts[next - 1]!,
+    to: parts[next]!,
+    toRuntimes: parts
+      .slice(next, stageEnd(parts, next) + 1)
+      .map((part) => part.runtime)
+      .join(t('task.lineup.together')),
+  };
 }
 
 /** The agent to offer when the current one failed: one the task already has, then any other. */
@@ -129,9 +204,10 @@ export function assignmentGroups<T extends { turn: TaskTurn }>(
       ...group,
       part,
       caption: `${name} · ${when}`,
-      ...(group.idx < groups.at(-1)!.idx
+      // Agents that work at the same time stay open until one after them has started.
+      ...(group.idx < stageStart(parts, groups.at(-1)!.idx)
         ? {
-            completed: groups[position + 1]!.idx !== group.idx,
+            completed: !groups.slice(position + 1).some((later) => later.idx === group.idx),
             finished:
               spent >= 1000
                 ? `${name} · ${t('task.assignment.took', { time: duration(spent) })}`

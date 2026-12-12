@@ -1,10 +1,10 @@
 // One task handed between several agents in turn (PRODUCT 3.2 "Several agents on one task").
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import type { Task, TaskTurn } from '@quokka/protocol';
+import type { Task, TaskAssignment, TaskTurn } from '@quokka/protocol';
 import { startDaemon } from '../src/daemon.ts';
 import type { WorkerTurn, TurnResult } from '../src/tasks/worker.ts';
 import { tempDir } from './helpers.ts';
@@ -80,7 +80,7 @@ async function setup(
     });
   const turns = (id: string): TaskTurn[] => running.ledger.tasks.turns(id);
   const states = (task: Task) => task.assignments?.map((a) => `${a.runtime}:${a.state}`);
-  return { running, ran, missing, start, post, turns, states };
+  return { running, ran, missing, start, post, turns, states, repo, worker };
 }
 
 async function until(check: () => boolean, what: string): Promise<void> {
@@ -478,4 +478,346 @@ test('agents are not added halfway through, past the limit, or when they cannot 
   await running.tasks.cleanWorkspace(task.id);
   assert.throws(() => running.tasks.assign(task.id, [review]));
   assert.equal(running.ledger.tasks.get(task.id)!.assignments, undefined);
+});
+
+const both = (pauseAfter = false): TaskAssignment[] => [
+  { title: '方案甲', instruction: '出一版方案。', runtime: 'claude' },
+  { title: '方案乙', instruction: '也出一版方案。', runtime: 'codex', together: true, pauseAfter },
+  { title: '实现', instruction: '综合两版来实现。', runtime: 'claude' },
+];
+
+test('two agents work at the same time in copies of their own, and the next one gets both results', async (t) => {
+  const started: string[] = [];
+  let bothStarted!: () => void;
+  const meet = new Promise<void>((resolve) => (bothStarted = resolve));
+  const planner =
+    (name: string): Script =>
+    async (turn) => {
+      started.push(name);
+      turn.onSessionId?.(`${name}-own`);
+      // Same name for a step as the other one, as CLIs that count from one do.
+      turn.step({
+        id: 'text:1',
+        kind: 'text',
+        title: '',
+        status: 'done',
+        detail: `${name} 的方案`,
+      });
+      writeFileSync(join(turn.cwd, 'README.md'), `# ${name}\n`);
+      if (started.length === 2) bothStarted();
+      await meet;
+      return reply(`${name} 的方案`);
+    };
+  const { running, ran, turns, states, repo } = await setup(t, {
+    claude: [planner('claude'), () => reply('做好了。')],
+    codex: [planner('codex')],
+  });
+  const task = running.tasks.start({
+    title: '登录',
+    goal: '做登录。',
+    repository: repo,
+    assignments: both(),
+  });
+  assert.deepEqual(states(task), ['claude:current', 'codex:current', 'claude:pending']);
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.equal(done.summary, '做好了。');
+  assert.deepEqual(states(done), ['claude:done', 'codex:done', 'claude:done']);
+
+  const [a, b, last] = ran.map((r) => r.turn);
+  assert.equal(new Set([a!.cwd, b!.cwd, last!.cwd]).size, 3);
+  assert.equal(existsSync(a!.cwd), false, 'copies go away');
+  assert.equal(last!.cwd, running.ledger.tasks.get(task.id)!.workspace);
+  assert.equal(last!.sessionId, undefined);
+  assert.match(a!.prompt, /Working at the same time as you[^]*- codex: 方案乙/);
+  assert.match(a!.prompt, /Do not start on it:\n- claude: 实现/);
+  assert.doesNotMatch(a!.prompt, /codex 的方案/);
+  // Both results, and where each one's changes are. Nothing was merged.
+  assert.match(last!.prompt, /claude 的方案/);
+  assert.match(last!.prompt, /codex 的方案/);
+  assert.match(last!.prompt, /agent-2\.patch/);
+  assert.equal(readFileSync(join(last!.cwd, 'README.md'), 'utf8'), '# repo\n');
+  const patch = readFileSync(join(last!.cwd, '.quokka/context/agent-2.patch'), 'utf8');
+  assert.match(patch, /\+# codex/);
+  git(last!.cwd, 'apply', '--check', '.quokka/context/agent-2.patch');
+
+  assert.deepEqual(
+    turns(task.id).map((turn) => [turn.num, turn.runtime, turn.assignment, turn.reply]),
+    [
+      [1, 'claude', 0, 'claude 的方案'],
+      [2, 'codex', 1, 'codex 的方案'],
+      [3, 'claude', 2, '做好了。'],
+    ],
+  );
+  const texts = running.ledger.tasks.steps(task.id).filter((step) => step.kind === 'text');
+  assert.deepEqual(
+    texts.map((step) => [step.turn, step.detail]),
+    [
+      [1, 'claude 的方案'],
+      [2, 'codex 的方案'],
+    ],
+  );
+  assert.equal(git(repo, 'worktree', 'list').split('\n').length, 2);
+});
+
+test('a copy starts from uncommitted work, and standalone files end up in a folder per agent', async (t) => {
+  const seen: string[] = [];
+  const { running, repo, ran } = await setup(t, {
+    claude: [
+      (turn) => {
+        writeFileSync(join(turn.cwd, 'draft.txt'), '草稿');
+        return reply('写了草稿。');
+      },
+      (turn) => {
+        seen.push(
+          readFileSync(join(turn.cwd, 'draft.txt'), 'utf8'),
+          git(turn.cwd, 'status', '--porcelain'),
+        );
+        return reply('甲');
+      },
+      (turn) => {
+        writeFileSync(join(turn.cwd, 'report.md'), 'claude');
+        return reply('见 [报告](report.md)。');
+      },
+    ],
+    codex: [
+      () => reply('乙'),
+      (turn) => {
+        writeFileSync(join(turn.cwd, 'report.md'), 'codex');
+        return reply('见 [报告](./report.md)。');
+      },
+    ],
+  });
+  const onRepo = running.tasks.start({
+    title: '甲',
+    goal: '甲。',
+    repository: repo,
+    runtime: 'claude',
+  });
+  await running.tasks.settled(onRepo.id);
+  running.tasks.assign(onRepo.id, both().slice(0, 2));
+  const after = (await running.tasks.settled(onRepo.id))!;
+  assert.notEqual(after.status, 'failed', after.error);
+  assert.deepEqual(seen, ['草稿', '?? draft.txt']);
+
+  const alone = running.tasks.start({ title: '乙', goal: '乙。', assignments: both().slice(0, 2) });
+  const done = (await running.tasks.settled(alone.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.equal(done.resultSummary?.conclusion, 'claude、codex 都做完了');
+  assert.match(
+    done.summary!,
+    /## claude 方案甲[^]*\(claude\/report\.md\)[^]*## codex 方案乙[^]*\(codex\/report\.md\)/,
+  );
+  assert.equal(readFileSync(join(done.workspace!, 'codex/report.md'), 'utf8'), 'codex');
+  assert.equal(ran.length, 5);
+});
+
+test('when one of them fails the other keeps its result, and only the failed part runs again', async (t) => {
+  const { running, ran, states, post, repo } = await setup(t, {
+    claude: [() => reply('甲'), () => reply('乙，换 claude 做'), () => reply('做好了。')],
+    codex: [
+      () => {
+        throw new Error('crashed');
+      },
+    ],
+  });
+  const task = running.tasks.start({
+    title: '登录',
+    goal: '做登录。',
+    repository: repo,
+    assignments: both(),
+  });
+  const failed = (await running.tasks.settled(task.id))!;
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error!, /^codex 没有做完：/);
+  assert.equal(failed.runtime, 'codex');
+  assert.deepEqual(states(failed), ['claude:done', 'codex:current', 'claude:pending']);
+  assert.equal((await post(task.id, 'instruct', { runtime: 'claude' })).status, 200);
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    ran.map((r) => r.runtime),
+    ['claude', 'codex', 'claude', 'claude'],
+  );
+  assert.match(ran[2]!.turn.prompt, /Do only this part:\n也出一版方案。/);
+  assert.match(ran[3]!.turn.prompt, /甲[^]*乙，换 claude 做/);
+});
+
+test('stopping stops all of them, and going on runs only what was not done', async (t) => {
+  const wait: Script = (turn) =>
+    new Promise((resolve) =>
+      turn.signal.addEventListener('abort', () => resolve(reply('')), { once: true }),
+    );
+  const { running, ran, states, turns, post, repo } = await setup(t, {
+    claude: [() => reply('甲'), () => reply('做好了。')],
+    codex: [wait, () => reply('乙')],
+  });
+  const task = running.tasks.start({
+    title: '登录',
+    goal: '做登录。',
+    repository: repo,
+    assignments: both(),
+  });
+  await until(
+    () => states(running.ledger.tasks.get(task.id)!)![0] === 'claude:done' && ran.length === 2,
+    'claude',
+  );
+  // Clients read the turns again when this moves, so the first result shows while the other works.
+  const half = running.ledger.tasks.get(task.id)!;
+  assert.ok(half.updatedAt >= turns(task.id)[0]!.finishedAt!);
+  running.tasks.stop(task.id);
+  const stopped = (await running.tasks.settled(task.id))!;
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(existsSync(ran[1]!.turn.cwd), false);
+  assert.equal((await post(task.id, 'resume')).status, 200);
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    ran.map((r) => r.runtime),
+    ['claude', 'codex', 'codex', 'claude'],
+  );
+  assert.match(ran[3]!.turn.prompt, /甲[^]*乙/);
+});
+
+test('what the user says meanwhile goes to the agent after them, or the last one when they look first', async (t) => {
+  let release!: () => void;
+  const gate = () => new Promise<void>((resolve) => (release = resolve));
+  let open = gate();
+  const held: Script = async () => {
+    await open;
+    return reply('甲');
+  };
+  const { running, ran, turns, repo, post } = await setup(t, {
+    claude: [held, () => reply('做好了。'), held, () => reply('又做好了。')],
+    codex: [() => reply('乙'), () => reply('乙'), () => reply('乙改')],
+  });
+  const first = running.tasks.start({
+    title: '登录',
+    goal: '做登录。',
+    repository: repo,
+    assignments: both(),
+  });
+  await until(() => ran.length === 2, 'both');
+  running.tasks.instruct(first.id, '别用短信', 'interrupt');
+  release();
+  const done = (await running.tasks.settled(first.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    turns(first.id).map((turn) => turn.prompt),
+    ['做登录。', '也出一版方案。', '别用短信'],
+  );
+  assert.match(ran[2]!.turn.prompt, /综合两版来实现[^]*- 别用短信/);
+
+  open = gate();
+  const second = running.tasks.start({
+    title: '登录',
+    goal: '做登录。',
+    repository: repo,
+    assignments: both(true),
+  });
+  await until(() => ran.length === 5, 'both again');
+  running.tasks.instruct(second.id, '别用短信');
+  release();
+  const waiting = (await running.tasks.settled(second.id))!;
+  assert.equal(waiting.status, 'waiting');
+  assert.equal(waiting.closure?.headline, '方案甲、方案乙做完了，等你看过');
+  assert.equal(ran[5]!.runtime, 'codex');
+  assert.equal(ran[5]!.turn.cwd, waiting.workspace);
+  assert.match(ran[5]!.turn.prompt, /甲/);
+  assert.equal((await post(second.id, 'instruct', { handover: true })).status, 200);
+  assert.equal((await running.tasks.settled(second.id))!.status, 'done');
+});
+
+test('the task waits while any of them asks, and no agents share the user’s own folder', async (t) => {
+  const answers: (() => void)[] = [];
+  const asks: Script = async (turn) => {
+    const ok = await turn.ask({
+      tool: 'x.run',
+      effect: 'external-write',
+      what: '联网',
+      where: 'example.com',
+      preview: 'curl',
+      reversible: false,
+      nativeApproval: true,
+    });
+    ok?.settle('done');
+    answers.push(() => {});
+    return reply('好');
+  };
+  const { running, repo } = await setup(t, { claude: [asks], codex: [asks] });
+  const task = running.tasks.start({
+    title: '甲',
+    goal: '甲。',
+    repository: repo,
+    assignments: both().slice(0, 2),
+  });
+  await until(() => running.gate.list().length === 2, 'both cards');
+  const status = () => running.ledger.tasks.get(task.id)!.status;
+  assert.equal(status(), 'waiting');
+  const [one, two] = running.gate.list();
+  running.gate.decide(one!.id, 'once');
+  await until(() => answers.length === 1, 'the first');
+  assert.equal(status(), 'waiting', 'the other still asks');
+  running.gate.decide(two!.id, 'once');
+  assert.equal((await running.tasks.settled(task.id))!.status, 'done');
+
+  const folder = join(repo, '..', 'own');
+  mkdirSync(folder);
+  assert.throws(
+    () =>
+      running.tasks.start({
+        title: '乙',
+        goal: '乙。',
+        mount: { alias: 'own', realPath: folder, mode: 'read-write' },
+        assignments: both(),
+      }),
+    /各用一份工作区副本/,
+  );
+});
+
+test('after the daemon stopped halfway, only the agent that was not done runs again', async (t) => {
+  const { running, ran, repo, worker } = await setup(t, {
+    claude: [
+      () => {
+        throw new Error('gone');
+      },
+      () => reply('甲'),
+      () => reply('做好了。'),
+    ],
+    codex: [() => reply('乙')],
+  });
+  const task = running.tasks.start({
+    title: '登录',
+    goal: '做登录。',
+    repository: repo,
+    assignments: both(),
+  });
+  await running.tasks.settled(task.id);
+  // As a crash leaves it: still running, with a copy on disk that git knows about.
+  running.ledger.tasks.update(task.id, { status: 'running', error: null, runtime: 'codex' });
+  const workspace = running.ledger.tasks.get(task.id)!.workspace!;
+  const copies = `${workspace}.copies`;
+  git(workspace, 'worktree', 'add', '--detach', join(copies, '1'));
+  const stateDir = running.paths.root;
+  await running.stop();
+
+  const again = await startDaemon({
+    createBrief: false,
+    stateDir,
+    runtimes: { claude: worker('claude'), codex: worker('codex') },
+    defaultRuntime: 'codex',
+  });
+  t.after(() => again.stop());
+  assert.equal(existsSync(copies), false);
+  const failed = again.ledger.tasks.get(task.id)!;
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.runtime, 'claude');
+  again.tasks.instruct(task.id, '');
+  const done = (await again.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    ran.map((r) => r.runtime),
+    ['claude', 'codex', 'claude', 'claude'],
+  );
+  assert.match(ran[3]!.turn.prompt, /甲[^]*乙/);
 });

@@ -431,9 +431,22 @@ export function buildProposalContextItems(input: {
 export function formatAssignments(parts: readonly TaskAssignment[]): string[] {
   return parts.map((part, idx) => {
     const worker = [part.runtime, part.model, part.thinking].filter(Boolean).join(' · ');
-    const pause = part.pauseAfter ? `（${t('handoff.assignment.pause')}）` : '';
-    return `${idx + 1}. ${worker}：${part.title}${pause}。${part.instruction}`;
+    const notes = [
+      ...(part.together ? [t('handoff.assignment.together')] : []),
+      ...(part.pauseAfter ? [t('handoff.assignment.pause')] : []),
+    ];
+    const note = notes.length > 0 ? `（${notes.join('，')}）` : '';
+    return `${idx + 1}. ${worker}：${part.title}${note}。${part.instruction}`;
   });
+}
+
+/** `claude、codex › pi`: 、 between agents that work at the same time, › from one to the next. */
+export function formatLineup(
+  parts: readonly Pick<TaskAssignment, 'runtime' | 'together'>[],
+): string {
+  return parts
+    .map((part, idx) => (idx === 0 ? '' : part.together ? '、' : ' › ') + part.runtime)
+    .join('');
 }
 
 /** Plain-text fallback preview for non-handoff surfaces such as Feishu cards. */
@@ -441,7 +454,7 @@ export function formatProposalPreview(proposal: TaskProposalInput, imageNote = '
   const parts = proposal.assignments ?? [];
   const worker =
     parts.length > 0
-      ? parts.map((part) => part.runtime).join(' › ')
+      ? formatLineup(parts)
       : [proposal.runtime, proposal.model, proposal.thinking].filter(Boolean).join(' · ');
   const whereBase = proposal.repository
     ? proposal.branch

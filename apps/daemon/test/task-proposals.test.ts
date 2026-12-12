@@ -1060,3 +1060,49 @@ test('another agent joins a finished task from the conversation, judged against 
   );
   assert.equal(running.ledger.tasks.list().length, 1, 'the same task');
 });
+
+test('agents that work at the same time are named so on the card, and refused where they cannot', async (t) => {
+  const { running, script, say, api, idle } = await setup(t);
+  running.gate.setMode('ask');
+  const together = {
+    title: '方案',
+    goal: '各出一版登录方案。',
+    assignments: [
+      { title: '方案甲', instruction: '出一版。', runtime: 'pi' },
+      { title: '方案乙', instruction: '也出一版。', runtime: 'codex', together: true },
+    ],
+  };
+  script(
+    fauxAssistantMessage([fauxToolCall('start_task', together)], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('请确认。')]),
+  );
+  await say('让 pi 和 codex 各出一版登录方案');
+  await idle();
+  const [card] = running.gate.list();
+  assert.match(card!.preview, /2\. codex：方案乙（和上一个同时）。/);
+  const started = (await (
+    await api(`/approvals/${card!.id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ answer: 'once' }),
+    })
+  ).json()) as Approval;
+  const id = started.proposal!.taskId!;
+  const done = (await running.tasks.settled(id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.match(done.summary!, /## pi 方案甲[^]*## codex 方案乙/);
+
+  // The first added agent follows what is there; it cannot join it halfway.
+  let told = '';
+  const add = { id, assignments: [{ ...together.assignments[1]!, title: '再来' }] };
+  script(
+    fauxAssistantMessage([fauxToolCall('assign_task', add)], { stopReason: 'toolUse' }),
+    (context) => {
+      told = JSON.stringify(context.messages);
+      return fauxAssistantMessage([fauxText('只能接在后面。')]);
+    },
+  );
+  await say('再让 codex 同时出一版');
+  await idle();
+  assert.match(told, /新加的第一个 agent 只能接在现在的后面/);
+  assert.equal(running.gate.list().length, 0);
+});

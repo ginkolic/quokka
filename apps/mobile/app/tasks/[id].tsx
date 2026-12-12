@@ -35,6 +35,7 @@ import {
   shouldShowWorkspaceRow,
   taskElapsedMs,
   taskLineup,
+  worksTogether,
   taskOriginMessage,
 } from '@quokka/client-core';
 import type {
@@ -1047,7 +1048,7 @@ function TaskComposer({
           {handover && (
             <MobileHandoverRow
               headline={task.closure!.headline}
-              runtime={handover.to.runtime}
+              runtime={handover.toRuntimes}
               withNote={hasDraft}
               busy={sending === 'handover'}
               disabled={offline || imageDraft.uploading || sending !== undefined}
@@ -1125,7 +1126,8 @@ function TaskComposer({
                     {sendBackLabel}
                   </Text>
                 )}
-                {!over && hasDraft && !handover && (
+                {/* Cutting in would end what every agent is doing, so with several only Send is left. */}
+                {!over && hasDraft && !handover && !worksTogether(task) && (
                   <Pressable
                     accessibilityRole="button"
                     disabled={sending !== undefined || imageDraft.uploading || offline}
@@ -2125,32 +2127,34 @@ export default function TaskDetailScreen() {
                           >
                             {t('task.queuedLabel')}
                           </Text>
-                          <Pressable
-                            accessibilityRole="button"
-                            disabled={actionBusy !== undefined || offline}
-                            onPress={actionSettle.guard(
-                              () =>
-                                void runAction(`promote:${item.id}`, () =>
-                                  client.promoteQueuedInstruction(task.id, item.id),
-                                ),
-                              { moves: true },
-                            )}
-                            style={{
-                              minHeight: theme.size.touch,
-                              justifyContent: 'center',
-                              paddingHorizontal: theme.space['1'],
-                              opacity: actionBusy !== undefined || offline ? 0.5 : 1,
-                            }}
-                          >
-                            <Text
-                              style={[
-                                textStyle(theme, 'caption', 'medium'),
-                                { color: theme.color['status.needsYou'] },
-                              ]}
+                          {!worksTogether(task) && (
+                            <Pressable
+                              accessibilityRole="button"
+                              disabled={actionBusy !== undefined || offline}
+                              onPress={actionSettle.guard(
+                                () =>
+                                  void runAction(`promote:${item.id}`, () =>
+                                    client.promoteQueuedInstruction(task.id, item.id),
+                                  ),
+                                { moves: true },
+                              )}
+                              style={{
+                                minHeight: theme.size.touch,
+                                justifyContent: 'center',
+                                paddingHorizontal: theme.space['1'],
+                                opacity: actionBusy !== undefined || offline ? 0.5 : 1,
+                              }}
                             >
-                              {t('task.queuedRunNow')}
-                            </Text>
-                          </Pressable>
+                              <Text
+                                style={[
+                                  textStyle(theme, 'caption', 'medium'),
+                                  { color: theme.color['status.needsYou'] },
+                                ]}
+                              >
+                                {t('task.queuedRunNow')}
+                              </Text>
+                            </Pressable>
+                          )}
                           <Pressable
                             accessibilityRole="button"
                             disabled={actionBusy !== undefined || offline}

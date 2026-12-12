@@ -56,6 +56,7 @@ import { ATTACHMENTS_PER_MESSAGE, isImageAttachment, type AttachmentStore } from
 import {
   buildProposalContextItems,
   formatAssignments,
+  formatLineup,
   formatProposalPreview,
   inferProposalWillAsk,
   plannedBranchName,
@@ -484,12 +485,13 @@ interface AssignmentInput {
   model?: string;
   thinking?: string;
   pauseAfter?: boolean;
+  together?: boolean;
 }
 
 /** The parts the model proposes, each checked against the workers that can run now. */
 function readAssignments(deps: ToolDeps, parts: readonly AssignmentInput[]): TaskAssignment[] {
   const runtimes = parts.length > 0 ? deps.tasks.runtimes() : [];
-  return parts.map((part) => {
+  return parts.map((part, idx) => {
     const name = part.runtime.trim();
     const worker = runtimes.find((r) => r.name === name);
     if (!worker) throw new Error(t('task.unknownRuntime', { runtime: name }));
@@ -509,6 +511,7 @@ function readAssignments(deps: ToolDeps, parts: readonly AssignmentInput[]): Tas
       ...(model ? { model } : {}),
       ...(thinking ? { thinking } : {}),
       ...(part.pauseAfter ? { pauseAfter: true } : {}),
+      ...(part.together && idx > 0 ? { together: true } : {}),
     };
   });
 }
@@ -760,6 +763,12 @@ const assignmentParams = obj({
   runtime: str({ description: 'The worker for this part: agy, pi, codex, or claude.' }),
   model: opt(str({ description: 'Only when the user asked for a specific model.' })),
   thinking: opt(str({ description: 'Only when the user asked for a specific level.' })),
+  together: opt(
+    bool({
+      description:
+        'True only when the user asked for this worker to work at the same time as the one before it ("让 claude 和 codex 各出一版方案", "同时审查"). Each then works on its own copy of the workspace; the workers after them get all of their results, and file changes are kept aside, not merged. So it suits plans, reviews, research and comparing versions, not splitting one change. Never on the first worker.',
+    }),
+  ),
   pauseAfter: opt(
     bool({
       description:
@@ -831,7 +840,7 @@ const startParams = obj({
   assignments: opt(
     arr(assignmentParams, {
       description:
-        'Only when the user asked several workers to work on this one task in turn ("让 claude 起草方案并交给 codex 实现"): each one’s part, in order (2–5). They share one workspace and Quokka hands over by itself. Use the workers and the order the user named; never add a worker, a review, or a pause the user did not ask for. Omit `runtime`, `model` and `thinking` above.',
+        'Only when the user asked several workers to work on this one task in turn ("让 claude 起草方案并交给 codex 实现"): each one’s part, in order (2–5). They share one workspace and Quokka hands over by itself. When some should work at the same time, set `together` on each after the first of them. Use the workers and the order the user named; never add a worker, a review, or a pause the user did not ask for. Omit `runtime`, `model` and `thinking` above.',
     }),
   ),
   attachmentIds: opt(
@@ -1608,6 +1617,11 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         if (assignments.length > ASSIGNMENTS_MAX)
           throw new Error(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
         const lineup = readAssignments(deps, assignments);
+        if (
+          lineup.some((part) => part.together) &&
+          (multi !== undefined || resolvedMount?.mode === 'read-write')
+        )
+          throw new Error(t('task.assignment.togetherNeedsCopy'));
         const allImages =
           taskAttachments.length > 0 && taskAttachments.every((a) => isImageAttachment(a));
         const imageNote =
@@ -1926,10 +1940,11 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                   : 'task.cannotRunAgain',
               ),
             );
-          const name = next?.runtime ?? found.runtime;
-          const known = deps.tasks.runtimes().find((r) => r.name === name);
-          if (!known) throw new Error(t('task.unknownRuntime', { runtime: name }));
-          if (known.unavailable) throw new Error(known.unavailable);
+          for (const name of next?.map((part) => part.runtime) ?? [found.runtime]) {
+            const known = deps.tasks.runtimes().find((r) => r.name === name);
+            if (!known) throw new Error(t('task.unknownRuntime', { runtime: name }));
+            if (known.unavailable) throw new Error(known.unavailable);
+          }
         }
         const allImages =
           taskAttachments.length > 0 && taskAttachments.every((a) => isImageAttachment(a));
@@ -1939,7 +1954,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             : '';
         const header = [
           found.title,
-          next ? t('task.assignment.handingOver', { runtime: next.runtime }) : found.runtime,
+          next ? t('task.assignment.handingOver', { runtime: formatLineup(next) }) : found.runtime,
           !ended && mode === 'interrupt' ? t('assistant.instructInterruptTag') : '',
         ]
           .filter(Boolean)
@@ -1993,7 +2008,10 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const found = task(p.id.trim());
         if (p.assignments.length === 0) throw new Error(t('task.badInput'));
         const added = readAssignments(deps, p.assignments);
-        const before = found.assignments?.map((part) => part.runtime) ?? [found.runtime];
+        if (p.assignments[0]!.together) throw new Error(t('task.assignment.togetherFirst'));
+        if (added.some((part) => part.together) && (found.repos || tasks.worksInPlace(found)))
+          throw new Error(t('task.assignment.togetherNeedsCopy'));
+        const before = found.assignments ?? [{ runtime: found.runtime }];
         if (before.length + added.length > ASSIGNMENTS_MAX)
           throw new Error(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
         const runtimes = [...new Set(added.map((part) => part.runtime))];
@@ -2008,7 +2026,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             }),
             where: found.repository || t('worker.whereStandalone'),
             preview: [
-              `${found.title} · ${[...before, ...added.map((part) => part.runtime)].join(' › ')}`,
+              `${found.title} · ${formatLineup([...before, ...added])}`,
               '',
               ...(p.pauseBefore ? [`${t('assistant.assign.pauseBefore')}。`] : []),
               ...formatAssignments(added),
@@ -2016,7 +2034,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             reversible: !tasks.worksInPlace(found),
             why: t('assistant.why.assignTask'),
             // A standing answer covers these agents on this task, never any agent on any task.
-            scope: `assistant.assign_task:${found.id}:${added.map((part) => part.runtime).join(',')}`,
+            scope: `assistant.assign_task:${found.id}:${formatLineup(added)}`,
           },
           () => {
             const updated = tasks.assign(found.id, added, {

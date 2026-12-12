@@ -66,7 +66,7 @@ The first version is not for teams or enterprises.
 
 #### Several agents on one task
 
-> Handing a task over in turn is built, for up to five agents on one task, named when it starts or added later. Not built yet: agents working at the same time, and a worker handing part of its work to another agent.
+> Built: up to five agents on one task, named when it starts or added later, working in turn or at the same time. Not built yet: a worker handing part of its work to another agent.
 
 The user can split one task between agents in plain language: "let claude draft the plan, then hand it to codex to implement". It stays one task, with one goal, one page, one card and one result. What is added is the **assignment**: what to do, which agent does it, and which earlier assignments it needs.
 
@@ -80,10 +80,21 @@ The user can split one task between agents in plain language: "let claude draft 
 **Running**
 
 - An assignment starts by itself once the ones it needs are done and the workspace is free. It gets their full output, not a shortened summary, as reference data. What another agent wrote is never treated as the user's request.
-- Only one agent writes in a workspace at a time. An agent whose CLI cannot be held to read-only counts as writing. Agents that work at the same time need separate workspaces, or must be held to read-only; this comes after handing over in turn works.
+- Only one agent writes in a workspace at a time. Agents that work at the same time therefore each get a copy of it; see below.
 - Assignments are only ever added, and the earlier ones stay in the record as they were. Asking the agent that is on the task now for changes is another turn of its own assignment, so it keeps its session and everything it already knows; asking any other agent adds an assignment. There are no loops or conditions to set up, and agents do not chat with each other.
 - An instruction the user sends while an agent works goes to that agent, as today, and runs before the assignments still waiting. Those then build on its result.
 - The task is judged finished only after its last assignment.
+
+**Working at the same time**
+
+- The user says it: "let claude and codex each draft a plan, then have claude implement the better one". It suits plans, reviews, research and comparing versions, not splitting one change into pieces.
+- Each agent works in its own copy of the workspace as it was, uncommitted changes included. We chose copies over holding agents to read-only because not every CLI can be held to it, and a copy works the same for all of them.
+- Nothing is merged. What counts is each agent's reply. If one changed files, they are kept beside the work (a patch for a repository, a folder named after the agent otherwise), its page says where, and the next agent is told. The copies are removed when all of them are done.
+- The next agent starts when all of them are done, and gets all of their output. With no agent after them, the task's result is their replies together.
+- If one fails, the others still finish. The task then fails at that point, and retrying or changing the agent runs only what is not done. Stopping stops all of them.
+- What the user says meanwhile waits, and goes to the agent after them. If the user asked to look first, or nobody comes after, it goes to the last of them, which then has all the results.
+- Not available for a task that changes the user's own folder in place or spans several repositories. Quokka says so before anything starts.
+- An agent added later cannot join one that is already at work; it comes after it. Several added together can work at the same time.
 
 **Adding an agent later**
 

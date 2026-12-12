@@ -16,9 +16,11 @@ export function TaskLineup({ task }: { task: Pick<Task, 'runtime' | 'assignments
   if (!lineup) return <Text>{task.runtime}</Text>;
   return (
     <Text accessibilityLabel={lineupLabel(lineup)}>
-      {lineup.map((item, idx) => (
+      {lineup.map((item) => (
         <Fragment key={item.key}>
-          {idx > 0 && <Text style={{ color: theme.color['text.muted'] }}> › </Text>}
+          {item.separator !== '' && (
+            <Text style={{ color: theme.color['text.muted'] }}>{item.separator}</Text>
+          )}
           <Text
             style={
               item.state === 'current'

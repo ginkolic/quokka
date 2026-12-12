@@ -2911,11 +2911,14 @@ export interface components {
             thinking?: string;
             /** @description The user asked to see this part's result before the next agent starts. */
             pauseAfter?: boolean;
+            /** @description Runs at the same time as the part before it, in a copy of the workspace of its own. */
+            together?: boolean;
         };
         /** @description An agent's part of a running task, and how far it is. */
         TaskAssignmentState: {
             /**
-             * @description `current` is the part being worked on, waiting to be handed over, or where the task ended.
+             * @description `current` is the part being worked on, waiting to be handed over, or where the task ended. With
+             *     agents working at the same time, every one that is not finished is `current`.
              * @enum {string}
              */
             state: "pending" | "current" | "done";

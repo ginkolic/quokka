@@ -36,7 +36,12 @@ import { REFERENCE_INLINE_MAX, type BriefReference } from './brief.ts';
 import type { WorkerFileAttachment, WorkerImage } from './worker.ts';
 
 /** Run git with workspace-execution guards; resolves with trimmed output, rejects with first complaint line. */
-export function git(cwd: string, args: string[], timeout = 60_000): Promise<string> {
+export function git(
+  cwd: string,
+  args: string[],
+  timeout = 60_000,
+  env: Record<string, string> = {},
+): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       'git',
@@ -47,7 +52,7 @@ export function git(cwd: string, args: string[], timeout = 60_000): Promise<stri
         timeout,
         maxBuffer: 16 << 20,
         // Never wait on a credential prompt nobody can see.
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env },
       },
       (err, stdout, stderr) => {
         if (!err) return resolve(String(stdout).trim());

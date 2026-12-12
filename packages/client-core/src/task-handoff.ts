@@ -106,12 +106,13 @@ export function collectOrphanProposals(
 export function formatHandoffWorker(proposal: TaskProposal): string {
   if (proposal.assignments && proposal.assignments.length > 1) {
     return proposal.assignments
-      .map((part) =>
-        part.pauseAfter
-          ? `${part.runtime} ${part.title}（${t('handoff.assignment.pause')}）`
-          : `${part.runtime} ${part.title}`,
-      )
-      .join(' › ');
+      .map((part, idx) => {
+        const before =
+          idx === 0 ? '' : t(part.together ? 'task.lineup.together' : 'task.lineup.next');
+        const pause = part.pauseAfter ? `（${t('handoff.assignment.pause')}）` : '';
+        return `${before}${part.runtime} ${part.title}${pause}`;
+      })
+      .join('');
   }
   return [proposal.runtime, proposal.model, proposal.thinking].filter(Boolean).join(' · ');
 }

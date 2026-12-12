@@ -200,11 +200,16 @@ model TaskAssignment {
   thinking?: string;
   /** The user asked to see this part's result before the next agent starts. */
   pauseAfter?: boolean;
+  /** Runs at the same time as the part before it, in a copy of the workspace of its own. */
+  together?: boolean;
 }
 
 /** An agent's part of a running task, and how far it is. */
 model TaskAssignmentState extends TaskAssignment {
-  /** `current` is the part being worked on, waiting to be handed over, or where the task ended. */
+  /**
+   * `current` is the part being worked on, waiting to be handed over, or where the task ended. With
+   * agents working at the same time, every one that is not finished is `current`.
+   */
   state: "pending" | "current" | "done";
 }
 
