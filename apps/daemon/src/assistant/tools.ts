@@ -27,7 +27,13 @@ import {
   type PushSettlement,
   type TaskRunner,
 } from '../tasks/runner.ts';
-import { assignmentAt, awaitsHandover, ENDED, type TaskRecord } from '../tasks/store.ts';
+import {
+  assignmentAt,
+  ASSIGNMENT_TITLE_MAX,
+  awaitsHandover,
+  ENDED,
+  type TaskRecord,
+} from '../tasks/store.ts';
 import { readWorkerConfig } from '../tasks/worker.ts';
 import {
   listWorkspaceFiles,
@@ -49,6 +55,7 @@ import { isScriptPath, normalizeSkillRelativePath, type SkillRegistry } from '..
 import { ATTACHMENTS_PER_MESSAGE, isImageAttachment, type AttachmentStore } from './attachments.ts';
 import {
   buildProposalContextItems,
+  formatAssignments,
   formatProposalPreview,
   inferProposalWillAsk,
   plannedBranchName,
@@ -119,7 +126,6 @@ export interface ToolDeps {
 }
 
 const TITLE_MAX = 120;
-const ASSIGNMENT_TITLE_MAX = 24;
 /** Short enough that the approval model always reads every worker's part in full. */
 const ASSIGNMENT_INSTRUCTION_MAX = 600;
 const GOAL_MAX = 4000;
@@ -471,6 +477,42 @@ function cut(value: string, max: number): string {
   return one.length > max ? `${one.slice(0, max)}…` : one;
 }
 
+interface AssignmentInput {
+  title: string;
+  instruction: string;
+  runtime: string;
+  model?: string;
+  thinking?: string;
+  pauseAfter?: boolean;
+}
+
+/** The parts the model proposes, each checked against the workers that can run now. */
+function readAssignments(deps: ToolDeps, parts: readonly AssignmentInput[]): TaskAssignment[] {
+  const runtimes = parts.length > 0 ? deps.tasks.runtimes() : [];
+  return parts.map((part) => {
+    const name = part.runtime.trim();
+    const worker = runtimes.find((r) => r.name === name);
+    if (!worker) throw new Error(t('task.unknownRuntime', { runtime: name }));
+    if (worker.unavailable) throw new Error(worker.unavailable);
+    const title = cut(part.title.replace(/\s+/g, ' ').trim(), ASSIGNMENT_TITLE_MAX);
+    const instruction = part.instruction.trim();
+    if (!title || !instruction) throw new Error(t('task.badInput'));
+    if (instruction.length > ASSIGNMENT_INSTRUCTION_MAX)
+      throw new Error(t('task.assignment.instructionTooLong', { max: ASSIGNMENT_INSTRUCTION_MAX }));
+    const saved = readWorkerConfig(deps.ledger, name);
+    const model = part.model?.trim() || saved.model;
+    const thinking = part.thinking?.trim() || saved.thinking;
+    return {
+      title,
+      instruction,
+      runtime: name,
+      ...(model ? { model } : {}),
+      ...(thinking ? { thinking } : {}),
+      ...(part.pauseAfter ? { pauseAfter: true } : {}),
+    };
+  });
+}
+
 interface Done {
   /** For the model now, or for the notice later. */
   said: string;
@@ -706,6 +748,38 @@ const instructTaskParams = obj({
   ),
 });
 const TASK_READ_MAX = 12_000;
+const assignmentParams = obj({
+  title: str({
+    description:
+      'This part in a few words in the user’s language, as a verb phrase without the worker’s name (for example "起草方案", "实现").',
+  }),
+  instruction: str({
+    description:
+      'What this worker is asked to do, 1–3 sentences, What only. It sees the goal and everything the workers before it wrote, so do not repeat them.',
+  }),
+  runtime: str({ description: 'The worker for this part: agy, pi, codex, or claude.' }),
+  model: opt(str({ description: 'Only when the user asked for a specific model.' })),
+  thinking: opt(str({ description: 'Only when the user asked for a specific level.' })),
+  pauseAfter: opt(
+    bool({
+      description:
+        'True only when the user asked to see this part’s result before the next worker starts ("先给我看", "我确认后再…").',
+    }),
+  ),
+});
+const assignTaskParams = obj({
+  id: str({ description: 'The task id, from list_tasks.' }),
+  assignments: arr(assignmentParams, {
+    description:
+      'The workers to add after the ones the task already has, in order. Only workers and parts the user asked for.',
+  }),
+  pauseBefore: opt(
+    bool({
+      description:
+        'True only when the user asked to see what is there now before the first added worker starts ("做完先给我看，再交给 codex").',
+    }),
+  ),
+});
 const startParams = obj({
   title: str({ description: 'A short title, in the user’s language.' }),
   goal: str({
@@ -755,31 +829,10 @@ const startParams = obj({
     }),
   ),
   assignments: opt(
-    arr(
-      obj({
-        title: str({
-          description:
-            'This part in a few words in the user’s language, as a verb phrase without the worker’s name (for example "起草方案", "实现").',
-        }),
-        instruction: str({
-          description:
-            'What this worker is asked to do, 1–3 sentences, What only. It sees the goal and everything the workers before it wrote, so do not repeat them.',
-        }),
-        runtime: str({ description: 'The worker for this part: agy, pi, codex, or claude.' }),
-        model: opt(str({ description: 'Only when the user asked for a specific model.' })),
-        thinking: opt(str({ description: 'Only when the user asked for a specific level.' })),
-        pauseAfter: opt(
-          bool({
-            description:
-              'True only when the user asked to see this part’s result before the next worker starts ("先给我看", "我确认后再…").',
-          }),
-        ),
-      }),
-      {
-        description:
-          'Only when the user asked several workers to work on this one task in turn ("让 claude 起草方案并交给 codex 实现"): each one’s part, in order (2–5). They share one workspace and Quokka hands over by itself. Use the workers and the order the user named; never add a worker, a review, or a pause the user did not ask for. Omit `runtime`, `model` and `thinking` above.',
-      },
-    ),
+    arr(assignmentParams, {
+      description:
+        'Only when the user asked several workers to work on this one task in turn ("让 claude 起草方案并交给 codex 实现"): each one’s part, in order (2–5). They share one workspace and Quokka hands over by itself. Use the workers and the order the user named; never add a worker, a review, or a pause the user did not ask for. Omit `runtime`, `model` and `thinking` above.',
+    }),
   ),
   attachmentIds: opt(
     arr(str(), {
@@ -1406,14 +1459,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           runtime?: string;
           model?: string;
           thinking?: string;
-          assignments?: {
-            title: string;
-            instruction: string;
-            runtime: string;
-            model?: string;
-            thinking?: string;
-            pauseAfter?: boolean;
-          }[];
+          assignments?: AssignmentInput[];
           attachmentIds?: string[];
           contextTaskIds?: string[];
           skillIds?: string[];
@@ -1561,30 +1607,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const assignments = p.assignments && p.assignments.length > 1 ? p.assignments : [];
         if (assignments.length > ASSIGNMENTS_MAX)
           throw new Error(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
-        const lineup: TaskAssignment[] = assignments.map((part) => {
-          const name = part.runtime.trim();
-          const worker = allRuntimes.find((r) => r.name === name);
-          if (!worker) throw new Error(t('task.unknownRuntime', { runtime: name }));
-          if (worker.unavailable) throw new Error(worker.unavailable);
-          const partTitle = cut(part.title.replace(/\s+/g, ' ').trim(), ASSIGNMENT_TITLE_MAX);
-          const instruction = part.instruction.trim();
-          if (!partTitle || !instruction) throw new Error(t('task.badInput'));
-          if (instruction.length > ASSIGNMENT_INSTRUCTION_MAX)
-            throw new Error(
-              t('task.assignment.instructionTooLong', { max: ASSIGNMENT_INSTRUCTION_MAX }),
-            );
-          const saved = readWorkerConfig(ledger, name);
-          const partModel = part.model?.trim() || saved.model;
-          const partThinking = part.thinking?.trim() || saved.thinking;
-          return {
-            title: partTitle,
-            instruction,
-            runtime: name,
-            ...(partModel ? { model: partModel } : {}),
-            ...(partThinking ? { thinking: partThinking } : {}),
-            ...(part.pauseAfter ? { pauseAfter: true } : {}),
-          };
-        });
+        const lineup = readAssignments(deps, assignments);
         const allImages =
           taskAttachments.length > 0 && taskAttachments.every((a) => isImageAttachment(a));
         const imageNote =
@@ -1951,6 +1974,56 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                 : 'assistant.notice.instructedQueued';
             return {
               said: t(key, { title: updated.title }),
+              taskIds: [updated.id],
+              activity: { target: { kind: 'task', id: updated.id } },
+            };
+          },
+          { kind: 'task', id: found.id },
+        );
+      },
+    },
+    {
+      name: 'assign_task',
+      label: 'assign_task',
+      description:
+        'Add one or more workers to the end of an existing task, in the same workspace. Each one gets everything the workers before it wrote. They start by themselves after the work going on now, or right away when the task is finished. Goes through the approval gate. Only when the user asked another worker to go on with, review, or build on that task.',
+      parameters: assignTaskParams,
+      execute: async (_id, params) => {
+        const p = params as { id: string; assignments: AssignmentInput[]; pauseBefore?: boolean };
+        const found = task(p.id.trim());
+        if (p.assignments.length === 0) throw new Error(t('task.badInput'));
+        const added = readAssignments(deps, p.assignments);
+        const before = found.assignments?.map((part) => part.runtime) ?? [found.runtime];
+        if (before.length + added.length > ASSIGNMENTS_MAX)
+          throw new Error(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
+        const runtimes = [...new Set(added.map((part) => part.runtime))];
+        return gated(
+          deps,
+          {
+            tool: 'assistant.assign_task',
+            effect: 'local-write',
+            what: t('assistant.op.assignTask', {
+              title: found.title,
+              runtimes: runtimes.join(t('handoff.listSeparator')),
+            }),
+            where: found.repository || t('worker.whereStandalone'),
+            preview: [
+              `${found.title} · ${[...before, ...added.map((part) => part.runtime)].join(' › ')}`,
+              '',
+              ...(p.pauseBefore ? [`${t('assistant.assign.pauseBefore')}。`] : []),
+              ...formatAssignments(added),
+            ].join('\n'),
+            reversible: !tasks.worksInPlace(found),
+            why: t('assistant.why.assignTask'),
+            // A standing answer covers these agents on this task, never any agent on any task.
+            scope: `assistant.assign_task:${found.id}:${added.map((part) => part.runtime).join(',')}`,
+          },
+          () => {
+            const updated = tasks.assign(found.id, added, {
+              ...(p.pauseBefore ? { pauseBefore: true } : {}),
+            });
+            return {
+              said: t('assistant.notice.assigned', { title: updated.title }),
               taskIds: [updated.id],
               activity: { target: { kind: 'task', id: updated.id } },
             };
@@ -3019,6 +3092,8 @@ export function runningActivity(
       return t('assistant.actRunning.startTask', { title: str(args['title']) });
     case 'instruct_task':
       return t('assistant.actRunning.instructTask', { title: title(args['id']) });
+    case 'assign_task':
+      return t('assistant.actRunning.assignTask', { title: title(args['id']) });
     case 'push_task':
       return t('assistant.actRunning.pushTask', { title: title(args['id']) });
     case 'watch_task':
@@ -3152,6 +3227,14 @@ export function activity(
       return {
         tool: name,
         label: t('assistant.act.instructTask', { title: title(args['id']) }),
+        ...(target ? { target } : {}),
+      };
+    }
+    case 'assign_task': {
+      const target = taskTarget(args['id']);
+      return {
+        tool: name,
+        label: t('assistant.act.assignTask', { title: title(args['id']) }),
         ...(target ? { target } : {}),
       };
     }

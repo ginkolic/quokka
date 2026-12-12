@@ -75,6 +75,9 @@ interface Row {
   assignment: number | null;
 }
 
+/** A part is named in a few words, so a lineup stays readable. */
+export const ASSIGNMENT_TITLE_MAX = 24;
+
 interface AssignmentRow {
   task_id: string;
   idx: number;
@@ -415,24 +418,7 @@ export class TaskStore {
           now,
           now,
         );
-      (input.assignments ?? []).forEach((assignment, idx) => {
-        this.ledger.db
-          .prepare(
-            `INSERT INTO task_assignment
-               (task_id, idx, title, instruction, runtime, model, thinking, pause_after)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            id,
-            idx,
-            assignment.title,
-            assignment.instruction,
-            assignment.runtime,
-            assignment.model ?? null,
-            assignment.thinking ?? null,
-            assignment.pauseAfter ? 1 : 0,
-          );
-      });
+      this.insertAssignments(id, input.assignments ?? [], 0);
       const dirs = repoDirs((input.repos ?? []).map((r) => r.name));
       (input.repos ?? []).forEach((repo, idx) => {
         this.ledger.db
@@ -570,6 +556,73 @@ export class TaskStore {
         .prepare('SELECT * FROM task_assignment WHERE task_id = ? ORDER BY idx')
         .all(taskId) as unknown as AssignmentRow[]
     ).map(toAssignment);
+  }
+
+  private insertAssignments(id: string, parts: readonly TaskAssignment[], from: number): void {
+    parts.forEach((part, offset) => {
+      this.ledger.db
+        .prepare(
+          `INSERT INTO task_assignment
+             (task_id, idx, title, instruction, runtime, model, thinking, pause_after)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          from + offset,
+          part.title,
+          part.instruction,
+          part.runtime,
+          part.model ?? null,
+          part.thinking ?? null,
+          part.pauseAfter ? 1 : 0,
+        );
+    });
+  }
+
+  /**
+   * Add parts after the last one a task has. A task with one agent becomes a task with several:
+   * everything done so far is its first part. `pauseBefore` makes the task wait for the user before
+   * the first added part.
+   */
+  addAssignments(
+    id: string,
+    parts: readonly TaskAssignment[],
+    options: { pauseBefore?: boolean } = {},
+    now = Date.now(),
+  ): TaskRecord {
+    return this.ledger.atomic(() => {
+      const task = this.get(id)!;
+      const { db } = this.ledger;
+      if (!task.assignments) {
+        this.insertAssignments(
+          id,
+          [
+            {
+              title:
+                task.title.length > ASSIGNMENT_TITLE_MAX
+                  ? `${task.title.slice(0, ASSIGNMENT_TITLE_MAX)}…`
+                  : task.title,
+              instruction: task.goal,
+              runtime: task.runtime,
+              ...(task.model ? { model: task.model } : {}),
+              ...(task.thinking ? { thinking: task.thinking } : {}),
+            },
+          ],
+          0,
+        );
+        db.prepare('UPDATE task SET assignment = 0 WHERE id = ?').run(id);
+        db.prepare('UPDATE task_turn SET assignment = 0 WHERE task_id = ?').run(id);
+      }
+      const count = task.assignments?.length ?? 1;
+      if (options.pauseBefore)
+        db.prepare('UPDATE task_assignment SET pause_after = 1 WHERE task_id = ? AND idx = ?').run(
+          id,
+          count - 1,
+        );
+      this.insertAssignments(id, parts, count);
+      db.prepare('UPDATE task SET updated_at = ? WHERE id = ?').run(now, id);
+      return this.announce(id, now);
+    });
   }
 
   /**

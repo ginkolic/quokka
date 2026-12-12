@@ -19,7 +19,11 @@ type Script = (turn: WorkerTurn) => Promise<TurnResult> | TurnResult;
 const reply = (text: string): TurnResult => ({ stopReason: 'end_turn', text });
 
 /** A daemon with scripted agents, each turn logged with the agent that ran it. */
-async function setup(t: TestContext, scripts: Record<string, Script[]>) {
+async function setup(
+  t: TestContext,
+  scripts: Record<string, Script[]>,
+  hooks: { judging?: (taskId: string) => void } = {},
+) {
   const base = tempDir(t);
   const repo = join(base, 'repo');
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
@@ -44,6 +48,14 @@ async function setup(t: TestContext, scripts: Record<string, Script[]>) {
     stateDir: join(base, 'state'),
     runtimes: { claude: worker('claude'), codex: worker('codex') },
     defaultRuntime: 'codex',
+    ...(hooks.judging
+      ? {
+          judgeClosure: async ({ taskId }) => {
+            hooks.judging!(taskId);
+            return undefined;
+          },
+        }
+      : {}),
   });
   t.after(() => running.stop());
   const token = readFileSync(running.paths.apiToken, 'utf8').trim();
@@ -309,4 +321,161 @@ test('nothing starts when a later agent cannot be used, and a finished task drop
   assert.equal(settled.body.status, 'done');
   assert.deepEqual(states(settled.body), ['claude:done']);
   assert.equal(ran.length, 1);
+});
+
+const review = { title: '审查', instruction: '审查现有改动。', runtime: 'codex' };
+
+test('an agent added to a finished task goes on in the same task, with everything done before', async (t) => {
+  const { running, ran, turns, states } = await setup(t, {
+    claude: [() => reply('登录做好了。'), () => reply('按钮改大了。')],
+    codex: [() => reply('没有问题。')],
+  });
+  const task = running.tasks.start({ title: '登录', goal: '做出登录。', runtime: 'claude' });
+  await running.tasks.settled(task.id);
+  running.tasks.instruct(task.id, '按钮大一点');
+  assert.equal((await running.tasks.settled(task.id))!.status, 'done');
+
+  const added = running.tasks.assign(task.id, [review]);
+  assert.deepEqual(states(added), ['claude:done', 'codex:current']);
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(states(done), ['claude:done', 'codex:done']);
+  assert.deepEqual(
+    turns(task.id).map((turn) => [turn.runtime, turn.assignment, turn.prompt]),
+    [
+      ['claude', 0, '做出登录。'],
+      ['claude', 0, '按钮大一点'],
+      ['codex', 1, '审查现有改动。'],
+    ],
+  );
+  const { turn } = ran[2]!;
+  assert.equal(turn.cwd, ran[0]!.turn.cwd);
+  assert.equal(turn.sessionId, undefined);
+  assert.match(turn.prompt, /Do only this part:\n审查现有改动。/);
+  assert.match(turn.prompt, /登录做好了。[^]*The user then said: 按钮大一点[^]*按钮改大了。/);
+  assert.match(done.intent!, /codex：审查。审查现有改动。$/);
+});
+
+test('an agent added while another works starts after it, and after what the user still had to say', async (t) => {
+  let release!: () => void;
+  const { running, ran, states, turns } = await setup(t, {
+    claude: [
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(reply('一'));
+        }),
+      () => reply('二'),
+    ],
+    codex: [() => reply('没有问题。')],
+  });
+  const task = running.tasks.start({ title: '登录', goal: '做出登录。', runtime: 'claude' });
+  await until(() => ran.length === 1, 'claude');
+  assert.deepEqual(states(running.tasks.assign(task.id, [review])), [
+    'claude:current',
+    'codex:pending',
+  ]);
+  running.tasks.instruct(task.id, '按钮大一点');
+  assert.equal(ran.length, 1);
+  release();
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    turns(task.id).map((turn) => [turn.runtime, turn.reply]),
+    [
+      ['claude', '一'],
+      ['claude', '二'],
+      ['codex', '没有问题。'],
+    ],
+  );
+});
+
+test('an agent added while the result is being judged is not left behind', async (t) => {
+  const added: string[] = [];
+  const { running, ran } = await setup(
+    t,
+    { claude: [() => reply('做好了。')], codex: [() => reply('没有问题。')] },
+    {
+      // The last thing awaited before a task settles.
+      judging: (id) => {
+        if (added.length === 0) {
+          added.push(id);
+          running.tasks.assign(id, [review]);
+        }
+      },
+    },
+  );
+  const task = running.tasks.start({ title: '登录', goal: '做出登录。', runtime: 'claude' });
+  const done = (await running.tasks.settled(task.id))!;
+  assert.deepEqual(added, [task.id]);
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    ran.map((r) => r.runtime),
+    ['claude', 'codex'],
+  );
+});
+
+test('the user can look first, whether the task still works or has finished', async (t) => {
+  let release!: () => void;
+  const { running, ran, post, states } = await setup(t, {
+    claude: [
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(reply('一'));
+        }),
+      () => reply('二'),
+    ],
+    codex: [() => reply('没有问题。')],
+  });
+  const working = running.tasks.start({ title: '甲', goal: '甲。', runtime: 'claude' });
+  await until(() => ran.length === 1, 'claude');
+  running.tasks.assign(working.id, [review], { pauseBefore: true });
+  release();
+  const waiting = (await running.tasks.settled(working.id))!;
+  assert.equal(waiting.status, 'waiting');
+  assert.equal(waiting.closure?.headline, '甲做完了，等你看过');
+
+  const finished = running.tasks.start({ title: '乙', goal: '乙。', runtime: 'claude' });
+  await running.tasks.settled(finished.id);
+  const paused = running.tasks.assign(finished.id, [review], { pauseBefore: true });
+  assert.equal(paused.status, 'waiting');
+  assert.deepEqual(states(paused), ['claude:current', 'codex:pending']);
+  assert.equal(running.ledger.needsYou.list().filter((i) => i.taskId === finished.id).length, 1);
+  assert.equal(ran.length, 2, 'codex has not started');
+
+  // Another agent added while it waits only joins the end.
+  const longer = running.tasks.assign(finished.id, [
+    { title: '收尾', instruction: '改掉发现的问题。', runtime: 'claude' },
+  ]);
+  assert.equal(longer.status, 'waiting');
+  assert.deepEqual(states(longer), ['claude:current', 'codex:pending', 'claude:pending']);
+
+  assert.equal((await post(working.id, 'instruct', { handover: true })).status, 200);
+  assert.equal((await running.tasks.settled(working.id))!.status, 'done');
+});
+
+test('agents are not added halfway through, past the limit, or when they cannot run', async (t) => {
+  const { running, missing } = await setup(t, {
+    claude: [() => reply('做好了。')],
+    codex: [
+      () => {
+        throw new Error('crashed');
+      },
+    ],
+  });
+  const failed = running.tasks.start({ title: '甲', goal: '甲。' });
+  await running.tasks.settled(failed.id);
+  assert.throws(() => running.tasks.assign(failed.id, [review]), /停在半路/);
+
+  const task = running.tasks.start({ title: '乙', goal: '乙。', runtime: 'claude' });
+  await running.tasks.settled(task.id);
+  assert.throws(() => running.tasks.assign(task.id, Array(5).fill(review)), /最多分给 5 个/);
+  missing.add('codex');
+  assert.throws(() => running.tasks.assign(task.id, [review]), /codex is missing/);
+  const same = running.ledger.tasks.get(task.id)!;
+  assert.equal(same.status, 'done');
+  assert.equal(same.assignments, undefined);
+  missing.clear();
+  await running.tasks.cleanWorkspace(task.id);
+  assert.throws(() => running.tasks.assign(task.id, [review]));
+  assert.equal(running.ledger.tasks.get(task.id)!.assignments, undefined);
 });

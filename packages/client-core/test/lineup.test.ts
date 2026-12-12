@@ -171,3 +171,22 @@ test('the start card names each agent, its part and where the person looks', () 
     'claude 起草方案（做完先给你看） › codex 实现',
   );
 });
+
+test('adding an agent to a task keeps the part that is on the page', () => {
+  const before = assignmentGroups({}, [entry({ num: 1 }), entry({ num: 2 })], NOW);
+  // The task changes first; its turns are read again a moment later.
+  const added = { assignments: parts('done', 'current') };
+  const during = assignmentGroups(added, [entry({ num: 1 }), entry({ num: 2 })], NOW);
+  const after = assignmentGroups(
+    added,
+    [
+      entry({ num: 1, assignment: 0 }),
+      entry({ num: 2, assignment: 0 }),
+      entry({ num: 3, assignment: 1 }),
+    ],
+    NOW,
+  );
+  assert.equal(during[0]!.key, before[0]!.key);
+  assert.equal(after[0]!.key, before[0]!.key);
+  assert.equal(after.length, 2);
+});

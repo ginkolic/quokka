@@ -2107,6 +2107,7 @@ function isOperationalTaskNoticeText(text: string): boolean {
     splitTemplate(t('assistant.notice.instructed', { title: TEMPLATE_SENTINEL }))[0],
     splitTemplate(t('assistant.notice.instructedQueued', { title: TEMPLATE_SENTINEL }))[0],
     splitTemplate(t('assistant.notice.instructedInterrupt', { title: TEMPLATE_SENTINEL }))[0],
+    splitTemplate(t('assistant.notice.assigned', { title: TEMPLATE_SENTINEL }))[0],
     splitTemplate(t('assistant.notice.pushed', { title: TEMPLATE_SENTINEL, branch: '' }))[0],
     splitTemplate(t('assistant.notice.stopped', { title: TEMPLATE_SENTINEL }))[0],
     splitTemplate(t('assistant.notice.denied', { what: TEMPLATE_SENTINEL }))[0],
@@ -2277,6 +2278,7 @@ function isTaskInstructedNoticeText(text: string): boolean {
     t('assistant.notice.instructed', { title: TEMPLATE_SENTINEL }),
     t('assistant.notice.instructedQueued', { title: TEMPLATE_SENTINEL }),
     t('assistant.notice.instructedInterrupt', { title: TEMPLATE_SENTINEL }),
+    t('assistant.notice.assigned', { title: TEMPLATE_SENTINEL }),
   ];
   return templates.some((tpl) => {
     const [prefix, suffix] = splitTemplate(tpl);

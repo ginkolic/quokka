@@ -66,7 +66,7 @@ The first version is not for teams or enterprises.
 
 #### Several agents on one task
 
-> Handing a task over in turn is built, for up to five agents named when the task starts. Not built yet: adding an assignment to a task that already started, agents working at the same time, and a worker handing part of its work to another agent. Until then, asking for changes is another turn of the same assignment.
+> Handing a task over in turn is built, for up to five agents on one task, named when it starts or added later. Not built yet: agents working at the same time, and a worker handing part of its work to another agent.
 
 The user can split one task between agents in plain language: "let claude draft the plan, then hand it to codex to implement". It stays one task, with one goal, one page, one card and one result. What is added is the **assignment**: what to do, which agent does it, and which earlier assignments it needs.
 
@@ -81,9 +81,16 @@ The user can split one task between agents in plain language: "let claude draft 
 
 - An assignment starts by itself once the ones it needs are done and the workspace is free. It gets their full output, not a shortened summary, as reference data. What another agent wrote is never treated as the user's request.
 - Only one agent writes in a workspace at a time. An agent whose CLI cannot be held to read-only counts as writing. Agents that work at the same time need separate workspaces, or must be held to read-only; this comes after handing over in turn works.
-- Assignments are only ever added. Asking for changes adds one, and the earlier ones stay in the record as they were. There are no loops or conditions to set up, and agents do not chat with each other.
+- Assignments are only ever added, and the earlier ones stay in the record as they were. Asking the agent that is on the task now for changes is another turn of its own assignment, so it keeps its session and everything it already knows; asking any other agent adds an assignment. There are no loops or conditions to set up, and agents do not chat with each other.
 - An instruction the user sends while an agent works goes to that agent, as today, and runs before the assignments still waiting. Those then build on its result.
 - The task is judged finished only after its last assignment.
+
+**Adding an agent later**
+
+- The user says it in the conversation: "let codex review that too", "when it is done, hand it to codex". It works for any task, also one that started with a single agent: what was done so far becomes its first assignment.
+- While an agent works, the added one waits its turn. On a finished task it starts right away, in the same workspace. If the user wants to look first, the task waits in **Needs you** before the added agent starts.
+- Adding is judged like starting: the approval model checks the added agents against the user's own words, and a standing answer covers only those agents on that task.
+- A task that stopped or failed halfway takes no new agent. Its current assignment is finished first, by the same agent or another. A task whose workspace was cleaned takes none either.
 
 **Stopping to look first**
 

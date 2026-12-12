@@ -55,7 +55,6 @@ export function MobileAssignmentSection<T>({
   const finished = group.finished !== undefined;
   const [open, setOpen] = useState(!finished);
 
-  if (!group.part) return <>{children}</>;
   const Caret = open ? CaretDown : CaretRight;
   return (
     <View
@@ -101,12 +100,16 @@ export function MobileAssignmentSection<T>({
           <Caret size={16} color={theme.color['text.muted']} />
         </Pressable>
       ) : (
-        <Text
-          accessibilityRole="header"
-          style={[textStyle(theme, 'caption', 'medium'), { color: theme.color['text.muted'] }]}
-        >
-          {group.caption}
-        </Text>
+        // A task with one agent has no caption. It keeps the same frame, so the page does not start
+        // over under the reader when another agent is added.
+        group.caption !== undefined && (
+          <Text
+            accessibilityRole="header"
+            style={[textStyle(theme, 'caption', 'medium'), { color: theme.color['text.muted'] }]}
+          >
+            {group.caption}
+          </Text>
+        )
       )}
       {(!finished || open) && <View style={{ gap: theme.space['4'] }}>{children}</View>}
     </View>

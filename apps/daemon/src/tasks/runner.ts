@@ -81,6 +81,7 @@ import {
   awaitsHandover,
   ENDED,
   isMultiRepo,
+  type TaskChange,
   type TaskRecord,
   type TaskRepoRecord,
 } from './store.ts';
@@ -395,25 +396,30 @@ export class TaskRunner {
     return runtime;
   }
 
+  /** Each part with an agent that can run now and the model it will use. */
+  private resolveAssignments(parts: readonly TaskAssignment[]): TaskAssignment[] {
+    return parts.map((part) => {
+      const worker = this.usableRuntime(part.runtime);
+      const saved = readWorkerConfig(this.options.ledger, worker.name);
+      const model = part.model?.trim() || saved.model;
+      const thinking = part.thinking?.trim() || saved.thinking;
+      return {
+        title: part.title,
+        instruction: part.instruction,
+        runtime: worker.name,
+        ...(model ? { model } : {}),
+        ...(thinking ? { thinking } : {}),
+        ...(part.pauseAfter ? { pauseAfter: true } : {}),
+      };
+    });
+  }
+
   start(input: TaskInput): TaskRecord {
     // Every agent must be usable before the first one starts, so a task cannot get halfway and stop
     // for a reason that was known at the beginning.
     const assignments =
       input.assignments && input.assignments.length > 1
-        ? input.assignments.map((part) => {
-            const worker = this.usableRuntime(part.runtime);
-            const saved = readWorkerConfig(this.options.ledger, worker.name);
-            const model = part.model?.trim() || saved.model;
-            const thinking = part.thinking?.trim() || saved.thinking;
-            return {
-              title: part.title,
-              instruction: part.instruction,
-              runtime: worker.name,
-              ...(model ? { model } : {}),
-              ...(thinking ? { thinking } : {}),
-              ...(part.pauseAfter ? { pauseAfter: true } : {}),
-            };
-          })
+        ? this.resolveAssignments(input.assignments)
         : undefined;
     if (assignments && assignments.length > ASSIGNMENTS_MAX)
       throw new UserError(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
@@ -631,6 +637,80 @@ export class TaskRunner {
     return again;
   }
 
+  /**
+   * Add agents to the end of a task that already exists (PRODUCT 3.2). While it works they wait
+   * their turn; once it is finished the first one starts right away. `pauseBefore` lets the user see
+   * what is there before the first added agent starts.
+   */
+  assign(
+    id: string,
+    parts: readonly TaskAssignment[],
+    options: { pauseBefore?: boolean } = {},
+  ): TaskRecord {
+    const { ledger } = this.options;
+    const task = ledger.tasks.get(id);
+    if (!task) throw new UserError(t('task.notFound'));
+    if (parts.length === 0) throw new UserError(t('task.badInput'));
+    if ((task.assignments?.length ?? 1) + parts.length > ASSIGNMENTS_MAX)
+      throw new UserError(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
+    const added = this.resolveAssignments(parts);
+    const entry = this.running.get(id);
+    // Only a push is going on: no turn is left that would hand over once it ends.
+    if (entry?.control.pushing) throw new UserError(t('task.assignment.addWhilePushing'));
+    const finished =
+      !entry &&
+      (task.status === 'done' ||
+        (task.status === 'waiting' && task.closure?.stage === 'pending-next'));
+    // Stopped or failed halfway: the part it is on has to be finished first, by this agent or another.
+    if (!entry && !finished) throw new UserError(t('task.assignment.addUnfinished'));
+    if (finished && !task.canRunAgain)
+      throw new UserError(
+        t(task.workspaceState === 'cleaned' ? 'task.cleanedCannotRunAgain' : 'task.cannotRunAgain'),
+      );
+    const waitsAlready = awaitsHandover(task);
+    if (finished && !waitsAlready) this.cancelDirectNext(id);
+    return ledger.atomic(() => {
+      ledger.tasks.addAssignments(id, added, options);
+      // What the user agreed to, so the approval model knows these agents are asked for.
+      const current = ledger.tasks.update(id, {
+        intent: [
+          task.intent ?? [task.title, task.goal].join('\n'),
+          added.map((part) => `${part.runtime}：${part.title}。${part.instruction}`).join('\n'),
+        ].join('\n\n'),
+      });
+      if (!finished || waitsAlready) return current;
+      if (options.pauseBefore) return this.waitForHandover(id);
+      return this.handOver(current, '');
+    });
+  }
+
+  /** True when a task changes the user's own folder, so nothing brings the earlier files back. */
+  worksInPlace(task: TaskRecord): boolean {
+    if (isMultiRepo(task))
+      return task.repos.some((repo) => repo.access === 'write' && !repo.baseCommit);
+    return (
+      !task.repositoryPath &&
+      (!task.workspace ||
+        resolve(task.workspace) !== resolve(join(this.options.workspaces, task.id)))
+    );
+  }
+
+  /** Let the user look at what one agent did before the next one starts. */
+  private waitForHandover(id: string, changes: TaskChange = {}): TaskRecord {
+    const { tasks } = this.options.ledger;
+    const part = assignmentAt(tasks.get(id)!)!;
+    const closure: TaskClosure = {
+      stage: 'pending-next',
+      headline: t('task.assignment.ready', { title: part.current.title }),
+      nextActions: [],
+      reviewItemId: reviewItemId(id),
+      updatedAt: new Date().toISOString(),
+    };
+    const waiting = tasks.update(id, { ...changes, status: 'waiting', currentStep: null, closure });
+    this.upsertReviewItem(waiting, closure);
+    return waiting;
+  }
+
   /** Start the next agent on a task, in the same workspace, with what the user added if anything. */
   private handOver(
     task: TaskRecord,
@@ -799,7 +879,7 @@ export class TaskRunner {
     const turnNum = Math.max(1, ledger.tasks.turnCount(id));
     const stop = new AbortController();
     const phase = new AbortController();
-    const control: TurnControl = { phase, inbox: this.schedule.open(id) };
+    const control: TurnControl = { phase, inbox: this.schedule.open(id), pushing: true };
     const entry = { stop, control } as {
       stop: AbortController;
       control: TurnControl;
@@ -1804,6 +1884,40 @@ export class TaskRunner {
 
       let restarted = false;
       let restartStep = t('task.step.newInstruction');
+
+      /**
+       * The user has nothing more to say to this agent, so the next one takes over, unless the user
+       * asked to see this result first. Undefined when no agent is left.
+       */
+      const takeNextAssignment = (
+        replyText: string,
+        resultSummary: TaskResultSummary | undefined,
+      ): 'started' | 'waits' | undefined => {
+        const part = assignmentAt(tasks.get(task.id)!);
+        if (!part?.next) return undefined;
+        const changes = {
+          summary: replyText,
+          durationMs: accumulateDuration(),
+          ...(workspace.branch ? { branch: workspace.branch } : {}),
+        };
+        if (part.current.pauseAfter) {
+          const waiting = this.waitForHandover(task.id, {
+            ...changes,
+            resultSummary: resultSummary ?? null,
+          });
+          releaseRunning();
+          this.settleTaskEnded(waiting);
+          return 'waits';
+        }
+        set(changes);
+        const started = this.startAssignment(task.id);
+        turnNum = started.turnNum;
+        followUpPrompt = undefined;
+        runtime = this.usableRuntime(started.task.runtime);
+        restartStep = t('task.assignment.handingOver', { runtime: runtime.name });
+        return 'started';
+      };
+
       // An interrupt that arrived while preparing the workspace supersedes the initial turn
       // before the worker starts, instead of being cleared when entering the loop.
       const early = control.inbox.nextInterrupt();
@@ -2098,45 +2212,11 @@ export class TaskRunner {
           continue;
         }
 
-        // The user has nothing more to say to this agent, so the next one takes over, unless the
-        // user asked to see this result first. What is left to deliver is judged only after the last
-        // agent. Nothing may be awaited here either, for the same reason as below.
-        const part = assignmentAt(tasks.get(task.id)!);
-        if (part?.next) {
-          if (part.current.pauseAfter) {
-            const closure: TaskClosure = {
-              stage: 'pending-next',
-              headline: t('task.assignment.ready', { title: part.current.title }),
-              nextActions: [],
-              reviewItemId: reviewItemId(task.id),
-              updatedAt: new Date().toISOString(),
-            };
-            const waiting = set({
-              status: 'waiting',
-              currentStep: null,
-              summary: replyText,
-              resultSummary: resultSummary ?? null,
-              closure,
-              ...(workspace.branch ? { branch: workspace.branch } : {}),
-              durationMs: accumulateDuration(),
-            });
-            this.upsertReviewItem(waiting, closure);
-            releaseRunning();
-            this.settleTaskEnded(waiting);
-            return;
-          }
-          set({
-            summary: replyText,
-            durationMs: accumulateDuration(),
-            ...(workspace.branch ? { branch: workspace.branch } : {}),
-          });
-          const started = this.startAssignment(task.id);
-          turnNum = started.turnNum;
-          followUpPrompt = undefined;
-          runtime = this.usableRuntime(started.task.runtime);
-          restartStep = t('task.assignment.handingOver', { runtime: runtime.name });
-          continue;
-        }
+        // What is left to deliver is judged only after the last agent. Nothing may be awaited here
+        // either, for the same reason as below.
+        const moved = takeNextAssignment(replyText, resultSummary);
+        if (moved === 'waits') return;
+        if (moved === 'started') continue;
 
         const latestBeforeEval = tasks.get(task.id) ?? task;
         const currentTurnPrompt = followUpPrompt?.trim() || latestBeforeEval.goal;
@@ -2187,6 +2267,10 @@ export class TaskRunner {
           await startPending(beforeSettling, { summary: replyText });
           continue;
         }
+        // An agent may have been added while that was judged.
+        const movedLate = takeNextAssignment(replyText, resultSummary);
+        if (movedLate === 'waits') return;
+        if (movedLate === 'started') continue;
 
         if (evaluated.pendingNext && evaluated.closure) {
           const pending = set({
@@ -3165,4 +3249,6 @@ class Stopped extends Error {}
 interface TurnControl {
   phase?: AbortController | undefined;
   inbox: RunInbox;
+  /** Only pushes what is there; no agent is working. */
+  pushing?: boolean;
 }

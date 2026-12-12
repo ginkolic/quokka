@@ -1017,3 +1017,46 @@ test('a lineup with an agent that is not there is refused before anything starts
   assert.equal(running.gate.list().length, 0);
   assert.equal(running.ledger.tasks.list().length, 0);
 });
+
+test('another agent joins a finished task from the conversation, judged against what the user said', async (t) => {
+  const { running, script, say, api, idle } = await setup(t);
+  const task = running.tasks.start({ title: '登录', goal: '做出登录。', runtime: 'pi' });
+  await running.tasks.settled(task.id);
+  const add = {
+    id: task.id,
+    assignments: [{ title: '审查', instruction: '审查现有改动。', runtime: 'codex' }],
+  };
+  let judged = '';
+  running.gate.setMode('auto');
+  script(
+    fauxAssistantMessage([fauxToolCall('assign_task', add)], { stopReason: 'toolUse' }),
+    (context) => {
+      judged = JSON.stringify(context.messages);
+      return fauxAssistantMessage([fauxText('{"fits": false, "reason": "你没有说要审查"}')]);
+    },
+    fauxAssistantMessage([fauxText('请确认。')]),
+  );
+  await say('登录做得怎么样');
+  await idle();
+  assert.match(judged, /登录 · pi › codex/);
+  assert.match(judged, /1\. codex：审查。审查现有改动。/);
+  const [card] = running.gate.list();
+  assert.equal(card!.what, '让 codex 接着做任务「登录」');
+  assert.equal(running.ledger.tasks.get(task.id)!.assignments, undefined, 'nothing yet');
+  const answered = await api(`/approvals/${card!.id}/decision`, {
+    method: 'POST',
+    body: JSON.stringify({ answer: 'once' }),
+  });
+  assert.equal(answered.status, 200);
+  await idle();
+  const done = (await running.tasks.settled(task.id))!;
+  assert.equal(done.status, 'done', done.error);
+  assert.deepEqual(
+    done.assignments?.map((part) => [part.runtime, part.title]),
+    [
+      ['pi', '登录'],
+      ['codex', '审查'],
+    ],
+  );
+  assert.equal(running.ledger.tasks.list().length, 1, 'the same task');
+});

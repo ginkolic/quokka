@@ -101,7 +101,9 @@ export function assignmentGroups<T extends { turn: TaskTurn }>(
   now: number,
 ): AssignmentGroup<T>[] {
   const parts = task.assignments;
-  if (!parts || parts.length === 0) return [{ key: '0', idx: 0, turns: [...turns] }];
+  // Keyed like a first part, so nothing on the page starts over when an agent is added to the task.
+  if (!parts || parts.length === 0)
+    return [{ key: `0-${turns[0]?.turn.num ?? 1}`, idx: 0, turns: [...turns] }];
   const groups: (AssignmentGroup<T> & { runtime?: string | undefined })[] = [];
   for (const entry of turns) {
     const last = groups.at(-1);

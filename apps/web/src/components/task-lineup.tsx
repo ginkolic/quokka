@@ -97,7 +97,6 @@ export function AssignmentSection<T>({
     setOpen(next);
   };
 
-  if (!group.part) return <>{children}</>;
   return (
     <section
       ref={sectionRef}
@@ -132,7 +131,11 @@ export function AssignmentSection<T>({
           />
         </button>
       ) : (
-        <h2 className="text-caption font-medium text-text-muted tabular-nums">{group.caption}</h2>
+        // A task with one agent has no caption. It keeps the same frame, so the page does not start
+        // over under the reader when another agent is added.
+        group.caption && (
+          <h2 className="text-caption font-medium text-text-muted tabular-nums">{group.caption}</h2>
+        )
       )}
       <FoldableRegion hidden={finished && !open} onReveal={() => toggle(true)}>
         <div className="flex min-w-0 flex-col gap-5 tablet:gap-6">{children}</div>
