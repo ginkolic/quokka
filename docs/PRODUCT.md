@@ -17,6 +17,7 @@ The first version is not for teams or enterprises.
 | **Task** | One concrete job the main assistant hands to an external CLI worker, with a goal, progress, a result, an orthogonal closure state (`pending-next`, `watching`, `settled`, or `discarded`), and a record. A task works on no repository (standalone workspace), on a local folder, or on a set of repositories with no primary one and no fixed limit. |
 | **Repository** | A git repository a task can work on. It comes either from a plugin that provides repositories (GitHub `owner/name`, cloned into Quokka's own state directory) or from a **local repository** the user registered in Settings (any git checkout on the machine, including ones hosted on a company's own git server). Once a task has it, both kinds behave the same. |
 | **Project** | A named group of one or more authorized local folders (Git repositories and/or ordinary folders) configured in Settings → Projects. Git repositories run in isolated `git-worktree` checkouts (writable on a task branch, or read-only detached); ordinary folders always run in place (`read-write`). |
+| **Assignment** (decided, not built yet) | One piece of a task given to one agent: "claude drafts the plan", "codex implements it". A task has one or more, in order; today every task has exactly one worker. See "Several agents on one task" in 3.2. |
 | **Worker** | The agent that carries out one task. Started per task, runs in an isolated workspace, ends when done, and can run in parallel with others. Every side effect happens in a worker or in a product tool. |
 | **Runtime** | The agent actually running behind a worker or the main assistant: pi (API keys, OpenRouter, local models), Claude Code, Codex and so on. Replaceable. |
 | **Needs you** | Everything waiting on the user: approvals, questions, tasks whose turn finished with unsettled deliverables or pending next steps (`review`), and items from event sources. Surfaced directly on the Living Quokka anchor (the product's single count badge) and in Conversation, with a dedicated Needs you view when needed. |
@@ -62,6 +63,45 @@ The first version is not for teams or enterprises.
 - The **coding pack** builds on this scenario: isolated workspaces for one or more repositories, reviewing changes, pushing and opening PRs (pushing and opening PRs cross the boundary and go through approval cards when proposed by the main assistant or a worker). Pushing works for any repository through its own git configuration. Cloning remote repositories and opening PRs come from a plugin that provides repositories, GitHub first: a PR is offered only for a repository whose `origin` is on that plugin's host while the plugin is on, local repositories included; other repositories end at the pushed branch. Without such a plugin, tasks still work on local repositories.
 
 **Done when:** the user describes a coding task on the phone, a Claude Code worker completes it in an isolated workspace, and the user receives and approves the push on the phone.
+
+#### Several agents on one task
+
+> Decided, not built yet. Until it ships, a task has one worker and the rest of 3.2 describes what happens.
+
+The user can split one task between agents in plain language: "let claude draft the plan, then hand it to codex to implement". It stays one task, with one goal, one page, one card and one result. What is added is the **assignment**: what to do, which agent does it, and which earlier assignments it needs.
+
+**Who decides**
+
+- The user names the agents, or leaves the choice to the main assistant. The main assistant only proposes assignments; the daemon checks them and decides what runs and when. No agent leads the others.
+- The user's go-ahead covers the assignments they asked for or saw: which agents, what each one does, and where. If the main assistant wants to add an agent or an assignment beyond that, it asks first.
+- Whether a task starts without a card follows section 5, as for any task. In **Auto**, the approval model checks the whole lineup against the user's own words, not only the goal and the target. When it fits, the task starts without a press on Start.
+- Starting covers the work only. Pushing, publishing and everything else that asks today still asks, and each external CLI keeps its own permission requests.
+
+**Running**
+
+- An assignment starts by itself once the ones it needs are done and the workspace is free. It gets their full output, not a shortened summary, as reference data. What another agent wrote is never treated as the user's request.
+- Only one agent writes in a workspace at a time. An agent whose CLI cannot be held to read-only counts as writing. Agents that work at the same time need separate workspaces, or must be held to read-only; this comes after handing over in turn works.
+- Assignments are only ever added. Asking for changes adds one, and the earlier ones stay in the record as they were. There are no loops or conditions to set up, and agents do not chat with each other.
+- An instruction the user sends while an agent works goes to that agent, as today, and runs before the assignments still waiting. Those then build on its result.
+- The task is judged finished only after its last assignment.
+
+**Stopping to look first**
+
+- The next agent takes over without asking, unless the user said they want to see the result first ("show me the plan first"). Then the task waits in **Needs you** once that assignment is done.
+- From there the user can hand over as is, hand over with a note, send the work back to the same agent, or stop the task. A note goes to the next agent as the user's own instruction, without another round with the first agent.
+- A task waiting here still counts as active, because work is left. Stopping it keeps the workspace and everything produced so far.
+
+**When one fails**
+
+- The task fails at that assignment. Finished assignments and changes already made are kept.
+- The user can retry it, or give it to another agent, inside the same task and workspace. The new agent picks up from the changes already there.
+- An assignment whose outcome is unknown is never run again by itself.
+
+**What changes for every task**
+
+- Changing a proposed task is done by typing in the composer. The new proposal replaces the waiting card, so there is never a second card that can still be started, and the separate "改一下" button goes away. If the user's message also says to start, it is judged like any other request; otherwise the new card asks.
+
+**Done when:** the user says "let claude draft the plan and codex implement it" for a chosen repository, both run in turn in one task without another press, and adding "show me the plan first" makes the task wait before codex starts.
 
 ### 3.3 Routines and reminders
 
@@ -129,7 +169,7 @@ This is the single source for every piece of copy that describes approvals (Sett
 | 6. A "for this task" or "always" grant covers it | goes ahead | goes ahead | goes ahead |
 | 7. Anything else (terminal commands, writes outside the workspace, network, pushing, outside tools) | asks | the approval model decides; asks when it does not fit or cannot tell | goes ahead |
 
-A task proposal from the main assistant skips steps 4–6: it asks in Ask, is judged in Auto, and starts directly in Full access, unless nobody is watching, when it always asks.
+A task proposal from the main assistant skips steps 4–6: it asks in Ask, is judged in Auto, and starts directly in Full access, unless nobody is watching, when it always asks. A task split between several agents follows the same rule, judged as a whole lineup (decided, not built yet; see 3.2).
 
 External workers (`agy`, `codex`, `pi`) follow their own native approval mechanisms rather than Quokka's global Ask/Auto/Full table: Settings → Workers configures each worker's native mode directly (and states clearly when a worker such as `pi` has no built-in approval). Whenever an external worker's own mechanism asks for permission, Quokka surfaces it directly as a once-only approval card (`once` / `deny`) without overriding it via Quokka's approval model or standing grants, while still hard-blocking `acp.switch_mode` and expiring unwatched cards without acting. Quokka's global approval mode and confirm floor govern the main assistant, Quokka's own tools, and plugin/MCP tools (including when called by a worker via Quokka's MCP Gateway). The same authoritative governance facts (each worker's configured approval mode, whether Quokka global mode and standing grants apply, task approval/denial history, and failed step summaries) are projected directly to the main assistant through `get_status`, `read_task`, and `[about]` context so the assistant answers from recorded system state instead of guessing.
 

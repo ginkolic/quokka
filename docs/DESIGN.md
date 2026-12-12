@@ -108,6 +108,27 @@ Approval cards are the product's most important component. They follow one anato
 - **Stop lives with Send.** Matching Conversation's unified composer, stopping an active task uses the same circular action button on the right of the task composer: when the task is active (running or waiting on approval, not `pending-next`) and the draft is empty, the button shows a filled Stop square (`■`, `text.primary` on `surface.card`) that stops immediately on a single click without two-step confirmation or top-header clutter. Entering text or adding an attachment switches the button to Send (`↑`, queue) with the inline interrupt verb beside it.
 - **Changes and outputs are reviewable without modals.** Workspace diffs and read sources surface inside the stream as quiet **Inline Artifact Cards** (showing file count, `diff.added` / `diff.removed` totals, and direct-jump file/source strips). On desktop, clicking an artifact card, a file chip, or the quiet header toggle opens a direct wide split workbench (`~54–56%`) beside the stream with horizontal file tabs and hover `+ 提问` line citation into the live composer; on the 420px side panel and on phones (where the top bar right slot stays empty), clicking pushes cleanly into an in-place sub-view (`‹ 返回进展`) while keeping the bottom composer live. Newly added Markdown files default to rendered preview with a standard `SegmentedControl` (`源码 | 预览`) to switch modes, and diffs of prose files (`.md`, `.mdx`, `.txt`, `.rst`) wrap lines cleanly instead of scrolling sideways. The task detail page omits a separate standalone workspace-files module, and clean read-only tasks with no changes or output files omit workspace retention/cleanup chrome.
 
+### Several agents on one task
+
+> Decided, not built yet. Behavior is in [PRODUCT.md](PRODUCT.md) 3.2. Where a rule here differs from one above, it replaces that rule when this ships, in the same PR.
+
+Handing work between agents adds no new panel, step list or picker. It uses the places a task already has.
+
+- **Who is working sits in the metadata line.** Where the line names the worker, it names the lineup in order: `claude › codex`. The current agent is semibold in `text.primary`, the others are `text.muted`. Agents working at the same time are separated by `、`. Weight and color are not the only signal: screen readers hear each agent's state. The conversation card shows the same lineup in its own metadata line.
+- **Each agent's output is captioned once:** the agent, what it was asked to do, and the time ("codex 实现 · 14:06"). No avatars, colors or bubbles per agent.
+- **Finished work folds when the next agent starts.** It becomes one row with a done mark, the agent, the assignment and how long it took ("claude 起草方案 · 用时 4 分钟"), and opens in place to the full text. It never folds while the person is reading it: the reader's place stays where it is.
+- **The composer says who is listening.** Its placeholder names the agent ("告诉 codex"). There is no agent picker.
+- **A handover that waits is one row, not a full `TaskNextCard`.** It has the needs-you outline and dot, one fact ("方案写好了，等你看过") and one primary button ("交给 codex"). On a phone the button takes its own row when it does not fit. `TaskNextCard` stays for the end of the task, where there is a real choice.
+- **A typed note can go along.** While the composer holds a draft, that button reads "附上这句，交给 codex" and hands over with the note. Send still goes to the agent that just finished and says so beside it ("让 claude 改"). Here Send uses `text.primary`, not the accent, so there is one primary button.
+- **Stop stays available while a handover waits.** The task still has work left, so the empty composer shows `■`. This widens "Stop lives with Send", which hides Stop in `pending-next`.
+- **The conversation card does not hand over.** The plan cannot be read there, so the card has no button and opens the task page.
+- **A failure uses the recovery card as it is,** with "重试" and "换 claude 试试". Changing the agent stays on the task page instead of going back to Conversation.
+
+Two changes apply to every task, with one agent or several:
+
+- **The card appears at once.** As soon as the main assistant proposes a task, its card shows "正在准备" while Quokka decides whether it may start. It uses the queued mark, not the working ring, and opens nothing, because nothing has started. The same card then turns into the live card, or into the start card if it has to ask.
+- **The start card has two answers:** "开始" (primary) and "先不用" (quiet, always visible). Changes are typed in the composer, whose placeholder says so while a start card waits ("想改哪里，直接说"). "改一下" is removed only once a new proposal replaces the waiting card.
+
 ## 5. Color
 
 - **Every color is a token.** No raw hex, rgb or named colors in components.
