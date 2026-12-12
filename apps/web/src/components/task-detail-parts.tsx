@@ -7,7 +7,9 @@ import {
   approvalReasonText,
   cacheHitPercent,
   classifyTaskFilePreview,
+  clockTime,
   formatTokens,
+  isGithubRepo,
   isPendingNextTask,
   isWatchingTask,
   plainGoalPreview,
@@ -18,13 +20,16 @@ import {
 } from '@quokka/client-core';
 import type {
   AuditEntry,
+  ChatMessage,
   NeedsYouItem,
   Task,
   TaskFileContent,
+  TaskStep,
   TaskUsageSummary,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
+  ArrowSquareOut,
   CaretDown,
   CaretRight,
   Check,
@@ -37,7 +42,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { type PagePlace } from '../lib/router.ts';
+import { onLinkClick, PATHS, type PagePlace } from '../lib/router.ts';
 import { splitReport } from '../lib/task-report.ts';
 import { RichText } from './rich-text.tsx';
 import { StatusMark } from './task-parts.tsx';
@@ -1061,44 +1066,400 @@ export function TaskInfoSection({
 }
 
 /**
+ * Compact inline task header metadata strip (DESIGN 4): replaces the permanent right metadata
+ * rail with one understated wrapping line directly beneath the task title, expanding Token usage,
+ * external CLI sandbox notes, or startup approval details inline (zero popovers) and opening
+ * Execution Steps directly in the zero-modal workbench.
+ */
+export function TaskHeaderMetaStrip({
+  task,
+  runtimeLabel,
+  headerTime,
+  over,
+  hasChanges = false,
+  hasFiles = false,
+  startupAudit,
+  toolSteps,
+  effectiveBack,
+  originChatMsg,
+  onOpenSteps,
+}: {
+  task: Task;
+  runtimeLabel: string;
+  headerTime: string;
+  over: boolean;
+  hasChanges?: boolean;
+  hasFiles?: boolean;
+  startupAudit?: AuditEntry | undefined;
+  toolSteps: readonly TaskStep[];
+  effectiveBack?: PagePlace | undefined;
+  originChatMsg?: ChatMessage | undefined;
+  onOpenSteps: () => void;
+}) {
+  const [expandedDetail, setExpandedDetail] = useState<'usage' | 'limit' | 'audit' | null>(null);
+  const [branchCopied, setBranchCopied] = useState(false);
+
+  useEffect(() => {
+    setExpandedDetail(null);
+    setBranchCopied(false);
+  }, [task.id]);
+
+  const toggleDetail = (kind: 'usage' | 'limit' | 'audit') =>
+    setExpandedDetail((prev) => (prev === kind ? null : kind));
+
+  const githubRepo = isGithubRepo(task.repository) ? task.repository : undefined;
+  const limitNote = runtimeLimitNote(task);
+  const turnCount = task.turnCount ?? 1;
+  const sessionText =
+    turnCount > 1 && task.sessionKept
+      ? `${t('task.p4.turnsCount', { count: turnCount })} · ${t('task.p4.sessionKeptValue')}`
+      : turnCount > 1
+        ? t('task.p4.turnsCount', { count: turnCount })
+        : undefined;
+
+  const showWorkspace = shouldShowWorkspaceRow(task, { hasChanges, hasFiles });
+  const workspaceText = !showWorkspace
+    ? undefined
+    : over && task.workspaceState === 'cleaned'
+      ? t('task.p4.workspaceCleanedShort')
+      : task.workspaceState === 'kept-unpushed'
+        ? t('task.workspaceKeptUnpushed')
+        : task.workspaceState === 'kept-dirty'
+          ? t('task.workspaceKeptDirty')
+          : undefined;
+
+  const auditReason = startupAudit ? approvalReasonText(startupAudit.reasonCode) : undefined;
+  const auditMode = startupAudit ? approvalModeText(startupAudit.approvalMode) : undefined;
+  const auditSummary = auditMode ?? auditReason?.short;
+
+  const failedSteps = toolSteps.filter((s) => s.status === 'failed').length;
+  const stepsValueLabel =
+    failedSteps > 0
+      ? t('task.session.stepsCountFailed', { count: toolSteps.length, failed: failedSteps })
+      : t('task.session.stepsCount', { count: toolSteps.length });
+
+  const usage = task.usage;
+  const hitRate = usage?.reported ? cacheHitPercent(usage) : undefined;
+  const usageDetailLine = usage?.reported
+    ? usage.cacheWrite > 0
+      ? t('task.usage.detailLineWithWrite', {
+          input: formatTokens(usage.input),
+          cache: formatTokens(usage.cacheRead),
+          write: formatTokens(usage.cacheWrite),
+          output: formatTokens(usage.output),
+        })
+      : t('task.usage.detailLine', {
+          input: formatTokens(usage.input),
+          cache: formatTokens(usage.cacheRead),
+          output: formatTokens(usage.output),
+        })
+    : undefined;
+  const usageCallsLine = usage?.reported
+    ? hitRate !== undefined
+      ? t('task.usage.detailCallsWithRate', { calls: usage.calls, rate: hitRate })
+      : t('task.usage.detailCalls', { calls: usage.calls })
+    : undefined;
+
+  const handleCopyBranch = () => {
+    if (!task.branch || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(task.branch).then(() => {
+      setBranchCopied(true);
+      window.setTimeout(() => setBranchCopied(false), 1600);
+    });
+  };
+
+  const sep = (
+    <span aria-hidden className="text-text-muted">
+      ·
+    </span>
+  );
+
+  const hasInteractiveMeta = Boolean(
+    usage || toolSteps.length > 0 || (startupAudit && auditSummary) || workspaceText,
+  );
+
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-caption text-text-secondary">
+        {/* Group 1: Calm factual context (repo · branch · worker · time) */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          {githubRepo ? (
+            <a
+              href={`https://github.com/${githubRepo}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex min-w-0 max-w-full items-center gap-1 py-0.5 font-mono [overflow-wrap:anywhere] text-accent hover:underline pointer-coarse:min-h-11"
+            >
+              <span>{githubRepo}</span>
+              <ArrowSquareOut aria-hidden size={13} className="shrink-0" />
+            </a>
+          ) : task.repository ? (
+            <span className="min-w-0 max-w-full font-mono [overflow-wrap:anywhere]">
+              {task.repository}
+            </span>
+          ) : task.repositories?.length ? (
+            <span className="min-w-0 max-w-full [overflow-wrap:anywhere]">
+              {task.project
+                ? t('task.repos.whereProject', {
+                    project: task.project,
+                    count: task.repositories.length,
+                  })
+                : t('task.repos.where', { count: task.repositories.length })}
+            </span>
+          ) : (
+            <span className="text-text-muted">{t('task.standaloneWorkspace')}</span>
+          )}
+
+          {task.branch && (
+            <>
+              {sep}
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                <span
+                  className="max-w-44 truncate font-mono text-text-secondary"
+                  title={task.branch}
+                >
+                  {task.branch}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyBranch}
+                  aria-label={branchCopied ? t('task.p4.copiedBranch') : t('task.p4.copyBranch')}
+                  title={branchCopied ? t('task.p4.copiedBranch') : t('task.p4.copyBranch')}
+                  className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-mark text-text-muted transition-colors hover:bg-surface-sunken hover:text-text-primary pointer-coarse:size-11"
+                >
+                  {branchCopied ? (
+                    <Check aria-hidden size={13} className="qk-pop text-status-done" />
+                  ) : (
+                    <Copy aria-hidden size={13} />
+                  )}
+                </button>
+              </span>
+            </>
+          )}
+
+          {sep}
+          {limitNote ? (
+            <button
+              type="button"
+              aria-expanded={expandedDetail === 'limit'}
+              title={t('task.p4.mandateNoteToggle')}
+              onClick={() => toggleDetail('limit')}
+              className={
+                'inline-flex cursor-pointer items-center gap-1 rounded-mark px-1 py-0.5 font-mono transition-colors pointer-coarse:min-h-11 ' +
+                (expandedDetail === 'limit'
+                  ? 'bg-surface-sunken text-text-primary'
+                  : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+              }
+            >
+              <span>{runtimeLabel}</span>
+              <Info aria-hidden size={13} className="shrink-0 text-text-muted" />
+              <span className="sr-only">{t('task.p4.mandateNoteToggle')}</span>
+            </button>
+          ) : (
+            <span className="font-mono text-text-secondary">{runtimeLabel}</span>
+          )}
+
+          {sep}
+          <span className="text-text-muted tabular-nums">{headerTime}</span>
+
+          {sessionText && (
+            <>
+              {sep}
+              <span className="text-text-muted">{sessionText}</span>
+            </>
+          )}
+
+          {task.origin?.kind === 'assistant' && effectiveBack !== 'chat' && (
+            <>
+              {sep}
+              <a
+                href={PATHS.chat}
+                onClick={onLinkClick('chat')}
+                title={
+                  originChatMsg
+                    ? t('task.p4.originFromChat', { time: clockTime(originChatMsg.at) })
+                    : t('task.p4.originFromChatBare')
+                }
+                className="inline-flex items-center gap-0.5 py-0.5 text-accent hover:underline pointer-coarse:min-h-11"
+              >
+                <span>{t('task.p4.originChatShort')}</span>
+                <CaretRight aria-hidden size={12} />
+              </a>
+            </>
+          )}
+
+          {task.origin && task.origin.kind !== 'assistant' && task.origin.url && (
+            <>
+              {sep}
+              <a
+                href={task.origin.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-w-0 max-w-full items-center gap-1 py-0.5 text-accent hover:underline pointer-coarse:min-h-11"
+              >
+                <span className="min-w-0 truncate">{task.origin.label}</span>
+                <ArrowSquareOut aria-hidden size={13} className="shrink-0" />
+              </a>
+            </>
+          )}
+        </div>
+
+        {/* Hairline divider on wide widths only; wraps cleanly flush-left on phone with zero stray dots */}
+        {hasInteractiveMeta && (
+          <span aria-hidden className="hidden h-3 w-px bg-line tablet:inline-block" />
+        )}
+
+        {/* Group 2: Quiet inspectable metadata triggers (Tokens, Execution Steps, Approval Mode, Workspace) */}
+        {hasInteractiveMeta && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {usage &&
+              (usage.reported ? (
+                <button
+                  type="button"
+                  aria-expanded={expandedDetail === 'usage'}
+                  aria-label={t('task.usage.toggleAria')}
+                  onClick={() => toggleDetail('usage')}
+                  className={
+                    '-mx-1 inline-flex cursor-pointer items-center gap-0.5 rounded-mark px-1 py-0.5 tabular-nums transition-colors pointer-coarse:min-h-11 ' +
+                    (expandedDetail === 'usage'
+                      ? 'bg-surface-sunken text-text-primary'
+                      : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                  }
+                >
+                  <span>{t('task.usage.turnTokens', { tokens: formatTokens(usage.total) })}</span>
+                  <CaretDown
+                    aria-hidden
+                    size={12}
+                    className={
+                      'text-text-muted transition-transform motion-reduce:transition-none ' +
+                      (expandedDetail === 'usage' ? 'rotate-180' : '')
+                    }
+                  />
+                </button>
+              ) : (
+                <span className="text-text-muted" title={t('task.usage.unreportedNote')}>
+                  {t('task.usage.unreported')}
+                </span>
+              ))}
+
+            {toolSteps.length > 0 && (
+              <button
+                type="button"
+                aria-label={t('task.session.stepsOpenAria', { count: toolSteps.length })}
+                onClick={onOpenSteps}
+                className={
+                  '-mx-1 inline-flex cursor-pointer items-center gap-1 rounded-mark px-1 py-0.5 font-medium tabular-nums transition-colors hover:bg-surface-sunken pointer-coarse:min-h-11 ' +
+                  (failedSteps > 0
+                    ? 'text-status-failed'
+                    : 'text-text-secondary hover:text-text-primary')
+                }
+              >
+                <span>{t('task.session.stepsLabel')}</span>
+                <span>{stepsValueLabel}</span>
+                <CaretRight aria-hidden size={12} className="shrink-0 text-text-muted" />
+              </button>
+            )}
+
+            {startupAudit &&
+              auditSummary &&
+              (auditReason ? (
+                <button
+                  type="button"
+                  aria-expanded={expandedDetail === 'audit'}
+                  aria-label={t('task.p4.proposalAuditToggleAria')}
+                  onClick={() => toggleDetail('audit')}
+                  className={
+                    '-mx-1 inline-flex cursor-pointer items-center gap-1 rounded-mark px-1 py-0.5 transition-colors pointer-coarse:min-h-11 ' +
+                    (expandedDetail === 'audit'
+                      ? 'bg-surface-sunken text-text-primary'
+                      : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                  }
+                >
+                  <span className="text-text-muted">{t('task.p4.proposalAuditLabel')}</span>
+                  <span className="font-medium text-text-primary">{auditSummary}</span>
+                  <CaretDown
+                    aria-hidden
+                    size={12}
+                    className={
+                      'text-text-muted transition-transform motion-reduce:transition-none ' +
+                      (expandedDetail === 'audit' ? 'rotate-180' : '')
+                    }
+                  />
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1">
+                  <span className="text-text-muted">{t('task.p4.proposalAuditLabel')}</span>
+                  <span className="font-medium text-text-primary">{auditSummary}</span>
+                </span>
+              ))}
+
+            {workspaceText && (
+              <span className="inline-flex items-center gap-1">
+                <span className="text-text-muted">{t('task.p4.workspaceLabel')}</span>
+                <span className="text-text-primary">{workspaceText}</span>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Inline expandable detail strip (zero popovers, zero modals) */}
+      {expandedDetail === 'usage' && usage?.reported && (
+        <div className="rounded-row border border-line bg-surface-sunken px-3 py-2 font-mono text-caption tabular-nums text-text-secondary">
+          <p>{usageDetailLine}</p>
+          <p className="mt-0.5 text-text-muted">{usageCallsLine}</p>
+          {usage.unreportedTurns && usage.unreportedTurns > 0 ? (
+            <p className="mt-0.5 text-text-muted">
+              {t('task.usage.partialUnreported', { count: usage.unreportedTurns })}
+            </p>
+          ) : null}
+        </div>
+      )}
+
+      {expandedDetail === 'limit' && limitNote && (
+        <p className="rounded-row border border-line bg-surface-sunken px-3 py-2 text-caption [overflow-wrap:anywhere] text-text-secondary">
+          {limitNote}
+        </p>
+      )}
+
+      {expandedDetail === 'audit' && auditReason && (
+        <div className="flex flex-col gap-0.5 rounded-row border border-line bg-surface-sunken px-3 py-2 text-caption text-text-secondary">
+          {auditMode && <p className="font-medium text-text-primary">{auditReason.short}</p>}
+          <p className="[overflow-wrap:anywhere]">{auditReason.detail}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * Quiet compact sticky bar revealed only once the hero header scrolls out of view (DESIGN 1.1, 4).
+ * Never duplicates BackLink (owned by QuokkaTopBar) or Stop (merged into the bottom composer).
  */
 export function TaskStickyBar({
   task,
   embedded,
+  hideBack = false,
   effectiveBack,
   hasHistory,
-  over,
-  offline,
-  confirmStop,
-  stopping,
-  stopSettle,
-  onRequestStop,
-  onConfirmStop,
-  onCancelStop,
+  trailing,
 }: {
   task: Task;
   embedded: boolean;
+  hideBack?: boolean;
   effectiveBack: PagePlace | undefined;
   hasHistory: boolean;
-  over: boolean;
-  offline: boolean;
-  confirmStop: boolean;
-  stopping: boolean;
-  stopSettle: SettleGuard;
-  onRequestStop: () => void;
-  onConfirmStop: () => void;
-  onCancelStop: () => void;
+  trailing?: ReactNode | undefined;
 }) {
   return (
     <div className="sticky top-0 z-20 border-b border-line bg-surface-grouped tablet:bg-surface-page">
       <div
         className={
-          'mx-auto flex min-h-13 w-full items-center gap-3 ' +
-          (embedded ? 'px-4' : 'max-w-[calc(var(--qk-reading-width)+352px)] px-4 tablet:px-8')
+          'mx-auto flex min-h-12 w-full items-center gap-3 ' +
+          (embedded ? 'px-4' : 'max-w-(--qk-reading-width) px-4 tablet:px-8')
         }
       >
-        {!embedded && effectiveBack && (
+        {!embedded && !hideBack && effectiveBack && (
           <BackLink from={effectiveBack} hasHistory={hasHistory} className="shrink-0" />
         )}
         <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -1107,37 +1468,7 @@ export function TaskStickyBar({
             {task.title}
           </span>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {!over &&
-            (confirmStop ? (
-              <>
-                <Button
-                  variant="danger"
-                  loading={stopping}
-                  loadingLabel={t('task.stopping')}
-                  disabled={offline}
-                  onClick={stopSettle.guard(onConfirmStop, { moves: true })}
-                >
-                  {t('task.stopConfirm')}
-                </Button>
-                <Button
-                  variant="ghost"
-                  disabled={stopping}
-                  onClick={stopSettle.guard(onCancelStop, { moves: true })}
-                >
-                  {t('common.cancel')}
-                </Button>
-              </>
-            ) : (
-              <Button
-                variant="ghost"
-                disabled={offline}
-                onClick={stopSettle.guard(onRequestStop, { moves: true })}
-              >
-                {t('task.stop')}
-              </Button>
-            ))}
-        </div>
+        {trailing && <div className="flex shrink-0 items-center gap-1">{trailing}</div>}
       </div>
     </div>
   );
