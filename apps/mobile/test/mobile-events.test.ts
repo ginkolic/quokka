@@ -8,11 +8,8 @@ import {
   cycleThreadTarget,
   detectMobileEvent,
   filterMobileSheetSearch,
-  HOME_PAGES,
-  indexToPage,
   mobileNavBadgeCount,
   orbIndicator,
-  pageToIndex,
   parseHomePageParam,
   resolveQuokkaHeaderState,
   selectRecentTasks,
@@ -49,16 +46,9 @@ function makeApproval(id: string, taskId: string, what: string): Approval {
   };
 }
 
-test('pageToIndex, indexToPage, and parseHomePageParam map the Today | Tasks swipe pager cleanly', () => {
-  assert.deepEqual(HOME_PAGES, ['today', 'tasks']);
-  assert.equal(pageToIndex('today'), 0);
-  assert.equal(pageToIndex('tasks'), 1);
-  assert.equal(indexToPage(-1), 'today');
-  assert.equal(indexToPage(0), 'today');
-  assert.equal(indexToPage(1), 'tasks');
-  assert.equal(indexToPage(5), 'tasks');
+test('parseHomePageParam keeps only Needs you; old task-list links stay in Conversation', () => {
   assert.equal(parseHomePageParam('today'), 'today');
-  assert.equal(parseHomePageParam('tasks'), 'tasks');
+  assert.equal(parseHomePageParam('tasks'), undefined);
   assert.equal(parseHomePageParam('assistant'), undefined);
 });
 

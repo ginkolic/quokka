@@ -12,6 +12,7 @@ import {
   backLinkTarget,
   canonicalizePath,
   navigateTo,
+  normalizePlace,
   PATHS,
   placeOf,
   railPlaceOf,
@@ -68,7 +69,7 @@ describe('web routing and redirects', () => {
     assert.deepEqual(routeOf('/'), { place: 'chat' });
     assert.deepEqual(routeOf('/today'), { place: 'today' });
     assert.deepEqual(routeOf('/chat'), { place: 'chat' });
-    assert.deepEqual(routeOf('/tasks'), { place: 'tasks' });
+    assert.deepEqual(routeOf('/tasks'), { place: 'chat' });
     assert.deepEqual(routeOf('/tasks/task-42'), { place: 'tasks', taskId: 'task-42' });
     assert.deepEqual(routeOf('/routines'), { place: 'settings', settingsSection: 'routines' });
     assert.deepEqual(routeOf('/settings'), { place: 'settings', settingsSection: 'assistant' });
@@ -103,6 +104,10 @@ describe('web routing and redirects', () => {
     assert.equal(redirectOf('/needs-you'), '/today');
     assert.equal(redirectOf('/needs-you', '?approval=apr-1'), '/today?approval=apr-1');
     assert.equal(redirectOf('/routines'), '/settings/routines');
+    // There is no task list: old links land in Conversation, a task's own page stays.
+    assert.equal(redirectOf('/tasks'), '/chat');
+    assert.equal(redirectOf('/tasks/'), '/chat');
+    assert.equal(redirectOf('/tasks/t1'), undefined);
     assert.equal(redirectOf('/today'), undefined);
     assert.equal(redirectOf('/chat'), undefined);
 
@@ -196,7 +201,9 @@ describe('web routing and redirects', () => {
     assert.equal(backLinkTarget(routeOf('/tasks/t1', 'settings')), 'settings');
     assert.equal(backLinkTarget(routeOf('/settings/audit', 'today')), 'today');
     assert.equal(backLinkTarget(routeOf('/chat', 'today')), 'today');
-    assert.equal(backLinkTarget(routeOf('/tasks/t1')), 'tasks');
+    assert.equal(backLinkTarget(routeOf('/tasks/t1')), 'chat');
+    // A page opened from a task has no list to return to, so Back falls to its own default.
+    assert.equal(normalizePlace('tasks'), undefined);
   });
 
   test('rail highlights the place the page belongs to, never the origin it came from', () => {
@@ -255,7 +262,7 @@ describe('desktop rail, BackLink, and search overlay', () => {
   });
 
   test('Living Quokka anchor resolves priority states, hides Connected when live, and supports Cmd+K / Cmd+,', () => {
-    assert.deepEqual(RAIL_PRIMARY_PLACES, ['chat', 'tasks']);
+    assert.deepEqual(RAIL_PRIMARY_PLACES, ['chat']);
     assert.deepEqual(RAIL_FOOT_PLACES, ['settings']);
 
     assert.equal(navBadgeCount('today', 4), 4);
@@ -392,9 +399,9 @@ describe('desktop rail, BackLink, and search overlay', () => {
       connection: 'live' as const,
     };
 
-    const tasksBar = renderToStaticMarkup(
+    const taskBar = renderToStaticMarkup(
       createElement(hubMod.QuokkaTopBar, {
-        route: routeOf('/tasks'),
+        route: routeOf('/tasks/t1'),
         state: baseState,
         now: Date.parse('2026-12-01T10:05:00Z'),
         hubMode: 'closed',
@@ -403,8 +410,8 @@ describe('desktop rail, BackLink, and search overlay', () => {
         needsYouBadge: null,
       }),
     );
-    assert.match(tasksBar, /href="\/chat"/);
-    assert.match(tasksBar, new RegExp(`>${t('nav.chat')}<`));
+    assert.match(taskBar, /href="\/chat"/);
+    assert.match(taskBar, new RegExp(`>${t('nav.chat')}<`));
 
     const deskHtml = renderToStaticMarkup(
       createElement(hubMod.PhoneLeftDesk, {
@@ -416,8 +423,31 @@ describe('desktop rail, BackLink, and search overlay', () => {
       }),
     );
     assert.match(deskHtml, /href="\/settings"/);
-    assert.match(deskHtml, new RegExp(`>${t('shell.hub.allTasks')}<`));
+    assert.doesNotMatch(deskHtml, /href="\/tasks"/);
     assert.doesNotMatch(deskHtml, new RegExp(t('connection.connected')));
+  });
+
+  test('the hub lists every running task, since there is no task list to fall back on', () => {
+    const tasks = Array.from({ length: 7 }, (_, i) => makeTask(`t-${i}`, { title: `进行中 ${i}` }));
+    const deskHtml = renderToStaticMarkup(
+      createElement(hubMod.PhoneLeftDesk, {
+        open: true,
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks,
+          assistant: undefined,
+          routines: [],
+          settings: undefined,
+          connection: 'live' as const,
+        },
+        now: Date.parse('2026-12-01T10:05:00Z'),
+        currentPlace: 'chat',
+        onClose: () => {},
+      }),
+    );
+    for (const task of tasks) assert.ok(deskHtml.includes(task.title));
   });
 
   test('ConversationLiveIndicator renders eating-leaf brand mark and ChatActivityGroup hides all tool steps', () => {

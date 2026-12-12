@@ -145,7 +145,7 @@ import {
   openedFrom,
   PATHS,
   routeOf,
-  type Place,
+  type PagePlace,
 } from '../lib/router.ts';
 import { useSettledCards } from '../lib/settled-cards.ts';
 import { duration } from '../lib/time.ts';
@@ -498,7 +498,7 @@ function PhoneTaskApprovalCard({ approval }: { approval: Approval }) {
       </div>
       <a
         href={href}
-        onClick={onLinkClick(href, 'tasks')}
+        onClick={onLinkClick(href)}
         className="flex min-h-12 items-center justify-center rounded-full bg-accent text-body font-semibold text-accent-on transition-opacity hover:opacity-90"
       >
         {t('task.p4.reviewAndDecide')}
@@ -1789,12 +1789,12 @@ export interface TaskPageProps {
   state: NeedsYouState;
   /** Rendered inside the right detail panel rather than as the main page. */
   embedded?: boolean;
-  /** Rendered inside the desktop Tasks master-detail workbench split (hides redundant Back link). */
-  inSplit?: boolean;
+  /** Full page on wide screens, where the shell's top bar already carries the only Back link. */
+  wide?: boolean;
   /** Optional explicit task draft store override (defaults to ShellContext.taskDraftStore). */
   taskDraftStore?: TaskDraftStore | undefined;
   /** Explicit origin override (defaults to current route origin). */
-  from?: Place | undefined;
+  from?: PagePlace | undefined;
   /** Optional test/SSR fixtures so unit tests can inspect every state synchronously. */
   initialSteps?: TaskStep[] | undefined;
   initialTurns?: TaskTurn[] | undefined;
@@ -1808,7 +1808,7 @@ export function TaskPage({
   id,
   state,
   embedded = false,
-  inSplit = false,
+  wide = false,
   taskDraftStore: taskDraftStoreProp,
   from: fromProp,
   initialSteps,
@@ -1820,7 +1820,7 @@ export function TaskPage({
   const { taskDraftStore: shellTaskDraftStore } = useShell();
   const taskDrafts = useTaskDrafts(id, taskDraftStoreProp ?? shellTaskDraftStore);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [browserFrom, setBrowserFrom] = useState<Place | undefined>(() =>
+  const [browserFrom, setBrowserFrom] = useState<PagePlace | undefined>(() =>
     typeof window !== 'undefined' ? openedFrom() : undefined,
   );
   useEffect(() => {
@@ -2092,7 +2092,7 @@ export function TaskPage({
       }),
       { kind: 'task', id: task.id, title: task.title },
     );
-    navigateTo(PATHS.chat, 'tasks');
+    navigateTo(PATHS.chat);
   };
 
   const hasStreamProse = sessionStream.turns.some((entry) =>
@@ -2120,7 +2120,7 @@ export function TaskPage({
           {headerStuck && (
             <TaskStickyBar
               task={task}
-              embedded={embedded || inSplit}
+              embedded={embedded || wide}
               effectiveBack={effectiveBack}
               hasHistory={hasHistory}
               over={over}
@@ -2152,10 +2152,10 @@ export function TaskPage({
                 {/* 1. Common Header: ‹ origin (or status in embedded panel) on left; Inspector toggle & Stop on right */}
                 <div className="flex flex-col gap-3 tablet:gap-4">
                   <div className="flex flex-wrap items-center gap-2">
-                    {!embedded && !inSplit && effectiveBack && (
+                    {!embedded && !wide && effectiveBack && (
                       <BackLink from={effectiveBack} hasHistory={hasHistory} />
                     )}
-                    {(embedded || inSplit) && <StatusWord status={task.status} verbose />}
+                    {(embedded || wide) && <StatusWord status={task.status} verbose />}
                     <span className="flex-1" />
                     {!embedded && twoCol && (
                       <button
@@ -2209,7 +2209,7 @@ export function TaskPage({
                   <header className="flex flex-col gap-2">
                     <Heading
                       className={
-                        (embedded || inSplit ? 'text-title' : 'text-display') +
+                        (embedded || wide ? 'text-title' : 'text-display') +
                         ' font-semibold break-words text-text-primary'
                       }
                     >
@@ -2218,7 +2218,7 @@ export function TaskPage({
 
                     {/* Primary meta line: status (when not on top bar) · time · workspace/repo */}
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-secondary text-text-secondary">
-                      {!embedded && !inSplit && (
+                      {!embedded && !wide && (
                         <>
                           <StatusWord status={task.status} verbose />
                           <span aria-hidden className="text-text-muted">
@@ -2264,7 +2264,7 @@ export function TaskPage({
                           </span>
                           <a
                             href={PATHS.chat}
-                            onClick={onLinkClick('chat', 'tasks')}
+                            onClick={onLinkClick('chat')}
                             title={
                               originChatMsg
                                 ? t('task.p4.originFromChat', { time: clockTime(originChatMsg.at) })

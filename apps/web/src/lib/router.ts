@@ -3,7 +3,10 @@
 // at `/settings/routines`) open on demand with quiet return links.
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 
+/** `tasks` covers only a task's own page (`/tasks/:id`): there is no task list to go to. */
 export type Place = 'today' | 'chat' | 'tasks' | 'routines' | 'settings';
+/** Places with a page of their own, which Back links and navigation can lead to. */
+export type PagePlace = Exclude<Place, 'tasks'>;
 
 export type SettingsSection =
   | 'assistant'
@@ -72,10 +75,9 @@ export function normalizeSettingsSection(
   }
 }
 
-export const PATHS: Record<Place, string> = {
+export const PATHS: Record<PagePlace, string> = {
   today: '/today',
   chat: '/chat',
-  tasks: '/tasks',
   routines: '/settings/routines',
   settings: '/settings',
 };
@@ -98,7 +100,7 @@ export interface Route {
   /** Active section under Settings (defaults to `assistant`). */
   settingsSection?: SettingsSection;
   /** Place this page was opened from, so Back returns there (DESIGN 2). */
-  from?: Place;
+  from?: PagePlace;
 }
 
 export const taskPath = (id: string) => `/tasks/${encodeURIComponent(id)}`;
@@ -113,8 +115,11 @@ export const settingsPath = (section: SettingsSection | LegacySettingsSection) =
   return `/settings/${section}`;
 };
 
-/** Normalize current or legacy place names stored in history state or links. */
-export function normalizePlace(value: unknown): Place | undefined {
+/**
+ * Normalize current or legacy place names stored in history state or links. A task's own page is
+ * not a place to go back to by name, so `tasks` yields nothing and Back falls to Conversation.
+ */
+export function normalizePlace(value: unknown): PagePlace | undefined {
   switch (value) {
     case 'today':
     case 'needs-you':
@@ -122,7 +127,6 @@ export function normalizePlace(value: unknown): Place | undefined {
     case 'chat':
     case 'assistant':
       return 'chat';
-    case 'tasks':
     case 'routines':
     case 'settings':
       return value;
@@ -131,10 +135,10 @@ export function normalizePlace(value: unknown): Place | undefined {
   }
 }
 
-/** Legacy URL redirects (DESIGN 2): `/assistant` -> `/chat`, `/needs-you` -> `/today`, `/routines` -> `/settings/routines`. */
+/** Legacy URL redirects (DESIGN 2): `/assistant` and `/tasks` -> `/chat`, `/needs-you` -> `/today`, `/routines` -> `/settings/routines`. */
 export function redirectOf(pathname: string, search = '', hash = ''): string | undefined {
   const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
-  if (clean === '/assistant') return `/chat${search}${hash}`;
+  if (clean === '/assistant' || clean === '/tasks') return `/chat${search}${hash}`;
   if (clean === '/needs-you') return `/today${search}${hash}`;
   if (clean === '/routines') return `/settings/routines${search}${hash}`;
   return undefined;
@@ -149,14 +153,14 @@ export function canonicalizePath(path: string): string {
 }
 
 /** The route for a path. Conversation is the default home (DESIGN 2). */
-export function routeOf(pathname: string, from?: Place): Route {
+export function routeOf(pathname: string, from?: PagePlace): Route {
   const origin = from ? { from } : {};
   const task = pathname.match(/^\/tasks\/([^/]+)\/?$/);
   if (task) {
     try {
       return { place: 'tasks', taskId: decodeURIComponent(task[1]!), ...origin };
     } catch {
-      return { place: 'tasks', ...origin };
+      return { place: 'chat', ...origin };
     }
   }
   const report = pathname.match(/^\/routines\/([^/]+)\/runs\/([^/]+)\/?$/);
@@ -185,9 +189,6 @@ export function routeOf(pathname: string, from?: Place): Route {
   if (clean === '/' || clean === '/chat' || clean === '/assistant') {
     return { place: 'chat', ...origin };
   }
-  if (clean === '/tasks') {
-    return { place: 'tasks', ...origin };
-  }
   if (clean === '/routines') {
     return { place: 'settings', settingsSection: 'routines', ...origin };
   }
@@ -200,9 +201,9 @@ export const placeOf = (pathname: string): Place => routeOf(pathname).place;
 export const railPlaceOf = (route: Route): Place => route.place;
 
 /** Back link target: shown when opened from another place, or on direct task links; hidden from sidebar. */
-export function backLinkTarget(route: Route): Place | undefined {
+export function backLinkTarget(route: Route): PagePlace | undefined {
   if (route.from) return route.from;
-  if (route.taskId) return 'tasks';
+  if (route.taskId) return 'chat';
   if (route.routineId) return 'routines';
   return undefined;
 }
@@ -226,7 +227,7 @@ const subscribe = (notify: () => void) => {
 };
 
 /** Where a page was opened from, so Back returns there (DESIGN 2: tasks open in context). */
-export function openedFrom(): Place | undefined {
+export function openedFrom(): PagePlace | undefined {
   return normalizePlace((window.history.state as { from?: unknown } | null)?.from);
 }
 
@@ -253,7 +254,7 @@ export function navigateTo(path: string, from?: Place): void {
   const current = window.location.pathname + window.location.search + window.location.hash;
   if (current === target) {
     // Opening the page you are already on (a desktop notification, the command palette) without
-    // naming an origin keeps the one it has. Dropping it made the back link fall back to "‹ 任务"
+    // naming an origin keeps the one it has. Dropping it made the back link fall back to the default
     // while history still led to where the page was opened from (#207, DESIGN 2).
     if (from && openedFrom() !== from) {
       window.history.replaceState(from ? { from } : null, '', target);
@@ -265,7 +266,7 @@ export function navigateTo(path: string, from?: Place): void {
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-export const navigate = (place: Place) => navigateTo(PATHS[place]);
+export const navigate = (place: PagePlace) => navigateTo(PATHS[place]);
 
 /** Plain clicks stay in the app; modified clicks open a new tab as the browser would. */
 export function onLinkClick(target: Place | string, from?: Place) {
@@ -273,6 +274,6 @@ export function onLinkClick(target: Place | string, from?: Place) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
       return;
     event.preventDefault();
-    navigateTo(target in PATHS ? PATHS[target as Place] : target, from);
+    navigateTo(target in PATHS ? PATHS[target as PagePlace] : target, from);
   };
 }

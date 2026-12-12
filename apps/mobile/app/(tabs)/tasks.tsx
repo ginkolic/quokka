@@ -1,6 +1,6 @@
-// Standalone Tasks archive screen opened on demand from `全部任务 ›` in the Left Desk (DESIGN 2).
-import { TasksPane } from '../../src/components/tasks-pane.tsx';
+// There is no task list (DESIGN 2): old `/tasks` links land in Conversation.
+import { Redirect } from 'expo-router';
 
-export default function TasksScreen() {
-  return <TasksPane />;
+export default function TasksRedirect() {
+  return <Redirect href="/" />;
 }

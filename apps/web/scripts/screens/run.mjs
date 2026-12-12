@@ -1,4 +1,4 @@
-// Screenshot tests for the key screens (DESIGN §18): Today, Tasks, a task, Chat and Settings, at
+// Screenshot tests for the key screens (DESIGN §18): Today, a task, Chat and Settings, at
 // desktop 1280 and phone 390, light and dark, from the seed-preview demo data.
 //
 //   pnpm test:screens            compare with the baselines (Linux only; elsewhere it only renders)
@@ -41,7 +41,6 @@ const THEMES = ['light', 'dark'];
 /** path may be a function that finds the path from inside the signed-in page. */
 const SCREENS = [
   { id: 'today', path: '/today' },
-  { id: 'tasks', path: '/tasks' },
   {
     id: 'task',
     // The research task: progress, findings and sources. Its id is random, so look it up.

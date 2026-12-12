@@ -3,21 +3,17 @@
 // Cmd+K Full Hub on desktop/tablet; 1:1 right-push Left Desk on phone-width web). Settings sits
 // quietly at bottom-left on desktop (Cmd/Ctrl+,) and inside the Left Desk footer on phone, with
 // Routines folded into Settings -> Routines. Connection state surfaces only when offline/signed out.
-import { groupTasks } from '@quokka/client-core';
-import type { Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { ArrowsOutSimple, ListChecks, X } from '@phosphor-icons/react';
+import { ArrowsOutSimple, X } from '@phosphor-icons/react';
 import {
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
-import { EmptyState, LinkButton, NeedsYouCount } from './components/parts.tsx';
+import { NeedsYouCount } from './components/parts.tsx';
 import {
   BottomLeftSettingsButton,
   PhoneLeftDesk,
@@ -38,24 +34,13 @@ import {
 } from './lib/router.ts';
 import { ShellContext } from './lib/shell-context.ts';
 import { isSearchShortcut, isSettingsShortcut } from './lib/shell-nav.ts';
-import {
-  clampTasksSidebarWidth,
-  maxTasksSidebarWidth,
-  nextTasksSidebarWidthForKey,
-  resetTasksSidebarWidth,
-  setTasksSidebarWidth,
-  TASKS_SIDEBAR_MIN_WIDTH,
-  useTasksSidebarWidth,
-} from './lib/tasks-sidebar-width.ts';
 import { useNeedsYouWithDraft } from './lib/use-needs-you.ts';
 import { useNow } from './lib/use-now.ts';
-import { ON_DEMAND_SCROLLBAR_CLASS, useOnDemandScrollbar } from './lib/use-on-demand-scrollbar.ts';
 import { ChatPage } from './pages/chat.tsx';
 import { ReportPage } from './pages/report.tsx';
 import { RoutinesPage } from './pages/routines.tsx';
 import { SettingsPage } from './pages/settings.tsx';
 import { TaskPage } from './pages/task.tsx';
-import { TasksPage } from './pages/tasks.tsx';
 import { TodayPage } from './pages/today.tsx';
 
 const labelOf = (place: Place) => t(PLACE_LABEL_KEYS[place]);
@@ -98,154 +83,6 @@ function hasHorizontalScrollAncestor(
   return false;
 }
 
-export function TasksWorkbenchSplit({
-  state,
-  splitTaskId,
-  onSelectTask,
-}: {
-  state: ReturnType<typeof useNeedsYouWithDraft>['state'];
-  splitTaskId: string | undefined;
-  onSelectTask: (task: Task) => void;
-}) {
-  const workbenchRef = useRef<HTMLDivElement>(null);
-  const storedWidth = useTasksSidebarWidth();
-  const [containerWidth, setContainerWidth] = useState<number | undefined>();
-  const [dragging, setDragging] = useState(false);
-  const dragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startWidth: number;
-    lastWidth: number;
-    moved: boolean;
-  } | null>(null);
-  const bindSidebarScrollbar = useOnDemandScrollbar<HTMLElement>();
-
-  useEffect(() => {
-    const el = workbenchRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const sync = () => setContainerWidth(el.clientWidth);
-    sync();
-    const observer = new ResizeObserver(sync);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  const maxWidth = maxTasksSidebarWidth(containerWidth);
-  const effectiveWidth = clampTasksSidebarWidth(storedWidth, containerWidth);
-
-  const handleResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startWidth: effectiveWidth,
-      lastWidth: effectiveWidth,
-      moved: false,
-    };
-    setDragging(true);
-  };
-
-  const handleResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const active = dragRef.current;
-    if (!active || active.pointerId !== event.pointerId) return;
-    const next = clampTasksSidebarWidth(
-      active.startWidth + (event.clientX - active.startX),
-      containerWidth,
-    );
-    if (next !== active.lastWidth) active.moved = true;
-    active.lastWidth = next;
-    setTasksSidebarWidth(next, false);
-  };
-
-  const handleResizeEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const active = dragRef.current;
-    if (!active || active.pointerId !== event.pointerId) return;
-    dragRef.current = null;
-    setDragging(false);
-    if (active.moved) setTasksSidebarWidth(active.lastWidth, true);
-  };
-
-  const handleResizeCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const active = dragRef.current;
-    if (!active || active.pointerId !== event.pointerId) return;
-    dragRef.current = null;
-    setDragging(false);
-    setTasksSidebarWidth(active.startWidth, false);
-  };
-
-  const handleResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const next = nextTasksSidebarWidthForKey({
-      key: event.key,
-      shiftKey: event.shiftKey,
-      currentWidth: effectiveWidth,
-      containerWidth,
-    });
-    if (next === undefined) return;
-    event.preventDefault();
-    setTasksSidebarWidth(next, true);
-  };
-
-  return (
-    <div ref={workbenchRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-      <aside
-        ref={bindSidebarScrollbar}
-        aria-label={t('tasks.list')}
-        style={{ width: `${effectiveWidth}px` }}
-        className={`${ON_DEMAND_SCROLLBAR_CLASS} flex h-full shrink-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain bg-surface-page py-4 pr-2 pl-3`}
-      >
-        <TasksPage state={state} split selectedTaskId={splitTaskId} onSelectTask={onSelectTask} />
-      </aside>
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label={t('tasks.sidebarResize')}
-        aria-valuenow={effectiveWidth}
-        aria-valuemin={TASKS_SIDEBAR_MIN_WIDTH}
-        aria-valuemax={maxWidth}
-        tabIndex={0}
-        title={t('tasks.sidebarResizeHint')}
-        onPointerDown={handleResizeStart}
-        onPointerMove={handleResizeMove}
-        onPointerUp={handleResizeEnd}
-        onPointerCancel={handleResizeCancel}
-        onLostPointerCapture={handleResizeEnd}
-        onDoubleClick={() => resetTasksSidebarWidth()}
-        onKeyDown={handleResizeKeyDown}
-        className="group relative z-10 -mr-2 flex w-2 shrink-0 cursor-col-resize touch-none select-none focus-visible:outline-none"
-      >
-        <span aria-hidden className="h-full w-px bg-line" />
-        <span
-          aria-hidden
-          className={
-            'pointer-events-none absolute inset-y-0 left-0 w-0.5 transition-opacity ' +
-            (dragging
-              ? 'bg-accent opacity-100'
-              : 'bg-text-muted opacity-0 group-hover:opacity-60 group-focus-visible:bg-accent group-focus-visible:opacity-100')
-          }
-        />
-      </div>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {splitTaskId ? (
-          <TaskPage id={splitTaskId} state={state} inSplit />
-        ) : (
-          <div className="flex min-h-0 flex-1 items-center justify-center p-8">
-            <EmptyState icon={ListChecks} title={t('tasks.splitEmptyTitle')}>
-              <p className="max-w-90 text-secondary text-text-secondary">
-                {t('tasks.splitEmptyBody')}
-              </p>
-              <LinkButton href={PATHS.chat} onClick={onLinkClick('chat', 'tasks')} primary>
-                {t('tasks.emptyAction')}
-              </LinkButton>
-            </EmptyState>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 export function App() {
   const route = useRoute();
   const place = route.place;
@@ -272,7 +109,7 @@ export function App() {
     startOffset: number;
     locked: 'none' | 'horizontal' | 'vertical';
   } | null>(null);
-  const [wideSplit, setWideSplit] = useState(() =>
+  const [wideDetail, setWideDetail] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia(WIDE_DETAIL_QUERY).matches : false,
   );
   const [isPhone, setIsPhone] = useState(() =>
@@ -302,7 +139,7 @@ export function App() {
     const wideMq = window.matchMedia(WIDE_DETAIL_QUERY);
     const phoneMq = window.matchMedia(PHONE_QUERY);
     const update = () => {
-      setWideSplit(wideMq.matches);
+      setWideDetail(wideMq.matches);
       setIsPhone(phoneMq.matches);
       setDeskWidth(computeDeskWidth());
       if (!phoneMq.matches) setPhoneDeskOpen(false);
@@ -336,7 +173,7 @@ export function App() {
   useEffect(() => {
     setHubMode('closed');
     setPhoneDeskOpen(false);
-    if (route.taskId || place === 'tasks') setPanelTaskId(undefined);
+    if (route.taskId) setPanelTaskId(undefined);
   }, [route.taskId, place]);
 
   // Global keyboard shortcuts: Cmd/Ctrl+K (Quokka hub), Cmd/Ctrl+, (Settings), Escape (back/close).
@@ -502,7 +339,7 @@ export function App() {
 
   const titleBar = desktopBridge()?.titleBar;
   const isWinOverlay = titleBar === 'win-overlay';
-  const showPanel = Boolean(panelTaskId && !route.taskId && wideSplit);
+  const showPanel = Boolean(panelTaskId && !route.taskId && wideDetail);
 
   const shellValue = useMemo(
     () => ({
@@ -516,13 +353,6 @@ export function App() {
     }),
     [taskDraftStore, panelTaskId, showPanel, panelFocusToken, openTaskPanel, closeTaskPanel],
   );
-
-  const defaultSplitTaskId = useMemo(() => {
-    const grouped = groupTasks(needsYou.tasks);
-    return grouped.active[0]?.id ?? grouped.ended[0]?.id;
-  }, [needsYou.tasks]);
-  const splitTaskId = route.taskId ?? defaultSplitTaskId;
-  const showTasksWorkbench = place === 'tasks' && wideSplit;
 
   const currentDeskOffset = isPhone
     ? dragOffset !== null
@@ -617,14 +447,8 @@ export function App() {
                 </div>
               )}
               {place !== 'chat' &&
-                (showTasksWorkbench ? (
-                  <TasksWorkbenchSplit
-                    state={needsYou}
-                    splitTaskId={splitTaskId}
-                    onSelectTask={(task) => navigateTo(taskPath(task.id))}
-                  />
-                ) : route.taskId ? (
-                  <TaskPage id={route.taskId} state={needsYou} />
+                (route.taskId ? (
+                  <TaskPage id={route.taskId} state={needsYou} wide={wideDetail} />
                 ) : (
                   <div
                     ref={scrollRef}
@@ -638,8 +462,6 @@ export function App() {
                     >
                       {place === 'today' ? (
                         <TodayPage state={needsYou} />
-                      ) : place === 'tasks' ? (
-                        <TasksPage state={needsYou} />
                       ) : route.routineId && route.runId ? (
                         <ReportPage
                           routineId={route.routineId}

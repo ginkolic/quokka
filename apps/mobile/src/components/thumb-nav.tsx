@@ -3,7 +3,7 @@
 // - Zero bottom `[≡]` orb; zero permanent `已连接` indicator when connected.
 // - LivingQuokkaHeader carries the product's ONLY numeric badge (NeedsYouCount, 99+ cap).
 // - MobileLeftDesk holds Search, disconnect prompt (only when offline), Needs you, In progress,
-//   Recent ended + `全部任务 ›`, and a single sticky bottom `⚙ 设置` footer.
+//   Recent ended, and a single sticky bottom `⚙ 设置` footer.
 import { groupTasks, taskLine } from '@quokka/client-core';
 import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -303,8 +303,8 @@ function DeskTaskRow({ task, onSelect }: { task: Task; onSelect: () => void }) {
 
 /**
  * Full-height Left Desk revealed by 1:1 right-push swipe or tapping top Quokka (Mobile Mode C):
- * Search + Offline notice (only when disconnected) + Needs you + In progress + Recent ended
- * + `全部任务 ›`, anchored at bottom thumb zone by a single `⚙ 设置` row.
+ * Search + Offline notice (only when disconnected) + Needs you + In progress + Recent ended,
+ * anchored at bottom thumb zone by a single `⚙ 设置` row.
  */
 export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () => void }) {
   const theme = useTheme();
@@ -325,10 +325,8 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
 
   const items = state.items ?? [];
   const { active, ended: done } = useMemo(() => groupTasks(state.tasks), [state.tasks]);
-  const runningTasks = useMemo(
-    () => active.filter((task) => task.status !== 'waiting').slice(0, 4),
-    [active],
-  );
+  // Every running task: there is no separate task list to fall back on.
+  const runningTasks = useMemo(() => active.filter((task) => task.status !== 'waiting'), [active]);
   const recentEnded = useMemo(
     () => [...done].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 4),
     [done],
@@ -694,21 +692,6 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
                 >
                   {t('shell.hub.recentEnded')}
                 </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={settle.guard(() => pushAndClose(() => router.push('/tasks')))}
-                  style={[styles.inlineRow, { gap: 2, minHeight: 32 }]}
-                >
-                  <Text
-                    style={[
-                      textStyle(theme, 'caption', 'medium'),
-                      { color: theme.color['text.secondary'] },
-                    ]}
-                  >
-                    {t('shell.hub.allTasks')}
-                  </Text>
-                  <CaretRight size={12} color={theme.color['text.secondary']} />
-                </Pressable>
               </View>
               {recentEnded.length === 0 ? (
                 <Text

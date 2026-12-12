@@ -66,7 +66,7 @@ export function CommandPalette({
 
   const select = (item: SearchItem) => {
     onOpenChange(false);
-    const samePlace = item.targetPath === PATHS[currentPlace];
+    const samePlace = currentPlace !== 'tasks' && item.targetPath === PATHS[currentPlace];
     navigateTo(item.targetPath, samePlace ? undefined : currentPlace);
   };
 

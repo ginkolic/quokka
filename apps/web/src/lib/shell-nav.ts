@@ -3,9 +3,9 @@ import { ended, type Connection } from '@quokka/client-core';
 import type { Task } from '@quokka/protocol';
 import { railPlaceOf, type Place, type Route } from './router.ts';
 
-export const RAIL_PRIMARY_PLACES: readonly Place[] = ['chat', 'tasks'];
+export const RAIL_PRIMARY_PLACES: readonly Place[] = ['chat'];
 export const RAIL_FOOT_PLACES: readonly Place[] = ['settings'];
-export const ALL_PLACES: readonly Place[] = ['chat', 'tasks', 'today', 'settings'];
+export const ALL_PLACES: readonly Place[] = ['chat', 'today', 'settings'];
 
 export type QuokkaAnchorKind = 'signed-out' | 'offline' | 'needs-you' | 'working' | 'idle';
 

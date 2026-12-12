@@ -371,7 +371,6 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     const taskSrc = read('app/tasks/[id].tsx');
     const blocksSrc = read('src/components/task-session-blocks.tsx');
     const stateSrc = read('src/state/quokka.tsx');
-    const tasksPaneSrc = read('src/components/tasks-pane.tsx');
 
     assert.match(stateSrc, /\bcreateTaskDraftStore\b/);
     assert.match(stateSrc, /\bonTaskDraftChange\b/);
@@ -398,6 +397,12 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     assert.doesNotMatch(blocksSrc, /\bMobileTaskToolGroupBlock\b/);
     assert.match(blocksSrc, /\bMobileTaskStepsInfoRow\b/);
     assert.doesNotMatch(blocksSrc, /\bMobileTaskCockpitPicker\b/);
-    assert.doesNotMatch(tasksPaneSrc, /\/tasks\/new/);
+  });
+
+  test('there is no task list: /tasks redirects home and the Left Desk lists every running task', () => {
+    assert.match(read('app/(tabs)/tasks.tsx'), /<Redirect href="\/" \/>/);
+    const deskSrc = read('src/components/thumb-nav.tsx');
+    assert.doesNotMatch(deskSrc, /router\.push\('\/tasks'\)/);
+    assert.match(deskSrc, /active\.filter\(\(task\) => task\.status !== 'waiting'\)(?!\.slice)/);
   });
 });

@@ -3,7 +3,7 @@
 // - Lands directly in Conversation under the centered LivingQuokkaHeader.
 // - Swiping right anywhere on Conversation (axis-gated so vertical scrolling never conflicts) or
 //   tapping the top Quokka anchor pushes Conversation aside to expose MobileLeftDesk.
-// - Deep links (`?page=tasks`, `?approval=<id>`) route seamlessly to Tasks or Decision.
+// - Deep links (`?page=today`, `?approval=<id>`) route seamlessly to Needs you or Decision.
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -45,17 +45,14 @@ export default function MobileHomeScreen() {
     setActivePage('chat');
   }, [setActivePage]);
 
-  // Honor legacy deep links to ?page=tasks or ?approval=<id>.
+  // Honor legacy deep links to ?page=today or ?approval=<id>.
   useEffect(() => {
     const approvalId = typeof params.approval === 'string' ? params.approval : undefined;
     if (approvalId) {
       router.push({ pathname: '/decision/[id]', params: { id: approvalId } });
       return;
     }
-    const requestedPage = parseHomePageParam(params.page);
-    if (requestedPage === 'tasks') {
-      router.push('/tasks');
-    } else if (requestedPage === 'today') {
+    if (parseHomePageParam(params.page) === 'today') {
       router.push('/needs-you');
     }
   }, [params.approval, params.page, router]);

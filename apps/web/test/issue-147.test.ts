@@ -1045,7 +1045,7 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     const runningHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: runningTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [runningTask] }),
         initialSteps: exploratorySteps,
       }),
@@ -1069,7 +1069,7 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     const doneHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: doneTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [doneTask] }),
         initialSteps: doneExploratorySteps,
       }),
@@ -1101,7 +1101,7 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     const failedHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: failedTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [failedTask] }),
         initialSteps: failedSteps,
       }),
@@ -1125,7 +1125,7 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     const stoppedHtml = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: stoppedTask.id,
-        from: 'tasks',
+        from: 'today',
         state: makeState({ tasks: [stoppedTask] }),
         initialSteps: exploratorySteps.map((s) => ({
           ...s,
