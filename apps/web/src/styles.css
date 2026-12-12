@@ -753,9 +753,9 @@
   }
 }
 
-/* Container-query responsive task detail layout (DESIGN 2, 4, 7): adapts to container width so
-   full desktop pages (>=920px) get a reading-width timeline + sticky context rail, while tablet,
-   phone, and the 420px embedded side panel stack cleanly without viewport-breakpoint collisions. */
+/* Task detail container & quiet hover citation button on Diff lines (DESIGN 2, 4, 14):
+   resting pages stay single-column; desktop splits on demand when artifacts open, and hover
+   `+ 提问` controls stay visible on touch devices and keyboard focus. */
 .qk-task-container {
   container-type: inline-size;
   container-name: task;
@@ -763,71 +763,16 @@
 .qk-task-scroll {
   scroll-padding-top: 64px;
 }
-.qk-task-layout {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
+.qk-diff-line .qk-quote-btn {
+  opacity: 0;
 }
-.qk-task-main {
-  min-width: 0;
-  width: 100%;
-  max-width: var(--qk-reading-width);
-  margin-inline: auto;
+.qk-diff-line:hover .qk-quote-btn,
+.qk-diff-line:focus-within .qk-quote-btn {
+  opacity: 1;
 }
-.qk-task-rail {
-  min-width: 0;
-  width: 100%;
-  max-width: var(--qk-reading-width);
-  margin-inline: auto;
-}
-.qk-task-dock-spacer {
-  display: none;
-}
-@container task (min-width: 57.5rem) {
-  .qk-task-layout {
-    flex-direction: row;
-    align-items: flex-start;
-    justify-content: center;
-    gap: 40px;
-  }
-  .qk-task-layout > .qk-task-main {
-    flex: 1 1 0;
-    margin-inline: 0;
-  }
-  .qk-task-rail {
-    width: 280px;
-    flex-shrink: 0;
-    margin-inline: 0;
-    position: sticky;
-    top: 24px;
-    max-height: calc(100dvh - 120px);
-    overflow-x: hidden;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    /* Room between the rail's content and its own scrollbar, so values and diff counts never sit
-       against it, and the row buttons' negative right margins stay inside (DESIGN 7). */
-    padding-right: 12px;
-  }
-  /* Start the rail level with the title, under the Back row (44px) and its 16px gap, so the two
-     columns read as one page (DESIGN 7). */
-  .qk-task-rail[data-align='title'] {
-    margin-top: 60px;
-  }
-  .qk-task-dock-spacer {
-    display: block;
-    width: 280px;
-    flex-shrink: 0;
-  }
-}
-@container task (min-width: 66rem) {
-  .qk-task-layout {
-    gap: 48px;
-  }
-  .qk-task-rail {
-    width: 304px;
-  }
-  .qk-task-dock-spacer {
-    width: 304px;
+@media (hover: none), (pointer: coarse) {
+  .qk-diff-line .qk-quote-btn {
+    opacity: 1;
   }
 }
 

@@ -80,7 +80,7 @@ describe('Phase 4: Task detail', () => {
     handoffMod = await loadWebModule<HandoffModule>('/src/components/task-handoff-card.tsx');
   });
 
-  test('TaskPage common header places Stop strictly left of Ask Assistant and BackLink returns to origin', () => {
+  test('TaskPage merges 1-click Stop into composer, keeps BackLink standalone, and suppresses duplicate BackLink inShell', () => {
     const task = makeTask('t-ci', {
       title: '修复 #123 的 CI 失败',
       status: 'waiting',
@@ -121,30 +121,55 @@ describe('Phase 4: Task detail', () => {
       }),
     );
 
-    // Back link points to origin ('today').
+    // Standalone Back link points to origin ('today').
     assert.match(headerHtml, /href="\/today"/);
     assert.ok(headerHtml.includes(t('nav.today')));
 
-    // Active task shows Stop in the header and omits the removed Ask Assistant entry point.
-    const stopIdx = headerHtml.indexOf(`>${t('task.stop')}<`);
-    assert.ok(stopIdx > 0, 'Stop button should render for active task');
+    // Active task merges 1-click Stop into the composer (no top-corner text Stop or Ask Assistant).
+    assert.ok(
+      headerHtml.includes('data-composer-action="stop"'),
+      'Merged Stop action should render inside composer for active task',
+    );
+    assert.ok(headerHtml.includes(`aria-label="${t('task.stop')}"`));
+    assert.equal(
+      headerHtml.includes(`>${t('task.stop')}<`),
+      false,
+      'Header must not show a separate text Stop button once merged into composer',
+    );
     assert.equal(
       headerHtml.includes(`>${t('task.askAssistant')}<`),
       false,
       'Ask Assistant button should not render on the task page',
     );
 
-    // Waiting state sections: Turn 1 user bubble, Conclusion prose, Diff, Task Info steps row, and active composer.
-    // (ApprovalCard itself uses client-only usePlace() inside CardQuestion, verified live in browser.)
+    // Waiting state sections: Turn 1 user bubble, Conclusion prose, Inline Artifact Card, header steps trigger, and active composer.
     assert.ok(headerHtml.includes(task.goal));
     assert.ok(headerHtml.includes(task.summary!));
-    assert.ok(headerHtml.includes('test/date.test.ts'));
+    assert.ok(headerHtml.includes('date.test.ts'));
+    assert.ok(headerHtml.includes(t('task.artifact.changesTitle', { count: 1 })));
     assert.ok(headerHtml.includes(t('task.session.stepsLabel')));
     assert.ok(headerHtml.includes(t('task.session.stepsCount', { count: 2 })));
     assert.equal(headerHtml.includes('运行全部测试'), false);
     assert.ok(headerHtml.includes(t('task.p4.composerActive')));
 
-    // Back link also honors other origins (e.g. chat).
+    // When hosted inside the Living Quokka shell (`inShell`), TaskPage suppresses duplicate BackLink
+    // and keeps the narrow/phone top-right empty (no boxed artifact button).
+    const inShellHtml = renderToStaticMarkup(
+      createElement(taskMod.TaskPage, {
+        id: task.id,
+        from: 'chat',
+        inShell: true,
+        state: makeState({ tasks: [task] }),
+        initialDiff: diff,
+      }),
+    );
+    assert.equal(
+      inShellHtml.includes(`aria-label="${t('nav.backTo', { place: t('nav.chat') })}"`),
+      false,
+    );
+    assert.equal(inShellHtml.includes(t('task.artifact.headerDiffToggle', { count: 1 })), false);
+
+    // Back link still honors other origins when rendered standalone (e.g. chat).
     const fromChat = renderToStaticMarkup(
       createElement(taskMod.TaskPage, {
         id: task.id,
@@ -989,21 +1014,25 @@ describe('Phase 4: Task detail', () => {
       }),
     );
 
-    // Chronological Turn 1 -> Turn 2 appears BEFORE Diff in DOM order, and Next section is omitted.
+    // Chronological Turn 1 -> Turn 2 appears BEFORE Inline Artifact Cards in DOM order, and Next section is omitted.
     const t1Idx = doneRichHtml.indexOf('第一轮初步结论。');
     const t2Idx = doneRichHtml.indexOf('第二轮最终结论。');
-    const diffIdx = doneRichHtml.indexOf(t('task.p4.diffSummary', { count: 1 }));
+    const diffIdx = doneRichHtml.indexOf(t('task.artifact.changesTitle', { count: 1 }));
     assert.ok(t1Idx > 0 && t2Idx > t1Idx && diffIdx > t2Idx);
     assert.ok(!doneRichHtml.includes(t('task.p4.nextTitle')));
-    // Diff header summary + counts, preserved origin & collapsed sources, copy actions.
-    assert.ok(doneRichHtml.includes(t('task.p4.diffSummary', { count: 1 })));
+    // Inline Artifact Card summary + counts, preserved origin & inline sources card, copy actions, and zero permanent right rail.
+    assert.ok(doneRichHtml.includes(t('task.artifact.changesTitle', { count: 1 })));
     assert.ok(doneRichHtml.includes('+3'));
     assert.ok(doneRichHtml.includes('−1'));
-    assert.ok(doneRichHtml.includes(t('task.p4.sourcesCollapsedHint', { count: 2 })));
+    assert.ok(doneRichHtml.includes(t('task.p4.sourcesTitle', { count: 2 })));
+    assert.ok(doneRichHtml.includes('docs.example.com/guide'));
     assert.ok(
       doneRichHtml.includes(t('task.p4.originFromChat', { time: '16:00' })) ||
         doneRichHtml.includes('从对话里开的'),
     );
+    // Ended task composer shows Send instead of Stop.
+    assert.ok(doneRichHtml.includes('data-composer-action="send"'));
+    assert.equal(doneRichHtml.includes('data-composer-action="stop"'), false);
     // Started from Needs you: its result notice is in the conversation, but it isn't labelled as
     // opened from there (#191).
     const fromNeedsYouHtml = renderToStaticMarkup(
@@ -1033,7 +1062,11 @@ describe('Phase 4: Task detail', () => {
     assert.ok(doneRichHtml.includes(`aria-label="${t('task.p4.copyConclusion')}"`));
     assert.ok(doneRichHtml.includes(`aria-label="${t('task.p4.copyBranch')}"`));
     assert.ok(doneRichHtml.includes('qk-task-container'));
-    assert.ok(doneRichHtml.includes('qk-task-rail'));
+    assert.equal(
+      doneRichHtml.includes('qk-task-rail'),
+      false,
+      'Scheme A omits the permanent right sidebar rail',
+    );
   });
 
   test('Embedded side panel TaskPage folds initial goal, compacts deep step paths with aligned row icons, uses single-line placeholder, and highlights queued actions', () => {
@@ -1088,9 +1121,16 @@ describe('Phase 4: Task detail', () => {
       'embedded side panel should not render the legacy expanded 交代给它的 card',
     );
 
-    // 2. Status appears once on the action bar with Stop (no Ask Assistant entry point).
-    const stopIdx = embeddedHtml.indexOf(`>${t('task.stop')}<`);
-    assert.ok(stopIdx > 0, 'Stop renders in embedded panel');
+    // 2. Status appears once in header and 1-click Stop lives in the bottom composer (no Ask Assistant).
+    assert.ok(
+      embeddedHtml.includes('data-composer-action="stop"'),
+      'Merged Stop button renders inside embedded composer',
+    );
+    assert.equal(
+      embeddedHtml.includes(`>${t('task.stop')}<`),
+      false,
+      'Embedded header omits separate Stop text button',
+    );
     assert.equal(
       embeddedHtml.includes(`>${t('task.askAssistant')}<`),
       false,

@@ -1,8 +1,7 @@
-// Task detail page (DESIGN 2, 4, 8, 13; Today redesign §5.6): container-query two-column desktop
-// layout (reading-width chronological timeline + sticky context/artifacts rail), unified 3-slot
-// structure across all 6 states, sticky compact top bar on scroll, fixed bottom composer dock,
-// per-file DiffView, and watchdog alerts.
-import { Dialog } from '@base-ui/react/dialog';
+// Task detail page (DESIGN 2, 4, 8, 13): calm single-column reading stream at rest with Scheme A
+// inline artifact cards, direct zero-modal split workbench on desktop (in-place sub-view on the
+// 420px side panel and phone), compact inline header metadata, and a unified 1-click Stop/Send
+// bottom composer.
 import {
   attachmentUrl,
   auditPage,
@@ -12,31 +11,23 @@ import {
   cleanTaskWorkspace,
   clockTime,
   composerPlaceholder,
-  EMPTY_TASK_DRAFTS,
   dayAndTime,
   dayKey,
-  defaultDiffPreviewMode,
+  EMPTY_TASK_DRAFTS,
   filterToolSteps,
   findTaskStartupAudit,
   formatTokens,
   instructTask,
-  isGithubRepo,
   isPendingNextTask,
-  isProseFile,
   mergeTaskSteps,
   parseDiffFiles,
-  parseDiffLines,
-  previewableSourceFilePath,
   promoteQueuedInstruction,
   resolveTaskLivePhase,
   resumeTask,
-  safeSourceExternalUrl,
-  selectTaskSourcesWindow,
   selectTaskWatchdogAlert,
   stopTask,
   taskDiff,
   taskElapsedMs,
-  taskFile,
   taskFiles,
   taskImageUrl,
   taskOriginMessage,
@@ -56,24 +47,21 @@ import type {
   Task,
   TaskDiff,
   TaskFile,
-  TaskFileContent,
   TaskResearch,
   TaskStep,
   TaskTurn,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
-  ArrowSquareOut,
   ArrowUp,
   ArrowUUpLeft,
-  CaretDown,
-  CaretRight,
+  Code,
   FileText,
-  GitDiff,
   LockSimple,
   MagnifyingGlassMinus,
   Paperclip,
   SidebarSimple,
+  Stop,
   X,
 } from '@phosphor-icons/react';
 import {
@@ -89,47 +77,36 @@ import { ApprovalCard, SettledCard } from '../components/approval-card.tsx';
 import { ConversationLiveIndicator } from '../components/chat-activity.tsx';
 import { MarkdownMediaProvider } from '../components/markdown-context.tsx';
 import { EmptyState, SignedOut, SkeletonRows } from '../components/parts.tsx';
-import { RichText } from '../components/rich-text.tsx';
 import {
-  FoldableRegion,
-  railHeadingClass,
-  TaskFilePreviewDialog,
-  TaskInfoSection,
+  DiffCounts,
+  TaskArtifactWorkbench,
+  TaskInlineArtifactCards,
+  type ArtifactTab,
+  type ArtifactWorkbenchState,
+  type QuotedDiffLine,
+} from '../components/task-artifacts.tsx';
+import {
+  TaskHeaderMetaStrip,
   TaskRecoveryCard,
   TaskStickyBar,
   TaskWatchdogBanner,
 } from '../components/task-detail-parts.tsx';
-import {
-  TaskSessionBlockItem,
-  TaskStepsInfoRow,
-  TaskTurnUserBubble,
-} from '../components/task-session-blocks.tsx';
-import {
-  ended,
-  extractTaskResearchData,
-  formatResearchSourceMeta,
-  StatusWord,
-} from '../components/task-parts.tsx';
-import { TaskReposCard } from '../components/task-repos-card.tsx';
 import { TaskNextCard } from '../components/task-next-card.tsx';
-import { useShell } from '../lib/shell-context.ts';
+import { ended, extractTaskResearchData, StatusWord } from '../components/task-parts.tsx';
+import { TaskSessionBlockItem, TaskTurnUserBubble } from '../components/task-session-blocks.tsx';
 import {
   Alert,
   AttachmentGallery,
-  backdropClass,
   BackLink,
   Button,
   cardClass,
   CollapsibleText,
-  dialogPopupMotionClass,
   ImagePreviewDialog,
   OfflineBanner,
   ScrollToBottomButton,
-  SegmentedControl,
   useScrollAway,
   useSettle,
   WorkingRing,
-  type SettleGuard,
 } from '../components/ui.tsx';
 import {
   ACCEPTED_CHAT_ATTACHMENTS,
@@ -148,6 +125,7 @@ import {
   type PagePlace,
 } from '../lib/router.ts';
 import { useSettledCards } from '../lib/settled-cards.ts';
+import { useShell } from '../lib/shell-context.ts';
 import { duration } from '../lib/time.ts';
 import { useNow } from '../lib/use-now.ts';
 import { setAssistantPrefill } from './chat.tsx';
@@ -164,7 +142,7 @@ const THINKING_LABELS = {
   ultra: 'thinking.ultra',
 } as const;
 
-const TWO_COL_MIN_WIDTH = 920;
+const SPLIT_MIN_WIDTH = 920;
 
 function formatThinking(level: string): string {
   const key = THINKING_LABELS[level as keyof typeof THINKING_LABELS];
@@ -378,7 +356,7 @@ function useWorkspaceFiles(task: Task | undefined): TaskFile[] | undefined {
   return files;
 }
 
-/** Read task-scoped startup proposal/approval audit entry for the task detail metadata section (#183). */
+/** Read task-scoped startup proposal/approval audit entry for header metadata (#183). */
 function useTaskStartupAudit(task: Task | undefined, initial?: AuditEntry): AuditEntry | undefined {
   const [entry, setEntry] = useState<AuditEntry | undefined>(initial);
   const id = task?.id;
@@ -463,12 +441,6 @@ export function parseDiffStatFiles(raw: string | undefined): ParsedDiff {
   return { files, added: totalAdded, removed: totalRemoved };
 }
 
-function splitFilePath(path: string): { name: string; dir: string } {
-  const idx = path.lastIndexOf('/');
-  if (idx < 0) return { name: path, dir: '' };
-  return { name: path.slice(idx + 1), dir: path.slice(0, idx + 1) };
-}
-
 /** Soft-amber short approval card for phone task detail (PhoneTask, Today redesign §5.2/§5.6). */
 function PhoneTaskApprovalCard({ approval }: { approval: Approval }) {
   const irreversible = approval.confirmFloor || !approval.reversible;
@@ -507,619 +479,6 @@ function PhoneTaskApprovalCard({ approval }: { approval: Approval }) {
   );
 }
 
-/** Files listed before "查看全部" in a task's changes. */
-const DIFF_FILES_SHOWN = 5;
-
-/** A changed file on one line: its name, then its folder muted; the whole path on hover. */
-const diffFileNameClass = 'flex min-w-0 flex-1 items-baseline gap-2 font-mono text-secondary';
-
-function DiffCounts({ added, removed }: { added: number; removed: number }) {
-  if (added === 0 && removed === 0) return null;
-  return (
-    <span className="inline-flex shrink-0 items-center gap-2 font-mono text-secondary tabular-nums">
-      {added > 0 && <span className="text-diff-added">+{added}</span>}
-      {removed > 0 && <span className="text-diff-removed">−{removed}</span>}
-    </span>
-  );
-}
-
-function isMarkdownDiffFile(file: Pick<DiffFile, 'path' | 'status'>): boolean {
-  const lower = file.path.toLowerCase();
-  return (lower.endsWith('.md') || lower.endsWith('.markdown')) && file.status !== 'deleted';
-}
-
-function PatchBlock({
-  lines,
-  unbounded = false,
-  wrapLines = false,
-}: {
-  lines: string[];
-  unbounded?: boolean;
-  wrapLines?: boolean;
-}) {
-  const parsed = useMemo(() => parseDiffLines(lines), [lines]);
-  return (
-    <div
-      tabIndex={0}
-      className={
-        'bg-surface-sunken py-2 font-mono text-caption ' +
-        (wrapLines ? 'overflow-x-hidden ' : 'overflow-x-auto ') +
-        (unbounded ? '' : 'max-h-96 overflow-y-auto')
-      }
-    >
-      <div className={wrapLines ? 'min-w-0' : 'min-w-max'}>
-        {parsed.map((line, i) => {
-          const rowCls =
-            line.kind === 'add'
-              ? 'bg-diff-added/10 text-diff-added'
-              : line.kind === 'remove'
-                ? 'bg-diff-removed/10 text-diff-removed'
-                : line.kind === 'hunk'
-                  ? 'bg-surface-card/60 text-text-muted'
-                  : 'text-text-primary';
-          return (
-            <div key={i} className={`flex px-2 leading-5 ${rowCls}`}>
-              <span
-                aria-hidden
-                className="w-9 shrink-0 pr-2 text-right text-text-muted/70 select-none"
-              >
-                {line.oldNum ?? ''}
-              </span>
-              <span
-                aria-hidden
-                className="w-9 shrink-0 pr-3 text-right text-text-muted/70 select-none"
-              >
-                {line.newNum ?? ''}
-              </span>
-              <span
-                className={
-                  wrapLines
-                    ? 'min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]'
-                    : 'whitespace-pre'
-                }
-              >
-                {line.text || ' '}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-type PreviewCacheEntry =
-  | { state: 'loading' }
-  | { state: 'ready'; file: TaskFileContent }
-  | { state: 'error'; message: string };
-
-function DiffFileBody({
-  file,
-  unbounded = false,
-  previewMode,
-  previewEntry,
-}: {
-  file: DiffFile;
-  unbounded?: boolean;
-  previewMode: boolean;
-  previewEntry?: PreviewCacheEntry | undefined;
-}) {
-  const canPreviewMd = isMarkdownDiffFile(file);
-  if (canPreviewMd && previewMode) {
-    return (
-      <div
-        className={
-          'min-w-0 border-t border-line bg-surface-card p-5 ' +
-          (!unbounded ? 'max-h-96 overflow-y-auto' : '')
-        }
-      >
-        {!previewEntry || previewEntry.state === 'loading' ? (
-          <p className="inline-flex items-center gap-2 text-caption text-text-muted">
-            <WorkingRing size="xs" tone="accent" />
-            {t('task.diffLoadingPreview')}
-          </p>
-        ) : previewEntry.state === 'error' ? (
-          <p className="text-caption text-status-failed">{previewEntry.message}</p>
-        ) : (
-          <>
-            <RichText>{previewEntry.file.content}</RichText>
-            {previewEntry.file.truncated && (
-              <p className="mt-3 text-caption text-text-muted">{t('task.filesTruncated')}</p>
-            )}
-          </>
-        )}
-      </div>
-    );
-  }
-  return <PatchBlock lines={file.lines} unbounded={unbounded} wrapLines={isProseFile(file.path)} />;
-}
-
-function MdModeToggle({
-  previewMode,
-  onTogglePreview,
-}: {
-  previewMode: boolean;
-  onTogglePreview: (mode: boolean) => void;
-}) {
-  return (
-    <SegmentedControl
-      surface="page"
-      aria-label={t('task.diffPreviewMode')}
-      value={previewMode ? 'preview' : 'source'}
-      onChange={(next) => onTogglePreview(next === 'preview')}
-      options={[
-        { value: 'source', label: t('task.diffSourceMode') },
-        { value: 'preview', label: t('task.diffPreviewMode') },
-      ]}
-      className="shrink-0"
-    />
-  );
-}
-
-function DiffFileSection({
-  file,
-  isOpen,
-  onToggle,
-  unbounded = false,
-  previewMode,
-  onTogglePreview,
-  previewEntry,
-  sectionRef,
-}: {
-  file: DiffFile;
-  isOpen: boolean;
-  onToggle: () => void;
-  unbounded?: boolean;
-  previewMode: boolean;
-  onTogglePreview: (mode: boolean) => void;
-  previewEntry?: PreviewCacheEntry | undefined;
-  sectionRef?: ((el: HTMLDivElement | null) => void) | undefined;
-}) {
-  const canPreviewMd = isMarkdownDiffFile(file);
-  const statusLabel =
-    file.status === 'added'
-      ? t('task.diffAddedBadge')
-      : file.status === 'deleted'
-        ? t('task.diffDeletedBadge')
-        : undefined;
-
-  return (
-    <div ref={sectionRef}>
-      <div className="flex min-h-11 flex-wrap items-center gap-2 bg-surface-card px-4 py-1 transition-colors hover:bg-surface-sunken">
-        <button
-          type="button"
-          aria-expanded={isOpen}
-          onClick={onToggle}
-          className="flex min-h-11 min-w-0 flex-1 items-center gap-3 py-2 text-left text-secondary"
-        >
-          <span className="min-w-0 flex-1 font-mono break-all text-text-primary" title={file.path}>
-            {file.path}
-          </span>
-          {statusLabel && (
-            <span
-              className={
-                'shrink-0 rounded-mark px-1.5 py-0.5 text-caption ' +
-                (file.status === 'added'
-                  ? 'bg-diff-added/10 text-diff-added'
-                  : 'bg-diff-removed/10 text-diff-removed')
-              }
-            >
-              {statusLabel}
-            </span>
-          )}
-          <DiffCounts added={file.added} removed={file.removed} />
-        </button>
-        {canPreviewMd && isOpen && (
-          <MdModeToggle previewMode={previewMode} onTogglePreview={onTogglePreview} />
-        )}
-      </div>
-      {isOpen && (
-        <DiffFileBody
-          file={file}
-          unbounded={unbounded}
-          previewMode={previewMode}
-          previewEntry={previewEntry}
-        />
-      )}
-    </div>
-  );
-}
-
-/**
- * Per-file collapsible DiffView (DESIGN 4): shows file count + diff.added/diff.removed totals in
- * its header, adapts to container width via `@container task`, opens directly into the fullscreen
- * modal at the clicked file when placed in the desktop right rail, and folds inline in single-col.
- */
-function DiffView({
-  taskId,
-  diff,
-  parsed,
-  taskTitle,
-  openModalSignal = 0,
-  preferModalInRail = false,
-}: {
-  taskId: string;
-  diff: TaskDiff;
-  parsed: ParsedDiff;
-  taskTitle: string;
-  openModalSignal?: number;
-  /** When true (two-column right rail), clicking a file opens fullscreen jumped to that file. */
-  preferModalInRail?: boolean;
-}) {
-  const [fullscreen, setFullscreen] = useState(false);
-  const [showAllFiles, setShowAllFiles] = useState(false);
-  const [openFiles, setOpenFiles] = useState<Record<string, boolean>>({});
-  const [modalOpenFiles, setModalOpenFiles] = useState<Record<string, boolean>>({});
-  const [previewModes, setPreviewModes] = useState<Record<string, boolean>>({});
-  const [previewCache, setPreviewCache] = useState<Record<string, PreviewCacheEntry>>({});
-  const requestedPreviewsRef = useRef<Set<string>>(new Set());
-  const modalFileRefs = useRef<Record<string, HTMLDivElement | null>>({});
-
-  useEffect(() => {
-    if (openModalSignal > 0) setFullscreen(true);
-  }, [openModalSignal]);
-
-  useEffect(() => {
-    requestedPreviewsRef.current = new Set();
-    setPreviewCache({});
-    setPreviewModes({});
-    setShowAllFiles(false);
-  }, [taskId, diff.patch]);
-
-  const loadPreview = (path: string) => {
-    if (requestedPreviewsRef.current.has(path)) return;
-    requestedPreviewsRef.current.add(path);
-    setPreviewCache((prev) => ({ ...prev, [path]: { state: 'loading' } }));
-    void taskFile(taskId, path).then((res) => {
-      setPreviewCache((prev) => ({
-        ...prev,
-        [path]: res.ok
-          ? { state: 'ready', file: res.value }
-          : { state: 'error', message: res.message ?? t('task.filesNotFound') },
-      }));
-    });
-  };
-
-  // Automatically fetch rendered Markdown for any opened file whose effective mode is preview
-  // (including newly added `.md`/`.markdown` files that default to preview per DESIGN 4).
-  useEffect(() => {
-    for (let idx = 0; idx < parsed.files.length; idx++) {
-      const file = parsed.files[idx]!;
-      if (!isMarkdownDiffFile(file)) continue;
-      const preview = previewModes[file.path] ?? defaultDiffPreviewMode(file);
-      if (!preview) continue;
-      const openInline = !preferModalInRail && Boolean(openFiles[file.path]);
-      const openInModal =
-        fullscreen && (modalOpenFiles[file.path] ?? (parsed.files.length <= 6 || idx < 3));
-      if (openInline || openInModal) {
-        loadPreview(file.path);
-      }
-    }
-  }, [
-    fullscreen,
-    openFiles,
-    modalOpenFiles,
-    previewModes,
-    parsed.files,
-    preferModalInRail,
-    taskId,
-    diff.patch,
-  ]);
-
-  const hasFiles = parsed.files.length > 0;
-  const hasPatch = Boolean(diff.patch.trim()) && parsed.files.some((f) => f.lines.length > 0);
-  if (!hasFiles && !diff.stat && !diff.patch) return null;
-
-  const effectivePreviewMode = (file: DiffFile) =>
-    previewModes[file.path] ?? defaultDiffPreviewMode(file);
-
-  const setFilePreviewMode = (path: string, mode: boolean) => {
-    setPreviewModes((prev) => ({ ...prev, [path]: mode }));
-    if (mode) loadPreview(path);
-  };
-
-  const isInlineOpen = (path: string) => openFiles[path] ?? false;
-  const toggleInlineFile = (path: string) =>
-    setOpenFiles((prev) => ({ ...prev, [path]: !isInlineOpen(path) }));
-
-  const defaultModalExpanded = (idx: number) => parsed.files.length <= 6 || idx < 3;
-  const isModalOpen = (path: string, idx: number) =>
-    modalOpenFiles[path] ?? defaultModalExpanded(idx);
-  const toggleModalFile = (path: string, idx: number) =>
-    setModalOpenFiles((prev) => ({ ...prev, [path]: !isModalOpen(path, idx) }));
-
-  const allModalExpanded =
-    hasFiles && parsed.files.every((file, idx) => isModalOpen(file.path, idx));
-  const toggleAllModal = () => {
-    const next = !allModalExpanded;
-    const map: Record<string, boolean> = {};
-    for (const file of parsed.files) map[file.path] = next;
-    setModalOpenFiles(map);
-  };
-
-  const jumpToModalFile = (path: string) => {
-    setModalOpenFiles((prev) => ({ ...prev, [path]: true }));
-    requestAnimationFrame(() => {
-      const reduced =
-        typeof window !== 'undefined' &&
-        Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-      modalFileRefs.current[path]?.scrollIntoView({
-        behavior: reduced ? 'auto' : 'smooth',
-        block: 'start',
-      });
-    });
-  };
-
-  const handleFilePress = (path: string) => {
-    if (preferModalInRail && hasPatch) {
-      setFullscreen(true);
-      setModalOpenFiles((prev) => ({ ...prev, [path]: true }));
-      window.setTimeout(() => jumpToModalFile(path), 60);
-      return;
-    }
-    toggleInlineFile(path);
-  };
-
-  const renderFiles = (inModal: boolean) => (
-    <div className="divide-y divide-line">
-      {hasFiles ? (
-        parsed.files.map((file, idx) => (
-          <DiffFileSection
-            key={file.path}
-            file={file}
-            isOpen={inModal ? isModalOpen(file.path, idx) : isInlineOpen(file.path)}
-            onToggle={() =>
-              inModal ? toggleModalFile(file.path, idx) : toggleInlineFile(file.path)
-            }
-            unbounded={inModal}
-            previewMode={effectivePreviewMode(file)}
-            onTogglePreview={(mode) => setFilePreviewMode(file.path, mode)}
-            previewEntry={previewCache[file.path]}
-            sectionRef={
-              inModal
-                ? (el) => {
-                    modalFileRefs.current[file.path] = el;
-                  }
-                : undefined
-            }
-          />
-        ))
-      ) : (
-        <div className="p-4">
-          {diff.stat && (
-            <pre
-              tabIndex={0}
-              className="overflow-x-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption whitespace-pre text-text-secondary"
-            >
-              {diff.stat}
-            </pre>
-          )}
-        </div>
-      )}
-      {diff.truncated && (
-        <p className="px-4 py-2 text-caption text-text-muted">{t('task.diffTruncated')}</p>
-      )}
-    </div>
-  );
-
-  return (
-    <>
-      <section aria-label={t('task.p4.changesTitle')} className="flex min-w-0 flex-col gap-2">
-        <div className="flex min-h-9 flex-wrap items-center justify-between gap-2 px-1 tablet:px-0">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-            <h2 className="text-secondary font-semibold text-text-secondary">
-              {hasFiles
-                ? `${t('task.p4.changesTitle')} · ${t('task.p4.diffSummary', { count: parsed.files.length })}`
-                : t('task.p4.changesTitle')}
-            </h2>
-            {hasFiles && <DiffCounts added={parsed.added} removed={parsed.removed} />}
-          </div>
-          {hasPatch && (
-            <button
-              type="button"
-              onClick={() => setFullscreen(true)}
-              aria-label={t('task.diffFullscreen')}
-              title={t('task.diffFullscreen')}
-              className="inline-flex min-h-11 items-center gap-1.5 rounded-button px-2.5 text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-            >
-              <GitDiff aria-hidden size={16} />
-              <span>{t('task.diffViewFull')}</span>
-            </button>
-          )}
-        </div>
-
-        {/* File list: one line per file (name, then its folder muted), the first few only */}
-        <div className="flex min-w-0 flex-col divide-y divide-line overflow-hidden rounded-card bg-surface-card tablet:rounded-none tablet:border-y tablet:border-line tablet:bg-transparent">
-          {hasFiles ? (
-            (showAllFiles ? parsed.files : parsed.files.slice(0, DIFF_FILES_SHOWN)).map((file) => {
-              const { name, dir } = splitFilePath(file.path);
-              const expandable = file.lines.length > 0;
-              const isOpen = expandable && !preferModalInRail && isInlineOpen(file.path);
-              const canPreviewMd = expandable && isMarkdownDiffFile(file);
-              const previewMode = effectivePreviewMode(file);
-              return (
-                <div key={file.path} className="min-w-0">
-                  <div className="flex min-h-11 flex-wrap items-center gap-2 px-4 py-1 tablet:px-0">
-                    {expandable ? (
-                      <button
-                        type="button"
-                        aria-expanded={preferModalInRail ? undefined : isOpen}
-                        onClick={() => handleFilePress(file.path)}
-                        className="flex min-h-11 min-w-0 flex-1 items-center gap-3 py-2 text-left transition-opacity hover:opacity-80"
-                      >
-                        <span className={diffFileNameClass} title={file.path}>
-                          <span className="min-w-0 shrink truncate text-text-primary">{name}</span>
-                          {dir && (
-                            <span className="min-w-0 flex-1 truncate text-caption text-text-muted">
-                              {dir}
-                            </span>
-                          )}
-                        </span>
-                        <DiffCounts added={file.added} removed={file.removed} />
-                      </button>
-                    ) : (
-                      <div className="flex min-h-11 min-w-0 flex-1 items-center gap-3 py-2">
-                        <span className={diffFileNameClass} title={file.path}>
-                          <span className="min-w-0 shrink truncate text-text-primary">{name}</span>
-                          {dir && (
-                            <span className="min-w-0 flex-1 truncate text-caption text-text-muted">
-                              {dir}
-                            </span>
-                          )}
-                        </span>
-                        <DiffCounts added={file.added} removed={file.removed} />
-                      </div>
-                    )}
-                    {canPreviewMd && isOpen && (
-                      <MdModeToggle
-                        previewMode={previewMode}
-                        onTogglePreview={(mode) => setFilePreviewMode(file.path, mode)}
-                      />
-                    )}
-                  </div>
-                  {isOpen && (
-                    <div className="mx-4 mb-3 overflow-hidden rounded-row border border-line tablet:mx-0">
-                      <DiffFileBody
-                        file={file}
-                        previewMode={previewMode}
-                        previewEntry={previewCache[file.path]}
-                      />
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          ) : (
-            <div className="p-4 tablet:px-0">
-              {diff.stat && (
-                <pre
-                  tabIndex={0}
-                  className="overflow-x-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption whitespace-pre text-text-secondary"
-                >
-                  {diff.stat}
-                </pre>
-              )}
-            </div>
-          )}
-          {hasFiles && parsed.files.length > DIFF_FILES_SHOWN && !showAllFiles && (
-            <button
-              type="button"
-              onClick={() =>
-                preferModalInRail && hasPatch ? setFullscreen(true) : setShowAllFiles(true)
-              }
-              className="flex min-h-11 items-center gap-1 px-4 text-left text-secondary font-medium text-text-secondary transition-colors hover:text-text-primary tablet:px-0"
-            >
-              {t('task.p4.diffShowAll', { count: parsed.files.length })}
-              <CaretRight aria-hidden size={16} />
-            </button>
-          )}
-          {diff.truncated && (
-            <p className="px-4 py-2 text-caption text-text-muted tablet:px-0">
-              {t('task.diffTruncated')}
-            </p>
-          )}
-        </div>
-      </section>
-
-      <Dialog.Root open={fullscreen} onOpenChange={setFullscreen}>
-        <Dialog.Portal>
-          <Dialog.Backdrop className={backdropClass} />
-          <Dialog.Popup
-            className={`fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[min(calc(100vw-32px),960px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-sheet border border-line bg-surface-card text-text-primary shadow-overlay ${dialogPopupMotionClass}`}
-          >
-            <div className="flex min-h-14 items-center justify-between gap-3 border-b border-line px-4">
-              <div className="min-w-0">
-                <Dialog.Title className="truncate font-semibold">{taskTitle}</Dialog.Title>
-                {hasFiles && (
-                  <p className="inline-flex items-center gap-2 text-caption text-text-muted">
-                    <span>{t('task.diffFilesCount', { count: parsed.files.length })}</span>
-                    <DiffCounts added={parsed.added} removed={parsed.removed} />
-                  </p>
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {parsed.files.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={toggleAllModal}
-                    className="min-h-11 rounded-button px-3 text-caption font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-                  >
-                    {t(allModalExpanded ? 'task.diffCollapseAll' : 'task.diffExpandAll')}
-                  </button>
-                )}
-                <Dialog.Close
-                  aria-label={t('detail.close')}
-                  title={t('detail.close')}
-                  className="flex size-11 shrink-0 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-                >
-                  <X aria-hidden size={20} />
-                </Dialog.Close>
-              </div>
-            </div>
-            {parsed.files.length > 1 && (
-              <nav
-                aria-label={t('task.diffJumpToFile')}
-                className="pa-no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-4 py-2"
-              >
-                {parsed.files.map((file) => {
-                  const name = file.path.split('/').at(-1) ?? file.path;
-                  return (
-                    <button
-                      key={file.path}
-                      type="button"
-                      title={file.path}
-                      onClick={() => jumpToModalFile(file.path)}
-                      className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-button border border-line bg-surface-card px-2.5 text-caption transition-colors hover:bg-surface-sunken"
-                    >
-                      <span className="max-w-44 truncate font-mono text-text-primary">{name}</span>
-                      <DiffCounts added={file.added} removed={file.removed} />
-                    </button>
-                  );
-                })}
-              </nav>
-            )}
-            <div className="flex-1 overflow-y-auto">{renderFiles(true)}</div>
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
-    </>
-  );
-}
-
-function CardFoldToggle({
-  expanded,
-  label,
-  edge,
-  onToggle,
-}: {
-  expanded: boolean;
-  label: string;
-  edge: 'top' | 'bottom';
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      aria-expanded={expanded}
-      onClick={onToggle}
-      className={
-        'flex min-h-11 w-full cursor-pointer items-center gap-2 px-4 text-left text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary tablet:px-5 ' +
-        (edge === 'top' ? 'border-b border-line' : 'border-t border-line')
-      }
-    >
-      <CaretDown
-        aria-hidden
-        size={16}
-        className={
-          'shrink-0 text-text-muted transition-transform motion-reduce:transition-none ' +
-          (expanded ? 'rotate-180' : '')
-        }
-      />
-      <span>{label}</span>
-    </button>
-  );
-}
-
 /** Fallback interim findings shown only when a research task was stopped before any prose reply. */
 function ResearchFindingsCard({ data }: { data: TaskResearch }) {
   const findings = data.findings ?? [];
@@ -1148,207 +507,6 @@ function ResearchFindingsCard({ data }: { data: TaskResearch }) {
   );
 }
 
-/**
- * Read sources section in the right context rail (DESIGN 4): stays inspectable even after a task
- * finishes (collapsed behind a quiet one-line summary once ended/waiting, windowed while running).
- * External http(s) URLs open in a new tab/browser; workspace files open the inline file preview.
- */
-function ResearchSourcesCard({
-  taskId,
-  data,
-  canPreviewWorkspace,
-  hasRepository,
-  workspaceFiles,
-  collapsedByDefault = false,
-  resetKey,
-}: {
-  taskId: string;
-  data: TaskResearch;
-  canPreviewWorkspace: boolean;
-  hasRepository: boolean;
-  workspaceFiles?: TaskFile[] | undefined;
-  collapsedByDefault?: boolean;
-  resetKey?: string | undefined;
-}) {
-  const [sectionOpen, setSectionOpen] = useState(!collapsedByDefault);
-  const [sourcesExpanded, setSourcesExpanded] = useState(false);
-  const [preview, setPreview] = useState<TaskFileContent | undefined>();
-  const [loadingPath, setLoadingPath] = useState<string | undefined>();
-  const [error, setError] = useState<string | undefined>();
-
-  useEffect(() => {
-    setSectionOpen(!collapsedByDefault);
-    setSourcesExpanded(false);
-    setPreview(undefined);
-    setLoadingPath(undefined);
-    setError(undefined);
-  }, [resetKey, collapsedByDefault]);
-
-  const sources = data.sources ?? [];
-  const sourcesWindow = useMemo(() => selectTaskSourcesWindow(sources.length), [sources.length]);
-  if (sources.length === 0) return null;
-
-  const visibleSources = sourcesWindow.foldable
-    ? sources.slice(0, sourcesWindow.visibleCount)
-    : sources;
-  const hiddenSources = sourcesWindow.foldable ? sources.slice(sourcesWindow.visibleCount) : [];
-
-  const openFile = async (path: string) => {
-    setLoadingPath(path);
-    setError(undefined);
-    const res = await taskFile(taskId, path);
-    setLoadingPath(undefined);
-    if (res.ok) setPreview(res.value);
-    else setError(res.message ?? t('task.filesNotFound'));
-  };
-
-  const renderSourceRow = (src: NonNullable<TaskResearch['sources']>[number], idx: number) => {
-    const externalUrl = safeSourceExternalUrl(src.url);
-    if (externalUrl) {
-      return (
-        <a
-          key={idx}
-          href={externalUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={t('task.p4.sourceOpenExternal', { ref: src.ref })}
-          className="group flex min-h-11 items-center justify-between gap-2 px-4 py-2 transition-colors hover:bg-surface-sunken"
-        >
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="min-w-0 font-mono text-secondary [overflow-wrap:anywhere] text-text-primary transition-colors group-hover:text-accent">
-              {src.ref}
-            </span>
-            <span className="min-w-0 text-caption [overflow-wrap:anywhere] text-text-secondary">
-              {formatResearchSourceMeta(src)}
-            </span>
-          </span>
-          <ArrowSquareOut
-            aria-hidden
-            size={16}
-            className="shrink-0 text-text-muted transition-colors group-hover:text-accent"
-          />
-        </a>
-      );
-    }
-
-    const previewPath = previewableSourceFilePath(src, {
-      canPreviewWorkspace,
-      workspaceFiles,
-      hasRepository,
-    });
-    if (previewPath) {
-      const busy = loadingPath === previewPath;
-      return (
-        <button
-          key={idx}
-          type="button"
-          disabled={busy}
-          aria-busy={busy || undefined}
-          aria-label={t('task.p4.sourcePreviewFile', { ref: src.ref })}
-          onClick={() => void openFile(previewPath)}
-          className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 px-4 py-2 text-left transition-colors hover:bg-surface-sunken disabled:opacity-60"
-        >
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="min-w-0 font-mono text-secondary [overflow-wrap:anywhere] text-text-primary">
-              {src.ref}
-            </span>
-            <span className="min-w-0 text-caption [overflow-wrap:anywhere] text-text-secondary">
-              {busy ? t('common.loading') : formatResearchSourceMeta(src)}
-            </span>
-          </span>
-          {busy ? (
-            <WorkingRing size="sm" tone="accent" />
-          ) : (
-            <FileText
-              aria-hidden
-              size={16}
-              className="shrink-0 text-text-muted transition-colors group-hover:text-text-primary"
-            />
-          )}
-        </button>
-      );
-    }
-
-    return (
-      <div key={idx} className="flex min-h-11 flex-col justify-center gap-0.5 px-4 py-2">
-        <span className="min-w-0 font-mono text-secondary [overflow-wrap:anywhere] text-text-primary">
-          {src.ref}
-        </span>
-        <span className="min-w-0 text-caption [overflow-wrap:anywhere] text-text-secondary">
-          {formatResearchSourceMeta(src)}
-        </span>
-      </div>
-    );
-  };
-
-  return (
-    <>
-      <section
-        aria-label={t('task.p4.sourcesTitle', { count: sources.length })}
-        className="flex min-w-0 flex-col gap-2"
-      >
-        <h2 className={railHeadingClass}>{t('task.p4.sourcesTitle', { count: sources.length })}</h2>
-        <Alert message={error} />
-
-        {collapsedByDefault && !sectionOpen ? (
-          <button
-            type="button"
-            aria-expanded={false}
-            onClick={() => setSectionOpen(true)}
-            className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-card bg-surface-card px-4 text-left text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary tablet:border tablet:border-line"
-          >
-            <span>{t('task.p4.sourcesCollapsedHint', { count: sources.length })}</span>
-            <CaretDown aria-hidden size={16} className="shrink-0 text-text-muted" />
-          </button>
-        ) : sourcesWindow.foldable ? (
-          <div className="overflow-hidden rounded-card bg-surface-card tablet:border tablet:border-line">
-            {sourcesExpanded && (
-              <CardFoldToggle
-                edge="top"
-                expanded
-                label={t('task.p4.sectionCollapse')}
-                onToggle={() => setSourcesExpanded(false)}
-              />
-            )}
-            <div className="py-1">
-              <div className="divide-y divide-line">
-                {visibleSources.map((src, idx) => renderSourceRow(src, idx))}
-              </div>
-              <FoldableRegion hidden={!sourcesExpanded} onReveal={() => setSourcesExpanded(true)}>
-                <div className="divide-y divide-line border-t border-line">
-                  {hiddenSources.map((src, idx) =>
-                    renderSourceRow(src, sourcesWindow.visibleCount + idx),
-                  )}
-                </div>
-              </FoldableRegion>
-            </div>
-            <CardFoldToggle
-              edge="bottom"
-              expanded={sourcesExpanded}
-              label={
-                sourcesExpanded
-                  ? t('task.p4.sectionCollapse')
-                  : t('task.p4.sourcesExpandMore', { count: sourcesWindow.hiddenCount })
-              }
-              onToggle={() => setSourcesExpanded((v) => !v)}
-            />
-          </div>
-        ) : (
-          <div className="divide-y divide-line overflow-hidden rounded-card bg-surface-card py-1 tablet:border tablet:border-line">
-            {sources.map((src, idx) => renderSourceRow(src, idx))}
-          </div>
-        )}
-      </section>
-
-      <TaskFilePreviewDialog
-        taskId={taskId}
-        preview={preview}
-        onClose={() => setPreview(undefined)}
-      />
-    </>
-  );
-}
-
 interface PendingTaskAttachment {
   key: number;
   kind: 'image' | 'file';
@@ -1360,20 +518,33 @@ interface PendingTaskAttachment {
 }
 
 /**
- * Fixed bottom composer on Task detail (DESIGN 4, 8; Task.dc.html / TaskState.dc.html).
- * Always targets this task; sits outside the scroll area so cards are never clipped.
+ * Fixed bottom composer on Task detail (DESIGN 4, 8):
+ * Merges 1-click Stop (■) and Send (↑) into the single right circular action button (matching
+ * Conversation's unified composer), and supports quoting Diff lines (`+ 提问`) cleanly.
  */
 function TaskComposer({
   task,
   offline,
   isPhone,
   embedded = false,
+  canStop = false,
+  stopping = false,
+  quotedLine,
+  focusToken = 0,
+  onStop,
+  onClearQuote,
   onSent,
 }: {
   task: Task;
   offline: boolean;
   isPhone: boolean;
   embedded?: boolean;
+  canStop?: boolean;
+  stopping?: boolean;
+  quotedLine?: QuotedDiffLine | null;
+  focusToken?: number;
+  onStop?: () => void;
+  onClearQuote?: () => void;
   onSent?: (sent: { text: string; startedTurn: boolean; attachments?: ChatAttachment[] }) => void;
 }) {
   const [text, setText] = useState('');
@@ -1389,11 +560,19 @@ function TaskComposer({
   const itemsRef = useRef<PendingTaskAttachment[]>(items);
   itemsRef.current = items;
   const { panelFocusToken } = useShell();
+
   useEffect(() => {
     if (embedded && panelFocusToken && panelFocusToken > 0) {
       textareaRef.current?.focus();
     }
   }, [embedded, panelFocusToken]);
+
+  useEffect(() => {
+    if (focusToken > 0) {
+      textareaRef.current?.focus();
+    }
+  }, [focusToken]);
+
   useEffect(() => {
     return () => {
       for (const item of itemsRef.current) {
@@ -1401,6 +580,7 @@ function TaskComposer({
       }
     };
   }, []);
+
   const over = ended(task);
   const uploading = items.some((item) => item.status === 'uploading');
   const readyItems = items.filter(
@@ -1408,6 +588,7 @@ function TaskComposer({
       item.status === 'ready' && item.attachment !== undefined,
   );
   const hasDraft = text.trim().length > 0 || readyItems.length > 0;
+  const showStopAction = canStop && !hasDraft && !uploading && !sending;
   const blocked = over && task.canRunAgain === false;
   const canAddMore = !offline && !sending && !blocked && items.length < MAX_ATTACHMENTS;
   const ready = hasDraft && !uploading && !sending && !offline;
@@ -1500,14 +681,18 @@ function TaskComposer({
   };
 
   const send = async (mode: 'queue' | 'interrupt') => {
-    const value = text.trim();
+    const rawValue = text.trim();
     if (sending || uploading || offline || blocked) return;
-    if (!value && readyItems.length === 0) return;
+    if (!rawValue && readyItems.length === 0) return;
+    const formattedValue =
+      rawValue && quotedLine
+        ? `\`${quotedLine.path}:${quotedLine.line}\`${quotedLine.code ? `\n> ${quotedLine.code}` : ''}\n\n${rawValue}`
+        : rawValue;
     const sentItems = readyItems;
     const attachmentIds = sentItems.map((item) => item.attachment.id);
     setSending(true);
     setError(undefined);
-    const result = await instructTask(task.id, value || undefined, {
+    const result = await instructTask(task.id, formattedValue || undefined, {
       mode,
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
     });
@@ -1518,10 +703,11 @@ function TaskComposer({
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
       setText('');
+      onClearQuote?.();
       setItems((prev) => prev.filter((item) => !sentKeys.has(item.key)));
       const allImages = sentItems.length > 0 && sentItems.every((item) => item.kind === 'image');
       const fallbackText =
-        value ||
+        formattedValue ||
         `[${t(allImages ? 'assistant.imageCount' : 'assistant.attachmentCount', {
           count: sentItems.length,
         })}]`;
@@ -1547,9 +733,30 @@ function TaskComposer({
   return (
     <div className="flex flex-col gap-2">
       <Alert message={error} />
+      {quotedLine && (
+        <div className="flex items-center justify-between gap-2 rounded-row border border-line bg-surface-sunken px-3 py-1.5 text-caption text-text-secondary">
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <Code aria-hidden size={14} className="shrink-0 text-accent" />
+            <span className="truncate font-mono text-text-primary">
+              {quotedLine.path}:{quotedLine.line}
+              {quotedLine.code ? `  ${quotedLine.code}` : ''}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={onClearQuote}
+            aria-label={t('task.artifact.removeQuote')}
+            title={t('task.artifact.removeQuote')}
+            className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-mark text-text-muted transition-colors hover:bg-surface-card hover:text-text-primary"
+          >
+            <X aria-hidden size={13} />
+          </button>
+        </div>
+      )}
       <form
         onSubmit={(event) => {
           event.preventDefault();
+          if (showStopAction) return;
           void send('queue');
         }}
         onDragOver={(event) => {
@@ -1686,13 +893,14 @@ function TaskComposer({
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (showStopAction) return;
                 event.preventDefault();
                 void send('queue');
               }
             }}
             className="max-h-32 min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2 py-2.5 text-body [field-sizing:content] placeholder:text-text-muted focus:outline-none disabled:opacity-60"
           />
-          {!over && hasDraft && (
+          {canStop && hasDraft && (
             <Button
               type="button"
               variant="ghost"
@@ -1706,21 +914,47 @@ function TaskComposer({
               )}
             </Button>
           )}
-          <button
-            type="submit"
-            disabled={!ready}
-            aria-busy={sending || undefined}
-            aria-label={sending ? t('assistant.sending') : t('task.composerSend')}
-            title={sending ? t('assistant.sending') : t('task.composerSend')}
-            className={
-              'flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors disabled:cursor-default ' +
-              (ready
-                ? 'bg-accent text-accent-on hover:opacity-90'
-                : 'bg-surface-sunken text-text-muted')
-            }
-          >
-            {sending ? <WorkingRing size="sm" tone="accent" /> : <ArrowUp aria-hidden size={20} />}
-          </button>
+          {showStopAction ? (
+            <button
+              type="button"
+              disabled={offline || stopping}
+              onClick={onStop}
+              data-composer-action="stop"
+              data-composer-icon="square"
+              aria-busy={stopping || undefined}
+              aria-label={stopping ? t('task.stopping') : t('task.stop')}
+              title={stopping ? t('task.stopping') : t('task.composerStop')}
+              className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-text-primary text-surface-card transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-50"
+            >
+              {stopping ? (
+                <WorkingRing size="sm" tone="muted" />
+              ) : (
+                <Stop weight="fill" aria-hidden size={16} />
+              )}
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!ready}
+              data-composer-action="send"
+              data-composer-icon="arrow"
+              aria-busy={sending || undefined}
+              aria-label={sending ? t('assistant.sending') : t('task.composerSend')}
+              title={sending ? t('assistant.sending') : t('task.composerSend')}
+              className={
+                'flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors disabled:cursor-default ' +
+                (ready
+                  ? 'bg-accent text-accent-on hover:opacity-90'
+                  : 'bg-surface-sunken text-text-muted')
+              }
+            >
+              {sending ? (
+                <WorkingRing size="sm" tone="accent" />
+              ) : (
+                <ArrowUp aria-hidden size={20} />
+              )}
+            </button>
+          )}
         </div>
       </form>
       <ImagePreviewDialog
@@ -1791,6 +1025,8 @@ export interface TaskPageProps {
   embedded?: boolean;
   /** Full page on wide screens, where the shell's top bar already carries the only Back link. */
   wide?: boolean;
+  /** Rendered inside the Living Quokka top bar shell (owns the single Back link on every width). */
+  inShell?: boolean;
   /** Optional explicit task draft store override (defaults to ShellContext.taskDraftStore). */
   taskDraftStore?: TaskDraftStore | undefined;
   /** Explicit origin override (defaults to current route origin). */
@@ -1809,6 +1045,7 @@ export function TaskPage({
   state,
   embedded = false,
   wide = false,
+  inShell = false,
   taskDraftStore: taskDraftStoreProp,
   from: fromProp,
   initialSteps,
@@ -1819,7 +1056,9 @@ export function TaskPage({
 }: TaskPageProps) {
   const { taskDraftStore: shellTaskDraftStore } = useShell();
   const taskDrafts = useTaskDrafts(id, taskDraftStoreProp ?? shellTaskDraftStore);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [workbench, setWorkbench] = useState<ArtifactWorkbenchState | null>(null);
+  const [quotedLine, setQuotedLine] = useState<QuotedDiffLine | null>(null);
+  const [composerFocusToken, setComposerFocusToken] = useState(0);
   const [browserFrom, setBrowserFrom] = useState<PagePlace | undefined>(() =>
     typeof window !== 'undefined' ? openedFrom() : undefined,
   );
@@ -1837,14 +1076,14 @@ export function TaskPage({
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const headerSentinelRef = useRef<HTMLDivElement>(null);
-  const [twoCol, setTwoCol] = useState(false);
+  const [canSplit, setCanSplit] = useState(false);
   const [headerStuck, setHeaderStuck] = useState(false);
 
-  // Measure container width so right-rail Ask Assistant and Diff click behavior match `@container task`.
+  // Measure container width so desktop split workbench activates cleanly at >=920px.
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const update = () => setTwoCol(el.clientWidth >= TWO_COL_MIN_WIDTH);
+    const update = () => setCanSplit(el.clientWidth >= SPLIT_MIN_WIDTH);
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
@@ -1868,7 +1107,20 @@ export function TaskPage({
     );
     io.observe(sentinel);
     return () => io.disconnect();
-  }, [id, hasTask]);
+  }, [id, hasTask, workbench !== null]);
+
+  // Close the zero-modal artifact workbench on Escape before the app shell navigates back.
+  useEffect(() => {
+    if (!workbench || typeof window === 'undefined') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setWorkbench(null);
+    };
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
+  }, [workbench]);
 
   const effectiveRoute = routeOf(`/tasks/${encodeURIComponent(id)}`, fromProp ?? browserFrom);
   const isPhone = useIsPhone();
@@ -1908,11 +1160,9 @@ export function TaskPage({
   const files = useWorkspaceFiles(task);
   const startupAudit = useTaskStartupAudit(task, initialStartupAudit);
 
-  const stopSettle = useSettle(settleNow ? { now: settleNow } : undefined);
   const cleanSettle = useSettle(settleNow ? { now: settleNow } : undefined);
   const actionSettle = useSettle(settleNow ? { now: settleNow } : undefined);
 
-  const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [confirmClean, setConfirmClean] = useState(false);
   const [rawLogOpen, setRawLogOpen] = useState(false);
@@ -1929,11 +1179,11 @@ export function TaskPage({
   }, [task?.queued, task?.status, optimisticQueued]);
   const [actionBusy, setActionBusy] = useState<string | undefined>();
   const [actionError, setActionError] = useState<string | undefined>();
-  // Cleanup failures show next to the cleanup button, which may sit in the side panel.
   const [cleanError, setCleanError] = useState<string | undefined>();
 
   useEffect(() => {
-    setConfirmStop(false);
+    setWorkbench(null);
+    setQuotedLine(null);
     setConfirmClean(false);
     setRawLogOpen(false);
     setActionError(undefined);
@@ -1955,6 +1205,23 @@ export function TaskPage({
     return avail[0]?.name;
   }, [state.settings, task]);
 
+  const hasDiff = Boolean(
+    effectiveDiff &&
+    parsedDiff &&
+    (parsedDiff.files.length > 0 || effectiveDiff.stat.trim() || effectiveDiff.patch.trim()),
+  );
+  const hasSources = Boolean(researchData?.sources && researchData.sources.length > 0);
+  const hasSteps = toolSteps.length > 0;
+  const hasArtifacts = hasDiff || hasSources;
+
+  // Keep workbench state consistent if diff/sources disappear (e.g., workspace cleanup).
+  useEffect(() => {
+    if (!workbench) return;
+    if (workbench.tab === 'diff' && !hasDiff) setWorkbench(null);
+    else if (workbench.tab === 'sources' && !hasSources) setWorkbench(null);
+    else if (workbench.tab === 'steps' && !hasSteps) setWorkbench(null);
+  }, [workbench, hasDiff, hasSources, hasSteps]);
+
   // Before the early returns below, so every render calls the same hooks.
   const { away: scrollAway, scrollToBottom } = useScrollAway(scrollRef, {
     resetKey: task?.id ?? '',
@@ -1966,6 +1233,15 @@ export function TaskPage({
     if (!scrollAwayRef.current && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
+  }, []);
+
+  const scrollStreamToEnd = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    el.scrollTo({ top: el.scrollHeight, behavior: reduced ? 'auto' : 'smooth' });
   }, []);
 
   if (!embedded && state.connection === 'signedOut') {
@@ -1995,10 +1271,11 @@ export function TaskPage({
   }
 
   const over = ended(task);
+  const canStopTask = !over && !isPendingNextTask(task);
   const offline = state.connection !== 'live';
   const Heading = embedded ? 'h2' : 'h1';
   const showAsk = canAskAssistant(state.assistant);
-  const githubRepo = isGithubRepo(task.repository) ? task.repository : undefined;
+  const hideLocalBack = embedded || wide || inShell;
 
   const effectiveBack = fromProp ?? backLinkTarget(effectiveRoute);
   const hasHistory = Boolean(fromProp ?? effectiveRoute.from);
@@ -2048,11 +1325,13 @@ export function TaskPage({
     return res.ok;
   };
 
-  const handleStopConfirm = () => {
+  // Direct 1-click Stop (no two-step confirmation, merged into the composer action button).
+  const handleStopNow = () => {
+    if (stopping || offline) return;
     setStopping(true);
+    setActionError(undefined);
     void stopTask(task.id).then((res) => {
       setStopping(false);
-      setConfirmStop(false);
       if (!res.ok) {
         setActionError(res.status === 0 ? t('task.instruct.offline') : res.message);
       }
@@ -2095,639 +1374,592 @@ export function TaskPage({
     navigateTo(PATHS.chat);
   };
 
+  const openWorkbench = (tab: ArtifactTab, index = 0) => {
+    setWorkbench({ tab, index });
+  };
+
+  const toggleDesktopArtifacts = () => {
+    if (workbench) {
+      setWorkbench(null);
+      return;
+    }
+    if (hasDiff) setWorkbench({ tab: 'diff', index: 0 });
+    else if (hasSources) setWorkbench({ tab: 'sources', index: 0 });
+  };
+
+  const handleQuoteLine = (quote: QuotedDiffLine) => {
+    setQuotedLine(quote);
+    setComposerFocusToken((n) => n + 1);
+  };
+
   const hasStreamProse = sessionStream.turns.some((entry) =>
     entry.blocks.some((block) => block.kind === 'text'),
   );
   const showStoppedResearchFindings = Boolean(
     researchData?.findings?.length && task.status === 'stopped' && !hasStreamProse,
   );
-  const showRail = !embedded && (!twoCol || inspectorOpen);
+
+  const showDesktopSplit = Boolean(!embedded && canSplit && workbench);
+  const showInPlaceWorkbench = Boolean((embedded || !canSplit) && workbench);
+
+  // Quiet header artifact toggle pill: ONLY on desktop wide container (Phone top-right stays empty!).
+  const desktopArtifactToggle =
+    !embedded && canSplit && hasArtifacts ? (
+      <button
+        type="button"
+        aria-expanded={Boolean(workbench)}
+        onClick={toggleDesktopArtifacts}
+        className={
+          'inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-button border px-2.5 text-caption font-medium transition-colors ' +
+          (workbench
+            ? 'border-accent/40 bg-accent-soft text-accent'
+            : 'border-line bg-surface-card text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+        }
+      >
+        <SidebarSimple aria-hidden size={15} />
+        {hasDiff && parsedDiff ? (
+          <>
+            <span>
+              {parsedDiff.files.length > 0
+                ? t('task.artifact.headerDiffToggle', { count: parsedDiff.files.length })
+                : t('task.p4.changesTitle')}
+            </span>
+            <DiffCounts added={parsedDiff.added} removed={parsedDiff.removed} />
+          </>
+        ) : (
+          <span>
+            {t('task.artifact.headerSourcesToggle', { count: researchData?.sources?.length ?? 0 })}
+          </span>
+        )}
+      </button>
+    ) : null;
+
+  const composerElement = (
+    <div
+      className={
+        'relative shrink-0 ' +
+        (embedded
+          ? 'border-t border-line bg-surface-page'
+          : 'bg-surface-grouped tablet:bg-surface-page')
+      }
+    >
+      {!showInPlaceWorkbench && scrollAway && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-[calc(100%+12px)] z-20">
+          <div
+            className={
+              embedded
+                ? 'w-full px-4'
+                : 'mx-auto w-full max-w-(--qk-reading-width) px-4 tablet:px-8'
+            }
+          >
+            <div className="flex justify-center">
+              <ScrollToBottomButton visible onClick={scrollToBottom} floating={false} />
+            </div>
+          </div>
+        </div>
+      )}
+      <div
+        className={
+          'qk-gutter-match ' +
+          (embedded
+            ? 'px-4 pt-2.5 pb-4'
+            : 'pt-2 pb-[calc(env(safe-area-inset-bottom)+14px)] tablet:pt-3 tablet:pb-5')
+        }
+      >
+        <div
+          className={
+            embedded ? 'w-full' : 'mx-auto w-full max-w-(--qk-reading-width) px-4 tablet:px-8'
+          }
+        >
+          <TaskComposer
+            task={task}
+            offline={offline}
+            isPhone={isPhone}
+            embedded={embedded}
+            canStop={canStopTask}
+            stopping={stopping}
+            quotedLine={quotedLine}
+            focusToken={composerFocusToken}
+            onStop={handleStopNow}
+            onClearQuote={() => setQuotedLine(null)}
+            onSent={({ text: sentText, startedTurn, attachments: sentAttachments }) => {
+              if (startedTurn) {
+                setTurns((prev) => {
+                  const base: TaskTurn[] =
+                    prev && prev.length > 0
+                      ? prev
+                      : [
+                          {
+                            num: 1,
+                            at: task.createdAt,
+                            prompt: task.goal,
+                            ...(task.summary ? { reply: task.summary } : {}),
+                            finishedAt: task.updatedAt,
+                          },
+                        ];
+                  const lastNum = base.at(-1)?.num ?? 1;
+                  return [
+                    ...base,
+                    {
+                      num: lastNum + 1,
+                      at: new Date().toISOString(),
+                      prompt: sentText,
+                      ...(sentAttachments ? { attachments: sentAttachments } : {}),
+                    },
+                  ];
+                });
+              } else {
+                setOptimisticQueued((prev) => [
+                  ...prev,
+                  {
+                    id: `opt-${Date.now()}`,
+                    text: sentText,
+                    ...(sentAttachments ? { attachments: sentAttachments } : {}),
+                  },
+                ]);
+              }
+              if (showInPlaceWorkbench) {
+                setWorkbench(null);
+              }
+              setTurnsRefreshKey((k) => k + 1);
+              window.setTimeout(scrollStreamToEnd, 40);
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <MarkdownMediaProvider value={markdownMedia}>
       <div
         ref={containerRef}
         className={
-          'qk-task-container relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ' +
+          'qk-task-container relative flex min-h-0 min-w-0 flex-1 overflow-hidden ' +
           (embedded ? 'bg-surface-page' : 'bg-surface-grouped tablet:bg-surface-page')
         }
       >
-        {/* Independent scroll viewport so the bottom composer dock never clips cards */}
-        <div
-          ref={scrollRef}
-          className="qk-gutter qk-task-scroll relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
-        >
-          {headerStuck && (
-            <TaskStickyBar
+        {/* PRIMARY PANE: Stream (or In-Place Artifact Sub-view on Panel/Phone) + Live Composer */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {showInPlaceWorkbench && workbench ? (
+            <TaskArtifactWorkbench
               task={task}
-              embedded={embedded || wide}
-              effectiveBack={effectiveBack}
-              hasHistory={hasHistory}
-              over={over}
-              offline={offline}
-              confirmStop={confirmStop}
-              stopping={stopping}
-              stopSettle={stopSettle}
-              onRequestStop={() => setConfirmStop(true)}
-              onConfirmStop={handleStopConfirm}
-              onCancelStop={() => setConfirmStop(false)}
+              mode={embedded ? 'panel-in-place' : 'phone-in-place'}
+              workbench={workbench}
+              diff={effectiveDiff}
+              parsedDiff={parsedDiff}
+              researchData={researchData}
+              canPreviewWorkspace={task.workspaceState !== 'cleaned' && task.canRunAgain !== false}
+              hasRepository={Boolean(task.repository)}
+              workspaceFiles={files}
+              toolSteps={toolSteps}
+              liveStepOutputs={liveStepOutputs}
+              onSelectTab={(tab) => setWorkbench({ tab, index: 0 })}
+              onSelectIndex={(index) =>
+                setWorkbench((prev) => (prev ? { ...prev, index } : { tab: 'diff', index }))
+              }
+              onClose={() => setWorkbench(null)}
+              onQuoteLine={handleQuoteLine}
             />
-          )}
-
-          <div
-            className={
-              'mx-auto w-full ' +
-              (embedded
-                ? 'px-4 pt-3 pb-6'
-                : 'max-w-[calc(var(--qk-reading-width)+352px)] px-4 pt-3 pb-6 tablet:px-8 tablet:pt-6 tablet:pb-8')
-            }
-          >
-            <div className={showRail ? 'qk-task-layout' : 'flex flex-col gap-5'}>
-              {/* LEFT / MAIN READING COLUMN: Header -> Watchdog -> Single-Session Stream -> Bottom Cards */}
-              <article className="qk-task-main flex flex-col gap-4 tablet:gap-6">
-                {!embedded && state.connection === 'reconnecting' && (
-                  <OfflineBanner message={t('tasks.offline')} />
-                )}
-
-                {/* 1. Common Header: ‹ origin (or status in embedded panel) on left; Inspector toggle & Stop on right */}
-                <div className="flex flex-col gap-3 tablet:gap-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {!embedded && !wide && effectiveBack && (
-                      <BackLink from={effectiveBack} hasHistory={hasHistory} />
-                    )}
-                    {(embedded || wide) && <StatusWord status={task.status} verbose />}
-                    <span className="flex-1" />
-                    {!embedded && twoCol && (
-                      <button
-                        type="button"
-                        aria-pressed={inspectorOpen}
-                        aria-label={t('task.session.toggleInspector')}
-                        title={t('task.session.toggleInspector')}
-                        onClick={() => setInspectorOpen((v) => !v)}
-                        className={
-                          'flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-button transition-colors ' +
-                          (inspectorOpen
-                            ? 'bg-surface-sunken text-text-primary'
-                            : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
-                        }
-                      >
-                        <SidebarSimple aria-hidden size={20} />
-                      </button>
-                    )}
-                    {!over &&
-                      !isPendingNextTask(task) &&
-                      (confirmStop ? (
-                        <div className="flex items-center gap-1">
-                          <Button
-                            variant="danger"
-                            loading={stopping}
-                            loadingLabel={t('task.stopping')}
-                            disabled={offline}
-                            onClick={stopSettle.guard(handleStopConfirm, { moves: true })}
-                          >
-                            {t('task.stopConfirm')}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            disabled={stopping}
-                            onClick={stopSettle.guard(() => setConfirmStop(false), { moves: true })}
-                          >
-                            {t('common.cancel')}
-                          </Button>
-                        </div>
-                      ) : (
-                        <Button
-                          variant="ghost"
-                          disabled={offline}
-                          onClick={stopSettle.guard(() => setConfirmStop(true), { moves: true })}
-                        >
-                          {t('task.stop')}
-                        </Button>
-                      ))}
-                  </div>
-
-                  <header className="flex flex-col gap-2">
-                    <Heading
-                      className={
-                        (embedded || wide ? 'text-title' : 'text-display') +
-                        ' font-semibold break-words text-text-primary'
-                      }
-                    >
-                      {task.title}
-                    </Heading>
-
-                    {/* Primary meta line: status (when not on top bar) · time · workspace/repo */}
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-secondary text-text-secondary">
-                      {!embedded && !wide && (
-                        <>
-                          <StatusWord status={task.status} verbose />
-                          <span aria-hidden className="text-text-muted">
-                            ·
-                          </span>
-                        </>
-                      )}
-                      <span className="tabular-nums">{headerTime}</span>
-                      <span aria-hidden className="text-text-muted">
-                        ·
-                      </span>
-                      {githubRepo ? (
-                        <a
-                          href={`https://github.com/${githubRepo}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex min-w-0 max-w-full items-center gap-1 py-1 font-mono [overflow-wrap:anywhere] text-accent hover:underline pointer-coarse:min-h-11"
-                        >
-                          {githubRepo}
-                          <ArrowSquareOut aria-hidden size={14} className="shrink-0" />
-                        </a>
-                      ) : task.repository ? (
-                        <span className="min-w-0 max-w-full font-mono [overflow-wrap:anywhere]">
-                          {task.repository}
-                        </span>
-                      ) : task.repositories?.length ? (
-                        <span className="min-w-0 max-w-full [overflow-wrap:anywhere]">
-                          {task.project
-                            ? t('task.repos.whereProject', {
-                                project: task.project,
-                                count: task.repositories.length,
-                              })
-                            : t('task.repos.where', { count: task.repositories.length })}
-                        </span>
-                      ) : (
-                        <span>{t('task.standaloneWorkspace')}</span>
-                      )}
-                      {/* Origin, kept across states (DESIGN 2, 4); Back already says it when opened from there */}
-                      {task.origin?.kind === 'assistant' && effectiveBack !== 'chat' && (
-                        <>
-                          <span aria-hidden className="text-text-muted">
-                            ·
-                          </span>
-                          <a
-                            href={PATHS.chat}
-                            onClick={onLinkClick('chat')}
-                            title={
-                              originChatMsg
-                                ? t('task.p4.originFromChat', { time: clockTime(originChatMsg.at) })
-                                : t('task.p4.originFromChatBare')
-                            }
-                            className="inline-flex items-center gap-0.5 py-1 text-accent hover:underline pointer-coarse:min-h-11"
-                          >
-                            {t('task.p4.originChatShort')}
-                            <CaretRight aria-hidden size={14} />
-                          </a>
-                        </>
-                      )}
-                      {task.origin && task.origin.kind !== 'assistant' && task.origin.url && (
-                        <>
-                          <span aria-hidden className="text-text-muted">
-                            ·
-                          </span>
-                          <a
-                            href={task.origin.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex min-w-0 max-w-full items-center gap-1 py-1 text-accent hover:underline pointer-coarse:min-h-11"
-                          >
-                            <span className="min-w-0 truncate">{task.origin.label}</span>
-                            <ArrowSquareOut aria-hidden size={14} className="shrink-0" />
-                          </a>
-                        </>
-                      )}
-                    </div>
-                  </header>
-                  <div ref={headerSentinelRef} aria-hidden className="h-px w-full" />
-                </div>
-
-                {/* 2. Top Watchdog Alert (stays prominent whenever stalled/looping) */}
-                {watchdogAlert && <TaskWatchdogBanner alert={watchdogAlert} />}
-
-                {/* 3. Unified Single-Session Chronological Stream (Turn 1 = Turn 2+, Conversation-aligned) */}
-                <div className="flex min-w-0 flex-col gap-5 tablet:gap-6">
-                  {sessionStream.turns.map((entry) => {
-                    const { turn, isFirst, isInFlight, blocks } = entry;
-                    const lastCommittedTextIdx = blocks.findLastIndex(
-                      (b) => b.kind === 'text' && !b.streaming,
-                    );
-                    const hasStreamingText = blocks.some((b) => b.kind === 'text' && b.streaming);
-                    const livePhase = isInFlight
-                      ? resolveTaskLivePhase({
-                          task,
-                          steps,
-                          drafts: taskDrafts,
-                          turn: turn.num,
-                        })
-                      : undefined;
-                    const showLiveIndicator = Boolean(
-                      isInFlight && livePhase && (!hasStreamingText || livePhase.hasRunningTool),
-                    );
-                    const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
-                    const startedMs = Date.parse(turnStartedAt);
-                    const liveDelayMs = Number.isFinite(startedMs)
-                      ? Math.max(0, 2500 - Math.max(0, now - startedMs))
-                      : 2500;
-
-                    return (
-                      <div
-                        key={turn.num}
-                        className={
-                          'flex min-w-0 flex-col gap-3.5 ' +
-                          (!isFirst ? 'border-t border-line pt-5' : '')
-                        }
-                      >
-                        <TaskTurnUserBubble
-                          task={task}
-                          turn={turn}
-                          isFirst={isFirst}
-                          embedded={embedded}
-                          onPreviewImage={setPreviewSrc}
-                        />
-
-                        {turn.stopped && (
-                          <p className="text-caption text-text-muted">
-                            {task.status === 'done'
-                              ? t('task.turn.stoppedPriorKept')
-                              : t('task.turn.stoppedBadge')}
-                          </p>
-                        )}
-
-                        {turn.sessionFresh && (
-                          <p className="text-caption text-text-muted">
-                            {t('task.turnSessionFreshNotice')}
-                          </p>
-                        )}
-
-                        {blocks.map((block, blockIdx) => (
-                          <TaskSessionBlockItem
-                            key={block.id}
-                            block={block}
-                            isTurnConclusion={
-                              block.kind === 'text' &&
-                              !block.streaming &&
-                              blockIdx === lastCommittedTextIdx
-                            }
-                            compact={embedded}
-                            onStreamAdvance={
-                              block.kind === 'text' && block.streaming
-                                ? handleStreamAdvance
-                                : undefined
-                            }
-                          />
-                        ))}
-
-                        {turn.outputImages && turn.outputImages.length > 0 && (
-                          <AttachmentGallery
-                            align="start"
-                            ariaLabel={t('task.outputImages')}
-                            attachments={turn.outputImages.map((img) => ({
-                              id: img.path,
-                              kind: 'image' as const,
-                              url: taskImageUrl(task.id, img.path),
-                              filename: img.path.split('/').pop() ?? img.path,
-                              bytes: img.bytes,
-                              width: img.width,
-                              height: img.height,
-                            }))}
-                            onPreview={setPreviewSrc}
-                          />
-                        )}
-
-                        {showLiveIndicator && livePhase && (
-                          <ConversationLiveIndicator
-                            phase={livePhase}
-                            since={turnStartedAt}
-                            delayMs={liveDelayMs}
-                          />
-                        )}
-
-                        {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
-                          <p className="text-caption text-text-muted tabular-nums">
-                            {t('task.usage.turnTokens', { tokens: formatTokens(turn.usage.total) })}
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {steps === undefined && turns === undefined && state.connection === 'live' && (
-                  <p
-                    role="status"
-                    className="inline-flex items-center gap-2 text-caption text-text-muted"
-                  >
-                    <WorkingRing size="xs" tone="muted" />
-                    {t('task.loadingDetails')}
-                  </p>
-                )}
-
-                {showStoppedResearchFindings && researchData && (
-                  <ResearchFindingsCard data={researchData} />
-                )}
-
-                {/* Queued follow-up bubbles (including optimistic local items before SSE arrives) */}
-                {((task.queued && task.queued.length > 0) || optimisticQueued.length > 0) && (
-                  <section aria-label={t('task.queuedLabel')} className="flex flex-col gap-3">
-                    {(task.queued ?? []).map((item) => (
-                      <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
-                        {item.attachments && item.attachments.length > 0 && (
-                          <AttachmentGallery
-                            align="end"
-                            attachments={item.attachments.map((att) => ({
-                              id: att.id,
-                              kind: isImageChatAttachment(att) ? 'image' : 'file',
-                              url: attachmentUrl(att.id),
-                              ...(att.filename ? { filename: att.filename } : {}),
-                              bytes: att.bytes,
-                              width: att.width,
-                              height: att.height,
-                            }))}
-                            onPreview={setPreviewSrc}
-                          />
-                        )}
-                        {item.text.trim() && (
-                          <div
-                            className={
-                              'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-85 ' +
-                              (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
-                            }
-                          >
-                            <CollapsibleText
-                              text={item.text}
-                              maxChars={200}
-                              maxLines={4}
-                              clampClass="line-clamp-4"
-                              textClassName="whitespace-pre-wrap"
-                              buttonClassName="-ml-3 -mb-1 px-3"
-                            />
-                          </div>
-                        )}
-                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5 pr-1 text-caption text-text-muted">
-                          <span>{t('task.queuedLabel')}</span>
-                          <span aria-hidden>·</span>
-                          <button
-                            type="button"
-                            disabled={actionBusy !== undefined || offline}
-                            onClick={actionSettle.guard(
-                              () =>
-                                void runAction(`promote:${item.id}`, () =>
-                                  promoteQueuedInstruction(task.id, item.id),
-                                ),
-                              { moves: true },
-                            )}
-                            className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-status-needs-you transition-colors hover:bg-surface-sunken disabled:opacity-50"
-                          >
-                            {t('task.queuedRunNow')}
-                          </button>
-                          <span aria-hidden>·</span>
-                          <button
-                            type="button"
-                            disabled={actionBusy !== undefined || offline}
-                            onClick={actionSettle.guard(
-                              () =>
-                                void runAction(`cancel:${item.id}`, () =>
-                                  cancelQueuedInstruction(task.id, item.id),
-                                ),
-                              { moves: true },
-                            )}
-                            className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-50"
-                          >
-                            {t('task.queuedCancel')}
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                    {optimisticQueued.map((item) => (
-                      <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
-                        {item.attachments && item.attachments.length > 0 && (
-                          <AttachmentGallery
-                            align="end"
-                            attachments={item.attachments.map((att) => ({
-                              id: att.id,
-                              kind: isImageChatAttachment(att) ? 'image' : 'file',
-                              url: attachmentUrl(att.id),
-                              ...(att.filename ? { filename: att.filename } : {}),
-                              bytes: att.bytes,
-                              width: att.width,
-                              height: att.height,
-                            }))}
-                            onPreview={setPreviewSrc}
-                          />
-                        )}
-                        {item.text.trim() && (
-                          <div
-                            className={
-                              'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-80 ' +
-                              (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
-                            }
-                          >
-                            <p className="whitespace-pre-wrap text-text-primary">{item.text}</p>
-                          </div>
-                        )}
-                        <span className="pr-1 text-caption text-text-muted">
-                          {t('task.queuedLabel')}
-                        </span>
-                      </div>
-                    ))}
-                  </section>
-                )}
-
-                {/* 4. Bottom-Anchored Action & Closure Zone (directly above composer, DESIGN 4) */}
-                <TaskPendingCards
-                  cards={cards}
-                  taskTitle={task.title}
-                  conversation={state.assistant}
-                />
-
-                <TaskSettledCards state={state} taskId={task.id} />
-
-                <TaskNextCard task={task} offline={offline} settle={actionSettle} />
-
-                <TaskRecoveryCard
+          ) : (
+            <div
+              ref={scrollRef}
+              className="qk-gutter qk-task-scroll relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+            >
+              {headerStuck && (
+                <TaskStickyBar
                   task={task}
-                  hasFileChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
-                  toolStepCount={toolSteps.length}
-                  failedDetail={failedStep?.detail}
-                  otherWorker={otherWorker}
-                  showAsk={showAsk}
-                  offline={offline}
-                  rawLogOpen={rawLogOpen}
-                  onToggleRawLog={() => setRawLogOpen((v) => !v)}
-                  canCleanWorkspace={canCleanWorkspace}
-                  isStandaloneDirty={isStandaloneDirty}
-                  confirmClean={confirmClean}
-                  cleanError={cleanError}
-                  actionBusy={actionBusy}
-                  actionSettle={actionSettle}
-                  cleanSettle={cleanSettle}
-                  onRetry={() =>
-                    void runAction('retry', () =>
-                      instructTask(
-                        task.id,
-                        undefined,
-                        task.sessionResumeFailed ? { freshSession: true } : undefined,
-                      ),
-                    )
-                  }
-                  onTryOtherWorker={handleTryOtherWorker}
-                  onResume={() => void runAction('resume', () => resumeTask(task.id))}
-                  onAskClean={() => setConfirmClean(true)}
-                  onCancelClean={handleCleanCancel}
-                  onConfirmClean={handleCleanConfirm}
+                  embedded={embedded}
+                  hideBack={hideLocalBack}
+                  effectiveBack={effectiveBack}
+                  hasHistory={hasHistory}
+                  trailing={desktopArtifactToggle}
                 />
-
-                <Alert message={actionError} />
-              </article>
-
-              {/* RIGHT / CONTEXT & ARTIFACTS INSPECTOR (sticky on >=920px container; collapsible) */}
-              {showRail && (
-                <aside
-                  aria-label={t('task.p4.contextRailLabel')}
-                  data-align={(!embedded && effectiveBack) || !over ? 'title' : undefined}
-                  className="qk-task-rail flex flex-col gap-5 tablet:gap-6"
-                >
-                  {task.repositories?.length ? (
-                    <TaskReposCard task={task} files={parsedDiff?.files ?? []} />
-                  ) : null}
-
-                  {effectiveDiff && parsedDiff && (
-                    <DiffView
-                      taskId={task.id}
-                      diff={effectiveDiff}
-                      parsed={parsedDiff}
-                      taskTitle={task.title}
-                      preferModalInRail={twoCol}
-                    />
-                  )}
-
-                  {researchData && (
-                    <ResearchSourcesCard
-                      taskId={task.id}
-                      data={researchData}
-                      canPreviewWorkspace={
-                        task.workspaceState !== 'cleaned' && task.canRunAgain !== false
-                      }
-                      hasRepository={Boolean(task.repository)}
-                      workspaceFiles={files}
-                      collapsedByDefault={
-                        task.status === 'done' ||
-                        task.status === 'waiting' ||
-                        task.status === 'failed'
-                      }
-                      resetKey={task.id}
-                    />
-                  )}
-
-                  <TaskInfoSection
-                    task={task}
-                    runtimeLabel={runtimeLabel}
-                    over={over}
-                    hasChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
-                    hasFiles={Boolean(files && files.length > 0)}
-                    startupAudit={startupAudit}
-                    stepsRow={
-                      toolSteps.length > 0 ? (
-                        <TaskStepsInfoRow steps={toolSteps} liveOutputs={liveStepOutputs} />
-                      ) : undefined
-                    }
-                  />
-                </aside>
               )}
-            </div>
-          </div>
-        </div>
 
-        {/* Fixed Bottom Composer Dock (outside scrollport so cards are never clipped) */}
-        <div
-          className={
-            'relative shrink-0 border-t border-line ' +
-            (embedded ? 'bg-surface-page' : 'bg-surface-grouped tablet:bg-surface-page')
-          }
-        >
-          {/* Placed outside .qk-gutter-match (overflow: hidden) so the floating button is never clipped. */}
-          {scrollAway && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-[calc(100%+12px)] z-20">
               <div
                 className={
-                  embedded
-                    ? 'w-full px-4'
-                    : 'mx-auto w-full max-w-[calc(var(--qk-reading-width)+352px)] px-4 tablet:px-8'
+                  'mx-auto w-full ' +
+                  (embedded
+                    ? 'px-4 pt-3 pb-6'
+                    : 'max-w-(--qk-reading-width) px-4 pt-3 pb-6 tablet:px-8 tablet:pt-6 tablet:pb-8')
                 }
               >
-                <div className={showRail ? 'qk-task-layout' : ''}>
-                  <div className="qk-task-main flex justify-center">
-                    <ScrollToBottomButton visible onClick={scrollToBottom} floating={false} />
+                <article className="flex min-w-0 flex-col gap-4 tablet:gap-6">
+                  {!embedded && state.connection === 'reconnecting' && (
+                    <OfflineBanner message={t('tasks.offline')} />
+                  )}
+
+                  {/* 1. Calm Uncluttered Header (NO Stop button, NO duplicate phone Back link!) */}
+                  <div className="flex flex-col gap-2.5">
+                    {!hideLocalBack && effectiveBack && (
+                      <div className="flex items-center">
+                        <BackLink from={effectiveBack} hasHistory={hasHistory} />
+                      </div>
+                    )}
+
+                    <header className="flex flex-col gap-2">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
+                          <Heading
+                            className={
+                              (embedded || wide ? 'text-title' : 'text-title tablet:text-display') +
+                              ' min-w-0 font-semibold break-words text-text-primary'
+                            }
+                          >
+                            {task.title}
+                          </Heading>
+                          <StatusWord status={task.status} verbose />
+                        </div>
+                        {desktopArtifactToggle && (
+                          <div className="shrink-0 pt-0.5">{desktopArtifactToggle}</div>
+                        )}
+                      </div>
+
+                      <TaskHeaderMetaStrip
+                        task={task}
+                        runtimeLabel={runtimeLabel}
+                        headerTime={headerTime}
+                        over={over}
+                        hasChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
+                        hasFiles={Boolean(files && files.length > 0)}
+                        startupAudit={startupAudit}
+                        toolSteps={toolSteps}
+                        effectiveBack={effectiveBack}
+                        originChatMsg={originChatMsg}
+                        onOpenSteps={() => openWorkbench('steps', 0)}
+                      />
+                    </header>
+                    <div ref={headerSentinelRef} aria-hidden className="h-px w-full bg-line" />
                   </div>
-                  {showRail && <div aria-hidden className="qk-task-dock-spacer" />}
-                </div>
+
+                  {/* 2. Top Watchdog Alert */}
+                  {watchdogAlert && <TaskWatchdogBanner alert={watchdogAlert} />}
+
+                  {/* 3. Unified Single-Session Chronological Stream */}
+                  <div className="flex min-w-0 flex-col gap-5 tablet:gap-6">
+                    {sessionStream.turns.map((entry) => {
+                      const { turn, isFirst, isInFlight, blocks } = entry;
+                      const lastCommittedTextIdx = blocks.findLastIndex(
+                        (b) => b.kind === 'text' && !b.streaming,
+                      );
+                      const hasStreamingText = blocks.some((b) => b.kind === 'text' && b.streaming);
+                      const livePhase = isInFlight
+                        ? resolveTaskLivePhase({
+                            task,
+                            steps,
+                            drafts: taskDrafts,
+                            turn: turn.num,
+                          })
+                        : undefined;
+                      const showLiveIndicator = Boolean(
+                        isInFlight && livePhase && (!hasStreamingText || livePhase.hasRunningTool),
+                      );
+                      const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
+                      const startedMs = Date.parse(turnStartedAt);
+                      const liveDelayMs = Number.isFinite(startedMs)
+                        ? Math.max(0, 2500 - Math.max(0, now - startedMs))
+                        : 2500;
+
+                      return (
+                        <div
+                          key={turn.num}
+                          className={
+                            'flex min-w-0 flex-col gap-3.5 ' +
+                            (!isFirst ? 'border-t border-line pt-5' : '')
+                          }
+                        >
+                          <TaskTurnUserBubble
+                            task={task}
+                            turn={turn}
+                            isFirst={isFirst}
+                            embedded={embedded}
+                            onPreviewImage={setPreviewSrc}
+                          />
+
+                          {turn.stopped && (
+                            <p className="text-caption text-text-muted">
+                              {task.status === 'done'
+                                ? t('task.turn.stoppedPriorKept')
+                                : t('task.turn.stoppedBadge')}
+                            </p>
+                          )}
+
+                          {turn.sessionFresh && (
+                            <p className="text-caption text-text-muted">
+                              {t('task.turnSessionFreshNotice')}
+                            </p>
+                          )}
+
+                          {blocks.map((block, blockIdx) => (
+                            <TaskSessionBlockItem
+                              key={block.id}
+                              block={block}
+                              isTurnConclusion={
+                                block.kind === 'text' &&
+                                !block.streaming &&
+                                blockIdx === lastCommittedTextIdx
+                              }
+                              compact={embedded}
+                              onStreamAdvance={
+                                block.kind === 'text' && block.streaming
+                                  ? handleStreamAdvance
+                                  : undefined
+                              }
+                            />
+                          ))}
+
+                          {turn.outputImages && turn.outputImages.length > 0 && (
+                            <AttachmentGallery
+                              align="start"
+                              ariaLabel={t('task.outputImages')}
+                              attachments={turn.outputImages.map((img) => ({
+                                id: img.path,
+                                kind: 'image' as const,
+                                url: taskImageUrl(task.id, img.path),
+                                filename: img.path.split('/').pop() ?? img.path,
+                                bytes: img.bytes,
+                                width: img.width,
+                                height: img.height,
+                              }))}
+                              onPreview={setPreviewSrc}
+                            />
+                          )}
+
+                          {showLiveIndicator && livePhase && (
+                            <ConversationLiveIndicator
+                              phase={livePhase}
+                              since={turnStartedAt}
+                              delayMs={liveDelayMs}
+                            />
+                          )}
+
+                          {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
+                            <p className="text-caption text-text-muted tabular-nums">
+                              {t('task.usage.turnTokens', {
+                                tokens: formatTokens(turn.usage.total),
+                              })}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {steps === undefined && turns === undefined && state.connection === 'live' && (
+                    <p
+                      role="status"
+                      className="inline-flex items-center gap-2 text-caption text-text-muted"
+                    >
+                      <WorkingRing size="xs" tone="muted" />
+                      {t('task.loadingDetails')}
+                    </p>
+                  )}
+
+                  {showStoppedResearchFindings && researchData && (
+                    <ResearchFindingsCard data={researchData} />
+                  )}
+
+                  {/* 4. Scheme A Inline Artifact Cards (Workspace Diff & Read Sources) */}
+                  <TaskInlineArtifactCards
+                    task={task}
+                    diff={effectiveDiff}
+                    parsedDiff={parsedDiff}
+                    researchData={researchData}
+                    canPreviewWorkspace={
+                      task.workspaceState !== 'cleaned' && task.canRunAgain !== false
+                    }
+                    hasRepository={Boolean(task.repository)}
+                    workspaceFiles={files}
+                    activeWorkbench={workbench}
+                    compact={embedded || isPhone}
+                    onOpen={openWorkbench}
+                  />
+
+                  {/* Queued follow-up bubbles */}
+                  {((task.queued && task.queued.length > 0) || optimisticQueued.length > 0) && (
+                    <section aria-label={t('task.queuedLabel')} className="flex flex-col gap-3">
+                      {(task.queued ?? []).map((item) => (
+                        <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
+                          {item.attachments && item.attachments.length > 0 && (
+                            <AttachmentGallery
+                              align="end"
+                              attachments={item.attachments.map((att) => ({
+                                id: att.id,
+                                kind: isImageChatAttachment(att) ? 'image' : 'file',
+                                url: attachmentUrl(att.id),
+                                ...(att.filename ? { filename: att.filename } : {}),
+                                bytes: att.bytes,
+                                width: att.width,
+                                height: att.height,
+                              }))}
+                              onPreview={setPreviewSrc}
+                            />
+                          )}
+                          {item.text.trim() && (
+                            <div
+                              className={
+                                'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-85 ' +
+                                (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
+                              }
+                            >
+                              <CollapsibleText
+                                text={item.text}
+                                maxChars={200}
+                                maxLines={4}
+                                clampClass="line-clamp-4"
+                                textClassName="whitespace-pre-wrap"
+                                buttonClassName="-ml-3 -mb-1 px-3"
+                              />
+                            </div>
+                          )}
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5 pr-1 text-caption text-text-muted">
+                            <span>{t('task.queuedLabel')}</span>
+                            <span aria-hidden>·</span>
+                            <button
+                              type="button"
+                              disabled={actionBusy !== undefined || offline}
+                              onClick={actionSettle.guard(
+                                () =>
+                                  void runAction(`promote:${item.id}`, () =>
+                                    promoteQueuedInstruction(task.id, item.id),
+                                  ),
+                                { moves: true },
+                              )}
+                              className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-status-needs-you transition-colors hover:bg-surface-sunken disabled:opacity-50"
+                            >
+                              {t('task.queuedRunNow')}
+                            </button>
+                            <span aria-hidden>·</span>
+                            <button
+                              type="button"
+                              disabled={actionBusy !== undefined || offline}
+                              onClick={actionSettle.guard(
+                                () =>
+                                  void runAction(`cancel:${item.id}`, () =>
+                                    cancelQueuedInstruction(task.id, item.id),
+                                  ),
+                                { moves: true },
+                              )}
+                              className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-50"
+                            >
+                              {t('task.queuedCancel')}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      {optimisticQueued.map((item) => (
+                        <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
+                          {item.attachments && item.attachments.length > 0 && (
+                            <AttachmentGallery
+                              align="end"
+                              attachments={item.attachments.map((att) => ({
+                                id: att.id,
+                                kind: isImageChatAttachment(att) ? 'image' : 'file',
+                                url: attachmentUrl(att.id),
+                                ...(att.filename ? { filename: att.filename } : {}),
+                                bytes: att.bytes,
+                                width: att.width,
+                                height: att.height,
+                              }))}
+                              onPreview={setPreviewSrc}
+                            />
+                          )}
+                          {item.text.trim() && (
+                            <div
+                              className={
+                                'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-80 ' +
+                                (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
+                              }
+                            >
+                              <p className="whitespace-pre-wrap text-text-primary">{item.text}</p>
+                            </div>
+                          )}
+                          <span className="pr-1 text-caption text-text-muted">
+                            {t('task.queuedLabel')}
+                          </span>
+                        </div>
+                      ))}
+                    </section>
+                  )}
+
+                  {/* 5. Bottom-Anchored Action & Closure Zone (directly above composer, DESIGN 4) */}
+                  <TaskPendingCards
+                    cards={cards}
+                    taskTitle={task.title}
+                    conversation={state.assistant}
+                  />
+
+                  <TaskSettledCards state={state} taskId={task.id} />
+
+                  <TaskNextCard task={task} offline={offline} settle={actionSettle} />
+
+                  <TaskRecoveryCard
+                    task={task}
+                    hasFileChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
+                    toolStepCount={toolSteps.length}
+                    failedDetail={failedStep?.detail}
+                    otherWorker={otherWorker}
+                    showAsk={showAsk}
+                    offline={offline}
+                    rawLogOpen={rawLogOpen}
+                    onToggleRawLog={() => setRawLogOpen((v) => !v)}
+                    canCleanWorkspace={canCleanWorkspace}
+                    isStandaloneDirty={isStandaloneDirty}
+                    confirmClean={confirmClean}
+                    cleanError={cleanError}
+                    actionBusy={actionBusy}
+                    actionSettle={actionSettle}
+                    cleanSettle={cleanSettle}
+                    onRetry={() =>
+                      void runAction('retry', () =>
+                        instructTask(
+                          task.id,
+                          undefined,
+                          task.sessionResumeFailed ? { freshSession: true } : undefined,
+                        ),
+                      )
+                    }
+                    onTryOtherWorker={handleTryOtherWorker}
+                    onResume={() => void runAction('resume', () => resumeTask(task.id))}
+                    onAskClean={() => setConfirmClean(true)}
+                    onCancelClean={handleCleanCancel}
+                    onConfirmClean={handleCleanConfirm}
+                  />
+
+                  <Alert message={actionError} />
+                </article>
               </div>
             </div>
           )}
-          <div
-            className={
-              'qk-gutter-match ' +
-              (embedded
-                ? 'px-4 pt-2.5 pb-4'
-                : 'pt-2 pb-[calc(env(safe-area-inset-bottom)+14px)] tablet:pt-3 tablet:pb-5')
-            }
-          >
-            <div
-              className={
-                embedded
-                  ? 'w-full'
-                  : 'mx-auto w-full max-w-[calc(var(--qk-reading-width)+352px)] px-4 tablet:px-8'
-              }
-            >
-              <div className={showRail ? 'qk-task-layout' : ''}>
-                <div className="qk-task-main">
-                  <TaskComposer
-                    task={task}
-                    offline={offline}
-                    isPhone={isPhone}
-                    embedded={embedded}
-                    onSent={({ text: sentText, startedTurn, attachments: sentAttachments }) => {
-                      if (startedTurn) {
-                        setTurns((prev) => {
-                          const base: TaskTurn[] =
-                            prev && prev.length > 0
-                              ? prev
-                              : [
-                                  {
-                                    num: 1,
-                                    at: task.createdAt,
-                                    prompt: task.goal,
-                                    ...(task.summary ? { reply: task.summary } : {}),
-                                    finishedAt: task.updatedAt,
-                                  },
-                                ];
-                          const lastNum = base.at(-1)?.num ?? 1;
-                          return [
-                            ...base,
-                            {
-                              num: lastNum + 1,
-                              at: new Date().toISOString(),
-                              prompt: sentText,
-                              ...(sentAttachments ? { attachments: sentAttachments } : {}),
-                            },
-                          ];
-                        });
-                      } else {
-                        setOptimisticQueued((prev) => [
-                          ...prev,
-                          {
-                            id: `opt-${Date.now()}`,
-                            text: sentText,
-                            ...(sentAttachments ? { attachments: sentAttachments } : {}),
-                          },
-                        ]);
-                      }
-                      setTurnsRefreshKey((k) => k + 1);
-                    }}
-                  />
-                </div>
-                {showRail && <div aria-hidden className="qk-task-dock-spacer" />}
-              </div>
-            </div>
-          </div>
+
+          {/* Fixed Bottom Composer Dock */}
+          {composerElement}
         </div>
+
+        {/* DESKTOP SPLIT RIGHT WORKBENCH (On-demand, zero modals, zero permanent sidebar!) */}
+        {showDesktopSplit && workbench && (
+          <TaskArtifactWorkbench
+            task={task}
+            mode="desktop-split"
+            workbench={workbench}
+            diff={effectiveDiff}
+            parsedDiff={parsedDiff}
+            researchData={researchData}
+            canPreviewWorkspace={task.workspaceState !== 'cleaned' && task.canRunAgain !== false}
+            hasRepository={Boolean(task.repository)}
+            workspaceFiles={files}
+            toolSteps={toolSteps}
+            liveStepOutputs={liveStepOutputs}
+            onSelectTab={(tab) => setWorkbench({ tab, index: 0 })}
+            onSelectIndex={(index) =>
+              setWorkbench((prev) => (prev ? { ...prev, index } : { tab: 'diff', index }))
+            }
+            onClose={() => setWorkbench(null)}
+            onQuoteLine={handleQuoteLine}
+          />
+        )}
+
         <ImagePreviewDialog
           src={previewSrc}
           alt={t('assistant.imageAlt')}

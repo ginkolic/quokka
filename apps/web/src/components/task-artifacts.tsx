@@ -1,0 +1,1025 @@
+// Artifacts-style inline deliverable cards and zero-modal workbench (DESIGN 2, 4, 5, 8, 9, 14):
+// - Resting task pages stay single-column; workspace changes and read sources appear inside the
+//   stream as quiet Inline Artifact Cards with direct-jump file/source strips.
+// - Clicking an artifact card, file/source chip, or Execution Steps opens a wide split workbench
+//   on desktop (zero modals) or pushes into an in-place sub-view inside the 420px side panel and
+//   on phones, keeping the live composer ready for `+ 提问` line citations.
+import {
+  defaultDiffPreviewMode,
+  isProseFile,
+  parseDiffLines,
+  previewableSourceFilePath,
+  safeSourceExternalUrl,
+  selectTaskSourcesWindow,
+  taskFile,
+  taskFileDownloadUrl,
+  type DiffFile,
+  type ParsedDiff,
+} from '@quokka/client-core';
+import type {
+  Task,
+  TaskDiff,
+  TaskFile,
+  TaskFileContent,
+  TaskResearch,
+  TaskStep,
+} from '@quokka/protocol';
+import { t } from '@quokka/strings';
+import {
+  ArrowSquareOut,
+  CaretDown,
+  CaretLeft,
+  CaretRight,
+  DownloadSimple,
+  FileText,
+  GitDiff,
+  Globe,
+  ListChecks,
+  X,
+} from '@phosphor-icons/react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { RichText } from './rich-text.tsx';
+import { FoldableRegion } from './task-detail-parts.tsx';
+import { formatResearchSourceMeta } from './task-parts.tsx';
+import { TaskReposCard } from './task-repos-card.tsx';
+import { TaskStepsList } from './task-session-blocks.tsx';
+import { SegmentedControl, WorkingRing } from './ui.tsx';
+
+export type ArtifactTab = 'diff' | 'sources' | 'steps';
+
+export interface ArtifactWorkbenchState {
+  tab: ArtifactTab;
+  index: number;
+}
+
+export interface QuotedDiffLine {
+  path: string;
+  line: number;
+  code: string;
+}
+
+type PreviewCacheEntry =
+  | { state: 'loading' }
+  | { state: 'ready'; file: TaskFileContent }
+  | { state: 'error'; message: string };
+
+const DIFF_CHIPS_SHOWN = 5;
+
+export function splitFilePath(path: string): { name: string; dir: string } {
+  const idx = path.lastIndexOf('/');
+  if (idx < 0) return { name: path, dir: '' };
+  return { name: path.slice(idx + 1), dir: path.slice(0, idx + 1) };
+}
+
+export function DiffCounts({ added, removed }: { added: number; removed: number }) {
+  if (added === 0 && removed === 0) return null;
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-caption tabular-nums">
+      {added > 0 && <span className="text-diff-added">+{added}</span>}
+      {removed > 0 && <span className="text-diff-removed">−{removed}</span>}
+    </span>
+  );
+}
+
+function isMarkdownDiffFile(file: Pick<DiffFile, 'path' | 'status'>): boolean {
+  const lower = file.path.toLowerCase();
+  return (lower.endsWith('.md') || lower.endsWith('.markdown')) && file.status !== 'deleted';
+}
+
+function isMarkdownPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return lower.endsWith('.md') || lower.endsWith('.markdown');
+}
+
+function MdModeToggle({
+  previewMode,
+  onTogglePreview,
+}: {
+  previewMode: boolean;
+  onTogglePreview: (mode: boolean) => void;
+}) {
+  return (
+    <SegmentedControl
+      surface="page"
+      aria-label={t('task.diffPreviewMode')}
+      value={previewMode ? 'preview' : 'source'}
+      onChange={(next) => onTogglePreview(next === 'preview')}
+      options={[
+        { value: 'source', label: t('task.diffSourceMode') },
+        { value: 'preview', label: t('task.diffPreviewMode') },
+      ]}
+      className="shrink-0"
+    />
+  );
+}
+
+function PatchBlock({
+  path,
+  lines,
+  wrapLines = false,
+  onQuoteLine,
+}: {
+  path: string;
+  lines: string[];
+  wrapLines?: boolean;
+  onQuoteLine?: ((quote: QuotedDiffLine) => void) | undefined;
+}) {
+  const parsed = useMemo(() => parseDiffLines(lines), [lines]);
+  return (
+    <div
+      tabIndex={0}
+      className={
+        'bg-surface-card py-2 font-mono text-caption ' +
+        (wrapLines ? 'overflow-x-hidden' : 'overflow-x-auto')
+      }
+    >
+      <div className={wrapLines ? 'min-w-0' : 'min-w-max'}>
+        {parsed.map((line, i) => {
+          const lineNum = line.newNum ?? line.oldNum;
+          const canQuote = Boolean(onQuoteLine && line.kind !== 'hunk' && lineNum);
+          const rowCls =
+            line.kind === 'add'
+              ? 'bg-diff-added/10 text-diff-added'
+              : line.kind === 'remove'
+                ? 'bg-diff-removed/10 text-diff-removed'
+                : line.kind === 'hunk'
+                  ? 'bg-surface-sunken text-text-muted'
+                  : 'text-text-primary';
+          return (
+            <div
+              key={i}
+              className={`qk-diff-line group flex items-start px-3 py-0.5 text-caption ${rowCls}`}
+            >
+              <span
+                aria-hidden
+                className="w-8 shrink-0 pr-2 text-right text-text-muted/70 tabular-nums select-none"
+              >
+                {line.oldNum ?? ''}
+              </span>
+              <span
+                aria-hidden
+                className="w-8 shrink-0 pr-2.5 text-right text-text-muted/70 tabular-nums select-none"
+              >
+                {line.newNum ?? ''}
+              </span>
+              <span
+                className={
+                  (wrapLines
+                    ? 'min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]'
+                    : 'flex-1 whitespace-pre') + ' pr-2'
+                }
+              >
+                {line.text || ' '}
+              </span>
+              {canQuote && lineNum !== undefined && (
+                <button
+                  type="button"
+                  aria-label={t('task.artifact.quoteLineAria', { path, line: lineNum })}
+                  onClick={() =>
+                    onQuoteLine?.({
+                      path,
+                      line: lineNum,
+                      code: line.text.trim(),
+                    })
+                  }
+                  className="qk-quote-btn shrink-0 cursor-pointer rounded-mark border border-line bg-surface-card px-1.5 font-sans text-caption font-medium text-accent transition-opacity hover:bg-accent-soft motion-reduce:transition-none"
+                >
+                  {t('task.artifact.quoteLine')}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Scheme A Inline Artifact Cards rendered inside the reading stream directly beneath worker
+ * replies (and above pending approvals / closure cards). Clicking the card or any direct-jump
+ * chip opens the zero-modal workbench without a permanent right sidebar.
+ */
+export function TaskInlineArtifactCards({
+  task,
+  diff,
+  parsedDiff,
+  researchData,
+  canPreviewWorkspace,
+  hasRepository,
+  workspaceFiles,
+  activeWorkbench,
+  compact = false,
+  onOpen,
+}: {
+  task: Task;
+  diff: TaskDiff | undefined;
+  parsedDiff: ParsedDiff | undefined;
+  researchData: TaskResearch | undefined;
+  canPreviewWorkspace: boolean;
+  hasRepository: boolean;
+  workspaceFiles?: TaskFile[] | undefined;
+  activeWorkbench: ArtifactWorkbenchState | null;
+  compact?: boolean;
+  onOpen: (tab: ArtifactTab, index?: number) => void;
+}) {
+  const [sourcesExpanded, setSourcesExpanded] = useState(false);
+
+  const sources = researchData?.sources ?? [];
+  const sourcesWindow = useMemo(() => selectTaskSourcesWindow(sources.length), [sources.length]);
+
+  useEffect(() => {
+    setSourcesExpanded(false);
+  }, [task.id]);
+
+  const hasDiffCard = Boolean(
+    diff && parsedDiff && (parsedDiff.files.length > 0 || diff.stat.trim() || diff.patch.trim()),
+  );
+  const hasSourcesCard = sources.length > 0;
+  const hasMultiRepo = Boolean(task.repositories && task.repositories.length > 1);
+
+  if (!hasDiffCard && !hasSourcesCard && !hasMultiRepo) return null;
+
+  const diffActive = activeWorkbench?.tab === 'diff';
+  const sourcesActive = activeWorkbench?.tab === 'sources';
+  const visibleSources = sourcesWindow.foldable
+    ? sources.slice(0, sourcesWindow.visibleCount)
+    : sources;
+  const hiddenSources = sourcesWindow.foldable ? sources.slice(sourcesWindow.visibleCount) : [];
+
+  const renderSourceChip = (src: NonNullable<TaskResearch['sources']>[number], idx: number) => {
+    const externalUrl = safeSourceExternalUrl(src.url);
+    const previewPath = previewableSourceFilePath(src, {
+      canPreviewWorkspace,
+      workspaceFiles,
+      hasRepository,
+    });
+    const meta = formatResearchSourceMeta(src);
+    const activeChip = sourcesActive && activeWorkbench?.index === idx;
+
+    if (externalUrl) {
+      return (
+        <div
+          key={idx}
+          className={
+            'inline-flex max-w-full items-center rounded-mark transition-colors ' +
+            (activeChip
+              ? 'bg-accent-soft text-accent'
+              : 'bg-surface-sunken/70 text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+          }
+        >
+          <button
+            type="button"
+            onClick={() => onOpen('sources', idx)}
+            title={`${src.ref} · ${meta}`}
+            className="inline-flex min-h-8 max-w-56 cursor-pointer items-center gap-1.5 rounded-l-mark px-2 font-mono text-caption"
+          >
+            <span className="truncate">{src.ref}</span>
+          </button>
+          <a
+            href={externalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={t('task.p4.sourceOpenExternal', { ref: src.ref })}
+            title={`${src.ref} · ${meta}`}
+            className="inline-flex size-8 shrink-0 items-center justify-center rounded-r-mark text-text-muted transition-colors hover:text-accent"
+          >
+            <ArrowSquareOut aria-hidden size={13} />
+          </a>
+        </div>
+      );
+    }
+
+    if (previewPath) {
+      return (
+        <button
+          key={idx}
+          type="button"
+          aria-label={t('task.p4.sourcePreviewFile', { ref: src.ref })}
+          title={`${src.ref} · ${meta}`}
+          onClick={() => onOpen('sources', idx)}
+          className={
+            'inline-flex min-h-8 max-w-60 cursor-pointer items-center gap-1.5 rounded-mark px-2 font-mono text-caption transition-colors ' +
+            (activeChip
+              ? 'bg-accent-soft font-medium text-accent'
+              : 'bg-surface-sunken/70 text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+          }
+        >
+          <FileText aria-hidden size={13} className="shrink-0 text-text-muted" />
+          <span className="truncate">{src.ref}</span>
+        </button>
+      );
+    }
+
+    return (
+      <button
+        key={idx}
+        type="button"
+        title={`${src.ref} · ${meta}`}
+        onClick={() => onOpen('sources', idx)}
+        className={
+          'inline-flex min-h-8 max-w-60 cursor-pointer items-center gap-1.5 rounded-mark px-2 font-mono text-caption transition-colors ' +
+          (activeChip
+            ? 'bg-accent-soft font-medium text-accent'
+            : 'bg-surface-sunken/70 text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+        }
+      >
+        <span className="truncate">{src.ref}</span>
+      </button>
+    );
+  };
+
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      {hasMultiRepo && <TaskReposCard task={task} files={parsedDiff?.files ?? []} />}
+
+      {hasDiffCard && diff && parsedDiff && (
+        <section
+          aria-label={t('task.p4.changesTitle')}
+          className={
+            'overflow-hidden rounded-card bg-surface-card transition-colors tablet:border ' +
+            (diffActive ? 'tablet:border-accent/40' : 'tablet:border-line')
+          }
+        >
+          <button
+            type="button"
+            aria-expanded={diffActive}
+            onClick={() => onOpen('diff', 0)}
+            className={
+              'group flex min-h-14 w-full cursor-pointer items-center justify-between gap-3 text-left transition-colors hover:bg-surface-sunken/60 ' +
+              (compact ? 'px-3.5 py-2.5' : 'px-4 py-3')
+            }
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-row border border-line bg-surface-page text-text-primary">
+                <GitDiff aria-hidden size={17} />
+              </span>
+              <div className="flex min-w-0 flex-col">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-body font-semibold text-text-primary">
+                    {parsedDiff.files.length > 0
+                      ? t('task.artifact.changesTitle', { count: parsedDiff.files.length })
+                      : t('task.artifact.changesTitleBare')}
+                  </span>
+                  {parsedDiff.files.length > 0 && (
+                    <DiffCounts added={parsedDiff.added} removed={parsedDiff.removed} />
+                  )}
+                </div>
+                <span className="truncate text-caption text-text-muted">
+                  {task.branch
+                    ? t('task.artifact.changesSubtitleBranch', { branch: task.branch })
+                    : t('task.artifact.changesSubtitleWorkspace')}
+                </span>
+              </div>
+            </div>
+            <span
+              className={
+                'inline-flex shrink-0 items-center gap-1 text-secondary font-medium ' +
+                (diffActive
+                  ? 'text-accent'
+                  : 'text-text-secondary transition-colors group-hover:text-text-primary')
+              }
+            >
+              <span>{t(diffActive ? 'task.artifact.reviewing' : 'task.artifact.reviewOpen')}</span>
+              <CaretRight aria-hidden size={14} className="shrink-0" />
+            </span>
+          </button>
+
+          {parsedDiff.files.length > 0 ? (
+            <div
+              className={
+                'flex flex-wrap items-center gap-1.5 border-t border-line bg-surface-page/70 ' +
+                (compact ? 'px-3 py-2' : 'px-4 py-2')
+              }
+            >
+              {parsedDiff.files.slice(0, DIFF_CHIPS_SHOWN).map((file, idx) => {
+                const { name } = splitFilePath(file.path);
+                const activeFile = diffActive && activeWorkbench?.index === idx;
+                return (
+                  <button
+                    key={file.path}
+                    type="button"
+                    title={file.path}
+                    onClick={() => onOpen('diff', idx)}
+                    className={
+                      'inline-flex min-h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-mark px-2 font-mono text-caption transition-colors ' +
+                      (activeFile
+                        ? 'bg-accent-soft font-medium text-accent'
+                        : 'bg-surface-card text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                    }
+                  >
+                    <span className="max-w-44 truncate">{name}</span>
+                    <DiffCounts added={file.added} removed={file.removed} />
+                  </button>
+                );
+              })}
+              {parsedDiff.files.length > DIFF_CHIPS_SHOWN && (
+                <button
+                  type="button"
+                  onClick={() => onOpen('diff', DIFF_CHIPS_SHOWN)}
+                  className="inline-flex min-h-8 cursor-pointer items-center gap-0.5 rounded-mark px-2 text-caption font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                >
+                  <span>{t('task.p4.diffShowAll', { count: parsedDiff.files.length })}</span>
+                  <CaretRight aria-hidden size={12} />
+                </button>
+              )}
+            </div>
+          ) : (
+            diff.stat.trim() && (
+              <div className="border-t border-line bg-surface-page px-4 py-3">
+                <pre
+                  tabIndex={0}
+                  className="overflow-x-auto font-mono text-caption whitespace-pre text-text-secondary"
+                >
+                  {diff.stat}
+                </pre>
+              </div>
+            )
+          )}
+        </section>
+      )}
+
+      {hasSourcesCard && (
+        <section
+          aria-label={t('task.p4.sourcesTitle', { count: sources.length })}
+          className={
+            'overflow-hidden rounded-card bg-surface-card transition-colors tablet:border ' +
+            (sourcesActive ? 'tablet:border-accent/40' : 'tablet:border-line')
+          }
+        >
+          <button
+            type="button"
+            aria-expanded={sourcesActive}
+            onClick={() => onOpen('sources', 0)}
+            className={
+              'group flex min-h-14 w-full cursor-pointer items-center justify-between gap-3 text-left transition-colors hover:bg-surface-sunken/60 ' +
+              (compact ? 'px-3.5 py-2.5' : 'px-4 py-3')
+            }
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-row border border-line bg-surface-page text-text-primary">
+                <Globe aria-hidden size={17} />
+              </span>
+              <div className="flex min-w-0 flex-col">
+                <span className="text-body font-semibold text-text-primary">
+                  {t('task.p4.sourcesTitle', { count: sources.length })}
+                </span>
+                <span className="truncate text-caption text-text-muted">
+                  {t('task.artifact.sourcesSubtitle')}
+                </span>
+              </div>
+            </div>
+            <span
+              className={
+                'inline-flex shrink-0 items-center gap-1 text-secondary font-medium ' +
+                (sourcesActive
+                  ? 'text-accent'
+                  : 'text-text-secondary transition-colors group-hover:text-text-primary')
+              }
+            >
+              <span>
+                {t(sourcesActive ? 'task.artifact.reading' : 'task.artifact.sourcesOpen')}
+              </span>
+              <CaretRight aria-hidden size={14} className="shrink-0" />
+            </span>
+          </button>
+
+          <div
+            className={
+              'flex flex-col gap-2 border-t border-line bg-surface-page/70 ' +
+              (compact ? 'px-3 py-2' : 'px-4 py-2')
+            }
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              {visibleSources.map((src, idx) => renderSourceChip(src, idx))}
+              {sourcesWindow.foldable && !sourcesExpanded && (
+                <button
+                  type="button"
+                  aria-expanded={false}
+                  onClick={() => setSourcesExpanded(true)}
+                  className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-mark px-2 text-caption font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                >
+                  <span>
+                    {t('task.p4.sourcesExpandMore', { count: sourcesWindow.hiddenCount })}
+                  </span>
+                  <CaretDown aria-hidden size={12} />
+                </button>
+              )}
+            </div>
+            {sourcesWindow.foldable && (
+              <FoldableRegion hidden={!sourcesExpanded} onReveal={() => setSourcesExpanded(true)}>
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  {hiddenSources.map((src, idx) =>
+                    renderSourceChip(src, sourcesWindow.visibleCount + idx),
+                  )}
+                  <button
+                    type="button"
+                    aria-expanded
+                    onClick={() => setSourcesExpanded(false)}
+                    className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-mark px-2 text-caption font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                  >
+                    <span>{t('task.p4.sectionCollapse')}</span>
+                  </button>
+                </div>
+              </FoldableRegion>
+            )}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Zero-modal artifact & execution-step workbench:
+ * - Desktop (`desktop-split`): direct wide right split pane beside the reading stream.
+ * - 420px side panel (`panel-in-place`) and Phone (`phone-in-place`): full-height in-place
+ *   sub-view with `‹ 返回进展`, keeping the bottom composer live for `+ 提问` line quotes.
+ */
+export function TaskArtifactWorkbench({
+  task,
+  mode,
+  workbench,
+  diff,
+  parsedDiff,
+  researchData,
+  canPreviewWorkspace,
+  hasRepository,
+  workspaceFiles,
+  toolSteps,
+  liveStepOutputs,
+  onSelectTab,
+  onSelectIndex,
+  onClose,
+  onQuoteLine,
+}: {
+  task: Task;
+  mode: 'desktop-split' | 'panel-in-place' | 'phone-in-place';
+  workbench: ArtifactWorkbenchState;
+  diff: TaskDiff | undefined;
+  parsedDiff: ParsedDiff | undefined;
+  researchData: TaskResearch | undefined;
+  canPreviewWorkspace: boolean;
+  hasRepository: boolean;
+  workspaceFiles?: TaskFile[] | undefined;
+  toolSteps: readonly TaskStep[];
+  liveStepOutputs?: Readonly<Record<number, string>> | undefined;
+  onSelectTab: (tab: ArtifactTab) => void;
+  onSelectIndex: (index: number) => void;
+  onClose: () => void;
+  onQuoteLine?: ((quote: QuotedDiffLine) => void) | undefined;
+}) {
+  const [previewModes, setPreviewModes] = useState<Record<string, boolean>>({});
+  const [previewCache, setPreviewCache] = useState<Record<string, PreviewCacheEntry>>({});
+  const requestedPreviewsRef = useRef<Set<string>>(new Set());
+  const bodyScrollRef = useRef<HTMLDivElement>(null);
+
+  const files = parsedDiff?.files ?? [];
+  const sources = researchData?.sources ?? [];
+  const hasDiff = Boolean(
+    diff && parsedDiff && (files.length > 0 || diff.stat.trim() || diff.patch.trim()),
+  );
+  const hasSources = sources.length > 0;
+  const hasSteps = toolSteps.length > 0;
+
+  useEffect(() => {
+    requestedPreviewsRef.current = new Set();
+    setPreviewCache({});
+    setPreviewModes({});
+  }, [task.id, diff?.patch]);
+
+  const loadPreview = (path: string) => {
+    if (requestedPreviewsRef.current.has(path)) return;
+    requestedPreviewsRef.current.add(path);
+    setPreviewCache((prev) => ({ ...prev, [path]: { state: 'loading' } }));
+    void taskFile(task.id, path).then((res) => {
+      setPreviewCache((prev) => ({
+        ...prev,
+        [path]: res.ok
+          ? { state: 'ready', file: res.value }
+          : { state: 'error', message: res.message ?? t('task.filesNotFound') },
+      }));
+    });
+  };
+
+  const activeFile =
+    workbench.tab === 'diff' && files.length > 0
+      ? files[Math.min(workbench.index, files.length - 1)]
+      : undefined;
+  const activeSource =
+    workbench.tab === 'sources' && sources.length > 0
+      ? sources[Math.min(workbench.index, sources.length - 1)]
+      : undefined;
+
+  const activeFilePreviewMode = activeFile
+    ? (previewModes[activeFile.path] ?? defaultDiffPreviewMode(activeFile))
+    : false;
+
+  const activeSourcePreviewPath = activeSource
+    ? previewableSourceFilePath(activeSource, {
+        canPreviewWorkspace,
+        workspaceFiles,
+        hasRepository,
+      })
+    : undefined;
+
+  // Fetch Markdown diff preview automatically when active file is in preview mode.
+  useEffect(() => {
+    if (activeFile && isMarkdownDiffFile(activeFile) && activeFilePreviewMode) {
+      loadPreview(activeFile.path);
+    }
+  }, [activeFile?.path, activeFilePreviewMode, task.id]);
+
+  // Fetch workspace source file preview automatically when viewing a previewable source.
+  useEffect(() => {
+    if (workbench.tab === 'sources' && activeSourcePreviewPath) {
+      loadPreview(activeSourcePreviewPath);
+    }
+  }, [workbench.tab, activeSourcePreviewPath, task.id]);
+
+  // Reset scroll smoothly (respecting reduced motion) when switching files/sources/tabs.
+  useEffect(() => {
+    const el = bodyScrollRef.current;
+    if (!el) return;
+    el.scrollTop = 0;
+  }, [workbench.tab, workbench.index]);
+
+  const availableTabs: { id: ArtifactTab; label: string }[] = [];
+  if (hasDiff) {
+    availableTabs.push({
+      id: 'diff',
+      label:
+        files.length > 0
+          ? `${t('task.artifact.tabDiff')} ${files.length}`
+          : t('task.artifact.tabDiff'),
+    });
+  }
+  if (hasSources) {
+    availableTabs.push({
+      id: 'sources',
+      label: `${t('task.artifact.tabSources')} ${sources.length}`,
+    });
+  }
+  if (hasSteps) {
+    availableTabs.push({
+      id: 'steps',
+      label: `${t('task.artifact.tabSteps')} ${toolSteps.length}`,
+    });
+  }
+
+  const isInPlace = mode !== 'desktop-split';
+  const showMdToggle = Boolean(activeFile && isMarkdownDiffFile(activeFile));
+  const externalSourceUrl = activeSource ? safeSourceExternalUrl(activeSource.url) : undefined;
+
+  return (
+    <aside
+      aria-label={t('task.artifact.workbenchLabel')}
+      className={
+        mode === 'desktop-split'
+          ? 'flex h-full min-h-0 w-[54%] max-w-[780px] min-w-88 shrink-0 flex-col overflow-hidden border-l border-line bg-surface-card'
+          : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-card'
+      }
+    >
+      {/* Workbench Header Bar */}
+      <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-page px-3 tablet:px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          {isInPlace && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="-ml-1 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1 rounded-row px-2 text-secondary font-medium text-accent transition-colors hover:bg-surface-sunken"
+            >
+              <CaretLeft aria-hidden size={16} />
+              <span>{t('task.artifact.backToStream')}</span>
+            </button>
+          )}
+
+          {availableTabs.length > 1 ? (
+            <div role="tablist" className="inline-flex items-center gap-1">
+              {availableTabs.map((tabItem) => {
+                const selected = workbench.tab === tabItem.id;
+                return (
+                  <button
+                    key={tabItem.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => onSelectTab(tabItem.id)}
+                    className={
+                      'inline-flex min-h-9 shrink-0 cursor-pointer items-center rounded-button px-2.5 text-caption font-medium transition-colors ' +
+                      (selected
+                        ? 'bg-surface-card text-text-primary border border-line'
+                        : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                    }
+                  >
+                    {tabItem.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            !isInPlace && (
+              <span className="inline-flex min-w-0 items-center gap-2 text-secondary font-semibold text-text-primary">
+                {workbench.tab === 'diff' ? (
+                  <GitDiff aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                ) : workbench.tab === 'sources' ? (
+                  <Globe aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                ) : (
+                  <ListChecks aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                )}
+                <span className="truncate">
+                  {workbench.tab === 'diff'
+                    ? files.length > 0
+                      ? t('task.artifact.changesTitle', { count: files.length })
+                      : t('task.artifact.changesTitleBare')
+                    : workbench.tab === 'sources'
+                      ? t('task.p4.sourcesTitle', { count: sources.length })
+                      : t('task.session.stepsDialogTitle')}
+                </span>
+              </span>
+            )
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {showMdToggle && activeFile && (
+            <MdModeToggle
+              previewMode={activeFilePreviewMode}
+              onTogglePreview={(nextMode) => {
+                setPreviewModes((prev) => ({ ...prev, [activeFile.path]: nextMode }));
+                if (nextMode) loadPreview(activeFile.path);
+              }}
+            />
+          )}
+
+          {workbench.tab === 'sources' && externalSourceUrl && (
+            <a
+              href={externalSourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-9 items-center gap-1 rounded-button px-2 text-caption font-medium text-accent transition-colors hover:bg-surface-sunken"
+            >
+              <span>{t('task.artifact.openExternal')}</span>
+              <ArrowSquareOut aria-hidden size={14} />
+            </a>
+          )}
+
+          {workbench.tab === 'sources' && activeSourcePreviewPath && (
+            <a
+              href={taskFileDownloadUrl(task.id, activeSourcePreviewPath)}
+              download
+              aria-label={`${t('task.downloadFile')} ${activeSourcePreviewPath}`}
+              title={t('task.downloadFile')}
+              className="flex size-9 shrink-0 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+            >
+              <DownloadSimple aria-hidden size={18} />
+            </a>
+          )}
+
+          {!isInPlace && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t('task.artifact.closeWorkbench')}
+              title={t('task.artifact.closeWorkbench')}
+              className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+            >
+              <X aria-hidden size={18} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Horizontal File / Source Switcher Strip */}
+      {workbench.tab === 'diff' && files.length > 0 && (
+        <nav
+          aria-label={t('task.diffJumpToFile')}
+          className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-2"
+        >
+          {files.map((file, idx) => {
+            const { name } = splitFilePath(file.path);
+            const selected = idx === Math.min(workbench.index, files.length - 1);
+            return (
+              <button
+                key={file.path}
+                type="button"
+                title={file.path}
+                onClick={() => onSelectIndex(idx)}
+                className={
+                  'inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-button px-2.5 text-caption transition-colors ' +
+                  (selected
+                    ? 'border border-line bg-surface-card font-semibold text-text-primary'
+                    : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                }
+              >
+                <span className="max-w-44 truncate font-mono">{name}</span>
+                <DiffCounts added={file.added} removed={file.removed} />
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {workbench.tab === 'sources' && sources.length > 0 && (
+        <nav
+          aria-label={t('task.p4.sourcesTitle', { count: sources.length })}
+          className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-2"
+        >
+          {sources.map((src, idx) => {
+            const selected = idx === Math.min(workbench.index, sources.length - 1);
+            return (
+              <button
+                key={`${src.ref}-${idx}`}
+                type="button"
+                title={src.ref}
+                onClick={() => onSelectIndex(idx)}
+                className={
+                  'inline-flex min-h-8 max-w-56 shrink-0 cursor-pointer items-center rounded-button px-2.5 font-mono text-caption transition-colors ' +
+                  (selected
+                    ? 'border border-line bg-surface-card font-semibold text-text-primary'
+                    : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                }
+              >
+                <span className="truncate">{src.ref}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {/* Scrollable Workbench Content */}
+      <div
+        ref={bodyScrollRef}
+        className="qk-gutter min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-surface-card"
+      >
+        {workbench.tab === 'diff' && activeFile && (
+          <div className="flex min-w-0 flex-col">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-page/50 px-4 py-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  className="min-w-0 font-mono text-caption font-medium break-all text-text-primary"
+                  title={activeFile.path}
+                >
+                  {activeFile.path}
+                </span>
+                {activeFile.status === 'added' && (
+                  <span className="shrink-0 rounded-mark bg-diff-added/10 px-1.5 py-0.5 text-caption text-diff-added">
+                    {t('task.diffAddedBadge')}
+                  </span>
+                )}
+                {activeFile.status === 'deleted' && (
+                  <span className="shrink-0 rounded-mark bg-diff-removed/10 px-1.5 py-0.5 text-caption text-diff-removed">
+                    {t('task.diffDeletedBadge')}
+                  </span>
+                )}
+              </div>
+              <DiffCounts added={activeFile.added} removed={activeFile.removed} />
+            </div>
+
+            {showMdToggle && activeFilePreviewMode ? (
+              <div className="min-w-0 p-5">
+                {(() => {
+                  const entry = previewCache[activeFile.path];
+                  if (!entry || entry.state === 'loading') {
+                    return (
+                      <p className="inline-flex items-center gap-2 text-caption text-text-muted">
+                        <WorkingRing size="xs" tone="accent" />
+                        {t('task.diffLoadingPreview')}
+                      </p>
+                    );
+                  }
+                  if (entry.state === 'error') {
+                    return <p className="text-caption text-status-failed">{entry.message}</p>;
+                  }
+                  return (
+                    <>
+                      <RichText>{entry.file.content}</RichText>
+                      {entry.file.truncated && (
+                        <p className="mt-3 text-caption text-text-muted">
+                          {t('task.filesTruncated')}
+                        </p>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            ) : activeFile.lines.length > 0 ? (
+              <>
+                <PatchBlock
+                  path={activeFile.path}
+                  lines={activeFile.lines}
+                  wrapLines={isProseFile(activeFile.path)}
+                  onQuoteLine={onQuoteLine}
+                />
+                {onQuoteLine && (
+                  <p className="border-t border-line bg-surface-page px-4 py-2 text-caption text-text-muted">
+                    {t('task.artifact.quoteLineHint')}
+                  </p>
+                )}
+              </>
+            ) : (
+              diff?.stat && (
+                <div className="p-4">
+                  <pre
+                    tabIndex={0}
+                    className="overflow-x-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption whitespace-pre text-text-secondary"
+                  >
+                    {diff.stat}
+                  </pre>
+                </div>
+              )
+            )}
+
+            {diff?.truncated && (
+              <p className="border-t border-line px-4 py-2 text-caption text-text-muted">
+                {t('task.diffTruncated')}
+              </p>
+            )}
+          </div>
+        )}
+
+        {workbench.tab === 'diff' && !activeFile && diff?.stat && (
+          <div className="p-4">
+            <pre
+              tabIndex={0}
+              className="overflow-x-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption whitespace-pre text-text-secondary"
+            >
+              {diff.stat}
+            </pre>
+          </div>
+        )}
+
+        {workbench.tab === 'sources' && activeSource && (
+          <div className="flex min-w-0 flex-col gap-3 p-5">
+            <div className="flex flex-col gap-1 border-b border-line pb-3">
+              <span className="font-mono text-body font-semibold [overflow-wrap:anywhere] text-text-primary">
+                {activeSource.ref}
+              </span>
+              <span className="text-caption text-text-secondary">
+                {formatResearchSourceMeta(activeSource)}
+              </span>
+            </div>
+
+            {activeSourcePreviewPath ? (
+              (() => {
+                const entry = previewCache[activeSourcePreviewPath];
+                if (!entry || entry.state === 'loading') {
+                  return (
+                    <p className="inline-flex items-center gap-2 text-caption text-text-muted">
+                      <WorkingRing size="xs" tone="accent" />
+                      {t('common.loading')}
+                    </p>
+                  );
+                }
+                if (entry.state === 'error') {
+                  return <p className="text-caption text-status-failed">{entry.message}</p>;
+                }
+                return (
+                  <div className="min-w-0">
+                    {isMarkdownPath(entry.file.path) ? (
+                      <RichText>{entry.file.content}</RichText>
+                    ) : (
+                      <pre className="overflow-x-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption whitespace-pre-wrap [overflow-wrap:anywhere] text-text-primary">
+                        {entry.file.content}
+                      </pre>
+                    )}
+                    {entry.file.truncated && (
+                      <p className="mt-3 text-caption text-text-muted">
+                        {t('task.filesTruncated')}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()
+            ) : externalSourceUrl ? (
+              <div className="flex flex-col items-start gap-3">
+                <a
+                  href={externalSourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-11 items-center gap-2 rounded-button border border-line bg-surface-page px-4 text-secondary font-medium text-accent transition-colors hover:bg-surface-sunken"
+                >
+                  <span>{t('task.artifact.openExternal')}</span>
+                  <ArrowSquareOut aria-hidden size={16} />
+                </a>
+                <p className="font-mono text-caption [overflow-wrap:anywhere] text-text-muted">
+                  {externalSourceUrl}
+                </p>
+              </div>
+            ) : (
+              <p className="text-secondary text-text-muted">
+                {t('task.artifact.sourceReadOnlyNote')}
+              </p>
+            )}
+          </div>
+        )}
+
+        {workbench.tab === 'steps' && (
+          <div className="px-4 py-3">
+            <TaskStepsList steps={toolSteps} liveOutputs={liveStepOutputs} />
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

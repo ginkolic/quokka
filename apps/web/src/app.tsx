@@ -448,7 +448,7 @@ export function App() {
               )}
               {place !== 'chat' &&
                 (route.taskId ? (
-                  <TaskPage id={route.taskId} state={needsYou} wide={wideDetail} />
+                  <TaskPage id={route.taskId} state={needsYou} wide={wideDetail} inShell />
                 ) : (
                   <div
                     ref={scrollRef}
