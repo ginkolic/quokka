@@ -2142,7 +2142,7 @@ export function workspaceFileForLink(
   let path = href.trim();
   if (/^file:\/\//i.test(path)) path = path.replace(/^file:\/\/(?:localhost)?/i, '');
   else if (/^[a-z][a-z0-9+.-]+:/i.test(path) || path.startsWith('//')) return undefined;
-  path = path.replace(/[?#].*$/, '');
+  path = path.split(/[?#]/, 1)[0]!;
   try {
     path = decodeURIComponent(path);
   } catch {

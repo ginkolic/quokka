@@ -130,3 +130,10 @@ test('a failure is said once: the stream leaves it to the recovery card', () => 
   assert.equal(blocks({}).length, 0);
   assert.equal(blocks({ error: '别的原因' }).length, 1);
 });
+
+test('a link with a query, a fragment or a long run of # still names its file', () => {
+  const paths = ['report.md'];
+  assert.equal(workspaceFileForLink('report.md#part?x=1', paths), 'report.md');
+  assert.equal(workspaceFileForLink('report.md?x=1#part', paths), 'report.md');
+  assert.equal(workspaceFileForLink(`${'#'.repeat(100_000)}\n`, paths), undefined);
+});
