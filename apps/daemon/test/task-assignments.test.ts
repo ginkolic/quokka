@@ -536,7 +536,8 @@ test('two agents work at the same time in copies of their own, and the next one 
   assert.match(last!.prompt, /claude 的方案/);
   assert.match(last!.prompt, /codex 的方案/);
   assert.match(last!.prompt, /agent-2\.patch/);
-  assert.equal(readFileSync(join(last!.cwd, 'README.md'), 'utf8'), '# repo\n');
+  // Git may check files out with Windows line ends.
+  assert.equal(readFileSync(join(last!.cwd, 'README.md'), 'utf8').trim(), '# repo');
   const patch = readFileSync(join(last!.cwd, '.quokka/context/agent-2.patch'), 'utf8');
   assert.match(patch, /\+# codex/);
   git(last!.cwd, 'apply', '--check', '.quokka/context/agent-2.patch');
