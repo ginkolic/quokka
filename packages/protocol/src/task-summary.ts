@@ -121,6 +121,13 @@ function clampText(text: string, maxChars: number): string {
   return `${sliced.replace(/[,，、;；:：]+$/, '').trimEnd()}…`;
 }
 
+/** Drops the marks that end a sentence. A loop, because `[…]+$` is slow on long runs of them. */
+function withoutClosingMarks(text: string): string {
+  let end = text.length;
+  while (end > 0 && '。！!.'.includes(text[end - 1]!)) end -= 1;
+  return text.slice(0, end);
+}
+
 /**
  * Validate and sanitize a one-sentence task conclusion.
  * Returns `undefined` when empty, non-string, boilerplate, or shorter than `TASK_CONCLUSION_MIN_CHARS`.
@@ -135,10 +142,7 @@ export function sanitizeTaskConclusion(
   if (options?.noSummarySentinel && cleaned === options.noSummarySentinel.trim()) {
     return undefined;
   }
-  const normalized = cleaned
-    .replace(/[。！!.]+$/u, '')
-    .trim()
-    .toLowerCase();
+  const normalized = withoutClosingMarks(cleaned).trim().toLowerCase();
   if (!normalized || BOILERPLATE_CONCLUSIONS.has(normalized)) {
     return undefined;
   }

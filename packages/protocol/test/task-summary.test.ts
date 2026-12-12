@@ -162,3 +162,11 @@ test('earlierRoundResults keeps what earlier rounds concluded, newest last', () 
   });
   assert.equal(summary?.earlier?.length, 2);
 });
+
+test('closing marks are ignored when judging a conclusion, and long runs of them stay fast', () => {
+  assert.equal(sanitizeTaskConclusion('已完成。！!.'), undefined);
+  assert.equal(sanitizeTaskConclusion('搜索跳转已经修好！'), '搜索跳转已经修好！');
+  const started = performance.now();
+  assert.ok(sanitizeTaskConclusion(`${'!'.repeat(200_000)} 搜索跳转已经修好`));
+  assert.ok(performance.now() - started < 2_000);
+});
