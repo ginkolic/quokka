@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { Task, TaskAssignment, TaskTurn } from '@quokka/protocol';
 import { startDaemon } from '../src/daemon.ts';
+import { leaveCopy } from '../src/tasks/copies.ts';
 import type { WorkerTurn, TurnResult } from '../src/tasks/worker.ts';
 import { tempDir } from './helpers.ts';
 
@@ -1091,4 +1092,18 @@ test('what an agent says about its files still leads to them once its copy is go
     ].join('\n'),
   );
   assert.equal(ran.length, 5);
+});
+
+test('a file is found again however its path is written in a link', (t) => {
+  // Windows shortens long user names this way, and a link has `~` as %7E.
+  const copy = join(tempDir(t), 'RUNNER~1 空间(a)', '2');
+  mkdirSync(copy, { recursive: true });
+  const kept = { files: 1, path: 'pi/', moved: new Map([['a b.mjs', 'pi/a b.mjs']]) };
+  const url = pathToFileURL(join(copy, 'a b.mjs')).href;
+  const lower = url.replace(/%[0-9A-F]{2}/g, (code) => code.toLowerCase());
+  for (const link of [url, lower, encodeURI(`file://${copy.replaceAll('\\', '/')}/a b.mjs`)])
+    assert.equal(leaveCopy(`[看](${link})`, copy, kept), '[看](pi/a%20b.mjs)', link);
+  assert.equal(leaveCopy(`在 ${join(copy, 'a b.mjs')}`, copy, kept), '在 pi/a b.mjs');
+  // Another agent's copy is not this one's.
+  assert.equal(leaveCopy(`${copy}0/x`, copy, kept), `${copy}0/x`);
 });
