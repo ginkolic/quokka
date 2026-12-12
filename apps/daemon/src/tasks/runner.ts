@@ -93,7 +93,7 @@ import {
   changesNote,
   copiesFolder,
   copyWorkspace,
-  followMoved,
+  leaveCopy,
   keepChanges,
   removeCopy,
   type WorkspaceCopy,
@@ -2792,12 +2792,14 @@ export class TaskRunner {
               ? t('task.tooManyTurns')
               : undefined;
       if (problem) {
-        tasks.finishTurn(task.id, turnNum, written || problem);
+        tasks.finishTurn(task.id, turnNum, leaveCopy(written, copy.path, undefined) || problem);
         return problem;
       }
       const kept = await keepChanges(workspace, copy, part.idx, runtime.name);
       if (signal.aborted) throw new Stopped();
-      const reply = (kept ? followMoved(written, kept.moved) : written) || t('task.noSummary');
+      const settled = (text: string) => leaveCopy(text, copy.path, kept);
+      const reply = settled(written) || t('task.noSummary');
+      tasks.rewriteTexts(task.id, turnNum, settled);
       if (written)
         tasks.step(task.id, {
           kind: 'message',

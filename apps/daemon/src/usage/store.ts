@@ -17,6 +17,7 @@ import type {
   UsageTaskItem,
 } from '@quokka/protocol';
 import type { Ledger } from '../platform/ledger.ts';
+import { sameRoundSql } from '../tasks/store.ts';
 
 export const BACKGROUND_USAGE_SOURCES: readonly UsageSource[] = [
   'routine-check',
@@ -694,7 +695,7 @@ export class UsageStore {
            t.runtime AS runtime,
            t.model AS model,
            t.updated_at AS updated_at,
-           (SELECT COUNT(*) FROM task_turn tt WHERE tt.task_id = u.task_id) AS turn_count,
+           (SELECT COUNT(*) FROM task_turn tt WHERE tt.task_id = u.task_id AND NOT ${sameRoundSql('tt')}) AS turn_count,
            SUM(u.input_tokens) AS input_tokens,
            SUM(u.output_tokens) AS output_tokens,
            SUM(u.cache_read_tokens) AS cache_read_tokens,

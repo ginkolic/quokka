@@ -3,6 +3,7 @@
 // 420px side panel and phone), compact inline header metadata, and a unified 1-click Stop/Send
 // bottom composer.
 import {
+  agentTurnHeadings,
   assignmentGroups,
   attachmentUrl,
   auditPage,
@@ -35,6 +36,7 @@ import {
   taskFiles,
   taskImageUrl,
   taskLineup,
+  taskRounds,
   worksTogether,
   taskOriginMessage,
   taskSteps,
@@ -191,10 +193,10 @@ function formatTaskHeaderTime(
 
   if (!over) {
     const elapsed = taskElapsedMs(task, now);
-    if (elapsed < 60_000 && (task.turnCount ?? 1) <= 1 && (steps?.length ?? 0) <= 2) {
+    if (elapsed < 60_000 && taskRounds(task) <= 1 && (steps?.length ?? 0) <= 2) {
       return t('task.p4.justStarted');
     }
-    const multi = (task.turnCount ?? 1) > 1;
+    const multi = taskRounds(task) > 1;
     return t(multi ? 'task.elapsedTurn' : 'task.elapsed', { time: duration(elapsed) });
   }
 
@@ -1335,6 +1337,7 @@ export function TaskPage({
     }
   }
   const headerTime = formatTaskHeaderTime(task, steps, now);
+  const stepHeadings = agentTurnHeadings(task, turns ?? [], now);
   const runtimeLabel = [
     task.runtime,
     task.model,
@@ -1600,6 +1603,7 @@ export function TaskPage({
               workspaceFiles={files}
               toolSteps={toolSteps}
               liveStepOutputs={liveStepOutputs}
+              stepHeadings={stepHeadings}
               onSelectTab={(tab) => setWorkbench({ tab, index: 0 })}
               onSelectIndex={(index) =>
                 setWorkbench((prev) => (prev ? { ...prev, index } : { tab: 'diff', index }))
@@ -2030,6 +2034,7 @@ export function TaskPage({
             workspaceFiles={files}
             toolSteps={toolSteps}
             liveStepOutputs={liveStepOutputs}
+            stepHeadings={stepHeadings}
             onSelectTab={(tab) => setWorkbench({ tab, index: 0 })}
             onSelectIndex={(index) =>
               setWorkbench((prev) => (prev ? { ...prev, index } : { tab: 'diff', index }))

@@ -27,7 +27,7 @@ import {
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { ConversationState, NeedsYouState } from './needs-you.ts';
-import { listeningRuntime, openTurnNums } from './lineup.ts';
+import { listeningRuntime, openTurnNums, taskRounds } from './lineup.ts';
 import { clockTime, duration, relativeTime } from './time.ts';
 
 /** The item that asks to confirm the brief's time, as the daemon names it. */
@@ -412,7 +412,7 @@ export function taskLine(task: Task): string | undefined {
 export function taskRowTime(task: Task, now: number): { short: string; full: string } {
   if (!ended(task) && !isPendingNextTask(task)) {
     const time = duration(taskElapsedMs(task, now));
-    const multi = (task.turnCount ?? 1) > 1;
+    const multi = taskRounds(task) > 1;
     return { short: time, full: t(multi ? 'task.elapsedTurn' : 'task.elapsed', { time }) };
   }
   const when = relativeTime(task.updatedAt, now);

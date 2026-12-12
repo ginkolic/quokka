@@ -548,6 +548,7 @@ export function TaskArtifactWorkbench({
   workspaceFiles,
   toolSteps,
   liveStepOutputs,
+  stepHeadings,
   onSelectTab,
   onSelectIndex,
   onClose,
@@ -564,6 +565,7 @@ export function TaskArtifactWorkbench({
   workspaceFiles?: TaskFile[] | undefined;
   toolSteps: readonly TaskStep[];
   liveStepOutputs?: Readonly<Record<number, string>> | undefined;
+  stepHeadings?: ReadonlyMap<number, string> | undefined;
   onSelectTab: (tab: ArtifactTab) => void;
   onSelectIndex: (index: number) => void;
   onClose: () => void;
@@ -1016,7 +1018,11 @@ export function TaskArtifactWorkbench({
 
         {workbench.tab === 'steps' && (
           <div className="px-4 py-3">
-            <TaskStepsList steps={toolSteps} liveOutputs={liveStepOutputs} />
+            <TaskStepsList
+              steps={toolSteps}
+              liveOutputs={liveStepOutputs}
+              headings={stepHeadings}
+            />
           </div>
         )}
       </div>

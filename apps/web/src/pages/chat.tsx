@@ -34,6 +34,7 @@ import {
   stopReply,
   taskLineSaysStatus,
   taskResultKey,
+  taskRounds,
   toNewChatMessageRefs,
   type ConversationEntry,
   type ConversationState,
@@ -566,7 +567,7 @@ function TaskLink({ task, now }: { task: Task; now: number }) {
               </time>
             ),
             !taskLineSaysStatus(task) && t(`task.status.${task.status}`),
-            (task.turnCount ?? 1) > 1 && t('task.turnDivider', { num: task.turnCount ?? 1 }),
+            taskRounds(task) > 1 && t('task.turnDivider', { num: taskRounds(task) }),
             buildTaskCardSummary(task).prLabel,
             <TaskTime key="time" task={task} now={now} />,
           ]}

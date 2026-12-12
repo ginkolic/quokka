@@ -121,7 +121,9 @@ export {
 export {
   assignmentGroups,
   isAssignmentPrompt,
+  agentTurnHeadings,
   lineupLabel,
+  taskRounds,
   otherRuntime,
   pendingHandover,
   startedLineup,

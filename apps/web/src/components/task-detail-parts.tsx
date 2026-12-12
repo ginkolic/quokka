@@ -17,6 +17,7 @@ import {
   shouldShowWorkspaceRow,
   taskBoundaryMessage,
   taskFileDownloadUrl,
+  taskRounds,
 } from '@quokka/client-core';
 import type {
   AuditEntry,
@@ -954,7 +955,7 @@ export function TaskInfoSection({
   stepsRow?: ReactNode | undefined;
 }) {
   const limitNote = runtimeLimitNote(task);
-  const turnCount = task.turnCount ?? 1;
+  const turnCount = taskRounds(task);
   // A single turn with its context kept says nothing the composer doesn't (DESIGN 1.1).
   const sessionText =
     turnCount > 1 && task.sessionKept
@@ -1114,7 +1115,7 @@ export function TaskHeaderMetaStrip({
 
   const githubRepo = isGithubRepo(task.repository) ? task.repository : undefined;
   const limitNote = runtimeLimitNote(task);
-  const turnCount = task.turnCount ?? 1;
+  const turnCount = taskRounds(task);
   const sessionText =
     turnCount > 1 && task.sessionKept
       ? `${t('task.p4.turnsCount', { count: turnCount })} · ${t('task.p4.sessionKeptValue')}`

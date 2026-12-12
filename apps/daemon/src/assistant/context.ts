@@ -357,7 +357,7 @@ function renderRows(
       ) {
         const task = ledger.tasks.get(row.taskIds[0]!);
         if (task) {
-          const turnCount = Math.max(1, task.turnCount ?? 1);
+          const turnCount = Math.max(1, task.roundCount ?? task.turnCount ?? 1);
           const summary = task.summary?.trim() ?? '';
           const files =
             !task.repositoryPath && task.workspace && existsSync(task.workspace)

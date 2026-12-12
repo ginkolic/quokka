@@ -10,6 +10,7 @@ import {
   isPendingNextTask,
   pendingHandover,
   relativeTime,
+  taskRounds,
 } from '@quokka/client-core';
 import type { Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -46,7 +47,7 @@ export function MobileTaskResultCard({
   const handover = pendingHandover(task) !== undefined;
   const summaryView = buildTaskCardSummary(task);
   const canContinue = !offline && Boolean(onContinueTask) && canContinueTaskResult(task);
-  const turnCount = task.turnCount ?? 1;
+  const turnCount = taskRounds(task);
   const startedLabel = formatTaskStartedAt(task.createdAt || task.startedAt);
   const keyHighlights: string[] = [];
   if (summaryView.outputText) keyHighlights.push(summaryView.outputText);

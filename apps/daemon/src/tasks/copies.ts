@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -168,11 +169,53 @@ export function changesNote(workspace: string, idx: number): string | undefined 
   }
 }
 
-/** Links in a reply to files that moved out of the agent's copy. */
-export function followMoved(text: string, moved: ReadonlyMap<string, string>): string {
-  if (moved.size === 0) return text;
-  return text.replace(/\]\((?:\.\/)?([^)\s]+)/g, (match, path: string) => {
+/** Matches text as it is or with any of its characters percent-encoded, as links have them. */
+const plainOrEncoded = (text: string) =>
+  [...text]
+    .map((char) => {
+      if (/[\w-]/.test(char)) return char;
+      const encoded = [...Buffer.from(char)]
+        .map((byte) => `%${byte.toString(16).padStart(2, '0')}`)
+        .join('')
+        .replace(/[a-f]/g, (digit) => `[${digit}${digit.toUpperCase()}]`);
+      return `(?:${char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|${encoded})`;
+    })
+    .join('');
+
+/** Matches a folder however an agent may write it: as a path, a `file://` link, with `/` or `\`. */
+function folderPattern(folder: string): string {
+  const real = existsSync(folder) ? realpathSync(folder) : folder;
+  const spellings = [...new Set([folder, real])].map((path) =>
+    path.split(/[\\/]/).map(plainOrEncoded).join('[\\\\/]'),
+  );
+  // A Windows path has one more slash in a link: file:///C:/...
+  return `(?:file://)?${sep === '\\' ? '/?' : ''}(?:${spellings.join('|')})(?![\\w-])`;
+}
+
+/**
+ * An agent's words with the files named where they are once its copy is gone: relative to the task's
+ * workspace, and in the agent's own folder for those kept there.
+ */
+export function leaveCopy(text: string, copy: string, kept: KeptChanges | undefined): string {
+  const moved = kept?.moved ?? new Map<string, string>();
+  const linked = text.replace(/\]\((?:\.\/)?([^)\s]+)/g, (match, path: string) => {
     const to = moved.get(path);
     return to ? `](${to}` : match;
+  });
+  const named = new RegExp(
+    `${folderPattern(copy)}((?:[\\\\/][^\\s\`"'<>()\\[\\]，。；：、（）「」]*)?)`,
+    sep === '\\' ? 'gi' : 'g',
+  );
+  return linked.replace(named, (_match, rest: string) => {
+    const rel = rest.replaceAll('\\', '/').replace(/^\/+/, '');
+    let file = rel.replace(/[:#].*$/, '').replace(/[.,;!?]+$/, '');
+    try {
+      file = decodeURIComponent(file);
+    } catch {
+      // Not an encoded path.
+    }
+    // Also a folder of such files, or the start of a name with a space in it.
+    const inOwnFolder = [...moved.keys()].some((path) => path.startsWith(file));
+    return (inOwnFolder ? kept!.path : '') + rel || '.';
   });
 }

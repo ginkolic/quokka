@@ -35,6 +35,11 @@ function stageEnd(parts: Parts, idx: number): number {
   return idx;
 }
 
+/** The rounds a task has had, where agents that started at the same time share one. */
+export function taskRounds(task: Pick<Task, 'turnCount' | 'roundCount'>): number {
+  return task.roundCount ?? task.turnCount ?? 1;
+}
+
 /** True while several agents work at the same time, so nothing can cut in on just one of them. */
 export function worksTogether(task: Pick<Task, 'status' | 'closure' | 'assignments'>): boolean {
   if (!['queued', 'running', 'waiting'].includes(task.status) || task.closure) return false;
@@ -216,4 +221,19 @@ export function assignmentGroups<T extends { turn: TaskTurn }>(
         : {}),
     };
   });
+}
+
+/** Whose steps each turn's are, for a task with several agents: "pi 写测试 · 14:06" by turn. */
+export function agentTurnHeadings(
+  task: WithAssignments,
+  turns: readonly TaskTurn[],
+  now: number,
+): ReadonlyMap<number, string> | undefined {
+  if (!task.assignments || task.assignments.length < 2) return undefined;
+  return new Map(
+    turns.flatMap((turn) => {
+      const caption = assignmentGroups(task, [{ turn }], now)[0]?.caption;
+      return caption ? [[turn.num, caption] as const] : [];
+    }),
+  );
 }
