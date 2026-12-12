@@ -17,6 +17,7 @@ import {
   validateTaskResultSummary,
   type ChatAttachment,
   type LocalMountMode,
+  type TaskAssignment,
   type TaskClosure,
   type TaskDraft,
   type TaskNextRequest,
@@ -75,7 +76,14 @@ import {
   type PendingInstruction,
   type RunInbox,
 } from './schedule.ts';
-import { ENDED, isMultiRepo, type TaskRecord, type TaskRepoRecord } from './store.ts';
+import {
+  assignmentAt,
+  awaitsHandover,
+  ENDED,
+  isMultiRepo,
+  type TaskRecord,
+  type TaskRepoRecord,
+} from './store.ts';
 import { reachesOutside } from './outside-workspace.ts';
 import {
   collectNewWorkspaceImages,
@@ -111,6 +119,7 @@ import {
   snapshotWorkspaceImages,
   stageBriefReferences,
   stageEnabledSkills,
+  stageHandoverOutput,
   stagePriorTurnsFile,
   stageReferencedTaskFiles,
   stageWorkspaceAttachments,
@@ -153,6 +162,11 @@ export interface TaskInput {
   model?: string;
   /** Optional thinking/reasoning level override for this task. */
   thinking?: string;
+  /**
+   * Several agents on this task, in turn, in the same workspace. The first one starts now; `runtime`,
+   * `model` and `thinking` above do not apply.
+   */
+  assignments?: TaskAssignment[];
   /** Reference images and files from the conversation to stage inside the task's workspace. */
   attachments?: TaskAttachmentInput[];
   /** Optional up to 3 prior task ids whose summaries and files are attached as context. */
@@ -223,6 +237,8 @@ export interface PushOptions {
 
 /** The longest instruction the user can give a task. */
 export const INSTRUCTION_MAX = 4000;
+/** How many agents one task can be handed between. */
+export const ASSIGNMENTS_MAX = 5;
 const PR_TITLE_MAX = 120;
 const PR_BODY_MAX = 10_000;
 const RESUME_FOLLOW_UP_PROMPT =
@@ -370,8 +386,39 @@ export class TaskRunner {
     return this.options.runtimes[name];
   }
 
+  /** A runtime by name that can run now. */
+  private usableRuntime(name: string): WorkerRuntime {
+    const runtime = this.resolveRuntime(name);
+    if (!runtime) throw new UserError(t('task.unknownRuntime', { runtime: name }));
+    const unavailable = runtime.unavailable?.();
+    if (unavailable) throw new UserError(unavailable);
+    return runtime;
+  }
+
   start(input: TaskInput): TaskRecord {
-    const runtimeName = input.runtime ?? this.options.defaultRuntime();
+    // Every agent must be usable before the first one starts, so a task cannot get halfway and stop
+    // for a reason that was known at the beginning.
+    const assignments =
+      input.assignments && input.assignments.length > 1
+        ? input.assignments.map((part) => {
+            const worker = this.usableRuntime(part.runtime);
+            const saved = readWorkerConfig(this.options.ledger, worker.name);
+            const model = part.model?.trim() || saved.model;
+            const thinking = part.thinking?.trim() || saved.thinking;
+            return {
+              title: part.title,
+              instruction: part.instruction,
+              runtime: worker.name,
+              ...(model ? { model } : {}),
+              ...(thinking ? { thinking } : {}),
+              ...(part.pauseAfter ? { pauseAfter: true } : {}),
+            };
+          })
+        : undefined;
+    if (assignments && assignments.length > ASSIGNMENTS_MAX)
+      throw new UserError(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
+    const first = assignments?.[0];
+    const runtimeName = first?.runtime ?? input.runtime ?? this.options.defaultRuntime();
     const runtime = this.resolveRuntime(runtimeName);
     if (!runtime) throw new UserError(t('task.unknownRuntime', { runtime: runtimeName }));
     const unavailable = runtime.unavailable?.();
@@ -384,8 +431,8 @@ export class TaskRunner {
       );
     }
     const savedConfig = readWorkerConfig(this.options.ledger, runtime.name);
-    const model = input.model?.trim() || savedConfig.model;
-    const thinking = input.thinking?.trim() || savedConfig.thinking;
+    const model = first ? first.model : input.model?.trim() || savedConfig.model;
+    const thinking = first ? first.thinking : input.thinking?.trim() || savedConfig.thinking;
     const task = this.options.ledger.tasks.create({
       title: input.title,
       goal: input.goal,
@@ -400,6 +447,7 @@ export class TaskRunner {
       ...(input.origin === undefined ? {} : { origin: input.origin }),
       ...(input.project ? { project: input.project } : {}),
       ...(input.repos && input.repos.length > 0 ? { repos: input.repos } : {}),
+      ...(assignments ? { assignments } : {}),
     });
     const firstTurnMetas = attachmentMetas(input.attachments);
     const firstTurn = this.options.ledger.tasks.startTurn(
@@ -446,10 +494,14 @@ export class TaskRunner {
       attachments?: TaskAttachmentInput[];
       model?: string;
       thinking?: string;
+      /** Hand a task that waits for it to its next agent; `text` is the user's word to that agent. */
+      handover?: boolean;
+      /** On a task that is not running: the runtime that carries on from here. */
+      runtime?: string;
     },
   ): TaskRecord {
     const { ledger } = this.options;
-    const task = ledger.tasks.get(id);
+    let task = ledger.tasks.get(id);
     if (!task) throw new UserError(t('task.notFound'));
     const nextModel =
       options?.model !== undefined
@@ -487,6 +539,14 @@ export class TaskRunner {
       !this.running.has(id) &&
       (ENDED.includes(task.status) ||
         (task.status === 'waiting' && task.closure?.stage === 'pending-next'));
+    if (options?.handover) {
+      if (this.running.has(id) || !awaitsHandover(task))
+        throw new UserError(t('task.assignment.notWaiting'));
+      return this.handOver(task, effectiveSaid, extraAttachments);
+    }
+    const nextRuntime = options?.runtime?.trim();
+    const changesRuntime = Boolean(nextRuntime && nextRuntime !== task.runtime);
+    if (changesRuntime && !idle) throw new UserError(t('task.assignment.changeWhileRunning'));
     if (!effectiveSaid && !idle) throw new UserError(t('task.instructionEmpty'));
 
     if (!idle) {
@@ -504,10 +564,7 @@ export class TaskRunner {
       return ledger.tasks.get(id)!;
     }
 
-    const runtime = this.resolveRuntime(task.runtime);
-    if (!runtime) throw new UserError(t('task.unknownRuntime', { runtime: task.runtime }));
-    const unavailable = runtime.unavailable?.();
-    if (unavailable) throw new UserError(unavailable);
+    const runtime = this.usableRuntime(changesRuntime ? nextRuntime! : task.runtime);
     if (!task.canRunAgain)
       throw new UserError(
         t(task.workspaceState === 'cleaned' ? 'task.cleanedCannotRunAgain' : 'task.cannotRunAgain'),
@@ -515,10 +572,25 @@ export class TaskRunner {
 
     const now = Date.now();
     this.cancelDirectNext(id);
-    const freshSession = options?.freshSession === true;
+    // Another runtime cannot read this one's session, so it always starts a new one.
+    const freshSession = options?.freshSession === true || changesRuntime;
+    if (changesRuntime) {
+      const saved = readWorkerConfig(ledger, runtime.name);
+      task = ledger.tasks.changeRuntime(
+        id,
+        {
+          runtime: runtime.name,
+          ...(saved.model ? { model: saved.model } : {}),
+          ...(saved.thinking ? { thinking: saved.thinking } : {}),
+        },
+        now,
+      );
+    }
     const turnPrompt =
       effectiveSaid ||
-      (freshSession && task.sessionResumeFailed ? t('task.step.continueFreshSession') : task.goal);
+      (options?.freshSession && task.sessionResumeFailed
+        ? t('task.step.continueFreshSession')
+        : (assignmentAt(task)?.current.instruction ?? task.goal));
     const willStartFresh = freshSession || !task.sessionId || !effectiveSaid;
     ledger.needsYou.remove(reviewItemId(id), now);
     const extraMetas = attachmentMetas(extraAttachments);
@@ -559,6 +631,60 @@ export class TaskRunner {
     return again;
   }
 
+  /** Start the next agent on a task, in the same workspace, with what the user added if anything. */
+  private handOver(
+    task: TaskRecord,
+    said: string,
+    attachments?: TaskAttachmentInput[],
+  ): TaskRecord {
+    const { ledger } = this.options;
+    const next = assignmentAt(task)?.next;
+    if (!next) throw new UserError(t('task.assignment.notWaiting'));
+    const runtime = this.usableRuntime(next.runtime);
+    if (!task.canRunAgain)
+      throw new UserError(
+        t(task.workspaceState === 'cleaned' ? 'task.cleanedCannotRunAgain' : 'task.cannotRunAgain'),
+      );
+    const now = Date.now();
+    ledger.needsYou.remove(reviewItemId(task.id), now);
+    const { turnNum } = this.startAssignment(task.id, said, attachments);
+    const started = ledger.tasks.update(
+      task.id,
+      {
+        status: 'queued',
+        currentStep: null,
+        error: null,
+        startedAt: now,
+        closure: null,
+      },
+      now,
+    );
+    this.launch(started, runtime, true, undefined, true, turnNum, undefined, attachments);
+    return started;
+  }
+
+  /**
+   * Record that the next agent takes over: the task's part, runtime and model, and the first turn of
+   * that part. All in one transaction, so a crash leaves the task on one part or the other.
+   */
+  private startAssignment(
+    id: string,
+    said = '',
+    attachments?: TaskAttachmentInput[],
+  ): { task: TaskRecord; turnNum: number } {
+    const { ledger } = this.options;
+    const metas = attachmentMetas(attachments);
+    return ledger.atomic(() => {
+      const task = ledger.tasks.startNextAssignment(id);
+      if (!task) throw new UserError(t('task.assignment.notWaiting'));
+      const turn = ledger.tasks.startTurn(id, said || assignmentAt(task)!.current.instruction, {
+        ...(metas ? { attachments: metas } : {}),
+      });
+      if (said) this.recordInstruction(id, task, said, turn.num);
+      return { task, turnNum: turn.num };
+    });
+  }
+
   /**
    * Resume a stopped task in its kept workspace with preserved session context, continuing from
    * where it left off rather than starting over. Refuses with a clear reason if the task is not
@@ -570,6 +696,12 @@ export class TaskRunner {
     if (!task) throw new UserError(t('task.notFound'));
     if (task.status !== 'stopped' || this.running.has(id)) {
       throw new UserError(t('task.resume.notStopped'));
+    }
+    // Stopped while it waited to be handed over: the agent it stopped after had already finished,
+    // so going on means the next one.
+    if (assignmentAt(task)?.next && existsSync(task.workspace ?? '')) {
+      const last = ledger.tasks.turns(id).at(-1);
+      if (last?.finishedAt && !last.stopped) return this.handOver(task, '');
     }
     const runtime = this.resolveRuntime(task.runtime);
     if (!runtime) throw new UserError(t('task.unknownRuntime', { runtime: task.runtime }));
@@ -642,6 +774,7 @@ export class TaskRunner {
       (ENDED.includes(task.status) ||
         (task.status === 'waiting' && task.closure?.stage === 'pending-next'));
     if (!idle) throw new UserError(t('task.pushAlreadyRunning'));
+    if (awaitsHandover(task)) throw new UserError(t('task.assignment.pushWhileWaiting'));
     let branch: string;
     if (isMultiRepo(task)) {
       if (!task.workspace || !existsSync(task.workspace))
@@ -1023,6 +1156,7 @@ export class TaskRunner {
         );
         ledger.audit.settle(auditId, 'done', undefined, now);
         ledger.needsYou.remove(reviewItemId(id), now);
+        ledger.tasks.dropPendingAssignments(id);
         return ledger.tasks.update(
           id,
           {
@@ -1065,6 +1199,7 @@ export class TaskRunner {
         );
         ledger.audit.settle(auditId, 'done', undefined, now);
         ledger.needsYou.remove(reviewItemId(id), now);
+        ledger.tasks.dropPendingAssignments(id);
         return ledger.tasks.update(
           id,
           {
@@ -1093,6 +1228,7 @@ export class TaskRunner {
       }
       return ledger.atomic(() => {
         ledger.needsYou.remove(reviewItemId(id), now);
+        ledger.tasks.dropPendingAssignments(id);
         return ledger.tasks.update(
           id,
           {
@@ -1467,7 +1603,19 @@ export class TaskRunner {
     if (!task) return undefined;
     if (ENDED.includes(task.status)) throw new UserError(t('task.alreadyEnded'));
     this.cancelDirectNext(id);
-    this.running.get(id)?.stop.abort();
+    const entry = this.running.get(id);
+    // Waiting to be handed over: no agent is running, so the stop is only recorded. Its workspace
+    // and what the earlier agents wrote stay.
+    if (!entry && awaitsHandover(task)) {
+      this.options.ledger.needsYou.remove(reviewItemId(id));
+      return this.options.ledger.tasks.update(id, {
+        status: 'stopped',
+        currentStep: null,
+        closure: null,
+        error: t('task.stopped'),
+      });
+    }
+    entry?.stop.abort();
     return this.options.ledger.tasks.get(id);
   }
 
@@ -1655,6 +1803,7 @@ export class TaskRunner {
       };
 
       let restarted = false;
+      let restartStep = t('task.step.newInstruction');
       // An interrupt that arrived while preparing the workspace supersedes the initial turn
       // before the worker starts, instead of being cleared when entering the loop.
       const early = control.inbox.nextInterrupt();
@@ -1669,9 +1818,10 @@ export class TaskRunner {
           turnStartedAt = Date.now();
           set({
             status: 'running',
-            currentStep: t('task.step.newInstruction'),
+            currentStep: restartStep,
             startedAt: turnStartedAt,
           });
+          restartStep = t('task.step.newInstruction');
         }
         const phase = new AbortController();
         control.phase = phase;
@@ -1948,6 +2098,46 @@ export class TaskRunner {
           continue;
         }
 
+        // The user has nothing more to say to this agent, so the next one takes over, unless the
+        // user asked to see this result first. What is left to deliver is judged only after the last
+        // agent. Nothing may be awaited here either, for the same reason as below.
+        const part = assignmentAt(tasks.get(task.id)!);
+        if (part?.next) {
+          if (part.current.pauseAfter) {
+            const closure: TaskClosure = {
+              stage: 'pending-next',
+              headline: t('task.assignment.ready', { title: part.current.title }),
+              nextActions: [],
+              reviewItemId: reviewItemId(task.id),
+              updatedAt: new Date().toISOString(),
+            };
+            const waiting = set({
+              status: 'waiting',
+              currentStep: null,
+              summary: replyText,
+              resultSummary: resultSummary ?? null,
+              closure,
+              ...(workspace.branch ? { branch: workspace.branch } : {}),
+              durationMs: accumulateDuration(),
+            });
+            this.upsertReviewItem(waiting, closure);
+            releaseRunning();
+            this.settleTaskEnded(waiting);
+            return;
+          }
+          set({
+            summary: replyText,
+            durationMs: accumulateDuration(),
+            ...(workspace.branch ? { branch: workspace.branch } : {}),
+          });
+          const started = this.startAssignment(task.id);
+          turnNum = started.turnNum;
+          followUpPrompt = undefined;
+          runtime = this.usableRuntime(started.task.runtime);
+          restartStep = t('task.assignment.handingOver', { runtime: runtime.name });
+          continue;
+        }
+
         const latestBeforeEval = tasks.get(task.id) ?? task;
         const currentTurnPrompt = followUpPrompt?.trim() || latestBeforeEval.goal;
         const evaluated = await evaluateTaskClosure({
@@ -2044,7 +2234,9 @@ export class TaskRunner {
       let settled: TaskRecord;
       if (err instanceof Stopped || signal.aborted) {
         tasks.stopTurn(task.id, turnNum);
-        const hasPriorDone = tasks.hasCompletedTurn(task.id, turnNum);
+        // With several agents, an earlier agent's finished turn does not make the task finished.
+        const hasPriorDone =
+          !tasks.get(task.id)?.assignments && tasks.hasCompletedTurn(task.id, turnNum);
         settled = hasPriorDone
           ? set({
               status: 'done',
@@ -2353,10 +2545,35 @@ export class TaskRunner {
     const { gate, ledger } = this.options;
     const tasks = ledger.tasks;
     const current = tasks.get(taskId)!;
-    const priorTurns = tasks
-      .turns(taskId)
-      .filter((tr) => tr.num < turnNum && Boolean(tr.reply))
-      .map((tr) => ({ num: tr.num, prompt: tr.prompt, reply: tr.reply! }));
+    const turns = tasks.turns(taskId).filter((tr) => tr.num < turnNum && Boolean(tr.reply));
+    const part = assignmentAt(current);
+    // This agent's own earlier turns. What the agents before it wrote comes in full, separately.
+    const ownTurns = part ? turns.filter((tr) => tr.assignment === part.idx) : turns;
+    const assignment = part
+      ? {
+          instruction: part.current.instruction,
+          earlier: await Promise.all(
+            current.assignments!.slice(0, part.idx).map(async (earlier, idx) => ({
+              runtime: earlier.runtime,
+              title: earlier.title,
+              ...(await stageHandoverOutput(
+                workspace,
+                idx,
+                turns.filter(
+                  (tr) =>
+                    tr.assignment === idx &&
+                    !tr.stopped &&
+                    tr.reply !== t('task.turnInterruptedReply'),
+                ),
+              )),
+            })),
+          ),
+          later: current
+            .assignments!.slice(part.idx + 1)
+            .map((later) => ({ runtime: later.runtime, title: later.title })),
+        }
+      : undefined;
+    const priorTurns = ownTurns.map((tr) => ({ num: tr.num, prompt: tr.prompt, reply: tr.reply! }));
     const needsPriorTurnsFile =
       priorTurns.length > PRIOR_SUMMARY_INLINE_COUNT ||
       priorTurns.some((tr) => tr.reply.trim().length > PRIOR_SUMMARY_INLINE_MAX);
@@ -2382,9 +2599,11 @@ export class TaskRunner {
       }
     }
 
+    if (part) again = ownTurns.length > 0;
     const hasContinuation = again || recentSummaries.length > 0 || laterInstructions.length > 0;
     const brief: TaskBrief = {
       goal: current.goal,
+      ...(assignment ? { assignment } : {}),
       references,
       referencedTasks,
       images,

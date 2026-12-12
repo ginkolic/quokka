@@ -3,6 +3,7 @@
 // 420px side panel and phone), compact inline header metadata, and a unified 1-click Stop/Send
 // bottom composer.
 import {
+  assignmentGroups,
   attachmentUrl,
   auditPage,
   buildTaskSessionStream,
@@ -18,9 +19,12 @@ import {
   findTaskStartupAudit,
   formatTokens,
   instructTask,
+  isAssignmentPrompt,
   isPendingNextTask,
   mergeTaskSteps,
+  otherRuntime,
   parseDiffFiles,
+  pendingHandover,
   promoteQueuedInstruction,
   resolveTaskLivePhase,
   resumeTask,
@@ -30,6 +34,7 @@ import {
   taskElapsedMs,
   taskFiles,
   taskImageUrl,
+  taskLineup,
   taskOriginMessage,
   taskSteps,
   taskTurns,
@@ -65,6 +70,7 @@ import {
   X,
 } from '@phosphor-icons/react';
 import {
+  Fragment,
   useCallback,
   useEffect,
   useId,
@@ -91,6 +97,7 @@ import {
   TaskStickyBar,
   TaskWatchdogBanner,
 } from '../components/task-detail-parts.tsx';
+import { AssignmentSection, HandoverRow, TaskLineup } from '../components/task-lineup.tsx';
 import { TaskNextCard } from '../components/task-next-card.tsx';
 import { ended, extractTaskResearchData, StatusWord } from '../components/task-parts.tsx';
 import { TaskSessionBlockItem, TaskTurnUserBubble } from '../components/task-session-blocks.tsx';
@@ -107,6 +114,7 @@ import {
   useScrollAway,
   useSettle,
   WorkingRing,
+  type SettleGuard,
 } from '../components/ui.tsx';
 import {
   ACCEPTED_CHAT_ATTACHMENTS,
@@ -531,11 +539,13 @@ function TaskComposer({
   stopping = false,
   quotedLine,
   focusToken = 0,
+  settle,
   onStop,
   onClearQuote,
   onSent,
 }: {
   task: Task;
+  settle: SettleGuard;
   offline: boolean;
   isPhone: boolean;
   embedded?: boolean;
@@ -551,7 +561,7 @@ function TaskComposer({
   const [items, setItems] = useState<PendingTaskAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [previewSrc, setPreviewSrc] = useState<string | undefined>();
-  const [sending, setSending] = useState(false);
+  const [sending, setSending] = useState<'send' | 'handover' | undefined>();
   const [error, setError] = useState<string | undefined>();
   const inputId = useId();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -593,6 +603,14 @@ function TaskComposer({
   const canAddMore = !offline && !sending && !blocked && items.length < MAX_ATTACHMENTS;
   const ready = hasDraft && !uploading && !sending && !offline;
   const placeholder = composerPlaceholder(task, { phone: isPhone || embedded });
+  // Waiting between two agents: Send answers the one that just finished, the row passes it on.
+  const handover = pendingHandover(task);
+
+  const sendLabel = sending
+    ? t('assistant.sending')
+    : handover
+      ? t('task.handover.sendBack', { runtime: handover.from.runtime })
+      : t('task.composerSend');
 
   const addFiles = (list: FileList | File[]) => {
     if (offline || sending || blocked) return;
@@ -680,23 +698,23 @@ function TaskComposer({
     });
   };
 
-  const send = async (mode: 'queue' | 'interrupt') => {
+  const send = async (mode: 'queue' | 'interrupt' | 'handover') => {
     const rawValue = text.trim();
     if (sending || uploading || offline || blocked) return;
-    if (!rawValue && readyItems.length === 0) return;
+    if (!rawValue && readyItems.length === 0 && mode !== 'handover') return;
     const formattedValue =
       rawValue && quotedLine
         ? `\`${quotedLine.path}:${quotedLine.line}\`${quotedLine.code ? `\n> ${quotedLine.code}` : ''}\n\n${rawValue}`
         : rawValue;
     const sentItems = readyItems;
     const attachmentIds = sentItems.map((item) => item.attachment.id);
-    setSending(true);
+    setSending(mode === 'handover' ? 'handover' : 'send');
     setError(undefined);
     const result = await instructTask(task.id, formattedValue || undefined, {
-      mode,
+      ...(mode === 'handover' ? { handover: true } : { mode }),
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
     });
-    setSending(false);
+    setSending(undefined);
     if (result.ok) {
       const sentKeys = new Set(sentItems.map((item) => item.key));
       for (const item of sentItems) {
@@ -712,9 +730,11 @@ function TaskComposer({
           count: sentItems.length,
         })}]`;
       const sentAttachments = sentItems.map((item) => item.attachment);
+      // The next agent's turn comes from the daemon, with its part and time.
+      if (mode === 'handover') return;
       onSent?.({
         text: fallbackText,
-        startedTurn: over,
+        startedTurn: over || handover !== undefined,
         ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}),
       });
     } else setError(result.status === 0 ? t('task.instruct.offline') : result.message);
@@ -733,6 +753,16 @@ function TaskComposer({
   return (
     <div className="flex flex-col gap-2">
       <Alert message={error} />
+      {handover && (
+        <HandoverRow
+          headline={task.closure!.headline}
+          runtime={handover.to.runtime}
+          withNote={hasDraft}
+          busy={sending === 'handover'}
+          disabled={offline || uploading || sending !== undefined}
+          onHandOver={settle.guard(() => void send('handover'), { moves: true })}
+        />
+      )}
       {quotedLine && (
         <div className="flex items-center justify-between gap-2 rounded-row border border-line bg-surface-sunken px-3 py-1.5 text-caption text-text-secondary">
           <span className="inline-flex min-w-0 items-center gap-1.5">
@@ -877,7 +907,7 @@ function TaskComposer({
             value={text}
             rows={1}
             maxLength={4000}
-            disabled={sending || offline}
+            disabled={sending !== undefined || offline}
             placeholder={placeholder}
             onChange={(event) => setText(event.target.value)}
             onPaste={(event) => {
@@ -900,11 +930,16 @@ function TaskComposer({
             }}
             className="max-h-32 min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2 py-2.5 text-body [field-sizing:content] placeholder:text-text-muted focus:outline-none disabled:opacity-60"
           />
-          {canStop && hasDraft && (
+          {handover && hasDraft && (
+            <span className="shrink-0 self-center px-1 text-caption text-text-muted">
+              {t('task.handover.sendBack', { runtime: handover.from.runtime })}
+            </span>
+          )}
+          {canStop && hasDraft && !handover && (
             <Button
               type="button"
               variant="ghost"
-              disabled={sending || uploading || offline}
+              disabled={sending !== undefined || uploading || offline}
               onClick={() => void send('interrupt')}
             >
               {t(
@@ -938,13 +973,15 @@ function TaskComposer({
               disabled={!ready}
               data-composer-action="send"
               data-composer-icon="arrow"
-              aria-busy={sending || undefined}
-              aria-label={sending ? t('assistant.sending') : t('task.composerSend')}
-              title={sending ? t('assistant.sending') : t('task.composerSend')}
+              aria-busy={sending !== undefined || undefined}
+              aria-label={sendLabel}
+              title={sendLabel}
               className={
                 'flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors disabled:cursor-default ' +
                 (ready
-                  ? 'bg-accent text-accent-on hover:opacity-90'
+                  ? handover
+                    ? 'bg-text-primary text-surface-card hover:opacity-90'
+                    : 'bg-accent text-accent-on hover:opacity-90'
                   : 'bg-surface-sunken text-text-muted')
               }
             >
@@ -1199,10 +1236,10 @@ export function TaskPage({
   );
   const otherWorker = useMemo(() => {
     if (!task) return undefined;
-    const avail = (state.settings?.workers.runtimes ?? []).filter(
-      (w) => !w.unavailable && w.name !== task.runtime,
+    return otherRuntime(
+      task,
+      (state.settings?.workers.runtimes ?? []).filter((w) => !w.unavailable).map((w) => w.name),
     );
-    return avail[0]?.name;
   }, [state.settings, task]);
 
   const hasDiff = Boolean(
@@ -1271,7 +1308,8 @@ export function TaskPage({
   }
 
   const over = ended(task);
-  const canStopTask = !over && !isPendingNextTask(task);
+  // A task that waits between two agents still has work left, so it can be stopped.
+  const canStopTask = !over && (!isPendingNextTask(task) || pendingHandover(task) !== undefined);
   const offline = state.connection !== 'live';
   const Heading = embedded ? 'h2' : 'h1';
   const showAsk = canAskAssistant(state.assistant);
@@ -1362,6 +1400,11 @@ export function TaskPage({
 
   const handleTryOtherWorker = () => {
     if (!otherWorker) return;
+    if (task.canRunAgain !== false) {
+      void runAction('other', () => instructTask(task.id, undefined, { runtime: otherWorker }));
+      return;
+    }
+    // Its workspace is gone, so only a new task can go on with another agent.
     setAssistantPrefill(
       t('task.p4.tryOtherWorkerPrompt', {
         title: task.title,
@@ -1473,6 +1516,7 @@ export function TaskPage({
         >
           <TaskComposer
             task={task}
+            settle={actionSettle}
             offline={offline}
             isPhone={isPhone}
             embedded={embedded}
@@ -1618,6 +1662,7 @@ export function TaskPage({
 
                       <TaskHeaderMetaStrip
                         task={task}
+                        {...(taskLineup(task) ? { lineup: <TaskLineup task={task} /> } : {})}
                         runtimeLabel={runtimeLabel}
                         headerTime={headerTime}
                         over={over}
@@ -1638,112 +1683,140 @@ export function TaskPage({
 
                   {/* 3. Unified Single-Session Chronological Stream */}
                   <div className="flex min-w-0 flex-col gap-5 tablet:gap-6">
-                    {sessionStream.turns.map((entry) => {
-                      const { turn, isFirst, isInFlight, blocks } = entry;
-                      const lastCommittedTextIdx = blocks.findLastIndex(
-                        (b) => b.kind === 'text' && !b.streaming,
-                      );
-                      const hasStreamingText = blocks.some((b) => b.kind === 'text' && b.streaming);
-                      const livePhase = isInFlight
-                        ? resolveTaskLivePhase({
-                            task,
-                            steps,
-                            drafts: taskDrafts,
-                            turn: turn.num,
-                          })
-                        : undefined;
-                      const showLiveIndicator = Boolean(
-                        isInFlight && livePhase && (!hasStreamingText || livePhase.hasRunningTool),
-                      );
-                      const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
-                      const startedMs = Date.parse(turnStartedAt);
-                      const liveDelayMs = Number.isFinite(startedMs)
-                        ? Math.max(0, 2500 - Math.max(0, now - startedMs))
-                        : 2500;
-
-                      return (
-                        <div
-                          key={turn.num}
-                          className={
-                            'flex min-w-0 flex-col gap-3.5 ' +
-                            (!isFirst ? 'border-t border-line pt-5' : '')
-                          }
-                        >
+                    {assignmentGroups(task, sessionStream.turns, now).map((group, groupIdx) => (
+                      // Which parts are over is known once the turns are read, so a page opens with them folded.
+                      <Fragment key={`${turns ? 'read' : 'reading'}-${group.key}`}>
+                        {/* What the person asked for stays in view when the part below it folds. */}
+                        {group.part && group.turns[0]?.isFirst && (
                           <TaskTurnUserBubble
                             task={task}
-                            turn={turn}
-                            isFirst={isFirst}
+                            turn={group.turns[0].turn}
+                            isFirst
                             embedded={embedded}
                             onPreviewImage={setPreviewSrc}
                           />
+                        )}
+                        <AssignmentSection
+                          group={group}
+                          divided={groupIdx > 0}
+                          scrollRef={scrollRef}
+                        >
+                          {group.turns.map((entry, position) => {
+                            const startsPart = group.part !== undefined && position === 0;
+                            const { turn, isFirst, isInFlight, blocks } = entry;
+                            const lastCommittedTextIdx = blocks.findLastIndex(
+                              (b) => b.kind === 'text' && !b.streaming,
+                            );
+                            const hasStreamingText = blocks.some(
+                              (b) => b.kind === 'text' && b.streaming,
+                            );
+                            const livePhase = isInFlight
+                              ? resolveTaskLivePhase({
+                                  task,
+                                  steps,
+                                  drafts: taskDrafts,
+                                  turn: turn.num,
+                                })
+                              : undefined;
+                            const showLiveIndicator = Boolean(
+                              isInFlight &&
+                              livePhase &&
+                              (!hasStreamingText || livePhase.hasRunningTool),
+                            );
+                            const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
+                            const startedMs = Date.parse(turnStartedAt);
+                            const liveDelayMs = Number.isFinite(startedMs)
+                              ? Math.max(0, 2500 - Math.max(0, now - startedMs))
+                              : 2500;
 
-                          {turn.stopped && (
-                            <p className="text-caption text-text-muted">
-                              {task.status === 'done'
-                                ? t('task.turn.stoppedPriorKept')
-                                : t('task.turn.stoppedBadge')}
-                            </p>
-                          )}
+                            return (
+                              <div
+                                key={turn.num}
+                                className={
+                                  'flex min-w-0 flex-col gap-3.5 ' +
+                                  (!isFirst && !startsPart ? 'border-t border-line pt-5' : '')
+                                }
+                              >
+                                {!(startsPart && isFirst) && !isAssignmentPrompt(task, turn) && (
+                                  <TaskTurnUserBubble
+                                    task={task}
+                                    turn={turn}
+                                    isFirst={isFirst}
+                                    embedded={embedded}
+                                    onPreviewImage={setPreviewSrc}
+                                  />
+                                )}
 
-                          {turn.sessionFresh && (
-                            <p className="text-caption text-text-muted">
-                              {t('task.turnSessionFreshNotice')}
-                            </p>
-                          )}
+                                {turn.stopped && (
+                                  <p className="text-caption text-text-muted">
+                                    {task.status === 'done'
+                                      ? t('task.turn.stoppedPriorKept')
+                                      : t('task.turn.stoppedBadge')}
+                                  </p>
+                                )}
 
-                          {blocks.map((block, blockIdx) => (
-                            <TaskSessionBlockItem
-                              key={block.id}
-                              block={block}
-                              isTurnConclusion={
-                                block.kind === 'text' &&
-                                !block.streaming &&
-                                blockIdx === lastCommittedTextIdx
-                              }
-                              compact={embedded}
-                              onStreamAdvance={
-                                block.kind === 'text' && block.streaming
-                                  ? handleStreamAdvance
-                                  : undefined
-                              }
-                            />
-                          ))}
+                                {turn.sessionFresh && !startsPart && (
+                                  <p className="text-caption text-text-muted">
+                                    {t('task.turnSessionFreshNotice')}
+                                  </p>
+                                )}
 
-                          {turn.outputImages && turn.outputImages.length > 0 && (
-                            <AttachmentGallery
-                              align="start"
-                              ariaLabel={t('task.outputImages')}
-                              attachments={turn.outputImages.map((img) => ({
-                                id: img.path,
-                                kind: 'image' as const,
-                                url: taskImageUrl(task.id, img.path),
-                                filename: img.path.split('/').pop() ?? img.path,
-                                bytes: img.bytes,
-                                width: img.width,
-                                height: img.height,
-                              }))}
-                              onPreview={setPreviewSrc}
-                            />
-                          )}
+                                {blocks.map((block, blockIdx) => (
+                                  <TaskSessionBlockItem
+                                    key={block.id}
+                                    block={block}
+                                    isTurnConclusion={
+                                      block.kind === 'text' &&
+                                      !block.streaming &&
+                                      blockIdx === lastCommittedTextIdx
+                                    }
+                                    compact={embedded}
+                                    onStreamAdvance={
+                                      block.kind === 'text' && block.streaming
+                                        ? handleStreamAdvance
+                                        : undefined
+                                    }
+                                  />
+                                ))}
 
-                          {showLiveIndicator && livePhase && (
-                            <ConversationLiveIndicator
-                              phase={livePhase}
-                              since={turnStartedAt}
-                              delayMs={liveDelayMs}
-                            />
-                          )}
+                                {turn.outputImages && turn.outputImages.length > 0 && (
+                                  <AttachmentGallery
+                                    align="start"
+                                    ariaLabel={t('task.outputImages')}
+                                    attachments={turn.outputImages.map((img) => ({
+                                      id: img.path,
+                                      kind: 'image' as const,
+                                      url: taskImageUrl(task.id, img.path),
+                                      filename: img.path.split('/').pop() ?? img.path,
+                                      bytes: img.bytes,
+                                      width: img.width,
+                                      height: img.height,
+                                    }))}
+                                    onPreview={setPreviewSrc}
+                                  />
+                                )}
 
-                          {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
-                            <p className="text-caption text-text-muted tabular-nums">
-                              {t('task.usage.turnTokens', {
-                                tokens: formatTokens(turn.usage.total),
-                              })}
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })}
+                                {showLiveIndicator && livePhase && (
+                                  <ConversationLiveIndicator
+                                    phase={livePhase}
+                                    since={turnStartedAt}
+                                    delayMs={liveDelayMs}
+                                  />
+                                )}
+
+                                {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
+                                  <p className="text-caption text-text-muted tabular-nums">
+                                    {t('task.usage.turnTokens', {
+                                      tokens: formatTokens(turn.usage.total),
+                                    })}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </AssignmentSection>
+                      </Fragment>
+                    ))}
                   </div>
 
                   {steps === undefined && turns === undefined && state.connection === 'live' && (

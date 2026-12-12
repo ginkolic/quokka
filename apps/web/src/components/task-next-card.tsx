@@ -2,7 +2,7 @@
 // Renders data-driven dynamic next actions for any task in `closure.stage === 'pending-next'`
 // (or a quiet external-wait strip when `closure.stage === 'watching'`), plus the only two
 // built-in universal closure actions (settle and discard).
-import { advanceTaskNext } from '@quokka/client-core';
+import { advanceTaskNext, pendingHandover } from '@quokka/client-core';
 import type { DynamicNextAction, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { ArrowRight, ArrowSquareOut, Clock, LockSimple } from '@phosphor-icons/react';
@@ -120,6 +120,8 @@ export function TaskNextCard({ task, offline = false, settle }: TaskNextCardProp
   }
 
   if (task.status !== 'waiting' || closure.stage !== 'pending-next') return null;
+  // Waiting between two agents is one row above the composer, not a choice at the end.
+  if (pendingHandover(task)) return null;
 
   const actions = closure.nextActions ?? [];
   const primaryAction = actions.find((a) => a.primary) ?? actions[0];

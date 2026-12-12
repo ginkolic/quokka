@@ -8,6 +8,7 @@ import {
   canContinueTaskResult,
   formatTaskStartedAt,
   isPendingNextTask,
+  pendingHandover,
   relativeTime,
 } from '@quokka/client-core';
 import type { Task } from '@quokka/protocol';
@@ -18,6 +19,7 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useQuokka } from '../state/quokka.tsx';
 import { textStyle, useTheme } from '../theme/index.tsx';
+import { TaskLineup } from './task-lineup.tsx';
 import { Alert, Button, Card, MetaLine, StatusMark } from './ui.tsx';
 
 export interface MobileTaskResultCardProps {
@@ -40,6 +42,8 @@ export function MobileTaskResultCard({
   const [actionError, setActionError] = useState<string | undefined>();
   const pendingNext = isPendingNextTask(task);
   const closure = pendingNext ? task.closure : undefined;
+  // The result cannot be read here, so handing the task over happens on its page (DESIGN 4).
+  const handover = pendingHandover(task) !== undefined;
   const summaryView = buildTaskCardSummary(task);
   const canContinue = !offline && Boolean(onContinueTask) && canContinueTaskResult(task);
   const turnCount = task.turnCount ?? 1;
@@ -54,7 +58,7 @@ export function MobileTaskResultCard({
 
   const metaItems = [
     summaryView.statusLabel,
-    task.runtime,
+    <TaskLineup key="lineup" task={task} />,
     startedLabel,
     ...keyHighlights,
     ...(turnCount > 1 ? [t('tasks.turnsCount', { count: turnCount })] : []),
@@ -235,7 +239,7 @@ export function MobileTaskResultCard({
         </View>
       )}
 
-      {pendingNext ? (
+      {handover ? null : pendingNext ? (
         <View
           style={{
             flexDirection: 'row',

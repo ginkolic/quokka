@@ -26,6 +26,7 @@ import {
   formatHandoffWhyAsk,
   formatHandoffWillAsk,
   formatHandoffWorker,
+  startedLineup,
   HANDOFF_FEEDBACK_MAX,
   HANDOFF_GOAL_MAX,
   hasDistinctProposalGoal,
@@ -36,6 +37,7 @@ import {
 } from '../lib/task-handoff.ts';
 import { RichText } from './rich-text.tsx';
 import { HandoffRepos } from './task-handoff-repos.tsx';
+import { TaskLineup } from './task-lineup.tsx';
 import { StatusMark, TaskTime } from './task-parts.tsx';
 import { TaskResultCard } from './task-result-card.tsx';
 import {
@@ -177,7 +179,6 @@ export function TaskHandoffCard({
   if (proposal.state === 'started') {
     const task = proposal.taskId ? tasks.find((item) => item.id === proposal.taskId) : undefined;
     const title = task?.title ?? proposal.title;
-    const runtime = task?.runtime ?? proposal.runtime;
     const effectiveNow = now ?? Date.now();
 
     const handleOpen = (targetId: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
@@ -244,7 +245,7 @@ export function TaskHandoffCard({
           {!showStatus && <span className="sr-only">{statusLabel}</span>}
           <MetaLine
             items={[
-              runtime,
+              <TaskLineup key="lineup" task={task ?? startedLineup(proposal)} />,
               startedLabel && (
                 <time key="started" dateTime={startedAt} className="tabular-nums">
                   {startedLabel}

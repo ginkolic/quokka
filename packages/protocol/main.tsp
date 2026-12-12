@@ -188,6 +188,26 @@ model TaskClosure {
 }
 
 /** One concrete job the main assistant hands to a worker. */
+/** One agent's part of a task that several agents work on in turn. */
+model TaskAssignment {
+  /** A few words naming this part, such as `起草方案`. */
+  title: string;
+  /** What this agent is asked to do. */
+  instruction: string;
+  /** The runtime doing this part. */
+  runtime: string;
+  `model`?: string;
+  thinking?: string;
+  /** The user asked to see this part's result before the next agent starts. */
+  pauseAfter?: boolean;
+}
+
+/** An agent's part of a running task, and how far it is. */
+model TaskAssignmentState extends TaskAssignment {
+  /** `current` is the part being worked on, waiting to be handed over, or where the task ended. */
+  state: "pending" | "current" | "done";
+}
+
 model Task {
   id: string;
   title: string;
@@ -258,6 +278,13 @@ model Task {
 
   /** Where the task came from. */
   origin?: TaskOrigin;
+
+  /**
+   * For a task several agents work on in turn: each one's part, in order. Absent for any other
+   * task. A `waiting` task in `pending-next` with a part still `pending` waits for the user to
+   * hand it over.
+   */
+  assignments?: TaskAssignmentState[];
 
   /** Follow-up instructions queued to run after the current turn ends. */
   queued?: QueuedInstruction[];
@@ -395,6 +422,10 @@ model TaskTurn {
   stopped?: boolean;
   /** True when this turn was started by the system "resume" action rather than a user message. */
   resumed?: boolean;
+  /** The runtime that ran this turn. */
+  runtime?: string;
+  /** Which of the task's `assignments` this turn belongs to (0-based), for a task with several. */
+  assignment?: int32;
   /** Token usage recorded for this turn, when available. */
   usage?: TaskUsageSummary;
 }
@@ -600,6 +631,8 @@ model TaskProposal {
   project?: string;
   /** For a task on several repositories: each one and whether the task may change it. */
   repositories?: TaskRepository[];
+  /** For a task several agents work on in turn: each one's part, in order. */
+  assignments?: TaskAssignment[];
   /** Display location: repository slug, local project/directory label, or standalone workspace. */
   where: string;
   /** True when edits happen directly inside an in-place host directory with no git branch isolation. */
@@ -2123,6 +2156,16 @@ model TaskInstruction {
   `model`?: string;
   /** Optional thinking/reasoning level override applied from this follow-up turn onward. */
   thinking?: string;
+  /**
+   * When the task waits for the user to hand it over: start the next agent. `text`, if any, goes to
+   * that agent as the user's own instruction. 409 when the task is not waiting for this.
+   */
+  handover?: boolean;
+  /**
+   * On a task that is not running: let this runtime carry on instead, in the same workspace, from
+   * this turn onward. 409 when the task is running or the runtime cannot be used.
+   */
+  runtime?: string;
 }
 
 model TaskPrRequest {

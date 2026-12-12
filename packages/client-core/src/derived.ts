@@ -27,6 +27,7 @@ import {
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { ConversationState, NeedsYouState } from './needs-you.ts';
+import { taskLineup } from './lineup.ts';
 import { clockTime, duration, relativeTime } from './time.ts';
 
 /** The item that asks to confirm the brief's time, as the daemon names it. */
@@ -1843,7 +1844,10 @@ export function defaultDiffPreviewMode(file: Pick<DiffFile, 'path' | 'status'>):
 
 /** Contextual placeholder for the task follow-up composer, disclosing reclaimed detached copies (#249). */
 export function composerPlaceholder(
-  task: Pick<Task, 'status' | 'repository' | 'branch' | 'workspaceState' | 'closure'>,
+  task: Pick<
+    Task,
+    'status' | 'repository' | 'branch' | 'workspaceState' | 'closure' | 'assignments'
+  >,
   opts?: { phone?: boolean },
 ): string {
   const over =
@@ -1854,6 +1858,9 @@ export function composerPlaceholder(
   if (over && Boolean(task.repository) && task.workspaceState === 'cleaned' && !task.branch) {
     return t('task.p4.composerReclaimed');
   }
+  // With several agents, the one that hears this is the one working now, or the last to work.
+  const agent = taskLineup(task)?.findLast((item) => item.state !== 'pending');
+  if (agent) return t('task.composerTell', { runtime: agent.runtime });
   if (opts?.phone) return t('task.p4.composerPhone');
   return t(over ? 'task.p4.composerEnded' : 'task.p4.composerActive');
 }

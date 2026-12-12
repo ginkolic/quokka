@@ -306,7 +306,8 @@ describe('mobile task handoff logic and outcomes', () => {
       'utf8',
     );
     assert.match(resultCardSource, /\bformatTaskStartedAt\b/);
-    assert.match(resultCardSource, /\btask\.runtime\b/);
+    // The worker, or the lineup of a task with several.
+    assert.match(resultCardSource, /<TaskLineup\b/);
     assert.match(resultCardSource, /\bbuildTaskCardSummary\b/);
     assert.match(resultCardSource, /accessibilityRole="link"/);
     assert.match(resultCardSource, /t\('task\.card\.openAria'/);

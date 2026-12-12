@@ -15,6 +15,7 @@ import {
   type Icon as PhosphorIcon,
 } from 'phosphor-react-native';
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -1152,17 +1153,23 @@ export function MetaLine({
   items,
   style,
 }: {
-  items: (string | false | undefined)[];
+  /** Strings, or text elements such as the lineup of a task with several agents. */
+  items: ReactNode[];
   style?: StyleProp<TextStyle>;
 }) {
   const theme = useTheme();
-  const shown = items.filter((v): v is string => Boolean(v));
+  const shown = items.filter(Boolean);
   if (shown.length === 0) return null;
   return (
     <Text
       style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }, style]}
     >
-      {shown.join(' · ')}
+      {shown.map((item, idx) => (
+        <Fragment key={idx}>
+          {idx > 0 && ' · '}
+          {item}
+        </Fragment>
+      ))}
     </Text>
   );
 }

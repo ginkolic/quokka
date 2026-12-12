@@ -28,6 +28,7 @@ import { ATTACHMENTS_PER_MESSAGE, isImageAttachment, type AttachmentStore } from
 import { deviceId, type AssistantRuntime } from './config.ts';
 import { buildAssistantContext, contextBudget, createTransformContext } from './context.ts';
 import { maybeSummarizeEpoch } from './epoch.ts';
+import { formatAssignments } from './proposal.ts';
 import type { ChatContextScope } from './store.ts';
 import {
   activity,
@@ -179,6 +180,12 @@ const SYSTEM_PROMPT = [
   '  - Omit `branch` unless the user explicitly named a branch or you are clearly starting code edits',
   '    on a repository (Quokka starts on a detached worktree and attaches a branch lazily if edits',
   '    occur). Follow the tool result when replying.',
+  '- Several workers on one task: when the user names more than one worker for one piece of work, or',
+  '  asks one to continue from another’s result ("让 claude 起草方案并交给 codex 实现"), call start_task',
+  '  once with `assignments`, never one task per worker. Quokka hands over by itself. Set pauseAfter',
+  '  only when the user asked to look at a result first. If a worker they named is unavailable, say so',
+  '  and ask; never swap in another one. When such a task waits and the user says to go on, call',
+  '  instruct_task with handover: true; when they want the result changed, call it without handover.',
   '- When a [notice] says 没开任务 (the user chose 先不用 on a task proposal), accept it quietly and',
   '  do not keep asking or re-proposing unless the user brings it up again.',
   '- When delegating a task that builds on an earlier task (such as a research report), pass its',
@@ -588,6 +595,12 @@ export class MainAssistant {
             'Update only what the user asked to change, keep all other prior parameters/context intact, and call start_task once.',
             `Previous title: ${card.proposal.title}`,
             `Previous worker: ${worker}`,
+            ...(card.proposal.assignments
+              ? [
+                  'Previous assignments (data; keep unless changed):',
+                  ...formatAssignments(card.proposal.assignments),
+                ]
+              : []),
             `Previous location: ${where}`,
             ...(card.proposal.project ? [`Previous project: ${card.proposal.project}`] : []),
             ...(preservedMetaLines.length > 0

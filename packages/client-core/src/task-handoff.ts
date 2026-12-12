@@ -104,6 +104,15 @@ export function collectOrphanProposals(
 
 /** Worker line ("交给"): runtime name, plus optional model and thinking level. */
 export function formatHandoffWorker(proposal: TaskProposal): string {
+  if (proposal.assignments && proposal.assignments.length > 1) {
+    return proposal.assignments
+      .map((part) =>
+        part.pauseAfter
+          ? `${part.runtime} ${part.title}（${t('handoff.assignment.pause')}）`
+          : `${part.runtime} ${part.title}`,
+      )
+      .join(' › ');
+  }
   return [proposal.runtime, proposal.model, proposal.thinking].filter(Boolean).join(' · ');
 }
 

@@ -725,13 +725,15 @@ export function TaskRecoveryCard({
                   {t(task.sessionResumeFailed ? 'task.p4.continueFreshSession' : 'task.p4.retry')}
                 </Button>
               )}
+              {/* In the kept workspace the other agent just goes on; without one the assistant
+                  starts a new task, so it has to be able to answer. */}
               {otherWorker &&
-                showAsk &&
-                (task.canRunAgain !== false || task.workspaceState === 'cleaned') && (
+                (task.canRunAgain !== false || (showAsk && task.workspaceState === 'cleaned')) && (
                   <Button
                     variant="secondary"
+                    loading={actionBusy === 'other'}
                     disabled={actionBusy !== undefined}
-                    onClick={actionSettle.guard(onTryOtherWorker)}
+                    onClick={actionSettle.guard(onTryOtherWorker, { moves: true })}
                   >
                     {t('task.p4.tryOtherWorker', { runtime: otherWorker })}
                   </Button>
@@ -1073,6 +1075,7 @@ export function TaskInfoSection({
  */
 export function TaskHeaderMetaStrip({
   task,
+  lineup,
   runtimeLabel,
   headerTime,
   over,
@@ -1085,6 +1088,8 @@ export function TaskHeaderMetaStrip({
   onOpenSteps,
 }: {
   task: Task;
+  /** The agents in turn, in place of the one worker, for a task with several. */
+  lineup?: ReactNode;
   runtimeLabel: string;
   headerTime: string;
   over: boolean;
@@ -1251,12 +1256,12 @@ export function TaskHeaderMetaStrip({
                   : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
               }
             >
-              <span>{runtimeLabel}</span>
+              <span>{lineup ?? runtimeLabel}</span>
               <Info aria-hidden size={13} className="shrink-0 text-text-muted" />
               <span className="sr-only">{t('task.p4.mandateNoteToggle')}</span>
             </button>
           ) : (
-            <span className="font-mono text-text-secondary">{runtimeLabel}</span>
+            <span className="font-mono text-text-secondary">{lineup ?? runtimeLabel}</span>
           )}
 
           {sep}

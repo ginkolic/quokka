@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   ApprovalMode,
   ApprovalReasonCode,
+  TaskAssignment,
   TaskProposal,
   TaskProposalState,
   TaskRepository,
@@ -46,6 +47,7 @@ export interface TaskProposalRow {
   handoff_meta?: string | null;
   project?: string | null;
   repositories?: string | null;
+  assignments?: string | null;
   state: TaskProposalState;
   task_id: string | null;
   feedback: string | null;
@@ -122,6 +124,15 @@ export function toTaskProposal(row: TaskProposalRow): TaskProposal {
       repositories = [];
     }
   }
+  let assignments: TaskAssignment[] = [];
+  if (row.assignments) {
+    try {
+      const parsed = JSON.parse(row.assignments);
+      if (Array.isArray(parsed)) assignments = parsed as TaskAssignment[];
+    } catch {
+      assignments = [];
+    }
+  }
   const reasonCode: ApprovalReasonCode | undefined = isApprovalReasonCode(row.reason_code)
     ? row.reason_code
     : undefined;
@@ -143,6 +154,7 @@ export function toTaskProposal(row: TaskProposalRow): TaskProposal {
     ...(row.branch === null ? {} : { branch: row.branch }),
     ...(row.project ? { project: row.project } : {}),
     ...(repositories.length > 0 ? { repositories } : {}),
+    ...(assignments.length > 0 ? { assignments } : {}),
     where: row.where_label,
     ...(handoffMeta.inPlaceWrite ? { inPlaceWrite: true } : {}),
     summary: row.summary,
@@ -415,9 +427,22 @@ export function buildProposalContextItems(input: {
   return items;
 }
 
+/** Each agent's part on a line of its own, for a preview, the approval model and the assistant. */
+export function formatAssignments(parts: readonly TaskAssignment[]): string[] {
+  return parts.map((part, idx) => {
+    const worker = [part.runtime, part.model, part.thinking].filter(Boolean).join(' · ');
+    const pause = part.pauseAfter ? `（${t('handoff.assignment.pause')}）` : '';
+    return `${idx + 1}. ${worker}：${part.title}${pause}。${part.instruction}`;
+  });
+}
+
 /** Plain-text fallback preview for non-handoff surfaces such as Feishu cards. */
 export function formatProposalPreview(proposal: TaskProposalInput, imageNote = ''): string {
-  const worker = [proposal.runtime, proposal.model, proposal.thinking].filter(Boolean).join(' · ');
+  const parts = proposal.assignments ?? [];
+  const worker =
+    parts.length > 0
+      ? parts.map((part) => part.runtime).join(' › ')
+      : [proposal.runtime, proposal.model, proposal.thinking].filter(Boolean).join(' · ');
   const whereBase = proposal.repository
     ? proposal.branch
       ? `${proposal.repository} · ${proposal.branch}`
@@ -434,6 +459,8 @@ export function formatProposalPreview(proposal: TaskProposalInput, imageNote = '
         `- ${r.name}${r.access === 'readonly' ? ` (${t('projects.readonlyMark')})` : proposal.branch ? ` · ${proposal.branch}` : ''}`,
     ),
     '',
+    // Before the goal, so a long goal never pushes a worker out of what the approval model reads.
+    ...(parts.length > 0 ? [...formatAssignments(parts), ''] : []),
     proposal.goal,
     ...(proposal.contextItems && proposal.contextItems.length > 0
       ? [
@@ -468,5 +495,6 @@ export function proposalIntent(proposal: TaskProposalInput): string {
   if (proposal.repositories && proposal.repositories.length > 0)
     lines.push(proposal.repositories.map((r) => r.name).join(', '));
   if (summary && summary !== title) lines.push(summary);
+  for (const part of proposal.assignments ?? []) lines.push(`${part.runtime}：${part.title}`);
   return lines.join('\n');
 }

@@ -108,6 +108,7 @@ import { ImagePreviewModal } from './image-preview-modal.tsx';
 import { Markdown } from './markdown.tsx';
 import { MobileMarkdownMediaProvider } from './markdown-context.tsx';
 import { TaskHandoffList } from './task-handoff-card.tsx';
+import { TaskLineup } from './task-lineup.tsx';
 import { MobileTaskResultCard } from './task-result-card.tsx';
 import {
   bottomBarPadding,
@@ -738,7 +739,7 @@ function TaskLinks({
           )}
           <MetaLine
             items={[
-              task.runtime,
+              <TaskLineup key="lineup" task={task} />,
               startedLabel,
               showStatus && statusLabel,
               turnCount > 1 && t('task.turnDivider', { num: turnCount }),

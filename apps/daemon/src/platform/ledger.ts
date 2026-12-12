@@ -40,7 +40,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 47;
+export const LEDGER_SCHEMA = 48;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1169,6 +1169,27 @@ const MIGRATIONS: Record<number, MigrationStep> = {
     // notable changed, while still recording each run in `routine_run`.
     addColumnIfMissing(db, 'routine', 'quiet_when_ok', 'INTEGER NOT NULL DEFAULT 0');
     addColumnIfMissing(db, 'routine_run', 'quiet', 'INTEGER NOT NULL DEFAULT 0');
+  },
+  48: (db) => {
+    // Several agents on one task: each one's part in order, the part the task is on, and which
+    // part and runtime each turn belongs to. A task with one agent has no rows here.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS task_assignment (
+        task_id TEXT NOT NULL REFERENCES task (id) ON DELETE CASCADE,
+        idx INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        instruction TEXT NOT NULL,
+        runtime TEXT NOT NULL,
+        model TEXT,
+        thinking TEXT,
+        pause_after INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (task_id, idx)
+      );
+    `);
+    addColumnIfMissing(db, 'task', 'assignment', 'INTEGER');
+    addColumnIfMissing(db, 'task_turn', 'assignment', 'INTEGER');
+    addColumnIfMissing(db, 'task_turn', 'runtime', 'TEXT');
+    addColumnIfMissing(db, 'task_proposal', 'assignments', 'TEXT');
   },
 };
 
