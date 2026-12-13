@@ -21,7 +21,7 @@
     "seed:preview": "node scripts/seed-preview.ts"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.12.1",
+    "@agentclientprotocol/sdk": "2.14.0",
     "@earendil-works/pi-agent-core": "1.9.0",
     "@earendil-works/pi-ai": "1.9.0",
     "@earendil-works/pi-mcp": "1.9.0",
