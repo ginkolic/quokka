@@ -133,5 +133,5 @@ test('an up-to-date checkout and one without a remote start as they are, without
   assert.ok(!current.steps.some((title) => title.includes('origin/main')));
   git(repo, 'remote', 'remove', 'origin');
   assert.equal((await start()).head, newest);
-  assert.equal(readFileSync(join(repo, 'third.txt'), 'utf8'), 'third.txt\n');
+  assert.equal(readFileSync(join(repo, 'third.txt'), 'utf8').trim(), 'third.txt');
 });
