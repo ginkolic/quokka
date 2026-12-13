@@ -79,6 +79,14 @@ export function isSearchShortcut(event: {
   return Boolean(event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k';
 }
 
+/** A shortcut as this computer's keyboard names it: `⌘ ,` on a Mac, `Ctrl ,` elsewhere. */
+export function shortcutLabel(
+  key: string,
+  userAgent = typeof navigator === 'undefined' ? '' : navigator.userAgent,
+): string {
+  return `${/Mac|iPhone|iPad/.test(userAgent) ? '⌘' : 'Ctrl'} ${key}`;
+}
+
 /** Matches Cmd+, (macOS) or Ctrl+, (Windows/Linux) to open Settings. */
 export function isSettingsShortcut(event: {
   key: string;

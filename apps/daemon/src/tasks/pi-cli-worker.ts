@@ -11,7 +11,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { StringDecoder } from 'node:string_decoder';
 import type { TaskStepCategory, WorkerModelCatalog, WorkerModelChoice } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { isReadOnlyGhApiCommand } from '../approvals/command-classify.ts';
+import { isReadOnlyGhApiCommand, isReadOnlyShellCommand } from '../approvals/command-classify.ts';
 import { reasonShortText } from '../approvals/reason.ts';
 import { killTree } from '../platform/process.ts';
 import { redact } from '../shared/redact.ts';
@@ -761,7 +761,10 @@ async function runPiSession(
           });
           turn.recordWorkspaceAudit?.({
             tool: op.tool,
-            effect: op.effect,
+            effect:
+              toolName === 'bash' && isReadOnlyShellCommand(asString(args['command']) ?? '')
+                ? 'read-only'
+                : op.effect,
             what: op.what,
             where: op.where,
             outcome: isError ? 'failed' : 'done',

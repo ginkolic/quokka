@@ -164,3 +164,142 @@ export function isReadOnlyGhApiCommand(command: string): boolean {
   }
   return true;
 }
+
+/** Programs that only read and print, whatever their arguments, short of a redirect. */
+const READ_ONLY_PROGRAMS = new Set([
+  'basename',
+  'cat',
+  'cd',
+  'cmp',
+  'column',
+  'comm',
+  'cut',
+  'diff',
+  'dirname',
+  'du',
+  'echo',
+  'egrep',
+  'fgrep',
+  'file',
+  'grep',
+  'head',
+  'jq',
+  'less',
+  'ls',
+  'md5',
+  'md5sum',
+  'nl',
+  'printf',
+  'pwd',
+  'readlink',
+  'realpath',
+  'sha256sum',
+  'shasum',
+  'stat',
+  'tail',
+  'test',
+  'tr',
+  'true',
+  'type',
+  'uname',
+  'wc',
+  'which',
+  'whoami',
+]);
+
+const READ_ONLY_GIT = new Set([
+  'blame',
+  'cat-file',
+  'describe',
+  'diff',
+  'grep',
+  'log',
+  'ls-files',
+  'ls-tree',
+  'merge-base',
+  'rev-list',
+  'rev-parse',
+  'shortlog',
+  'show',
+  'status',
+]);
+
+/** Programs that only read unless one of these options is given. */
+const READ_ONLY_UNLESS: Record<string, RegExp> = {
+  // A bare value sets the clock on some systems; `+%F` only formats it.
+  date: /^(?:[^+-]|-s|--set)/,
+  tree: /^-o/,
+  find: /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/,
+  rg: /^--(?:pre|hostname-bin)(?:=|$)/,
+  sort: /^(?:-[a-zA-Z]*o|--output|--compress-program)/,
+  // `sed` can also write from its script (`w file`, `s///w file`, `e`), so only printing is allowed.
+  sed: /^(?:-[a-zA-Z]*[if]|--in-place|--file)/,
+};
+const SED_PRINT = /^(?:\d+|\$)?(?:,(?:\d+|\$))?p$/;
+
+/** A command line as its simple commands, or undefined for anything that is not plainly a list. */
+function simpleCommands(command: string): string[][] | undefined {
+  const commands: string[][] = [[]];
+  let token: string | undefined;
+  const endToken = () => {
+    if (token !== undefined) commands.at(-1)!.push(token);
+    token = undefined;
+  };
+  // Printing nothing, or errors with the output, writes no file.
+  const text = command.replace(/(?<=\s|^)(?:[12&]?>\s*\/dev\/null|2>&1)(?=$|[\s;|&])/g, ' ');
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === "'" || ch === '"') {
+      let quoted = '';
+      for (i++; i < text.length && text[i] !== ch; i++) {
+        if (ch === '"' && (text[i] === '`' || text.startsWith('$(', i))) return undefined;
+        if (ch === '"' && text[i] === '\\') quoted += text[i++]!;
+        quoted += text[i] ?? '';
+      }
+      if (i >= text.length) return undefined;
+      token = (token ?? '') + quoted;
+    } else if (ch === '\\') {
+      if (i + 1 >= text.length) return undefined;
+      token = (token ?? '') + text[++i]!;
+    } else if (/[<>`(){}]/.test(ch)) {
+      return undefined;
+    } else if (ch === ';' || ch === '\n' || ch === '|' || ch === '&') {
+      if (ch === '&' && text[i + 1] !== '&') return undefined;
+      if (text[i + 1] === ch && ch !== ';' && ch !== '\n') i++;
+      endToken();
+      commands.push([]);
+    } else if (/\s/.test(ch)) {
+      endToken();
+    } else {
+      token = (token ?? '') + ch;
+    }
+  }
+  endToken();
+  return commands.filter((words) => words.length > 0);
+}
+
+/**
+ * Whether a shell command only looks at things: every part of it is a known reading program, and
+ * nothing is redirected to a file or substituted. This names what a worker already ran in the
+ * record; it never decides what may run, and anything it does not know counts as writing.
+ */
+export function isReadOnlyShellCommand(command: string): boolean {
+  if (isReadOnlyGhApiCommand(command)) return true;
+  const commands = simpleCommands(command);
+  if (!commands || commands.length === 0) return false;
+  return commands.every(([program = '', ...args]) => {
+    if (READ_ONLY_PROGRAMS.has(program)) return true;
+    if (program === 'git') {
+      const rest = args[0] === '-C' ? args.slice(2) : args;
+      return (
+        READ_ONLY_GIT.has(rest[0] ?? '') &&
+        !rest.some((arg) => /^--(?:output|ext-diff|textconv|open-files-in-pager)|^-O/.test(arg))
+      );
+    }
+    const writes = READ_ONLY_UNLESS[program];
+    if (!writes || args.some((arg) => writes.test(arg))) return false;
+    if (program !== 'sed') return true;
+    const script = args.find((arg) => !arg.startsWith('-'));
+    return args.includes('-n') && script !== undefined && SED_PRINT.test(script);
+  });
+}

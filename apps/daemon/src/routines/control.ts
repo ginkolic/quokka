@@ -6,7 +6,7 @@ import { t } from '@quokka/strings';
 import type { ApprovalGate } from '../approvals/gate.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import { UserError } from '../shared/errors.ts';
-import { parseSchedule } from './schedule.ts';
+import { assertCanResume, parseSchedule } from './schedule.ts';
 import { BRIEF_CONFIRM_ID, type Scheduler } from './scheduler.ts';
 
 const RUNS_LIMIT = 20;
@@ -52,6 +52,7 @@ export class RoutineControl {
       change['schedule'] === undefined ? undefined : parseSchedule(change['schedule']);
     if (schedule?.type === 'once' && Date.parse(schedule.at) <= Date.now())
       throw new UserError(t('routine.inThePast'));
+    if (enabled === true && !schedule) assertCanResume(routine.schedule);
     this.record('routine.update', t('routine.op.update', { title: routine.title }), routine);
     return this.ledger.atomic(() => {
       const updated = this.ledger.routines.update(id, {

@@ -2988,6 +2988,15 @@ export interface components {
          * @enum {string}
          */
         TaskDraftKind: "text" | "thought" | "tool_output";
+        /** @description The answer of one earlier round of a task, in one sentence. */
+        TaskEarlierResult: {
+            /**
+             * Format: int32
+             * @description The round it belongs to, counted from 1.
+             */
+            round: number;
+            conclusion: string;
+        };
         /** @description One file saved in a task's workspace (especially standalone research/report tasks). */
         TaskFile: {
             path: string;
@@ -3225,6 +3234,8 @@ export interface components {
             changedFilesCount?: number;
             /** @description Bounded list (up to 5) of output or changed file paths. */
             outputs?: string[];
+            /** @description What the latest earlier rounds answered (up to 2, oldest first), so a follow-up's answer never hides them. */
+            earlier?: components["schemas"]["TaskEarlierResult"][];
         };
         /** @enum {string} */
         TaskStatus: "queued" | "running" | "waiting" | "done" | "failed" | "stopped";

@@ -142,6 +142,10 @@ export {
   buildTaskSessionStream,
   canAskAssistant,
   canContinueTaskResult,
+  finishedRoutineLabel,
+  isFinishedRoutine,
+  isNoticeItem,
+  repositoryLabel,
   canMarkItemDone,
   cardQuestionThread,
   chatAboutRef,
@@ -178,6 +182,8 @@ export {
   isProseFile,
   plainGoalPreview,
   previewableSourceFilePath,
+  taskOutputFiles,
+  workspaceFileForLink,
   requestStopReply,
   resolveComposerAction,
   resolveConversationActivities,
@@ -360,3 +366,5 @@ export {
   type ParsedMcpEntry,
   type StdioMcpTemplate,
 } from './mcp-config.ts';
+
+export { onChatJump, requestChatJump, takeChatJump } from './chat-jump.ts';

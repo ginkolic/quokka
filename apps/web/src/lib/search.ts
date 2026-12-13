@@ -1,13 +1,24 @@
 // Pure search indexing and filtering over real daemon data: tasks, assistant messages, routine
 // reports (latest run results), and routines (Today redesign §5.1 Search).
-import { ended, groupTasks, routinePreview, taskLine, taskRowTime } from '@quokka/client-core';
+import {
+  ended,
+  finishedRoutineLabel,
+  groupTasks,
+  isFinishedRoutine,
+  requestChatJump,
+  routinePreview,
+  taskLine,
+  taskRowTime,
+} from '@quokka/client-core';
 import type { ChatMessage, Routine, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
+  navigateTo,
   PATHS,
   routineReportPath,
   settingsPath,
   taskPath,
+  type Place,
   type SettingsSection,
 } from './router.ts';
 import { dayAndTime, relativeTime } from './time.ts';
@@ -22,6 +33,14 @@ export interface SearchItem {
   when: string;
   targetPath: string;
   searchText: string;
+  /** The message a chat result stands for; opening the result shows it. */
+  messageId?: number;
+}
+
+/** Open a result: its page and, for a message, the place in the conversation where it was said. */
+export function openSearchItem(item: SearchItem, from?: Place): void {
+  if (item.messageId !== undefined) requestChatJump(item.messageId);
+  navigateTo(item.targetPath, from);
 }
 
 export interface SearchGroup {
@@ -103,6 +122,7 @@ function buildChatItems(messages: readonly ChatMessage[], now: number): SearchIt
       detail: replyLine ? t('command.assistantPrefix', { text: replyLine }) : '',
       when: dayAndTime(msg.at, now),
       targetPath: PATHS.chat,
+      messageId: msg.id,
       searchText: [msg.text, reply?.text ?? ''].join(' '),
     });
   }
@@ -164,9 +184,11 @@ function buildRoutineItems(routines: readonly Routine[], now: number): SearchIte
               .join(' · ');
       const when = routine.nextRunAt
         ? dayAndTime(routine.nextRunAt, now)
-        : routine.enabled
-          ? scheduleWhen
-          : t('routines.groupPaused');
+        : isFinishedRoutine(routine, now)
+          ? finishedRoutineLabel(routine)
+          : routine.enabled
+            ? scheduleWhen
+            : t('routines.groupPaused');
       return {
         id: `routine:${routine.id}`,
         kind: 'routines',

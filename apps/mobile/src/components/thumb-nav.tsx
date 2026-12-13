@@ -4,7 +4,7 @@
 // - LivingQuokkaHeader carries the product's ONLY numeric badge (NeedsYouCount, 99+ cap).
 // - MobileLeftDesk holds Search, disconnect prompt (only when offline), Needs you, In progress,
 //   Recent ended, and a single sticky bottom `⚙ 设置` footer.
-import { groupTasks, taskLine } from '@quokka/client-core';
+import { groupTasks, requestChatJump, taskLine } from '@quokka/client-core';
 import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
@@ -379,6 +379,7 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
     } else if (item.kind === 'chat') {
       void Haptics.selectionAsync().catch(() => {});
       onClose();
+      if (item.targetId) requestChatJump(Number(item.targetId));
     } else if (item.kind === 'settings') {
       pushAndClose(() => router.push('/settings'));
     } else {

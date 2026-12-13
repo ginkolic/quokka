@@ -688,7 +688,7 @@ export function MetaLine({
       <span className="-ml-5 flex min-w-0 flex-wrap items-center gap-y-0.5">
         {visible.map((item, i) => (
           <span key={i} className="relative min-w-0 pl-5 [overflow-wrap:anywhere]">
-            <span aria-hidden className="absolute left-2 text-text-muted">
+            <span aria-hidden className="absolute top-1/2 left-2 -translate-y-1/2 text-text-muted">
               ·
             </span>
             {item}

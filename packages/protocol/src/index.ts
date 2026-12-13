@@ -174,6 +174,8 @@ export {
   TASK_SUMMARY_MAX_OUTPUT_PATH,
   TASK_SUMMARY_MAX_OUTPUTS,
   validateTaskResultSummary,
+  earlierRoundResults,
+  TASK_SUMMARY_MAX_EARLIER,
 } from './task-summary.ts';
 
 /** Every effect kind, for code that checks values at run time. The test keeps it equal to the spec. */

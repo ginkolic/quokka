@@ -3,7 +3,14 @@
 // - Zero permanent sidebar; connection status appears only when disconnected, reconnecting, or
 //   signed out; the single NeedsYouCount badge is passed from app.tsx so only one count badge
 //   exists in the entire web app.
-import { ended, groupTasks, taskLine, taskRowTime } from '@quokka/client-core';
+import {
+  dismissItem,
+  ended,
+  groupTasks,
+  isNoticeItem,
+  taskLine,
+  taskRowTime,
+} from '@quokka/client-core';
 import type { NeedsYouState } from '@quokka/client-core';
 import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -32,7 +39,7 @@ import {
 } from 'react';
 import { BrandMark, QuokkaEatingMark } from './brand-mark.tsx';
 import { StatusMark } from './task-parts.tsx';
-import { Button, WorkingRing } from './ui.tsx';
+import { Alert, Button, WorkingRing } from './ui.tsx';
 import {
   backLinkTarget,
   navigateTo,
@@ -44,9 +51,14 @@ import {
   type Place,
   type Route,
 } from '../lib/router.ts';
-import { buildSearchGroups, type SearchGroupKind, type SearchItem } from '../lib/search.ts';
+import {
+  buildSearchGroups,
+  openSearchItem,
+  type SearchGroupKind,
+  type SearchItem,
+} from '../lib/search.ts';
 import { useShell } from '../lib/shell-context.ts';
-import { resolveQuokkaAnchorState } from '../lib/shell-nav.ts';
+import { resolveQuokkaAnchorState, shortcutLabel } from '../lib/shell-nav.ts';
 import { relativeTime } from '../lib/time.ts';
 
 export type HubMode = 'closed' | 'peek' | 'full';
@@ -145,6 +157,66 @@ function HubOfflineNotice({
   );
 }
 
+/** A reminder only has to be seen: it opens like the others, and is put away right here. */
+function HubNoticeRow({
+  item,
+  title,
+  sub,
+  offline,
+  onOpen,
+}: {
+  item: NeedsYouItem;
+  title: string;
+  sub: string | undefined;
+  offline: boolean;
+  onOpen: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const acknowledge = () => {
+    setBusy(true);
+    setError(undefined);
+    void dismissItem(item.id).then((result) => {
+      // On success the row leaves through the event stream.
+      if (result.ok) return;
+      setBusy(false);
+      setError(
+        result.status === 0
+          ? t('needsYou.actOffline')
+          : (result.message ?? t('needsYou.itemFailed')),
+      );
+    });
+  };
+  return (
+    <li className="flex flex-col gap-1">
+      <div className="flex min-h-11 items-center gap-2 rounded-row bg-status-needs-you-soft pr-2 transition-colors hover:bg-surface-sunken">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-row py-2 pl-3 text-left"
+        >
+          <span aria-hidden className="size-2 shrink-0 rounded-full bg-status-needs-you" />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate text-secondary font-semibold text-text-primary">{title}</span>
+            {sub && <span className="truncate text-caption text-text-secondary">{sub}</span>}
+          </span>
+        </button>
+        <Button
+          variant="ghost"
+          loading={busy}
+          loadingLabel={t('common.processing')}
+          disabled={offline}
+          onClick={acknowledge}
+          className="shrink-0 px-3"
+        >
+          {t('needsYou.acknowledge')}
+        </Button>
+      </div>
+      <Alert message={error} />
+    </li>
+  );
+}
+
 function HubOverviewBody({
   state,
   now,
@@ -230,6 +302,18 @@ function HubOverviewBody({
             {shownNeeds.map((item) => {
               const title = itemLabel(item, state.approvals);
               const sub = itemSubline(item, state.approvals);
+              if (isNoticeItem(item)) {
+                return (
+                  <HubNoticeRow
+                    key={item.id}
+                    item={item}
+                    title={title}
+                    sub={sub}
+                    offline={state.connection !== 'live'}
+                    onOpen={() => openNeedsItem(item)}
+                  />
+                );
+              }
               return (
                 <li key={item.id}>
                   <button
@@ -523,7 +607,7 @@ export function QuokkaTopBar({
           return;
         }
       }
-      navigateTo(item.targetPath, route.place);
+      openSearchItem(item, route.place);
     },
     [closeHub, openTaskPanel, route.place],
   );
@@ -594,6 +678,14 @@ export function QuokkaTopBar({
   const explicitBack = backLinkTarget(route);
   const backPlace: Place = explicitBack ?? 'chat';
   const backLabel = t(PLACE_LABEL_KEYS[backPlace]);
+  // On a phone, settings is a list with pages under it, so a page goes back to the list.
+  const settingsSubpage =
+    route.place === 'settings' &&
+    backPlace !== 'today' &&
+    typeof window !== 'undefined' &&
+    window.location.pathname.replace(/\/+$/, '') !== PATHS.settings;
+  const backLinkClass =
+    '-ml-1 min-h-11 items-center gap-1 rounded-row px-2 text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary';
   const isMacInset = titleBar === 'mac-inset';
   const frameless = Boolean(titleBar && titleBar !== 'native');
   const workingSummary =
@@ -658,24 +750,48 @@ export function QuokkaTopBar({
           </div>
         )}
 
+        {/* The bar sits above the page's scrim so the hub can hang from it, so it dims itself. */}
+        {hubMode === 'full' && (
+          <div
+            aria-hidden
+            onClick={closeHub}
+            className="qk-no-drag absolute inset-0 z-10 hidden bg-overlay-scrim tablet:block"
+          />
+        )}
+
         {/* Left slot: unified back link on secondary screens; tablet-only Settings icon on Chat. */}
         <div className="qk-no-drag flex min-w-0 flex-1 items-center justify-start gap-1">
           {isSecondary ? (
-            <a
-              href={PATHS[backPlace]}
-              onClick={onLinkClick(backPlace)}
-              aria-label={t('nav.backTo', { place: backLabel })}
-              className="-ml-1 inline-flex min-h-11 items-center gap-1 rounded-row px-2 text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-            >
-              <CaretLeft aria-hidden size={18} className="shrink-0" />
-              <span className="truncate">{backLabel}</span>
-            </a>
+            <>
+              {settingsSubpage && (
+                <a
+                  href={PATHS.settings}
+                  onClick={onLinkClick(PATHS.settings)}
+                  aria-label={t('nav.backTo', { place: t('nav.settings') })}
+                  className={`${backLinkClass} inline-flex tablet:hidden`}
+                >
+                  <CaretLeft aria-hidden size={18} className="shrink-0" />
+                  <span className="truncate">{t('nav.settings')}</span>
+                </a>
+              )}
+              <a
+                href={PATHS[backPlace]}
+                onClick={onLinkClick(backPlace)}
+                aria-label={t('nav.backTo', { place: backLabel })}
+                className={
+                  backLinkClass + (settingsSubpage ? ' hidden tablet:inline-flex' : ' inline-flex')
+                }
+              >
+                <CaretLeft aria-hidden size={18} className="shrink-0" />
+                <span className="truncate">{backLabel}</span>
+              </a>
+            </>
           ) : (
             <a
               href={PATHS.settings}
               onClick={onLinkClick('settings', 'chat')}
               aria-label={t('nav.settings')}
-              title={t('nav.settingsTitle')}
+              title={t('nav.settingsTitle', { keys: shortcutLabel(',') })}
               className="hidden size-11 items-center justify-center rounded-row text-text-muted transition-colors hover:bg-surface-sunken hover:text-text-primary tablet:flex desktop:hidden"
             >
               <GearSix aria-hidden size={20} />
@@ -685,7 +801,7 @@ export function QuokkaTopBar({
 
         {/* Center slot: Living Quokka Anchor + Organic In-Place Peek / Full Hub (PC Mode B). */}
         <div
-          className="qk-no-drag relative flex shrink-0 items-center justify-center"
+          className="qk-no-drag relative z-20 flex shrink-0 items-center justify-center"
           onPointerEnter={handlePointerEnter}
           onPointerLeave={handlePointerLeave}
         >
@@ -805,8 +921,8 @@ export function BottomLeftSettingsButton({
     <a
       href={PATHS.settings}
       onClick={onLinkClick('settings', from)}
-      aria-label={t('nav.settingsShortcut')}
-      title={t('nav.settingsTitle')}
+      aria-label={t('nav.settingsShortcut', { keys: shortcutLabel(',') })}
+      title={t('nav.settingsTitle', { keys: shortcutLabel(',') })}
       data-bottom-left-settings=""
       className={
         'fixed bottom-5 left-5 z-20 hidden size-11 items-center justify-center rounded-row text-text-muted transition-[opacity,color,background-color] hover:bg-surface-sunken hover:text-text-primary hover:opacity-100 focus-visible:opacity-100 motion-reduce:transition-none desktop:flex ' +
@@ -868,7 +984,7 @@ export function PhoneLeftDesk({
         return;
       }
     }
-    navigateTo(item.targetPath, currentPlace);
+    openSearchItem(item, currentPlace);
   };
 
   return (

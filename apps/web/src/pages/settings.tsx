@@ -3428,7 +3428,7 @@ function SectionNav({ active, onSelect }: { active: SettingsSection; onSelect: (
   return (
     <nav
       aria-label={t('settings.nav.label')}
-      className="sticky top-0 z-10 hidden border-b border-line bg-surface-page tablet:-mx-8 tablet:-mt-6 tablet:block desktop:top-8 desktop:mx-0 desktop:mt-0 desktop:border-b-0 desktop:bg-transparent"
+      className="sticky top-0 z-10 hidden border-b border-line bg-surface-page tablet:-mx-8 tablet:-mt-6 tablet:block desktop:top-6 desktop:mx-0 desktop:mt-0 desktop:border-b-0 desktop:bg-transparent"
     >
       <h1 className="px-8 pt-3 text-title font-semibold text-text-primary desktop:mb-4 desktop:px-3 desktop:pt-0 desktop:text-display">
         {t('nav.settings')}
@@ -3619,19 +3619,6 @@ export function SettingsPage({
 
   return (
     <div className="flex flex-col gap-4">
-      {showFromTodayBack && <BackLink from="today" hasHistory={Boolean(historyFrom)} />}
-      {!showFromTodayBack && !showPhoneList && (
-        <a
-          href="/settings"
-          onClick={onLinkClick('/settings')}
-          aria-label={t('nav.backTo', { place: t('nav.settings') })}
-          className="-ml-2 inline-flex min-h-11 min-w-11 items-center gap-1 self-start rounded-row pr-2 pl-1 text-body font-medium text-text-primary transition-colors hover:bg-surface-sunken tablet:hidden"
-        >
-          <CaretLeft aria-hidden size={20} className="shrink-0" />
-          <span>{t('nav.settings')}</span>
-        </a>
-      )}
-
       {showPhoneList && (
         <PhoneSettingsList
           settings={settings}

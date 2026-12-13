@@ -13,6 +13,9 @@ export const TASK_CONCLUSION_MAX_CHARS = 160;
 /** Maximum number of output/changed file paths kept in `TaskResultSummary.outputs`. */
 export const TASK_SUMMARY_MAX_OUTPUTS = 5;
 
+/** How many earlier rounds keep their answer in `TaskResultSummary.earlier`. */
+export const TASK_SUMMARY_MAX_EARLIER = 2;
+
 /** Maximum character length of a single path in `TaskResultSummary.outputs`. */
 export const TASK_SUMMARY_MAX_OUTPUT_PATH = 120;
 
@@ -118,6 +121,13 @@ function clampText(text: string, maxChars: number): string {
   return `${sliced.replace(/[,，、;；:：]+$/, '').trimEnd()}…`;
 }
 
+/** Drops the marks that end a sentence. A loop, because `[…]+$` is slow on long runs of them. */
+function withoutClosingMarks(text: string): string {
+  let end = text.length;
+  while (end > 0 && '。！!.'.includes(text[end - 1]!)) end -= 1;
+  return text.slice(0, end);
+}
+
 /**
  * Validate and sanitize a one-sentence task conclusion.
  * Returns `undefined` when empty, non-string, boilerplate, or shorter than `TASK_CONCLUSION_MIN_CHARS`.
@@ -132,10 +142,7 @@ export function sanitizeTaskConclusion(
   if (options?.noSummarySentinel && cleaned === options.noSummarySentinel.trim()) {
     return undefined;
   }
-  const normalized = cleaned
-    .replace(/[。！!.]+$/u, '')
-    .trim()
-    .toLowerCase();
+  const normalized = withoutClosingMarks(cleaned).trim().toLowerCase();
   if (!normalized || BOILERPLATE_CONCLUSIONS.has(normalized)) {
     return undefined;
   }
@@ -197,11 +204,23 @@ export function validateTaskResultSummary(
     if (list.length > 0) outputs = list;
   }
 
+  const earlier = Array.isArray(rec['earlier'])
+    ? rec['earlier']
+        .flatMap((item) => {
+          const entry = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+          const round = sanitizeNonNegativeInt(entry['round']);
+          const text = sanitizeTaskConclusion(entry['conclusion'], options);
+          return round && text ? [{ round, conclusion: text }] : [];
+        })
+        .slice(-TASK_SUMMARY_MAX_EARLIER)
+    : [];
+
   if (
     conclusion === undefined &&
     outputFilesCount === undefined &&
     changedFilesCount === undefined &&
-    outputs === undefined
+    outputs === undefined &&
+    earlier.length === 0
   ) {
     return undefined;
   }
@@ -211,7 +230,33 @@ export function validateTaskResultSummary(
     ...(outputFilesCount !== undefined ? { outputFilesCount } : {}),
     ...(changedFilesCount !== undefined ? { changedFilesCount } : {}),
     ...(outputs !== undefined ? { outputs } : {}),
+    ...(earlier.length > 0 ? { earlier } : {}),
   };
+}
+
+/**
+ * The answers of the latest rounds before `currentRound`, one sentence each. A reply without a
+ * stated conclusion is represented by its first line of prose, so the round is never just missing.
+ */
+export function earlierRoundResults(
+  rounds: readonly { num: number; reply?: string; stopped?: boolean }[],
+  currentRound: number,
+  noSummarySentinel?: string,
+): { round: number; conclusion: string }[] {
+  const options = noSummarySentinel ? { noSummarySentinel } : undefined;
+  return rounds
+    .filter((round) => round.num < currentRound && round.reply && !round.stopped)
+    .flatMap((round) => {
+      const prose = round
+        .reply!.split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line && !/^(?:#|\||```|~~~)/.test(line) && !MARKDOWN_RULE_RE.test(line));
+      const conclusion =
+        extractStructuredConclusion({ replyText: round.reply, noSummarySentinel }) ??
+        sanitizeTaskConclusion(prose, options);
+      return conclusion ? [{ round: round.num, conclusion }] : [];
+    })
+    .slice(-TASK_SUMMARY_MAX_EARLIER);
 }
 
 function extractMarkedConclusionFromReply(

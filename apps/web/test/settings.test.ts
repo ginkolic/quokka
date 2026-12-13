@@ -281,7 +281,7 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.equal(directSettings.initialAuditRange, 'all');
   });
 
-  test('opening Audit from Today renders the "‹ 今天" back link to /today', () => {
+  test('opening Audit from Today leaves the way back to the top bar, so there is one back link', () => {
     const html = renderToStaticMarkup(
       createElement(settingsMod.SettingsPage, {
         section: 'records',
@@ -298,12 +298,8 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
         },
       }),
     );
-    assert.match(html, /href="\/today"/);
-    assert.ok(
-      html.includes(t('nav.backTo', { place: t('nav.today') })),
-      'expected BackLink aria-label to Today',
-    );
-    assert.ok(html.includes(t('nav.today')), 'expected Today back link label');
+    assert.ok(!html.includes(t('nav.backTo', { place: t('nav.today') })));
+    assert.ok(!html.includes(t('nav.backTo', { place: t('nav.settings') })));
   });
 
   test('confirm-floor card is always visible in every approval mode (auto, ask, full)', () => {

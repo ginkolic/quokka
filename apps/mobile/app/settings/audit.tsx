@@ -132,6 +132,7 @@ function AuditStepRow({
   onRevokeAskRule: (ruleId: number) => Promise<void>;
 }) {
   const theme = useTheme();
+  const router = useRouter();
   const settle = useSettle();
   const [busy, setBusy] = useState(false);
 
@@ -145,6 +146,9 @@ function AuditStepRow({
   const showRevokeRule = !confirmFloor && entry.askRuleId !== undefined;
   const showAskNext =
     !confirmFloor && entry.askRuleId === undefined && entry.canAskNextTime === true;
+  // The worker took this step under its own approval setting: only that makes it ask first.
+  const showWorkerApproval =
+    entry.effect !== 'read-only' && entry.reasonCode === 'auto_allowed_worker_autonomous';
   const showDecision =
     entry.decision === 'denied' ||
     entry.decision === 'expired' ||
@@ -267,7 +271,7 @@ function AuditStepRow({
         </View>
       </View>
 
-      {(entry.undone || showUndo || showAskNext || showRevokeRule) && (
+      {(entry.undone || showUndo || showAskNext || showRevokeRule || showWorkerApproval) && (
         <View style={[styles.actionsRow, { gap: theme.space['2'] }]}>
           {entry.undone && (
             <Text
@@ -305,6 +309,15 @@ function AuditStepRow({
               })}
             >
               {t('audit.action.askNextTime')}
+            </Button>
+          )}
+          {showWorkerApproval && (
+            <Button
+              variant="ghost"
+              accessibilityLabel={t('audit.action.changeWorkerApprovalLabel', { runtime: actor })}
+              onPress={() => router.push('/settings/workers')}
+            >
+              {t('audit.action.changeWorkerApproval')}
             </Button>
           )}
           {showRevokeRule && entry.askRuleId !== undefined && (
@@ -354,7 +367,7 @@ function AuditGroupCard({
     return { autoNonWorkspace: autoList, workspace: wsList, other: otherList };
   }, [group.entries]);
 
-  const hasModelAuto = autoNonWorkspace.some((e) => e.allowReason === 'approval-model');
+  const hasModelAuto = autoNonWorkspace.every((e) => e.allowReason === 'approval-model');
   const actorLabel = group.actor ? formatActor(group.actor) : undefined;
   const countLabel = actorLabel
     ? t('settings.audit.groupActorSteps', { actor: actorLabel, count: group.entries.length })

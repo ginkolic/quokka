@@ -5,6 +5,7 @@
 //   on desktop (zero modals) or pushes into an in-place sub-view inside the 420px side panel and
 //   on phones, keeping the live composer ready for `+ 提问` line citations.
 import {
+  classifyTaskFilePreview,
   defaultDiffPreviewMode,
   isProseFile,
   parseDiffLines,
@@ -13,6 +14,7 @@ import {
   selectTaskSourcesWindow,
   taskFile,
   taskFileDownloadUrl,
+  taskImageUrl,
   type DiffFile,
   type ParsedDiff,
 } from '@quokka/client-core';
@@ -32,6 +34,7 @@ import {
   CaretRight,
   DownloadSimple,
   FileText,
+  Files,
   GitDiff,
   Globe,
   ListChecks,
@@ -45,7 +48,7 @@ import { TaskReposCard } from './task-repos-card.tsx';
 import { TaskStepsList } from './task-session-blocks.tsx';
 import { SegmentedControl, WorkingRing } from './ui.tsx';
 
-export type ArtifactTab = 'diff' | 'sources' | 'steps';
+export type ArtifactTab = 'diff' | 'files' | 'sources' | 'steps';
 
 export interface ArtifactWorkbenchState {
   tab: ArtifactTab;
@@ -208,6 +211,7 @@ export function TaskInlineArtifactCards({
   canPreviewWorkspace,
   hasRepository,
   workspaceFiles,
+  outputFiles,
   activeWorkbench,
   compact = false,
   onOpen,
@@ -219,6 +223,8 @@ export function TaskInlineArtifactCards({
   canPreviewWorkspace: boolean;
   hasRepository: boolean;
   workspaceFiles?: TaskFile[] | undefined;
+  /** Files the task left when there is no diff to show them (`taskOutputFiles`). */
+  outputFiles: readonly TaskFile[];
   activeWorkbench: ArtifactWorkbenchState | null;
   compact?: boolean;
   onOpen: (tab: ArtifactTab, index?: number) => void;
@@ -238,9 +244,12 @@ export function TaskInlineArtifactCards({
   const hasSourcesCard = sources.length > 0;
   const hasMultiRepo = Boolean(task.repositories && task.repositories.length > 1);
 
-  if (!hasDiffCard && !hasSourcesCard && !hasMultiRepo) return null;
+  const hasFilesCard = !hasDiffCard && outputFiles.length > 0;
+
+  if (!hasDiffCard && !hasFilesCard && !hasSourcesCard && !hasMultiRepo) return null;
 
   const diffActive = activeWorkbench?.tab === 'diff';
+  const filesActive = activeWorkbench?.tab === 'files';
   const sourcesActive = activeWorkbench?.tab === 'sources';
   const visibleSources = sourcesWindow.foldable
     ? sources.slice(0, sourcesWindow.visibleCount)
@@ -439,6 +448,84 @@ export function TaskInlineArtifactCards({
         </section>
       )}
 
+      {hasFilesCard && (
+        <section
+          aria-label={t('task.artifact.filesTitle', { count: outputFiles.length })}
+          className={
+            'overflow-hidden rounded-card bg-surface-card transition-colors tablet:border ' +
+            (filesActive ? 'tablet:border-accent/40' : 'tablet:border-line')
+          }
+        >
+          <button
+            type="button"
+            aria-expanded={filesActive}
+            onClick={() => onOpen('files', 0)}
+            className={
+              'group flex min-h-14 w-full cursor-pointer items-center justify-between gap-3 text-left transition-colors hover:bg-surface-sunken/60 ' +
+              (compact ? 'px-3.5 py-2.5' : 'px-4 py-3')
+            }
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-row border border-line bg-surface-page text-text-primary">
+                <Files aria-hidden size={17} />
+              </span>
+              <div className="flex min-w-0 flex-col">
+                <span className="text-body font-semibold text-text-primary">
+                  {t('task.artifact.filesTitle', { count: outputFiles.length })}
+                </span>
+                <span className="truncate text-caption text-text-muted">
+                  {t('task.artifact.filesSubtitle')}
+                </span>
+              </div>
+            </div>
+            <span
+              className={
+                'inline-flex shrink-0 items-center gap-1 text-secondary font-medium ' +
+                (filesActive
+                  ? 'text-accent'
+                  : 'text-text-secondary transition-colors group-hover:text-text-primary')
+              }
+            >
+              <span>{t(filesActive ? 'task.artifact.reading' : 'task.artifact.filesOpen')}</span>
+              <CaretRight aria-hidden size={14} className="shrink-0" />
+            </span>
+          </button>
+          <div
+            className={
+              'flex flex-wrap items-center gap-1.5 border-t border-line bg-surface-page/70 ' +
+              (compact ? 'px-3 py-2' : 'px-4 py-2')
+            }
+          >
+            {outputFiles.slice(0, DIFF_CHIPS_SHOWN).map((file, idx) => (
+              <button
+                key={file.path}
+                type="button"
+                title={file.path}
+                onClick={() => onOpen('files', idx)}
+                className={
+                  'inline-flex min-h-8 max-w-60 cursor-pointer items-center gap-1.5 rounded-mark px-2 font-mono text-caption transition-colors ' +
+                  (filesActive && activeWorkbench?.index === idx
+                    ? 'bg-accent-soft font-medium text-accent'
+                    : 'bg-surface-card text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                }
+              >
+                <span className="truncate">{splitFilePath(file.path).name}</span>
+              </button>
+            ))}
+            {outputFiles.length > DIFF_CHIPS_SHOWN && (
+              <button
+                type="button"
+                onClick={() => onOpen('files', DIFF_CHIPS_SHOWN)}
+                className="inline-flex min-h-8 cursor-pointer items-center gap-0.5 rounded-mark px-2 text-caption font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+              >
+                <span>{t('task.p4.diffShowAll', { count: outputFiles.length })}</span>
+                <CaretRight aria-hidden size={12} />
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       {hasSourcesCard && (
         <section
           aria-label={t('task.p4.sourcesTitle', { count: sources.length })}
@@ -530,6 +617,33 @@ export function TaskInlineArtifactCards({
   );
 }
 
+/** The text of one workspace file: Markdown rendered, anything else as written. */
+function FilePreview({ entry }: { entry: PreviewCacheEntry | undefined }) {
+  if (!entry || entry.state === 'loading')
+    return (
+      <p className="inline-flex items-center gap-2 text-caption text-text-muted">
+        <WorkingRing size="xs" tone="accent" />
+        {t('common.loading')}
+      </p>
+    );
+  if (entry.state === 'error')
+    return <p className="text-caption text-text-secondary">{entry.message}</p>;
+  return (
+    <div className="min-w-0">
+      {isMarkdownPath(entry.file.path) ? (
+        <RichText>{entry.file.content}</RichText>
+      ) : (
+        <pre className="overflow-x-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption whitespace-pre-wrap [overflow-wrap:anywhere] text-text-primary">
+          {entry.file.content}
+        </pre>
+      )}
+      {entry.file.truncated && (
+        <p className="mt-3 text-caption text-text-muted">{t('task.filesTruncated')}</p>
+      )}
+    </div>
+  );
+}
+
 /**
  * Zero-modal artifact & execution-step workbench:
  * - Desktop (`desktop-split`): direct wide right split pane beside the reading stream.
@@ -546,6 +660,7 @@ export function TaskArtifactWorkbench({
   canPreviewWorkspace,
   hasRepository,
   workspaceFiles,
+  outputFiles,
   toolSteps,
   liveStepOutputs,
   stepHeadings,
@@ -563,6 +678,7 @@ export function TaskArtifactWorkbench({
   canPreviewWorkspace: boolean;
   hasRepository: boolean;
   workspaceFiles?: TaskFile[] | undefined;
+  outputFiles: readonly TaskFile[];
   toolSteps: readonly TaskStep[];
   liveStepOutputs?: Readonly<Record<number, string>> | undefined;
   stepHeadings?: ReadonlyMap<number, string> | undefined;
@@ -583,12 +699,19 @@ export function TaskArtifactWorkbench({
   );
   const hasSources = sources.length > 0;
   const hasSteps = toolSteps.length > 0;
+  const activeOutput =
+    workbench.tab === 'files' && outputFiles.length > 0
+      ? outputFiles[Math.min(workbench.index, outputFiles.length - 1)]
+      : undefined;
+  const outputIsImage = activeOutput
+    ? classifyTaskFilePreview(activeOutput.path) === 'image'
+    : false;
 
   useEffect(() => {
     requestedPreviewsRef.current = new Set();
     setPreviewCache({});
     setPreviewModes({});
-  }, [task.id, diff?.patch]);
+  }, [task.id, task.turnCount, task.status, diff?.patch]);
 
   const loadPreview = (path: string) => {
     if (requestedPreviewsRef.current.has(path)) return;
@@ -624,6 +747,8 @@ export function TaskArtifactWorkbench({
         hasRepository,
       })
     : undefined;
+  const downloadPath =
+    activeOutput?.path ?? (workbench.tab === 'sources' ? activeSourcePreviewPath : undefined);
 
   // Fetch Markdown diff preview automatically when active file is in preview mode.
   useEffect(() => {
@@ -638,6 +763,11 @@ export function TaskArtifactWorkbench({
       loadPreview(activeSourcePreviewPath);
     }
   }, [workbench.tab, activeSourcePreviewPath, task.id]);
+
+  // Text files load as soon as they are shown; images come straight from the task's image URL.
+  useEffect(() => {
+    if (activeOutput && !outputIsImage) loadPreview(activeOutput.path);
+  }, [activeOutput?.path, outputIsImage, task.id, task.turnCount, task.status]);
 
   // Reset scroll smoothly (respecting reduced motion) when switching files/sources/tabs.
   useEffect(() => {
@@ -654,6 +784,12 @@ export function TaskArtifactWorkbench({
         files.length > 0
           ? `${t('task.artifact.tabDiff')} ${files.length}`
           : t('task.artifact.tabDiff'),
+    });
+  }
+  if (!hasDiff && outputFiles.length > 0) {
+    availableTabs.push({
+      id: 'files',
+      label: `${t('task.artifact.tabFiles')} ${outputFiles.length}`,
     });
   }
   if (hasSources) {
@@ -724,6 +860,8 @@ export function TaskArtifactWorkbench({
               <span className="inline-flex min-w-0 items-center gap-2 text-secondary font-semibold text-text-primary">
                 {workbench.tab === 'diff' ? (
                   <GitDiff aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                ) : workbench.tab === 'files' ? (
+                  <Files aria-hidden size={16} className="shrink-0 text-text-secondary" />
                 ) : workbench.tab === 'sources' ? (
                   <Globe aria-hidden size={16} className="shrink-0 text-text-secondary" />
                 ) : (
@@ -734,9 +872,11 @@ export function TaskArtifactWorkbench({
                     ? files.length > 0
                       ? t('task.artifact.changesTitle', { count: files.length })
                       : t('task.artifact.changesTitleBare')
-                    : workbench.tab === 'sources'
-                      ? t('task.p4.sourcesTitle', { count: sources.length })
-                      : t('task.session.stepsDialogTitle')}
+                    : workbench.tab === 'files'
+                      ? t('task.artifact.filesTitle', { count: outputFiles.length })
+                      : workbench.tab === 'sources'
+                        ? t('task.p4.sourcesTitle', { count: sources.length })
+                        : t('task.session.stepsDialogTitle')}
                 </span>
               </span>
             )
@@ -766,11 +906,11 @@ export function TaskArtifactWorkbench({
             </a>
           )}
 
-          {workbench.tab === 'sources' && activeSourcePreviewPath && (
+          {downloadPath && (
             <a
-              href={taskFileDownloadUrl(task.id, activeSourcePreviewPath)}
+              href={taskFileDownloadUrl(task.id, downloadPath)}
               download
-              aria-label={`${t('task.downloadFile')} ${activeSourcePreviewPath}`}
+              aria-label={`${t('task.downloadFile')} ${downloadPath}`}
               title={t('task.downloadFile')}
               className="flex size-9 shrink-0 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
             >
@@ -816,6 +956,34 @@ export function TaskArtifactWorkbench({
               >
                 <span className="max-w-44 truncate font-mono">{name}</span>
                 <DiffCounts added={file.added} removed={file.removed} />
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      {workbench.tab === 'files' && outputFiles.length > 1 && (
+        <nav
+          aria-label={t('task.artifact.filesTitle', { count: outputFiles.length })}
+          className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-2"
+        >
+          {outputFiles.map((file, idx) => {
+            const selected = file.path === activeOutput?.path;
+            return (
+              <button
+                key={file.path}
+                type="button"
+                title={file.path}
+                aria-current={selected || undefined}
+                onClick={() => onSelectIndex(idx)}
+                className={
+                  'inline-flex min-h-8 max-w-56 shrink-0 cursor-pointer items-center rounded-button px-2.5 font-mono text-caption transition-colors ' +
+                  (selected
+                    ? 'border border-line bg-surface-card font-semibold text-text-primary'
+                    : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                }
+              >
+                <span className="truncate">{splitFilePath(file.path).name}</span>
               </button>
             );
           })}
@@ -963,36 +1131,7 @@ export function TaskArtifactWorkbench({
             </div>
 
             {activeSourcePreviewPath ? (
-              (() => {
-                const entry = previewCache[activeSourcePreviewPath];
-                if (!entry || entry.state === 'loading') {
-                  return (
-                    <p className="inline-flex items-center gap-2 text-caption text-text-muted">
-                      <WorkingRing size="xs" tone="accent" />
-                      {t('common.loading')}
-                    </p>
-                  );
-                }
-                if (entry.state === 'error') {
-                  return <p className="text-caption text-status-failed">{entry.message}</p>;
-                }
-                return (
-                  <div className="min-w-0">
-                    {isMarkdownPath(entry.file.path) ? (
-                      <RichText>{entry.file.content}</RichText>
-                    ) : (
-                      <pre className="overflow-x-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption whitespace-pre-wrap [overflow-wrap:anywhere] text-text-primary">
-                        {entry.file.content}
-                      </pre>
-                    )}
-                    {entry.file.truncated && (
-                      <p className="mt-3 text-caption text-text-muted">
-                        {t('task.filesTruncated')}
-                      </p>
-                    )}
-                  </div>
-                );
-              })()
+              <FilePreview entry={previewCache[activeSourcePreviewPath]} />
             ) : externalSourceUrl ? (
               <div className="flex flex-col items-start gap-3">
                 <a
@@ -1012,6 +1151,23 @@ export function TaskArtifactWorkbench({
               <p className="text-secondary text-text-muted">
                 {t('task.artifact.sourceReadOnlyNote')}
               </p>
+            )}
+          </div>
+        )}
+
+        {activeOutput && (
+          <div className="flex min-w-0 flex-col gap-3 p-5">
+            <span className="border-b border-line pb-3 font-mono text-caption font-medium break-all text-text-primary">
+              {activeOutput.path}
+            </span>
+            {outputIsImage ? (
+              <img
+                src={taskImageUrl(task.id, activeOutput.path)}
+                alt={activeOutput.path}
+                className="max-w-full self-start rounded-card border border-line bg-surface-sunken"
+              />
+            ) : (
+              <FilePreview entry={previewCache[activeOutput.path]} />
             )}
           </div>
         )}

@@ -183,7 +183,10 @@ export function MobileTaskResultCard({
           style={{
             paddingHorizontal: theme.space['4'],
             paddingTop: theme.space['3'],
-            paddingBottom: cardConclusion ? theme.space['2'] : theme.space['3'],
+            paddingBottom:
+              cardConclusion || summaryView.earlier.length > 0
+                ? theme.space['2']
+                : theme.space['3'],
           }}
         >
           <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: theme.space['3'] }}>
@@ -209,13 +212,26 @@ export function MobileTaskResultCard({
           </View>
         </View>
 
-        {cardConclusion && (
+        {(cardConclusion || summaryView.earlier.length > 0) && (
           <View
             style={{
               paddingHorizontal: theme.space['4'],
               paddingBottom: theme.space['3'],
+              gap: theme.space['1'],
             }}
           >
+            {summaryView.earlier.map((line) => (
+              <Text
+                key={line}
+                numberOfLines={2}
+                style={[
+                  textStyle(theme, 'secondary', 'regular'),
+                  { color: theme.color['text.muted'] },
+                ]}
+              >
+                {line}
+              </Text>
+            ))}
             <Text
               numberOfLines={2}
               style={[
@@ -228,7 +244,9 @@ export function MobileTaskResultCard({
                 },
               ]}
             >
-              {cardConclusion}
+              {cardConclusion && summaryView.earlier.length > 0
+                ? t('task.result.earlierRound', { round: turnCount, text: cardConclusion })
+                : cardConclusion}
             </Text>
           </View>
         )}

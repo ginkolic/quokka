@@ -132,6 +132,18 @@ export function workspaceDays(ledger: Ledger, key: string): number | undefined {
   return Number.isInteger(days) && days >= 1 && days <= MAX_DAYS ? days : undefined;
 }
 
+/**
+ * A step an external worker took under its own approval setting, which Quokka only wrote down.
+ * Quokka's tools used by a worker go through the gate and have other names.
+ */
+function isWorkersOwnStep(row: Pick<AuditRow, 'actor' | 'decidedBy' | 'tool'>): boolean {
+  return (
+    row.actor.startsWith('worker:') &&
+    row.decidedBy === 'mode' &&
+    /^(?:acp|claude|codex|pi)\./.test(row.tool)
+  );
+}
+
 export class SettingsControl {
   private readonly ledger: Ledger;
   private readonly gate: ApprovalGate;
@@ -1381,13 +1393,16 @@ export class SettingsControl {
     const allowReason = this.inferAllowReason(row);
     const undoCheck = assessAuditUndo(row, this.ledger, undone);
     const autoAllowed = row.decision === 'allowed' && row.decidedBy !== 'user';
-    const askRule = autoAllowed
-      ? preloaded
-        ? preloaded.askRules.find(
-            (r) => r.tool === row.tool && (r.scope === undefined || r.scope === row.scope),
-          )
-        : this.gate.matchingAskRule(row.tool, row.scope)
-      : undefined;
+    // A worker's own steps are recorded after it took them, so no rule here could stop the next one.
+    const workersOwn = isWorkersOwnStep(row);
+    const askRule =
+      autoAllowed && !workersOwn
+        ? preloaded
+          ? preloaded.askRules.find(
+              (r) => r.tool === row.tool && (r.scope === undefined || r.scope === row.scope),
+            )
+          : this.gate.matchingAskRule(row.tool, row.scope)
+        : undefined;
     const grantStillActive =
       autoAllowed && row.decidedBy === 'grant'
         ? this.gate.hasActiveGrant(row.grantId, row.scope, row.taskId)
@@ -1395,6 +1410,7 @@ export class SettingsControl {
     const gateMode = preloaded ? preloaded.mode : this.gate.mode();
     const canAskNextTime =
       autoAllowed &&
+      !workersOwn &&
       row.effect !== 'read-only' &&
       !askRule &&
       (row.decidedBy !== 'grant' || grantStillActive || gateMode !== 'ask');
@@ -1648,6 +1664,7 @@ export class SettingsControl {
     if (row.decision !== 'allowed' || row.decidedBy === 'user') {
       throw new SettingsError(409, t('audit.askNextTime.notEligible'));
     }
+    if (isWorkersOwnStep(row)) throw new SettingsError(409, t('audit.askNextTime.workersOwn'));
 
     let revokedGrantIds: number[] = [];
     let rule: AskRule | undefined;

@@ -92,6 +92,11 @@ export function shouldShowAskNextTime(entry: AuditEntry): boolean {
   );
 }
 
+/** A step the worker took under its own approval setting: only that setting makes it ask first. */
+export function shouldShowWorkerApproval(entry: AuditEntry): boolean {
+  return entry.effect !== 'read-only' && entry.reasonCode === 'auto_allowed_worker_autonomous';
+}
+
 /** True when an entry already has an active "以后这类会先问你" rule that can be revoked. */
 export function shouldShowRevokeAskRule(entry: AuditEntry): boolean {
   return !isConfirmFloorEffect(entry.effect) && entry.askRuleId !== undefined;
@@ -462,6 +467,16 @@ function AuditStepRow({
               {t('audit.action.askNextTime')}
             </Button>
           )}
+          {shouldShowWorkerApproval(entry) && (
+            <a
+              href={settingsPath('workers')}
+              onClick={onLinkClick(settingsPath('workers'), 'settings')}
+              aria-label={t('audit.action.changeWorkerApprovalLabel', { runtime: actor })}
+              className={buttonClass('ghost', 'px-3')}
+            >
+              {t('audit.action.changeWorkerApproval')}
+            </a>
+          )}
           {showRevokeRule && (
             <Button
               variant="ghost"
@@ -500,7 +515,7 @@ function AuditGroupCard({
     () => partitionGroupEntries(group.entries),
     [group.entries],
   );
-  const hasModelAuto = autoNonWorkspace.some((entry) => entry.allowReason === 'approval-model');
+  const hasModelAuto = autoNonWorkspace.every((entry) => entry.allowReason === 'approval-model');
   const actorLabel = group.actor ? formatActorLabel(group.actor) : undefined;
   const countLabel = actorLabel
     ? t('settings.audit.groupActorSteps', { actor: actorLabel, count: group.entries.length })

@@ -42,6 +42,9 @@ import {
   type DraftStore,
   type NeedsYouState,
   type ResolvedTaskResult,
+  onChatJump,
+  takeChatJump,
+  isNoticeItem,
 } from '@quokka/client-core';
 import type {
   Approval,
@@ -97,6 +100,13 @@ import {
 import { MarkdownMediaProvider } from '../components/markdown-context.tsx';
 import { EmptyState, LinkButton, SignedOut, SkeletonRows, Welcome } from '../components/parts.tsx';
 import { RichText } from '../components/rich-text.tsx';
+import {
+  readLocalFlag,
+  resolveTodayMode,
+  SetupView,
+  TODAY_SETUP_DONE_KEY,
+  writeLocalFlag,
+} from '../components/setup-view.tsx';
 import { TaskHandoffList } from '../components/task-handoff-card.tsx';
 import { TaskLineup } from '../components/task-lineup.tsx';
 import { StatusMark, TaskTime } from '../components/task-parts.tsx';
@@ -149,7 +159,7 @@ import {
 } from '../lib/task-handoff.ts';
 import { isImageChatAttachment } from '../lib/image.ts';
 import { formatPoliteAnnouncement } from '../lib/live-announce.ts';
-import { navigateTo, onLinkClick, PATHS, taskPath } from '../lib/router.ts';
+import { navigateTo, onLinkClick, PATHS, settingsPath, taskPath } from '../lib/router.ts';
 import { removeSettledCard, useSettledCards } from '../lib/settled-cards.ts';
 import { useShell } from '../lib/shell-context.ts';
 import { markChatSeen } from '../lib/since-left-seen.ts';
@@ -2602,6 +2612,9 @@ const Conversation = memo(
       [entryIdByMessageId, entryIndexByEntryId, releaseAnchor, flashElement],
     );
 
+    const jumpToMessageRef = useRef(jumpToMessage);
+    jumpToMessageRef.current = jumpToMessage;
+
     // Execute a deferred outline or quoted-message jump once its older window slice mounts.
     useLayoutEffect(() => {
       const pending = pendingJumpRef.current;
@@ -2613,6 +2626,25 @@ const Conversation = memo(
         jumpToMessage(pending.messageId, true);
       }
     }, [renderStart, jumpToId, jumpToMessage]);
+
+    // A search result opens the conversation at its message, after the usual landing at the bottom.
+    useEffect(() => {
+      if (!active) return;
+      let frame = 0;
+      const follow = () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => {
+          const messageId = takeChatJump();
+          if (messageId !== undefined) jumpToMessageRef.current(messageId, true);
+        });
+      };
+      follow();
+      const stop = onChatJump(follow);
+      return () => {
+        stop();
+        cancelAnimationFrame(frame);
+      };
+    }, [active]);
 
     const jumpToApprovalCard = useCallback(() => {
       const target = approvalSectionRef.current;
@@ -3577,6 +3609,17 @@ const Conversation = memo(
 
                   <Alert message={error} />
 
+                  {conversation.runtime === undefined && (
+                    <a
+                      href={settingsPath('assistant')}
+                      onClick={onLinkClick(settingsPath('assistant'), 'chat')}
+                      className="flex min-h-11 items-center gap-2 rounded-row bg-surface-sunken px-3 text-secondary text-text-secondary transition-colors hover:text-text-primary"
+                    >
+                      <span className="min-w-0 flex-1 truncate">{t('today.noModelCompact')}</span>
+                      <CaretRight aria-hidden size={16} className="shrink-0 text-text-muted" />
+                    </a>
+                  )}
+
                   {/* Phone one-handed Needs-you strip above composer when items wait outside view. */}
                   {!showBackToCard &&
                     (state.items?.length ?? 0) > 0 &&
@@ -3609,7 +3652,11 @@ const Conversation = memo(
                             {t('shell.hub.needsYouDock', { title: topTitle })}
                           </span>
                           <span className="inline-flex shrink-0 items-center gap-0.5 text-caption font-medium text-status-needs-you">
-                            <span>{t('shell.hub.decideNow')}</span>
+                            <span>
+                              {t(
+                                isNoticeItem(topItem) ? 'shell.hub.viewNow' : 'shell.hub.decideNow',
+                              )}
+                            </span>
                             <CaretRight aria-hidden size={12} />
                           </span>
                         </button>
@@ -3838,6 +3885,13 @@ export function ChatPage({
   active?: boolean;
 }) {
   const { assistant: conversation, connection } = state;
+  const [setupDismissed, setSetupDismissed] = useState(
+    () => readLocalFlag(TODAY_SETUP_DONE_KEY) === '1',
+  );
+  // Needs you can dismiss the same view while this page is kept alive behind it.
+  useEffect(() => {
+    if (active && readLocalFlag(TODAY_SETUP_DONE_KEY) === '1') setSetupDismissed(true);
+  }, [active]);
 
   if (connection === 'signedOut') {
     return (
@@ -3848,13 +3902,38 @@ export function ChatPage({
       </div>
     );
   }
-  if (!conversation) {
+  const firstRun =
+    conversation?.runtime === undefined && conversation?.messages.length === 0 && !setupDismissed;
+  // Whether this is a new install shows in the settings and routines; until then neither view is
+  // right yet.
+  if (
+    !conversation ||
+    (firstRun && (state.settings === undefined || state.routines === undefined))
+  ) {
     return (
       <div className="qk-gutter relative flex min-h-0 flex-1 flex-col overflow-y-auto">
         <main className="mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+96px)] tablet:px-8 tablet:pt-6 tablet:pb-8">
           <div aria-busy className={`${cardClass} overflow-hidden`}>
             <SkeletonRows />
           </div>
+        </main>
+      </div>
+    );
+  }
+
+  if (firstRun && resolveTodayMode(state, setupDismissed) === 'setup') {
+    return (
+      <div className="qk-gutter relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <main className="mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pb-[calc(env(safe-area-inset-bottom)+96px)] tablet:px-8 tablet:pb-8">
+          {connection === 'reconnecting' && <OfflineBanner message={t('assistant.offline')} />}
+          <SetupView
+            state={state}
+            from="chat"
+            onStart={() => {
+              writeLocalFlag(TODAY_SETUP_DONE_KEY, '1');
+              setSetupDismissed(true);
+            }}
+          />
         </main>
       </div>
     );
@@ -3869,7 +3948,11 @@ export function ChatPage({
             <p className="max-w-110 text-secondary text-text-secondary">
               {t('assistant.notSetBody')}
             </p>
-            <LinkButton href={PATHS.settings} onClick={onLinkClick('settings', 'chat')} primary>
+            <LinkButton
+              href={settingsPath('assistant')}
+              onClick={onLinkClick(settingsPath('assistant'), 'chat')}
+              primary
+            >
               {t('assistant.openSettings')}
             </LinkButton>
             <div className="mt-4 flex max-w-full flex-col items-center gap-2">
