@@ -856,3 +856,41 @@ test('gatherFirstPartySignals guarantees task/approval quotas under heavy chat a
   const batch2 = gatherFirstPartySignals(ledger, batch1.nextCursor, 4000);
   assert.match(batch2.text, /后续普通任务/, 'subsequent task is processed on the next Dream cycle');
 });
+
+test('purgeHistory removes older versions and what tidying runs wrote about a URI, and nothing else', (t) => {
+  const ledger = Ledger.open(join(tempDir(t), 'ledger.sqlite'));
+  t.after(() => ledger.close());
+  const save = (uri: string, abstract: string, now: number) =>
+    ledger.memory.upsert({
+      uri,
+      abstract,
+      overview: abstract,
+      status: 'active',
+      origin: 'explicit',
+      sourceRefs: [],
+      now,
+    });
+  const t0 = Date.UTC(2026, 11, 1);
+  save('user/profile', '住在上海；小工具用 Node', t0);
+  save('user/profile', '住在上海', t0 + 60_000);
+  save('topics/other', '旧主题', t0);
+  save('topics/other', '新主题', t0 + 60_000);
+  const cursor = { chatId: 0, taskAt: 0, approvalAt: 0 };
+  for (const uri of ['user/profile', 'topics/other']) {
+    const run = ledger.memory.startDreamRun('manual', cursor);
+    ledger.memory.finishDreamRun(run.id, {
+      status: 'done',
+      changes: [{ op: 'supersede', uri }],
+      summary: `整理了 ${uri}`,
+    });
+  }
+
+  ledger.memory.purgeHistory('user/profile');
+  assert.equal(ledger.memory.supersededByUri('user/profile').length, 0);
+  assert.equal(ledger.memory.activeByUri('user/profile')!.abstract, '住在上海');
+  assert.equal(ledger.memory.supersededByUri('topics/other').length, 1);
+  assert.deepEqual(
+    ledger.memory.dreamRuns().flatMap((run) => run.summary ?? []),
+    ['整理了 topics/other'],
+  );
+});

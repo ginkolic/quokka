@@ -88,6 +88,8 @@ export interface TaskBrief {
     | { kind: 'git'; branch?: string; repoName?: string }
     | { kind: 'repos'; repos: readonly Omit<WorkspaceRepo, 'baseCommit'>[] }
     | { kind: 'standalone' };
+  /** Why the code in the workspace may not be the newest, when it may not be. */
+  baseNote?: string;
   continuation?: TaskContinuationBrief;
 }
 
@@ -401,6 +403,13 @@ export function renderTaskBrief(
       );
     }
   }
+
+  if (brief.baseNote)
+    ruleLines.push(`${brief.baseNote} Say so in one short sentence in your final reply.`);
+  // What the worker says along the way is shown to the user next to its answer.
+  ruleLines.push(
+    'Write everything the user can read, including short updates between steps, in the language of <task-goal>.',
+  );
 
   // Advertise `.quokka/research.json` on worker workspaces.
   if (ruleLines.length > 0) ruleLines.push('');

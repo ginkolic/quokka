@@ -53,3 +53,16 @@ test('standalone bearer tokens and space-separated command credentials are remov
     'curl --user-agent quokka https://example.com',
   );
 });
+
+test('private keys go from the first BEGIN to the next END, and unclosed ones cost no extra time', () => {
+  const begin = '-----BEGIN PRIVATE KEY-----';
+  const end = '-----END PRIVATE KEY-----';
+  assert.equal(
+    redact(`a ${begin}x${begin}y${end} b ${begin}z${end} c`),
+    'a [REDACTED] b [REDACTED] c',
+  );
+  const unclosed = begin.repeat(40_000);
+  const started = performance.now();
+  assert.equal(redact(unclosed), unclosed);
+  assert.ok(performance.now() - started < 1_000);
+});

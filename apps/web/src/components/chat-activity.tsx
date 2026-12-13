@@ -18,10 +18,13 @@ export function ConversationLiveIndicator({
   phase,
   since,
   delayMs = 2500,
+  step,
 }: {
   phase: LiveReplyPhase;
   since: string | number | undefined;
   delayMs?: number;
+  /** What a task is doing right now, as the hub says it; a conversation reply has none. */
+  step?: string | undefined;
 }) {
   const showLabel = useDelayedBusy(true, delayMs);
   const elapsedSince = since ?? phase.startedAt;
@@ -30,13 +33,20 @@ export function ConversationLiveIndicator({
       role="status"
       aria-live="polite"
       aria-atomic="true"
-      className="inline-flex min-h-8 items-center gap-3"
+      className="flex min-h-8 min-w-0 items-center gap-3"
     >
       <QuokkaEatingMark size={28} />
       {showLabel ? (
-        <span className="qk-enter inline-flex items-center gap-2 text-secondary text-text-secondary">
-          <span className="qk-breath-label">{phase.label}</span>
-          <LiveElapsed since={elapsedSince} thresholdSec={3} prefix="· " />
+        <span className="qk-enter flex min-w-0 flex-col">
+          <span className="inline-flex items-center gap-2 text-secondary text-text-secondary">
+            <span className="qk-breath-label">{phase.label}</span>
+            <LiveElapsed since={elapsedSince} thresholdSec={3} prefix="· " />
+          </span>
+          {step && (
+            <span aria-hidden title={step} className="truncate text-caption text-text-muted">
+              {step}
+            </span>
+          )}
         </span>
       ) : (
         <span className="sr-only">{phase.label}</span>

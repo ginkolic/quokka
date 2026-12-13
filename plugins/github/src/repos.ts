@@ -14,15 +14,17 @@ const TITLE_MAX = 300;
 const REPO_LIMIT_DEFAULT = 20;
 const REPO_LIMIT_MAX = 50;
 const ISSUE_LIMIT_DEFAULT = 15;
-const ISSUE_LIMIT_MAX = 30;
+const ISSUE_LIMIT_MAX = 100;
 
 const SEARCH_REPO_FIELDS =
   'fullName,description,isPrivate,isArchived,isFork,language,defaultBranch,updatedAt,url';
 const LIST_REPO_FIELDS =
   'nameWithOwner,description,isPrivate,isArchived,isFork,primaryLanguage,defaultBranchRef,updatedAt,url';
-const SEARCH_ISSUE_FIELDS = 'number,title,state,author,repository,updatedAt,url,isPullRequest';
-const LIST_PR_FIELDS = 'number,title,state,isDraft,author,headRefName,baseRefName,updatedAt,url';
-const LIST_ISSUE_FIELDS = 'number,title,state,author,labels,updatedAt,url';
+const SEARCH_ISSUE_FIELDS =
+  'number,title,state,author,repository,closedAt,updatedAt,url,isPullRequest';
+const LIST_PR_FIELDS =
+  'number,title,state,isDraft,author,headRefName,baseRefName,mergedAt,closedAt,updatedAt,url';
+const LIST_ISSUE_FIELDS = 'number,title,state,author,labels,closedAt,updatedAt,url';
 
 const cut = (value: unknown, redact: (text: string) => string, max: number): string => {
   if (typeof value !== 'string') return '';
@@ -258,8 +260,16 @@ export interface IssueSummary {
   branch?: string;
   baseBranch?: string;
   labels?: string[];
+  mergedAt?: string;
+  closedAt?: string;
   updatedAt?: string;
   url?: string;
+}
+
+/** One page of a search, and whether GitHub had more than the limit let through. */
+export interface IssueSearchResult {
+  items: IssueSummary[];
+  more: boolean;
 }
 
 export interface SearchIssuesOptions {
@@ -271,6 +281,10 @@ export interface SearchIssuesOptions {
   state?: 'open' | 'closed' | 'merged' | 'all';
   author?: string;
   assignee?: string;
+  /** Only what was merged, closed or updated (whichever `state` is about) from this date or time. */
+  since?: string;
+  /** The end of that range, included. */
+  until?: string;
   limit?: number;
 }
 
@@ -356,8 +370,27 @@ interface RawSearchItem {
   headRefName?: string;
   baseRefName?: string;
   labels?: { name?: string }[];
+  mergedAt?: string | null;
+  closedAt?: string | null;
   updatedAt?: string;
   url?: string;
+}
+
+const DATE_OR_TIME = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+/** An ISO 8601 date, or a date and time with its zone, as GitHub's search takes it. */
+export function parseSearchDate(raw: unknown): string {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (!DATE_OR_TIME.test(value) || Number.isNaN(Date.parse(value)))
+    throw new UserError(t('github.badDate', { date: value.slice(0, 40) }));
+  return value;
+}
+
+/** The range the way GitHub writes it; undefined without either end. */
+function dateRange(since: string | undefined, until: string | undefined): string | undefined {
+  if (since && until) return `${since}..${until}`;
+  if (since) return `>=${since}`;
+  return until ? `<=${until}` : undefined;
 }
 
 function repoOf(raw: RawSearchItem['repository'], fallback?: string): string | undefined {
@@ -393,22 +426,44 @@ function mapIssueItem(
       ? { baseBranch: item.baseRefName }
       : {}),
     ...(labels.length > 0 ? { labels } : {}),
+    ...(item.mergedAt ? { mergedAt: item.mergedAt } : {}),
+    // GitHub's search gives an open item a zero date instead of none.
+    ...(item.closedAt && !item.closedAt.startsWith('0001-') && !item.mergedAt
+      ? { closedAt: item.closedAt }
+      : {}),
     ...(typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}),
     ...(typeof item.url === 'string' ? { url: item.url } : {}),
   };
 }
 
-/** Search or list issues and pull requests in one repository or across GitHub. */
+/**
+ * Search or list issues and pull requests in one repository or across GitHub. Asks for one more
+ * than the limit, so a list that was cut short says so instead of passing for the whole.
+ */
 export async function searchIssues(
   run: RunGh,
   options: SearchIssuesOptions,
   redact: (text: string) => string,
   allowRedirectRetry = true,
-): Promise<IssueSummary[]> {
-  const kind = options.kind ?? 'all';
+): Promise<IssueSearchResult> {
   const state = options.state ?? 'open';
+  // Only pull requests can be merged, and `gh search issues` has no such filter.
+  const asked = options.kind ?? 'all';
+  const kind = state === 'merged' && asked === 'all' ? 'pr' : asked;
   if (state === 'merged' && kind === 'issue') throw new UserError(t('github.badState', { state }));
   const limit = clampLimit(options.limit, ISSUE_LIMIT_DEFAULT, ISSUE_LIMIT_MAX);
+  const page = (raw: unknown, toItem: (item: RawSearchItem) => IssueSummary | undefined) => {
+    const all = Array.isArray(raw) ? (raw as RawSearchItem[]) : [];
+    return {
+      items: all.slice(0, limit).flatMap((item) => toItem(item) ?? []),
+      more: all.length > limit,
+    };
+  };
+  const range = dateRange(
+    options.since ? parseSearchDate(options.since) : undefined,
+    options.until ? parseSearchDate(options.until) : undefined,
+  );
+  const rangeField = state === 'merged' || state === 'closed' ? state : 'updated';
   const repository = options.repository ? parseRepository(options.repository) : undefined;
   const owner = !repository && options.owner ? parseOwner(options.owner) : undefined;
   const rawQuery = options.query ? parseQuery(options.query) : undefined;
@@ -428,20 +483,18 @@ export async function searchIssues(
       '--state',
       state,
       '--limit',
-      String(limit),
+      String(limit + 1),
       '--json',
       LIST_PR_FIELDS,
     ];
     if (author) args.push(`--author=${author}`);
     if (assignee) args.push(`--assignee=${assignee}`);
     for (const label of labels) args.push('--label', label);
-    if (query) args.push(`--search=${query}`);
-    const raw = JSON.parse(await run(args)) as unknown;
-    if (!Array.isArray(raw)) return [];
-    return raw.flatMap((item) => {
-      const mapped = mapIssueItem(item as RawSearchItem, 'pull request', redact, repository);
-      return mapped ? [mapped] : [];
-    });
+    const search = [query, range && `${rangeField}:${range}`].filter(Boolean).join(' ');
+    if (search) args.push(`--search=${search}`);
+    return page(JSON.parse(await run(args)), (item) =>
+      mapIssueItem(item, 'pull request', redact, repository),
+    );
   }
 
   if (repository && kind === 'issue') {
@@ -453,24 +506,22 @@ export async function searchIssues(
       '--state',
       state,
       '--limit',
-      String(limit),
+      String(limit + 1),
       '--json',
       LIST_ISSUE_FIELDS,
     ];
     if (author) args.push(`--author=${author}`);
     if (assignee) args.push(`--assignee=${assignee}`);
     for (const label of labels) args.push('--label', label);
-    if (query) args.push(`--search=${query}`);
-    const raw = JSON.parse(await run(args)) as unknown;
-    if (!Array.isArray(raw)) return [];
-    return raw.flatMap((item) => {
-      const mapped = mapIssueItem(item as RawSearchItem, 'issue', redact, repository);
-      return mapped ? [mapped] : [];
-    });
+    const search = [query, range && `${rangeField}:${range}`].filter(Boolean).join(' ');
+    if (search) args.push(`--search=${search}`);
+    return page(JSON.parse(await run(args)), (item) =>
+      mapIssueItem(item, 'issue', redact, repository),
+    );
   }
 
   const sub = kind === 'pr' ? 'prs' : 'issues';
-  const args = ['search', sub, '--limit', String(limit), '--json', SEARCH_ISSUE_FIELDS];
+  const args = ['search', sub, '--limit', String(limit + 1), '--json', SEARCH_ISSUE_FIELDS];
   if (kind === 'all') args.push('--include-prs');
   if (repository) args.push('--repo', repository);
   else if (owner) args.push('--owner', owner);
@@ -479,6 +530,7 @@ export async function searchIssues(
   if (author) args.push('--author', author);
   if (assignee) args.push('--assignee', assignee);
   for (const label of labels) args.push('--label', label);
+  if (range) args.push(rangeField === 'merged' ? '--merged-at' : `--${rangeField}`, range);
   if (!repository && !owner && !query && !author && !assignee && labels.length === 0) {
     args.push('--involves', '@me');
   }
@@ -499,14 +551,15 @@ export async function searchIssues(
     }
     throw err;
   }
-  const raw = JSON.parse(rawText) as unknown;
-  if (!Array.isArray(raw)) return [];
-  return raw.flatMap((item) => {
-    const entry = item as RawSearchItem;
-    const itemKind = kind === 'pr' || entry.isPullRequest ? 'pull request' : 'issue';
-    const mapped = mapIssueItem(entry, itemKind, redact, repository);
-    return mapped ? [mapped] : [];
-  });
+  return page(JSON.parse(rawText), (entry) =>
+    mapIssueItem(
+      // A merged pull request closes as it merges; the search only has the one date.
+      state === 'merged' && entry.closedAt ? { ...entry, mergedAt: entry.closedAt } : entry,
+      kind === 'pr' || entry.isPullRequest ? 'pull request' : 'issue',
+      redact,
+      repository,
+    ),
+  );
 }
 
 const CODE_LIMIT_DEFAULT = 10;

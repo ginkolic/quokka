@@ -973,6 +973,8 @@ model ScheduleDaily {
   time: string;
   /** Monday to Friday only. */
   weekdays: boolean;
+  /** Only on these days of the week, Monday 1 to Sunday 7; absent means every day `weekdays` allows. */
+  days?: int32[];
 }
 
 model ScheduleEvery {

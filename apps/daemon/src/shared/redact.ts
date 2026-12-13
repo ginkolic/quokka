@@ -2,11 +2,7 @@
 // Best-effort removal of credentials from text before it is shown or stored.
 export function redact(text: string): string {
   return (
-    text
-      .replace(
-        /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-        '[REDACTED]',
-      )
+    redactPrivateKeys(text)
       .replace(/(\bAuthorization["']?\s*:\s*["']?)[^\r\n]+/gi, '$1[REDACTED]')
       .replace(/(\bquokka_session=)[^\s;,"'\r\n]+/gi, '$1[REDACTED]')
       .replace(
@@ -32,4 +28,25 @@ export function redact(text: string): string {
         },
       )
   );
+}
+
+/**
+ * Cut each private key from its first BEGIN line to the next END line. The two are looked for in
+ * turn rather than with one pattern, which would read to the end again for every unclosed BEGIN.
+ */
+function redactPrivateKeys(text: string): string {
+  const begin = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g;
+  const end = /-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+  let out = '';
+  let from = 0;
+  for (;;) {
+    begin.lastIndex = from;
+    const opened = begin.exec(text);
+    if (!opened) break;
+    end.lastIndex = begin.lastIndex;
+    if (!end.exec(text)) break;
+    out += `${text.slice(from, opened.index)}[REDACTED]`;
+    from = end.lastIndex;
+  }
+  return out + text.slice(from);
 }

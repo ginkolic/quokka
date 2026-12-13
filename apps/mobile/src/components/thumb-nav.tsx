@@ -301,6 +301,10 @@ function DeskTaskRow({ task, onSelect }: { task: Task; onSelect: () => void }) {
   );
 }
 
+/** Ended tasks shown at first, and how many more each press of 显示更早的 adds. */
+const ENDED_FIRST = 4;
+const ENDED_STEP = 10;
+
 /**
  * Full-height Left Desk revealed by 1:1 right-push swipe or tapping top Quokka (Mobile Mode C):
  * Search + Offline notice (only when disconnected) + Needs you + In progress + Recent ended,
@@ -313,13 +317,17 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
   const settle = useSettle();
   const { state, reconnect } = useQuokka();
   const [query, setQuery] = useState('');
+  const [endedShown, setEndedShown] = useState(ENDED_FIRST);
   const prevOpenRef = useRef(open);
 
   useEffect(() => {
     if (prevOpenRef.current !== open) {
       settle.moved();
       prevOpenRef.current = open;
-      if (!open) setQuery('');
+      if (!open) {
+        setQuery('');
+        setEndedShown(ENDED_FIRST);
+      }
     }
   }, [open, settle]);
 
@@ -328,7 +336,7 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
   // Every running task: there is no separate task list to fall back on.
   const runningTasks = useMemo(() => active.filter((task) => task.status !== 'waiting'), [active]);
   const recentEnded = useMemo(
-    () => [...done].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 4),
+    () => [...done].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     [done],
   );
 
@@ -708,13 +716,35 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
                   {t('shell.hub.emptyTasks')}
                 </Text>
               ) : (
-                recentEnded.map((task) => (
-                  <DeskTaskRow
-                    key={task.id}
-                    task={task}
-                    onSelect={settle.guard(() => openTask(task.id))}
-                  />
-                ))
+                recentEnded
+                  .slice(0, endedShown)
+                  .map((task) => (
+                    <DeskTaskRow
+                      key={task.id}
+                      task={task}
+                      onSelect={settle.guard(() => openTask(task.id))}
+                    />
+                  ))
+              )}
+              {recentEnded.length > endedShown && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setEndedShown((count) => count + ENDED_STEP)}
+                  style={{
+                    minHeight: theme.size.touch,
+                    justifyContent: 'center',
+                    paddingHorizontal: theme.space['3'],
+                  }}
+                >
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'medium'),
+                      { color: theme.color['text.secondary'] },
+                    ]}
+                  >
+                    {t('shell.hub.showEarlier')}
+                  </Text>
+                </Pressable>
               )}
             </View>
           </>

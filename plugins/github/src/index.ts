@@ -23,6 +23,8 @@ import { githubTools } from './tools.ts';
 export {
   actionsBranchUrl,
   assignedIssueToEntry,
+  classifyGhError,
+  formatNotificationError,
   GITHUB,
   GithubSource,
   mergeNotifications,
@@ -30,6 +32,7 @@ export {
   toEntry,
   webUrl,
   type AssignedIssue,
+  type GithubErrorKind,
   type ParsedWorkflowNotification,
   type RunGh,
 } from './notifications.ts';
@@ -52,6 +55,7 @@ export {
   searchCode,
   searchIssues,
   type CodeMatch,
+  type IssueSearchResult,
   type IssueSummary,
   type RepoFileResult,
   type RepoSummary,

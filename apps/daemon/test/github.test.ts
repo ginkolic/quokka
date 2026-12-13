@@ -12,8 +12,10 @@ import {
 } from '@earendil-works/pi-ai';
 import {
   GithubSource,
+  classifyGhError,
   createIssue,
   createPullRequest,
+  formatNotificationError,
   listRepos,
   listRuns,
   mergePullRequest,
@@ -32,6 +34,7 @@ import {
 import type { AuditPage } from '@quokka/protocol';
 import { startDaemon } from '../src/daemon.ts';
 import { Ledger } from '../src/platform/ledger.ts';
+import { runProgram } from '../src/plugins/host.ts';
 import { redact } from '../src/shared/redact.ts';
 import { tempDir } from './helpers.ts';
 
@@ -287,12 +290,237 @@ test('when gh fails, the items stay and the warning is said once until it recove
   await source.poll();
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /读不到 GitHub 通知：To get started/);
+  assert.match(warnings[0]!, /gh 未登录或登录已失效，请运行 gh auth login/);
+  assert.doesNotMatch(warnings[0]!, /未安装 gh/);
   assert.equal(ledger.needsYou.list().length, 1);
   fail = undefined;
   await source.poll();
   fail = 'HTTP 502';
   await source.poll();
   assert.equal(warnings.length, 2);
+  assert.match(warnings[1]!, /网络异常或 GitHub 服务临时故障/);
+  assert.doesNotMatch(warnings[1]!, /gh auth login|未安装 gh/);
+});
+
+test('classifyGhError distinguishes missing gh, auth failures, transient network/server faults, and unknown errors', async () => {
+  // Missing gh binary
+  const missingCause = Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+  assert.equal(classifyGhError(new Error('spawn gh ENOENT', { cause: missingCause })), 'missing');
+  assert.equal(
+    classifyGhError(Object.assign(new Error('not found'), { code: 'ENOENT' })),
+    'missing',
+  );
+  assert.equal(classifyGhError(new Error('gh: command not found')), 'missing');
+  assert.equal(
+    classifyGhError(new Error("'gh' is not recognized as an internal or external command")),
+    'missing',
+  );
+  assert.equal(
+    classifyGhError(new Error('exec: "gh": executable file not found in $PATH')),
+    'missing',
+  );
+  // Real runProgram ENOENT integrates cleanly with classifyGhError
+  await assert.rejects(
+    () => runProgram('quokka-nonexistent-gh-binary-xyz', ['--version']),
+    (err: unknown) => {
+      assert.equal(classifyGhError(err), 'missing');
+      return true;
+    },
+  );
+
+  // Unauthenticated / expired credentials / missing scope
+  assert.equal(
+    classifyGhError(new Error('To get started with GitHub CLI, please run:  gh auth login')),
+    'unauthenticated',
+  );
+  assert.equal(
+    classifyGhError(
+      new Error('Command failed', {
+        cause: Object.assign(new Error('Command failed'), { code: 4 }),
+      }),
+    ),
+    'unauthenticated',
+  );
+  assert.equal(
+    classifyGhError(
+      new Error('You are not logged into any GitHub hosts. To log in, run: gh auth login'),
+    ),
+    'unauthenticated',
+  );
+  assert.equal(classifyGhError(new Error('gh: Bad credentials (HTTP 401)')), 'unauthenticated');
+  assert.equal(classifyGhError(new Error('HTTP 401: Requires authentication')), 'unauthenticated');
+  assert.equal(classifyGhError(new Error('Your token has expired')), 'unauthenticated');
+  assert.equal(
+    classifyGhError(
+      new Error(
+        'This API operation needs the "notifications" scope. To request it, run:  gh auth refresh -s notifications',
+      ),
+    ),
+    'unauthenticated',
+  );
+
+  // Transient network timeouts, connection issues, and server-side errors
+  const killedCause = Object.assign(
+    new Error('Command failed: gh api notifications?per_page=50\n'),
+    {
+      code: null,
+      killed: true,
+      signal: 'SIGTERM',
+    },
+  );
+  assert.equal(
+    classifyGhError(
+      new Error('Command failed: gh api notifications?per_page=50', { cause: killedCause }),
+    ),
+    'transient',
+  );
+  assert.equal(classifyGhError(new Error('gh timed out after 30s')), 'transient');
+  assert.equal(
+    classifyGhError(
+      new Error(
+        'Get "https://api.github.com/notifications?per_page=50": context deadline exceeded (Client.Timeout exceeded while awaiting headers)',
+      ),
+    ),
+    'transient',
+  );
+  assert.equal(
+    classifyGhError(
+      new Error(
+        'Get "https://api.github.com/notifications?per_page=50": dial tcp 140.82.121.6:443: i/o timeout',
+      ),
+    ),
+    'transient',
+  );
+  assert.equal(
+    classifyGhError(
+      new Error(
+        'Get "https://api.github.com/notifications?per_page=50": net/http: TLS handshake timeout',
+      ),
+    ),
+    'transient',
+  );
+  assert.equal(classifyGhError(new Error('error connecting to api.github.com')), 'transient');
+  assert.equal(
+    classifyGhError(
+      new Error(
+        'Get "https://api.github.com/notifications?per_page=50": dial tcp: lookup api.github.com: no such host',
+      ),
+    ),
+    'transient',
+  );
+  assert.equal(
+    classifyGhError(
+      new Error(
+        'Get "https://api.github.com/notifications?per_page=50": proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused',
+      ),
+    ),
+    'transient',
+  );
+  assert.equal(
+    classifyGhError(new Error('Get "https://api.github.com/notifications?per_page=50": EOF')),
+    'transient',
+  );
+  assert.equal(
+    classifyGhError(
+      new Error('request failed', {
+        cause: Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+      }),
+    ),
+    'transient',
+  );
+  assert.equal(classifyGhError(new Error('gh: Server Error (HTTP 500)')), 'transient');
+  assert.equal(classifyGhError(new Error('gh: Bad Gateway (HTTP 502)')), 'transient');
+  assert.equal(classifyGhError(new Error('gh: Service Unavailable (HTTP 503)')), 'transient');
+  assert.equal(classifyGhError(new Error('gh: Gateway Timeout (HTTP 504)')), 'transient');
+  assert.equal(classifyGhError(new Error('gh: Too Many Requests (HTTP 429)')), 'transient');
+  assert.equal(
+    classifyGhError(new Error('gh: API rate limit exceeded for user (HTTP 403)')),
+    'transient',
+  );
+
+  // Unknown / other errors should not be misclassified as missing gh or auth errors
+  assert.equal(classifyGhError(new Error('gh: Not Found (HTTP 404)')), 'unknown');
+  assert.equal(classifyGhError(new Error('gh 返回的不是通知列表')), 'unknown');
+  assert.equal(
+    classifyGhError(new SyntaxError('Unexpected token < in JSON at position 0')),
+    'unknown',
+  );
+  assert.equal(
+    classifyGhError(
+      Object.assign(new Error('stdout maxBuffer length exceeded'), {
+        code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+      }),
+    ),
+    'unknown',
+  );
+
+  // Secrets in error messages are still redacted
+  const redacted = formatNotificationError(
+    new Error('gh: Bad credentials for ghp_secret1234567890 (HTTP 401)'),
+    redact,
+  );
+  assert.ok(!redacted.includes('ghp_secret1234567890'));
+  assert.match(redacted, /\[REDACTED\]/);
+  assert.match(redacted, /gh 未登录或登录已失效/);
+});
+
+test('GithubSource logs and exposes tailored health messages per failure cause', async (t) => {
+  const ledger = open(t);
+  const warnings: string[] = [];
+  let nextResult: () => Promise<string> = async () => '[]';
+  const source = githubSource(ledger, {
+    run: () => nextResult(),
+    warn: (message) => warnings.push(message),
+  });
+
+  // 1. Network timeout -> transient copy, never suggests installing gh or gh auth login
+  nextResult = async () => {
+    throw new Error('gh timed out after 30s', {
+      cause: Object.assign(new Error('Command failed'), {
+        code: null,
+        killed: true,
+        signal: 'SIGTERM',
+      }),
+    });
+  };
+  await source.poll();
+  assert.equal(warnings.length, 1);
+  assert.match(
+    warnings[0]!,
+    /读不到 GitHub 通知：gh timed out after 30s。网络异常或 GitHub 服务临时故障/,
+  );
+  assert.doesNotMatch(warnings[0]!, /gh auth login|未安装 gh/);
+  assert.equal(source.health().status, 'error');
+  assert.equal(source.health().detail, warnings[0]);
+
+  // 2. gh not installed -> missing copy
+  nextResult = async () => {
+    throw new Error('spawn gh ENOENT', {
+      cause: Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }),
+    });
+  };
+  await source.poll();
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[1]!, /本机未安装 gh，请先安装 GitHub CLI（gh）并运行 gh auth login/);
+  assert.equal(source.health().detail, warnings[1]);
+
+  // 3. gh not logged in -> auth copy (without claiming gh is uninstalled)
+  nextResult = async () => {
+    throw new Error('gh: Bad credentials (HTTP 401)');
+  };
+  await source.poll();
+  assert.equal(warnings.length, 3);
+  assert.match(warnings[2]!, /gh 未登录或登录已失效，请运行 gh auth login/);
+  assert.doesNotMatch(warnings[2]!, /未安装 gh/);
+  assert.equal(source.health().detail, warnings[2]);
+
+  // 4. Unexpected non-list payload -> neutral fallback copy
+  nextResult = async () => '{}';
+  await source.poll();
+  assert.equal(warnings.length, 4);
+  assert.match(warnings[3]!, /读不到 GitHub 通知：gh 返回的不是通知列表。Quokka 会每分钟重试。/);
+  assert.doesNotMatch(warnings[3]!, /gh auth login|未安装 gh|网络异常/);
+  assert.equal(source.health().detail, warnings[3]);
 });
 
 test('stop waits for a poll in flight, and nothing is written after it', async (t) => {
@@ -480,13 +708,13 @@ test('searchIssues and listRuns/readRun validate inputs and pass safe gh argumen
     throw new Error(`unexpected gh ${args.join(' ')}`);
   };
 
-  const involved = await searchIssues(run, {}, redact);
+  const { items: involved } = await searchIssues(run, {}, redact);
   assert.ok(asked.at(-1)!.includes('--include-prs'));
   assert.ok(asked.at(-1)!.includes('--involves'));
   assert.equal(involved[0]!.kind, 'pull request');
   assert.equal(involved[0]!.repository, 'me/quokka-app');
 
-  const prs = await searchIssues(
+  const { items: prs } = await searchIssues(
     run,
     { repository: 'me/quokka-app', kind: 'pr', query: '-draft search', author: '@me' },
     redact,
@@ -1497,7 +1725,7 @@ test('searchIssues supports structured labels, extracts inline label qualifiers,
   };
 
   // Inline `label:"good first issue"` is extracted to `--label`, and renamed repo auto-retries.
-  const found = await searchIssues(
+  const { items: found } = await searchIssues(
     run,
     {
       repository: 'sst/opencode',
@@ -1521,4 +1749,49 @@ test('searchIssues supports structured labels, extracts inline label qualifiers,
     searchIssues(run, { repository: 'ghost/missing' }, redact),
     /未找到仓库 ghost\/missing/,
   );
+});
+
+test('searchIssues says when the limit cut the list short, filters by date and gives merge dates', async () => {
+  const asked: string[][] = [];
+  const run: RunGh = async (args) => {
+    asked.push(args);
+    const asks = Number(args[args.indexOf('--limit') + 1]);
+    return JSON.stringify(
+      Array.from({ length: Math.min(asks, 37) }, (_, i) => ({
+        number: i + 1,
+        title: `PR ${i + 1}`,
+        state: 'MERGED',
+        mergedAt: '2026-12-08T09:00:00Z',
+        closedAt: '2026-12-08T09:00:00Z',
+      })),
+    );
+  };
+  const base = { repository: 'me/quokka', kind: 'pr', state: 'merged' } as const;
+
+  const cut = await searchIssues(run, { ...base, since: '2026-12-07', limit: 30 }, redact);
+  assert.equal(cut.items.length, 30);
+  assert.equal(cut.more, true);
+  assert.equal(cut.items[0]!.mergedAt, '2026-12-08T09:00:00Z');
+  assert.ok(asked.at(-1)!.includes('--search=merged:>=2026-12-07'));
+
+  const whole = await searchIssues(run, { ...base, limit: 37 }, redact);
+  assert.equal(whole.items.length, 37);
+  assert.equal(whole.more, false);
+
+  // Across repositories the same filter is a flag, and merged items are always pull requests.
+  await searchIssues(
+    run,
+    {
+      kind: 'all',
+      owner: 'me',
+      state: 'merged',
+      since: '2026-12-07T00:00:00+08:00',
+      until: '2026-12-13',
+    },
+    redact,
+  );
+  const args = asked.at(-1)!;
+  assert.deepEqual(args.slice(0, 2), ['search', 'prs']);
+  assert.equal(args[args.indexOf('--merged-at') + 1], '2026-12-07T00:00:00+08:00..2026-12-13');
+  await assert.rejects(searchIssues(run, { ...base, since: 'last week' }, redact), /日期不对/);
 });

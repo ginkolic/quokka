@@ -25,6 +25,7 @@ import {
   parseUserFilter,
   readRepoFile,
   searchCode,
+  parseSearchDate,
   searchIssues,
 } from './repos.ts';
 import {
@@ -96,7 +97,14 @@ const searchIssuesParams = obj({
   ),
   author: opt(str({ description: 'Optional author login, or "@me".' })),
   assignee: opt(str({ description: 'Optional assignee login, or "@me".' })),
-  limit: opt(int({ description: 'Maximum results to return (1 to 30; 15 by default).' })),
+  since: opt(
+    str({
+      description:
+        'Only items merged (state "merged"), closed (state "closed") or otherwise updated from this date on: YYYY-MM-DD in UTC, or a local date-time with offset. Use it for "this week" or "since Monday".',
+    }),
+  ),
+  until: opt(str({ description: 'The end of that range, in the same form.' })),
+  limit: opt(int({ description: 'Maximum results to return (1 to 100; 15 by default).' })),
 });
 
 const listRunsParams = obj({
@@ -394,7 +402,9 @@ export function githubTools({ run, items, startFixCi, redact }: ToolDeps): Plugi
         const labels = parseLabels(args['labels']);
         const author = optStr(args['author']) ? parseUserFilter(args['author']) : undefined;
         const assignee = optStr(args['assignee']) ? parseUserFilter(args['assignee']) : undefined;
-        const limit = clampLimit(args['limit'], 15, 30);
+        const limit = clampLimit(args['limit'], 15, 100);
+        const since = optStr(args['since']) ? parseSearchDate(args['since']) : undefined;
+        const until = optStr(args['until']) ? parseSearchDate(args['until']) : undefined;
         const target = repository ?? owner;
         const what = target
           ? t('github.op.searchIssuesIn', { target })
@@ -411,7 +421,7 @@ export function githubTools({ run, items, startFixCi, redact }: ToolDeps): Plugi
           },
           read: async () => {
             try {
-              return await searchIssues(
+              const found = await searchIssues(
                 run,
                 {
                   kind,
@@ -423,9 +433,20 @@ export function githubTools({ run, items, startFixCi, redact }: ToolDeps): Plugi
                   ...(labels.length > 0 ? { labels } : {}),
                   ...(author ? { author } : {}),
                   ...(assignee ? { assignee } : {}),
+                  ...(since ? { since } : {}),
+                  ...(until ? { until } : {}),
                 },
                 redact,
               );
+              return {
+                ...found,
+                count: found.items.length,
+                ...(found.more
+                  ? {
+                      note: 'The limit cut this list short: there are more matches. Never report this count as a total; raise limit or narrow since/until first.',
+                    }
+                  : {}),
+              };
             } catch (err) {
               if (err instanceof UserError) throw err;
               throw new UserError(

@@ -1054,7 +1054,11 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     assert.ok(runningHtml.includes(t('assistant.livePhase.searching')));
     assert.ok(runningHtml.includes(t('task.session.stepsCount', { count: 8 })));
     assert.ok(!runningHtml.includes('src/file-1.ts'), 'routine steps stay out of main stream');
-    assert.ok(!runningHtml.includes('src/file-8.ts'), 'routine steps stay out of main stream');
+    assert.ok(!runningHtml.includes('src/file-7.ts'), 'finished steps stay out of main stream');
+    assert.ok(
+      runningHtml.includes('src/file-8.ts'),
+      'only the current step shows, under the phase',
+    );
 
     // 2. Done TaskPage: conclusion shown prominently; routine steps stay out of stream and move to Task Info.
     const doneTask = makeTask('t-done', {

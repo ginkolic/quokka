@@ -27,6 +27,7 @@ import {
   parseDiffFiles,
   pendingHandover,
   promoteQueuedInstruction,
+  taskLine,
   resolveTaskLivePhase,
   resumeTask,
   selectTaskWatchdogAlert,
@@ -79,6 +80,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1292,6 +1294,26 @@ export function TaskPage({
     }
   }, []);
 
+  // A task that is over opens at its answer, not at the question; one at work, at its newest line.
+  const openedRef = useRef<string | undefined>(undefined);
+  const detailsReady = turns !== undefined && (steps !== undefined || !task?.startedAt);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !task || !detailsReady || openedRef.current === task.id) return;
+    openedRef.current = task.id;
+    // The person already started reading.
+    if (el.scrollTop > 0) return;
+    const answers = el.querySelectorAll<HTMLElement>('[data-turn-answer]');
+    const answer = answers[answers.length - 1];
+    if (!ended(task) && task.status !== 'waiting') el.scrollTop = el.scrollHeight;
+    // A short question with its answer right under it already reads well from the top.
+    else if (
+      answer &&
+      answer.getBoundingClientRect().top - el.getBoundingClientRect().top > el.clientHeight / 2
+    )
+      answer.scrollIntoView({ block: 'start' });
+  }, [task, detailsReady]);
+
   const scrollStreamToEnd = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -1792,23 +1814,30 @@ export function TaskPage({
                                   </p>
                                 )}
 
-                                {blocks.map((block, blockIdx) => (
-                                  <TaskSessionBlockItem
-                                    key={block.id}
-                                    block={block}
-                                    isTurnConclusion={
-                                      block.kind === 'text' &&
-                                      !block.streaming &&
-                                      blockIdx === lastCommittedTextIdx
-                                    }
-                                    compact={embedded}
-                                    onStreamAdvance={
-                                      block.kind === 'text' && block.streaming
-                                        ? handleStreamAdvance
-                                        : undefined
-                                    }
-                                  />
-                                ))}
+                                {blocks.map((block, blockIdx) => {
+                                  const isConclusion =
+                                    block.kind === 'text' &&
+                                    !block.streaming &&
+                                    blockIdx === lastCommittedTextIdx;
+                                  return (
+                                    <div
+                                      key={block.id}
+                                      className="min-w-0 empty:hidden"
+                                      {...(isConclusion ? { 'data-turn-answer': turn.num } : {})}
+                                    >
+                                      <TaskSessionBlockItem
+                                        block={block}
+                                        isTurnConclusion={isConclusion}
+                                        compact={embedded}
+                                        onStreamAdvance={
+                                          block.kind === 'text' && block.streaming
+                                            ? handleStreamAdvance
+                                            : undefined
+                                        }
+                                      />
+                                    </div>
+                                  );
+                                })}
 
                                 {turn.outputImages && turn.outputImages.length > 0 && (
                                   <AttachmentGallery
@@ -1830,6 +1859,7 @@ export function TaskPage({
                                 {showLiveIndicator && livePhase && (
                                   <ConversationLiveIndicator
                                     phase={livePhase}
+                                    step={taskLine(task)}
                                     since={turnStartedAt}
                                     delayMs={liveDelayMs}
                                   />

@@ -590,6 +590,31 @@ export class MemoryStore {
     });
   }
 
+  /**
+   * Delete the older versions kept at a URI, and what tidying runs wrote about it, so nothing the
+   * user asked to forget stays behind in them. The current entry is not touched.
+   */
+  purgeHistory(rawUri: string): void {
+    const parsed = parseMemoryUri(rawUri);
+    if (!parsed) throw new UserError(t('memory.badUri'));
+    this.ledger.atomic(() => {
+      const old = this.ledger.db
+        .prepare("SELECT id FROM memory_node WHERE uri = ? AND status = 'superseded'")
+        .all(parsed.uri) as { id: string }[];
+      for (const { id } of old) this.remove(id);
+      const runs = this.ledger.db
+        .prepare(
+          'SELECT id, changes FROM dream_run WHERE changes IS NOT NULL AND summary IS NOT NULL',
+        )
+        .all() as { id: string; changes: string }[];
+      for (const run of runs) {
+        const ops = JSON.parse(run.changes) as { uri?: string }[];
+        if (ops.some((op) => op.uri === parsed.uri))
+          this.ledger.db.prepare('UPDATE dream_run SET summary = NULL WHERE id = ?').run(run.id);
+      }
+    });
+  }
+
   /** Permanently delete a memory node (user action in Settings). */
   remove(id: string): boolean {
     return this.ledger.atomic(() => {

@@ -57,6 +57,7 @@ import {
   routineReportPath,
   type PagePlace,
 } from '../lib/router.ts';
+import { desktopBridge, isLocalDesktopDaemon } from '../lib/desktop.ts';
 import { markRoutinesSeen } from '../lib/since-left-seen.ts';
 import { dayAndTime } from '../lib/time.ts';
 import { useNow } from '../lib/use-now.ts';
@@ -149,6 +150,66 @@ export function sortActiveRoutines(
   });
 }
 
+/**
+ * Routines only run while Quokka does. Shown when something is set to run and Quokka does not start
+ * by itself on this computer; turning it on here keeps the row until the page is left.
+ */
+function AutostartRow() {
+  const desktop = desktopBridge();
+  const [on, setOn] = useState<boolean | undefined>();
+  const [offered, setOffered] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const titleId = useId();
+
+  useEffect(() => {
+    if (!desktop) return;
+    let active = true;
+    void desktop
+      .getInfo()
+      .then((info) => {
+        if (!active || !isLocalDesktopDaemon(info)) return;
+        setOn(info.autoStart);
+        setOffered(!info.autoStart);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [desktop]);
+
+  if (!desktop || !offered || on === undefined) return null;
+  return (
+    <div className="flex flex-col gap-1 rounded-card border border-line bg-surface-card px-4 py-3">
+      <div className="flex min-h-11 items-center gap-3">
+        <span id={titleId} className="flex min-w-0 flex-1 flex-col">
+          <span className="text-body text-text-primary">{t('routines.autostart')}</span>
+          <span className="text-secondary text-text-secondary">{t('routines.autostartBody')}</span>
+        </span>
+        <Switch
+          checked={on}
+          disabled={saving}
+          aria-labelledby={titleId}
+          onCheckedChange={(checked) => {
+            setSaving(true);
+            setFailed(false);
+            void desktop
+              .setAutoStart(checked)
+              .then(setOn)
+              .catch(() => setFailed(true))
+              .finally(() => setSaving(false));
+          }}
+        />
+      </div>
+      {failed && (
+        <p role="alert" className="text-secondary text-status-failed">
+          {t('settings.failed')}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** The brief's time: 24-hour HH:MM and weekdays only. */
 function BriefTimeForm({
   routine,
@@ -169,6 +230,8 @@ function BriefTimeForm({
   const [saving, setSaving] = useState(false);
   const weekdaysId = useId();
   const dirty = time !== initialTime || weekdays !== initialWeekdays;
+  // Chosen days of the week are set in conversation; changing only the time keeps them.
+  const keptDays = daily?.days && !weekdays ? { days: daily.days } : {};
 
   return (
     <form
@@ -179,7 +242,7 @@ function BriefTimeForm({
           confirmMode && !dirty
             ? { confirmed: true }
             : {
-                schedule: { type: 'daily' as const, time, weekdays },
+                schedule: { type: 'daily' as const, time, weekdays, ...keptDays },
                 ...(confirmMode ? { confirmed: true } : {}),
               };
         void updateRoutine(routine.id, body).then((result) => {
@@ -1231,6 +1294,7 @@ export function RoutinesPage({
           </section>
         ) : (
           <>
+            {(activeReports.length > 0 || reminders.length > 0) && <AutostartRow />}
             {activeReports.length > 0 && (
               <section
                 aria-label={t('routines.p5.activeSection')}

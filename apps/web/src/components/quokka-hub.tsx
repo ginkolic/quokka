@@ -65,6 +65,8 @@ export type HubMode = 'closed' | 'peek' | 'full';
 
 const HOVER_OPEN_MS = 170;
 const HOVER_CLOSE_MS = 140;
+/** How many more ended tasks each press of 显示更早的 adds. */
+const EARLIER_STEP = 10;
 
 const SEARCH_GROUP_ICON: Record<SearchGroupKind, typeof ListChecks> = {
   tasks: ListChecks,
@@ -99,7 +101,7 @@ function splitHubData(state: NeedsYouState) {
   const items = state.items ?? [];
   const { active, ended: done } = groupTasks(state.tasks);
   const runningTasks = active.filter((task) => task.status !== 'waiting');
-  const recentEnded = [...done].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 4);
+  const recentEnded = [...done].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return { items, runningTasks, recentEnded };
 }
 
@@ -234,7 +236,8 @@ function HubOverviewBody({
   const { items, runningTasks, recentEnded } = useMemo(() => splitHubData(state), [state]);
 
   const maxNeedsYou = compact ? 2 : 4;
-  const maxEnded = compact ? 2 : 4;
+  const [earlier, setEarlier] = useState(0);
+  const maxEnded = compact ? 2 : 4 + earlier;
 
   const shownNeeds = items.slice(0, maxNeedsYou);
   // The full hub lists every running task: there is no separate task list to fall back on.
@@ -423,6 +426,15 @@ function HubOverviewBody({
                 );
               })}
             </ul>
+          )}
+          {!compact && recentEnded.length > maxEnded && (
+            <button
+              type="button"
+              onClick={() => setEarlier((count) => count + EARLIER_STEP)}
+              className="min-h-11 w-full cursor-pointer rounded-row px-3 text-left text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+            >
+              {t('shell.hub.showEarlier')}
+            </button>
           )}
         </section>
       )}

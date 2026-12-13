@@ -16,6 +16,110 @@ export const GITHUB = 'github';
 /** Runs `gh` with these arguments and resolves with what it printed; rejects when it fails. */
 export type RunGh = (args: string[]) => Promise<string>;
 
+export type GithubErrorKind = 'missing' | 'unauthenticated' | 'transient' | 'unknown';
+
+interface ErrorLike {
+  message?: unknown;
+  code?: unknown;
+  killed?: unknown;
+  stderr?: unknown;
+  cause?: unknown;
+}
+
+const TRANSIENT_ERROR_CODES = new Set<string>([
+  'ETIMEDOUT',
+  'ESOCKETTIMEDOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'ERR_SOCKET_CLOSED',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+const MISSING_GH_RE =
+  /\bENOENT\b|\bcommand not found\b|is not recognized as an internal or external command|executable file not found/i;
+
+const AUTH_ERROR_RE =
+  /\bgh auth (?:login|refresh)\b|not logged in(?:to)?\b|\bHTTP\s*401\b|\b401 Unauthorized\b|\bbad credentials\b|\brequires authentication\b|\bauthentication (?:required|failed)\b|\b(?:token|credentials)[^\n]*(?:expired|invalid|revoked)\b|\bno oauth token\b|\bmissing required scope\b|\bneeds the ["']?notifications["']? scope\b/i;
+
+const TRANSIENT_ERROR_RE =
+  /\b(?:timed?\s*out|timeout|context deadline exceeded|ETIMEDOUT|ESOCKETTIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE)\b|\berror connecting to\b|\bcheck your internet connection\b|\b(?:connection reset|connection refused|connection closed|broken pipe|no such host|temporary failure in name resolution|network is unreachable|no route to host|could not resolve host|proxyconnect|dial tcp|tls handshake)\b|(?:^|:\s*|\bunexpected\s+)eof\b|\bHTTP\s*(?:5\d\d|429)\b|\b(?:internal server error|bad gateway|service unavailable|gateway timeout|server error|too many requests|rate limit exceeded|secondary rate limit|abuse detection)\b/i;
+
+const UNAVAILABLE_STRING_KEY: Record<
+  GithubErrorKind,
+  Extract<StringKey, `github.unavailable${string}`>
+> = {
+  missing: 'github.unavailableMissing',
+  unauthenticated: 'github.unavailableAuth',
+  transient: 'github.unavailableTransient',
+  unknown: 'github.unavailable',
+};
+
+function collectErrorChain(err: unknown): ErrorLike[] {
+  const chain: ErrorLike[] = [];
+  let current: unknown = err;
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth++) {
+    const item = current as ErrorLike;
+    if (chain.includes(item)) break;
+    chain.push(item);
+    current = item.cause;
+  }
+  return chain;
+}
+
+/** Classify a `gh` / notification-poll failure so logs and health status guide the user accurately. */
+export function classifyGhError(err: unknown): GithubErrorKind {
+  const chain = collectErrorChain(err);
+  const texts: string[] = [];
+  if (typeof err === 'string') texts.push(err);
+  for (const item of chain) {
+    if (typeof item.message === 'string' && item.message) texts.push(item.message);
+    if (typeof item.stderr === 'string' && item.stderr) texts.push(item.stderr);
+  }
+  const combined = texts.join('\n');
+
+  if (chain.some((item) => item.code === 'ENOENT') || MISSING_GH_RE.test(combined)) {
+    return 'missing';
+  }
+  // `gh help exit-codes`: exit code 4 specifically means authentication is required.
+  if (chain.some((item) => item.code === 4) || AUTH_ERROR_RE.test(combined)) {
+    return 'unauthenticated';
+  }
+  if (
+    chain.some(
+      (item) =>
+        (item.killed === true && item.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') ||
+        (typeof item.code === 'string' && TRANSIENT_ERROR_CODES.has(item.code)),
+    ) ||
+    TRANSIENT_ERROR_RE.test(combined)
+  ) {
+    return 'transient';
+  }
+  return 'unknown';
+}
+
+/** Format a user-facing notification poll error message tailored to the underlying failure cause. */
+export function formatNotificationError(err: unknown, redact: (text: string) => string): string {
+  const kind = classifyGhError(err);
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : err && typeof err === 'object' && typeof (err as ErrorLike).message === 'string'
+          ? String((err as ErrorLike).message)
+          : String(err);
+  const detail = redact(raw.trim() || String(err));
+  return t(UNAVAILABLE_STRING_KEY[kind], { detail });
+}
+
 /** Uniform rank for all GitHub Needs you items so they sort strictly newest-first by timestamp. */
 const GITHUB_RANK = 20;
 
@@ -384,7 +488,7 @@ export class GithubSource implements Source {
       threads = JSON.parse(await this.run(['api', `notifications?per_page=${PAGE}`]));
       if (!Array.isArray(threads)) throw new Error(t('github.notAList'));
     } catch (err) {
-      const message = t('github.unavailable', { detail: this.redact((err as Error).message) });
+      const message = formatNotificationError(err, this.redact);
       this.status = {
         status: 'error',
         detail: message,

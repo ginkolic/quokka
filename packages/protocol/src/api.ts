@@ -2711,6 +2711,8 @@ export interface components {
             time: string;
             /** @description Monday to Friday only. */
             weekdays: boolean;
+            /** @description Only on these days of the week, Monday 1 to Sunday 7; absent means every day `weekdays` allows. */
+            days?: number[];
         };
         ScheduleEvery: {
             /**

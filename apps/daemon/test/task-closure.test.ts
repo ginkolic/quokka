@@ -1418,3 +1418,66 @@ test('createClosureJudge wires faux model end-to-end: settled stays done, needs_
   assert.equal(r3.status, 'done');
   assert.equal(r3.closure, undefined);
 });
+
+test('commits the user asked to keep local settle to done, and a later word about pushing wins', async (t) => {
+  const { repo } = repository(t);
+  const { evaluateTaskClosure } = await import('../src/tasks/closure.ts');
+  const baseCommit = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-b', 'quokka/local');
+  writeFileSync(join(repo, 'fix.txt'), 'fixed\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-m', 'fix');
+  const pushAction = {
+    id: 'push',
+    label: '推送分支',
+    summary: '推送到远端',
+    executor: 'tool' as const,
+    toolRef: 'task.push',
+    instruction: '推送',
+  };
+  const evaluate = (words: {
+    goal: string;
+    turnPrompt?: string;
+    turnNum?: number;
+    origin?: { kind: 'needs-you'; label: string };
+  }) =>
+    evaluateTaskClosure({
+      taskId: 'task-local',
+      title: '修复',
+      watched: true,
+      workspacePath: repo,
+      baseCommit,
+      branch: 'quokka/local',
+      judgeClosure: async () => ({
+        verdict: 'needs_boundary_action',
+        headline: '尚未推送',
+        reasonLabel: '未推送',
+        nextActions: [pushAction],
+      }),
+      ...words,
+    });
+
+  const kept = await evaluate({ goal: '修好它。可以本地提交，不要推送、不要开 PR。' });
+  assert.equal(kept.pendingNext, false);
+  assert.equal(kept.pushState, 'unpushed');
+  assert.equal(kept.workspaceState, 'kept-unpushed', 'the commits stay protected from cleanup');
+
+  // Said nothing about pushing: the commits still wait for the user.
+  assert.equal((await evaluate({ goal: '修好它' })).pendingNext, true);
+  // Changed their mind in a follow-up, either way.
+  const goal = '修好它，不要推送';
+  assert.equal((await evaluate({ goal, turnPrompt: '推送吧', turnNum: 2 })).pendingNext, true);
+  assert.equal(
+    (await evaluate({ goal: '修好它', turnPrompt: '先别推送', turnNum: 2 })).pendingNext,
+    false,
+  );
+  // Text quoted from GitHub is not the user's word.
+  const origin = { kind: 'needs-you' as const, label: 'GitHub' };
+  assert.equal((await evaluate({ goal, origin })).pendingNext, true);
+
+  // Uncommitted edits still need a decision, without suggesting the push.
+  writeFileSync(join(repo, 'more.txt'), 'more\n');
+  const dirty = await evaluate({ goal });
+  assert.equal(dirty.pendingNext, true);
+  assert.ok(!dirty.closure!.nextActions.some((action) => action.toolRef === 'task.push'));
+});

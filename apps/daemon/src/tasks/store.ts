@@ -391,6 +391,7 @@ export function publicTask({
 }
 
 export interface TaskChange {
+  title?: string;
   goal?: string;
   runtime?: string;
   model?: string | null;
@@ -936,6 +937,7 @@ export class TaskStore {
     if (change.workspace !== undefined) columns.push(['workspace', change.workspace]);
     if (change.branch !== undefined) columns.push(['branch', change.branch]);
     if (change.baseCommit !== undefined) columns.push(['base_commit', change.baseCommit]);
+    if (change.title !== undefined) columns.push(['title', change.title]);
     if (change.intent !== undefined) columns.push(['intent', change.intent]);
     if (change.startedAt !== undefined) columns.push(['started_at', change.startedAt]);
     if (change.durationMs !== undefined) columns.push(['duration_ms', change.durationMs]);
@@ -964,6 +966,7 @@ export class TaskStore {
         .run(...columns.map(([, v]) => v), now, id);
       const record = this.announce(id, now);
       if (
+        change.title !== undefined ||
         change.goal !== undefined ||
         change.repoName !== undefined ||
         change.summary !== undefined ||

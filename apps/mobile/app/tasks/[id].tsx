@@ -30,6 +30,7 @@ import {
   parseDiffFiles,
   pendingHandover,
   previewableSourceFilePath,
+  taskLine,
   resolveTaskLivePhase,
   runtimeLimitNote,
   safeSourceExternalUrl,
@@ -1412,6 +1413,31 @@ export default function TaskDetailScreen() {
     [cancelPendingScroll, reducedMotion],
   );
 
+  // A task that is over opens at its answer, not at the question (same as on the web).
+  const answerRef = useRef<ComponentRef<typeof View>>(null);
+  const openedRef = useRef(false);
+  const taskOver = task !== undefined && (ended(task) || task.status === 'waiting');
+  const openAtAnswer = () => {
+    if (openedRef.current) return;
+    openedRef.current = true;
+    if (!taskOver) return;
+    requestAnimationFrame(() => {
+      const list = scrollRef.current as unknown as ComponentRef<typeof View> | null;
+      const answer = answerRef.current;
+      if (!list?.measureInWindow || !answer) return;
+      list.measureInWindow((_x, listY, _w, listHeight) => {
+        answer.measureInWindow((_ax, answerY) => {
+          const offset = answerY - listY;
+          // A short question with its answer right under it already reads well from the top.
+          if (offset <= listHeight / 2 || scrollCtrlRef.current.isDragging()) return;
+          applyScrollDirective(
+            scrollCtrlRef.current.onJumpToOffset(offset - theme.space['3'], Date.now()),
+          );
+        });
+      });
+    });
+  };
+
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const sub = Keyboard.addListener(showEvent, () => {
@@ -1479,6 +1505,7 @@ export default function TaskDetailScreen() {
     setActionError(undefined);
     cancelPendingScroll();
     scrollCtrlRef.current = createChatScrollController({ initialPinned: false });
+    openedRef.current = false;
     setShowScrollBtn(false);
   }, [id, cancelPendingScroll]);
 
@@ -2120,17 +2147,26 @@ export default function TaskDetailScreen() {
                               </Text>
                             )}
 
-                            {blocks.map((block, blockIdx) => (
-                              <MobileTaskSessionBlockItem
-                                key={block.id}
-                                block={block}
-                                isTurnConclusion={
-                                  block.kind === 'text' &&
-                                  !block.streaming &&
-                                  blockIdx === lastCommittedTextIdx
-                                }
-                              />
-                            ))}
+                            {blocks.map((block, blockIdx) => {
+                              const isConclusion =
+                                block.kind === 'text' &&
+                                !block.streaming &&
+                                blockIdx === lastCommittedTextIdx;
+                              const item = (
+                                <MobileTaskSessionBlockItem
+                                  key={block.id}
+                                  block={block}
+                                  isTurnConclusion={isConclusion}
+                                />
+                              );
+                              return isConclusion && turns && turn.num === turns.at(-1)?.num ? (
+                                <View key={block.id} ref={answerRef} onLayout={openAtAnswer}>
+                                  {item}
+                                </View>
+                              ) : (
+                                item
+                              );
+                            })}
 
                             {turn.outputImages && turn.outputImages.length > 0 && (
                               <MobileAttachmentGallery
@@ -2145,6 +2181,7 @@ export default function TaskDetailScreen() {
                             {showLiveIndicator && livePhase && (
                               <ConversationLiveIndicator
                                 phase={livePhase}
+                                step={taskLine(task)}
                                 since={turnStartedAt}
                                 delayMs={liveDelayMs}
                               />

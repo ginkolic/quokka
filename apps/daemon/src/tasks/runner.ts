@@ -63,6 +63,7 @@ import {
   type ClosureJudgment,
   type GitRepoSnapshot,
 } from './closure.ts';
+import { freshBase } from './repos.ts';
 import { ResearchTracker } from './research.ts';
 import {
   readWorkerConfig,
@@ -3035,14 +3036,64 @@ export class TaskRunner {
           if (originHead) effectiveBase = 'origin/HEAD';
         }
       }
-      return prepareReadonlyWorkspace(task.repositoryPath, path, effectiveBase);
+      const fresh =
+        again || effectiveBase ? undefined : await this.startingPoint(task.id, task.repositoryPath);
+      const ws = await prepareReadonlyWorkspace(
+        task.repositoryPath,
+        path,
+        effectiveBase ?? fresh?.base,
+      );
+      return { ...ws, ...(fresh?.note ? { baseNote: fresh.note } : {}) };
     }
     if (again && task.branch && task.baseCommit) {
       if (task.workspace && existsSync(task.workspace))
         return { path: task.workspace, branch: task.branch, baseCommit: task.baseCommit };
       return reopenWorkspace(task.repositoryPath, path, task.branch, task.baseCommit);
     }
-    return prepareWorkspace(task.repositoryPath, path, task.id, task.base, task.branch);
+    const fresh = task.base ? undefined : await this.startingPoint(task.id, task.repositoryPath);
+    const ws = await prepareWorkspace(
+      task.repositoryPath,
+      path,
+      task.id,
+      task.base ?? fresh?.base,
+      task.branch,
+    );
+    return { ...ws, ...(fresh?.note ? { baseNote: fresh.note } : {}) };
+  }
+
+  /**
+   * Where a new task on the user's own checkout starts. A checkout that fell behind starts from the
+   * remote's newest commit, and the task's steps say so; when that is not possible, the worker is
+   * told too, so its answer can say the code may not be the newest.
+   */
+  private async startingPoint(
+    taskId: string,
+    repository: string,
+    label?: string,
+  ): Promise<{ base?: string; note?: string }> {
+    const { gate, ledger } = this.options;
+    const fresh = await freshBase(repository, gate, taskId).catch(() => undefined);
+    if (!fresh || (fresh.behind === 0 && !fresh.failed)) return {};
+    const { remote, behind, base, failed } = fresh;
+    const said = base
+      ? t('repo.base.moved', { remote, count: behind })
+      : failed
+        ? t('repo.base.unknown', { remote })
+        : t('repo.base.diverged', { remote, count: behind });
+    ledger.tasks.step(taskId, {
+      kind: 'tool',
+      title: label ? `${label}：${said}` : said,
+      status: 'done',
+      ...(failed ? { detail: failed } : {}),
+      turn: ledger.tasks.get(taskId)?.turnCount ?? 1,
+    });
+    const where = label ? `${label}: ` : '';
+    const stale = failed
+      ? `${where}${remote} could not be read when this task started, so this code may not be the newest.`
+      : base
+        ? undefined
+        : `${where}${remote} has ${behind} commits this code does not have, because the user's checkout has commits of its own.`;
+    return { ...(base ? { base } : {}), ...(stale ? { note: stale } : {}) };
   }
 
   /**
@@ -3059,6 +3110,13 @@ export class TaskRunner {
     const folder = join(this.options.workspaces, task.id);
     mkdirSync(folder, { recursive: true });
     const wanted = task.branch ?? taskBranch(task.id);
+    const notes: string[] = [];
+    const startFrom = async (repository: string, name: string) => {
+      if (again) return undefined;
+      const fresh = await this.startingPoint(task.id, repository, name);
+      if (fresh.note) notes.push(fresh.note);
+      return fresh.base;
+    };
     const results = await Promise.allSettled(
       task.repos.map(async (repo): Promise<WorkspaceRepo> => {
         const path = join(folder, repo.dir);
@@ -3087,7 +3145,11 @@ export class TaskRunner {
         if (repo.access === 'readonly') {
           if (again && repo.baseCommit && existsSync(path))
             return { ...named, baseCommit: repo.baseCommit };
-          const ws = await prepareReadonlyWorkspace(repo.repositoryPath, path, repo.base);
+          const ws = await prepareReadonlyWorkspace(
+            repo.repositoryPath,
+            path,
+            repo.base ?? (await startFrom(repo.repositoryPath, repo.name)),
+          );
           tasks.updateRepo(task.id, repo.idx, { baseCommit: ws.baseCommit! });
           return { ...named, baseCommit: ws.baseCommit! };
         }
@@ -3096,7 +3158,13 @@ export class TaskRunner {
             await reopenWorkspace(repo.repositoryPath, path, repo.branch, repo.baseCommit);
           return { ...named, branch: repo.branch, baseCommit: repo.baseCommit };
         }
-        const ws = await prepareWorkspace(repo.repositoryPath, path, task.id, repo.base, wanted);
+        const ws = await prepareWorkspace(
+          repo.repositoryPath,
+          path,
+          task.id,
+          repo.base ?? (await startFrom(repo.repositoryPath, repo.name)),
+          wanted,
+        );
         tasks.updateRepo(task.id, repo.idx, { branch: ws.branch, baseCommit: ws.baseCommit });
         return { ...named, branch: ws.branch, baseCommit: ws.baseCommit };
       }),
@@ -3112,7 +3180,7 @@ export class TaskRunner {
           await pushFingerprint(join(folder, repo.dir), repo.branch),
           repo.dir,
         );
-    return { path: folder, repos };
+    return { path: folder, repos, ...(notes.length > 0 ? { baseNote: notes.join(' ') } : {}) };
   }
 
   /** Writable repositories of a task's folder with commits not yet pushed from it. */
@@ -3274,6 +3342,7 @@ export class TaskRunner {
     const hasContinuation = again || recentSummaries.length > 0 || laterInstructions.length > 0;
     const brief: TaskBrief = {
       goal: current.goal,
+      ...(workspace.baseNote ? { baseNote: workspace.baseNote } : {}),
       ...(assignment ? { assignment } : {}),
       references,
       referencedTasks,
