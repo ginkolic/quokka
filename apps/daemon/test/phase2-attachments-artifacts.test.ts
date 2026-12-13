@@ -1,16 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { gunzipSync } from 'node:zlib';
 import {
   createModels,
   fauxAssistantMessage,
@@ -352,6 +344,31 @@ test('buildAssistantContext enriches recent ended-task notices with bounded full
   assert.ok(msg.id < newer.id);
 });
 
+/**
+ * The files in a tar, by name. Read here rather than by the system tar: the one in Windows drops
+ * every name its code page cannot write, such as Chinese names on an English system.
+ */
+function readTar(tar: Buffer) {
+  const files = new Map<string, { mode: number; text: string }>();
+  let long: string | undefined;
+  for (let at = 0; tar[at];) {
+    const field = (from: number, length: number) =>
+      tar
+        .toString('utf8', at + from, at + from + length)
+        .split('\0')[0]!
+        .trim();
+    const size = parseInt(field(124, 12), 8);
+    const text = tar.toString('utf8', at + 512, at + 512 + size);
+    if (field(156, 1) === 'x') long = /^\d+ path=(.*)\n$/.exec(text)![1];
+    else {
+      files.set(long ?? field(0, 100), { mode: parseInt(field(100, 8), 8), text });
+      long = undefined;
+    }
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  return files;
+}
+
 test('GET /tasks/{id}/archive packs everything a standalone task made, and nothing else', async (t) => {
   const root = tempDir(t);
   const outside = join(root, 'secret.txt');
@@ -392,16 +409,15 @@ test('GET /tasks/{id}/archive packs everything a standalone task made, and nothi
   assert.ok(
     res.headers.get('content-disposition')?.includes(encodeURIComponent('记账 工具 v1.tar.gz')),
   );
-  const file = join(root, 'out.tar.gz');
-  const out = join(root, 'out');
-  mkdirSync(out);
-  writeFileSync(file, Buffer.from(await res.arrayBuffer()));
-  execFileSync('tar', ['-xzf', 'out.tar.gz', '-C', 'out'], { cwd: root });
-  const packed = join(out, '记账 工具 v1');
-  assert.deepEqual(readdirSync(packed).sort(), ['dist', 'ledger', '说明.md'].sort());
-  assert.equal(readFileSync(join(packed, '说明.md'), 'utf8'), '# 用法\n');
+  const packed = readTar(gunzipSync(Buffer.from(await res.arrayBuffer())));
+  const top = '记账 工具 v1';
+  assert.deepEqual(
+    [...packed.keys()].sort(),
+    [`${top}/dist/in.js`, `${top}/ledger`, `${top}/说明.md`].sort(),
+  );
+  assert.equal(packed.get(`${top}/说明.md`)!.text, '# 用法\n');
   if (process.platform !== 'win32')
-    assert.ok(statSync(join(packed, 'ledger')).mode & 0o100, 'still runnable');
+    assert.ok(packed.get(`${top}/ledger`)!.mode & 0o100, 'still runnable');
 
   // Nothing made, a folder of the user's own, and a task on a repository have nothing to pack.
   const empty = create('空');
