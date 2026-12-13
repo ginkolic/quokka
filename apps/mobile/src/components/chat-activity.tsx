@@ -4,7 +4,7 @@
 import type { LiveReplyPhase } from '@quokka/client-core';
 import type { ChatActivity } from '@quokka/protocol';
 import { useEffect, useState, type ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import Animated, {
   cancelAnimation,
   Easing,
@@ -27,10 +27,13 @@ export function ConversationLiveIndicator({
   phase,
   since,
   delayMs = 2500,
+  step,
 }: {
   phase: LiveReplyPhase;
   since: string | number | undefined;
   delayMs?: number;
+  /** What a task is doing right now, as the hub says it; a conversation reply has none. */
+  step?: string | undefined;
 }) {
   const theme = useTheme();
   const reducedMotion = usePrefersReducedMotion();
@@ -80,17 +83,27 @@ export function ConversationLiveIndicator({
     >
       <QuokkaEatingMark size={28} reducedMotion={reducedMotion} />
       {showLabel ? (
-        <View style={[styles.row, { gap: theme.space['2'] }]}>
-          <Animated.Text
-            style={[
-              textStyle(theme, 'secondary', 'regular'),
-              { color: theme.color['text.secondary'] },
-              labelOpacityStyle,
-            ]}
-          >
-            {phase.label}
-          </Animated.Text>
-          <LiveElapsed since={elapsedSince} thresholdSec={3} prefix="· " />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <View style={[styles.row, { gap: theme.space['2'] }]}>
+            <Animated.Text
+              style={[
+                textStyle(theme, 'secondary', 'regular'),
+                { color: theme.color['text.secondary'] },
+                labelOpacityStyle,
+              ]}
+            >
+              {phase.label}
+            </Animated.Text>
+            <LiveElapsed since={elapsedSince} thresholdSec={3} prefix="· " />
+          </View>
+          {step ? (
+            <Text
+              numberOfLines={1}
+              style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
+            >
+              {step}
+            </Text>
+          ) : null}
         </View>
       ) : null}
     </View>

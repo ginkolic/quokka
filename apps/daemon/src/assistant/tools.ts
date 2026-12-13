@@ -748,6 +748,12 @@ const instructTaskParams = obj({
     description:
       'Follow-up instruction for this task: what to fix, add, investigate, or refine in its existing workspace and worker session.',
   }),
+  title: opt(
+    str({
+      description:
+        'A new short title in the user’s language, only when this instruction changes what the task is about or delivers, so the old title would be wrong. Leave it out for fixes and additions.',
+    }),
+  ),
   mode: opt(
     StringEnum(['queue', 'interrupt'], {
       description:
@@ -917,9 +923,22 @@ const routineParams = obj({
   at: opt(str({ description: 'Once, at this local date-time, ISO 8601 with offset.' })),
   daily: opt(str({ description: 'Every day at this local time, HH:MM.' })),
   weekdaysOnly: opt(bool({ description: 'With daily: Monday to Friday only.' })),
+  daysOfWeek: opt(
+    arr(int(), {
+      description:
+        'With daily: only on these days, Monday 1 to Sunday 7 (every Friday is [5]). Never write the day into text instead.',
+    }),
+  ),
   everyMinutes: opt(int({ description: 'Every so many minutes, at least 15.' })),
 });
 const routineIdParams = obj({ id: str({ description: 'The routine id, from list_routines.' }) });
+/** A daily schedule from a tool call, checked by `parseSchedule`. */
+const dailySchedule = (time: string, p: { weekdaysOnly?: boolean; daysOfWeek?: number[] }) => ({
+  type: 'daily',
+  time,
+  weekdays: p.weekdaysOnly === true,
+  ...(p.daysOfWeek && p.daysOfWeek.length > 0 ? { days: p.daysOfWeek } : {}),
+});
 const updateRoutineParams = obj({
   id: str({ description: 'The routine id, from list_routines.' }),
   enabled: opt(bool({ description: 'Set false to pause or true to resume the routine.' })),
@@ -932,6 +951,12 @@ const updateRoutineParams = obj({
   at: opt(str({ description: 'New one-off local date-time, ISO 8601 with offset.' })),
   daily: opt(str({ description: 'New daily local time, HH:MM.' })),
   weekdaysOnly: opt(bool({ description: 'With daily: Monday to Friday only.' })),
+  daysOfWeek: opt(
+    arr(int(), {
+      description:
+        'With daily: only on these days, Monday 1 to Sunday 7 (every Friday is [5]). Never write the day into text instead.',
+    }),
+  ),
   everyMinutes: opt(int({ description: 'New repeat interval in minutes, at least 15.' })),
   title: opt(str({ description: 'Optional new short title (not allowed for the daily brief).' })),
   text: opt(
@@ -982,6 +1007,12 @@ const saveMemoryParams = obj({
     description:
       'L1 concise structured overview (<= 2000 chars) with durable facts, preferences, or conventions. Merge still-valid content when updating an existing URI. Never include secrets.',
   }),
+  forgets: opt(
+    bool({
+      description:
+        'Set true when this rewrite drops something the user asked to forget: the older versions of this entry are then deleted for good.',
+    }),
+  ),
 });
 const forgetMemoryParams = obj({
   id: opt(str({ description: 'Memory node id to forget.' })),
@@ -1912,6 +1943,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const p = params as {
           id: string;
           instruction: string;
+          title?: string;
           mode?: 'queue' | 'interrupt';
           attachmentIds?: string[];
           handover?: boolean;
@@ -1963,8 +1995,10 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           taskAttachments.length > 0
             ? `\n\n[${t(allImages ? 'assistant.imageCount' : 'assistant.attachmentCount', { count: taskAttachments.length })}]`
             : '';
+        const newTitle = cut(p.title?.replace(/\s+/g, ' ').trim() ?? '', TITLE_MAX);
+        const renamed = newTitle && newTitle !== found.title ? newTitle : undefined;
         const header = [
-          found.title,
+          renamed ? `${found.title} → ${renamed}` : found.title,
           next ? t('task.assignment.handingOver', { runtime: formatLineup(next) }) : found.runtime,
           !ended && mode === 'interrupt' ? t('assistant.instructInterruptTag') : '',
         ]
@@ -1993,13 +2027,14 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
               ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
               ...(next ? { handover: true } : {}),
             });
+            if (renamed) ledger.tasks.update(found.id, { title: renamed });
             const key = !wasActive
               ? 'assistant.notice.instructed'
               : mode === 'interrupt'
                 ? 'assistant.notice.instructedInterrupt'
                 : 'assistant.notice.instructedQueued';
             return {
-              said: t(key, { title: updated.title }),
+              said: t(key, { title: renamed ?? updated.title }),
               taskIds: [updated.id],
               activity: { target: { kind: 'task', id: updated.id } },
             };
@@ -2303,7 +2338,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'create_routine',
       label: 'create_routine',
       description:
-        'Set up a reminder or a check. Give exactly one of at, daily (with weekdaysOnly) or everyMinutes. Asks the user first. Only when the user asked.',
+        'Set up a reminder or a check. Give exactly one of at, daily (with weekdaysOnly, or daysOfWeek for weekly ones) or everyMinutes. Asks the user first. Only when the user asked.',
       parameters: routineParams,
       execute: async (_id, params) => {
         const p = params as {
@@ -2314,6 +2349,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           at?: string;
           daily?: string;
           weekdaysOnly?: boolean;
+          daysOfWeek?: number[];
           everyMinutes?: number;
         };
         const given = [p.at, p.daily, p.everyMinutes].filter((v) => v !== undefined).length;
@@ -2322,7 +2358,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           p.at !== undefined
             ? { type: 'once', at: p.at }
             : p.daily !== undefined
-              ? { type: 'daily', time: p.daily, weekdays: p.weekdaysOnly === true }
+              ? dailySchedule(p.daily, p)
               : { type: 'every', minutes: p.everyMinutes },
         );
         if (schedule.type === 'once' && Date.parse(schedule.at) <= Date.now())
@@ -2363,7 +2399,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'update_routine',
       label: 'update_routine',
       description:
-        'Update an existing routine: change its schedule (at, daily + weekdaysOnly, or everyMinutes), pause or resume it (enabled), or update its title/text (reminders and checks only). Goes through the approval gate. Only when the user asked.',
+        'Update an existing routine: change its schedule (at, daily + weekdaysOnly or daysOfWeek, or everyMinutes), pause or resume it (enabled), or update its title/text (reminders and checks only). Goes through the approval gate. Only when the user asked.',
       parameters: updateRoutineParams,
       execute: async (_id, params) => {
         const p = params as {
@@ -2373,6 +2409,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           at?: string;
           daily?: string;
           weekdaysOnly?: boolean;
+          daysOfWeek?: number[];
           everyMinutes?: number;
           title?: string;
           text?: string;
@@ -2388,7 +2425,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                 p.at !== undefined
                   ? { type: 'once', at: p.at }
                   : p.daily !== undefined
-                    ? { type: 'daily', time: p.daily, weekdays: p.weekdaysOnly === true }
+                    ? dailySchedule(p.daily, p)
                     : { type: 'every', minutes: p.everyMinutes },
               )
             : undefined;
@@ -2735,7 +2772,12 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         'Save or update a durable long-term memory node (user/profile, repos/owner/name, or topics/slug). Goes through the approval gate. Use only when the user explicitly asks to remember something or states a clear durable preference — never for scheduled routines/reminders, secrets, or live-queryable state. When updating an existing URI, call read_memory first and merge still-valid facts so earlier entries are not lost.',
       parameters: saveMemoryParams,
       execute: async (_id, params) => {
-        const p = params as { uri: string; abstract: string; overview: string };
+        const p = params as {
+          uri: string;
+          abstract: string;
+          overview: string;
+          forgets?: boolean;
+        };
         const parsed = parseMemoryUri(p.uri ?? '');
         if (!parsed) throw new Error(t('memory.badUri'));
         const abstract = p.abstract.replace(/\s+/g, ' ').trim();
@@ -2760,8 +2802,8 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             what: t('memory.op.save', { uri: parsed.uri }),
             where: parsed.uri,
             preview,
-            reversible: true,
-            why: t('memory.why.save'),
+            reversible: p.forgets !== true,
+            why: t(p.forgets === true ? 'memory.why.saveForgets' : 'memory.why.save'),
             scope: 'memory.write',
           },
           () => {
@@ -2776,6 +2818,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
               origin: 'explicit',
               sourceRefs: latestChat ? [{ kind: 'chat', id: String(latestChat.id) }] : [],
             });
+            if (p.forgets === true) ledger.memory.purgeHistory(parsed.uri);
             ledger.events.append({ type: 'settings.changed' });
             return { said: t('memory.said.saved', { uri: parsed.uri }) };
           },
@@ -2786,7 +2829,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'forget_memory',
       label: 'forget_memory',
       description:
-        'Archive (forget) a long-term memory node by id or URI. Goes through the approval gate. Use only when the user asks to forget or remove a memory.',
+        'Archive (forget) a long-term memory node by id or URI. Goes through the approval gate. Use only when the user asks to forget or remove a memory. To forget only part of an entry, rewrite it with save_memory and forgets=true instead.',
       parameters: forgetMemoryParams,
       execute: async (_id, params) => {
         const p = params as { id?: string; uri?: string };
@@ -2803,6 +2846,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           preview = `${found.uri}\n${found.abstract}`;
           performForget = () => {
             ledger.memory.archive(found.id);
+            ledger.memory.purgeHistory(found.uri);
           };
         } else {
           const parsed = parseMemoryUri(uriRaw!);
@@ -2814,6 +2858,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           preview = `${found.uri}\n${found.abstract}`;
           performForget = () => {
             ledger.memory.archiveByUri(parsed.uri);
+            ledger.memory.purgeHistory(parsed.uri);
           };
         }
         return gated(

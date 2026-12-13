@@ -75,6 +75,8 @@ export interface Workspace {
    * worktree in its own folder under it. Absent for every other task.
    */
   repos?: WorkspaceRepo[];
+  /** Told to the worker when the code it starts from may not be the newest. */
+  baseNote?: string;
 }
 
 /** One repository's worktree in a task's folder. */

@@ -245,6 +245,8 @@ function BriefTimeEditor({
   const [weekdays, setWeekdays] = useState(initialWeekdays);
   const [saving, setSaving] = useState(false);
   const dirty = time !== initialTime || weekdays !== initialWeekdays;
+  // Chosen days of the week are set in conversation; changing only the time keeps them.
+  const keptDays = daily?.days && !weekdays ? { days: daily.days } : {};
 
   const submit = async () => {
     if (!client || saving) return;
@@ -253,7 +255,7 @@ function BriefTimeEditor({
       confirmMode && !dirty
         ? { confirmed: true }
         : {
-            schedule: { type: 'daily' as const, time: time.trim(), weekdays },
+            schedule: { type: 'daily' as const, time: time.trim(), weekdays, ...keptDays },
             ...(confirmMode ? { confirmed: true } : {}),
           };
     const res = await client.updateRoutine(routine.id, body);

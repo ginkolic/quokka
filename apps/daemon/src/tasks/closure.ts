@@ -570,7 +570,10 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
   // Condition 1: Structural isolation trap — only isolated git worktrees with NEW unlanded
   // dirty edits or pushable unpushed commits (first completed turn or per-turn git delta).
   const gitDeltaApplies = !input.hasPriorCompletedTurn || turnMutatedGit;
-  const physicalTrap = isGitWritable && gitDeltaApplies && (dirty || pushableUnpushedCommits > 0);
+  // Commits the user asked to keep local are where they belong: nothing is left to decide.
+  const keepLocal = userKeepsLocal(input);
+  const physicalTrap =
+    isGitWritable && gitDeltaApplies && (dirty || (pushableUnpushedCommits > 0 && !keepLocal));
 
   // Condition 2: Daemon-side Closure Judge (default-settled; runs both to enrich Condition 1
   // next actions and to detect semantic blocking decisions / user-requested boundary actions).
@@ -614,7 +617,14 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
 
   const sanitizedJudgeActions =
     judgment && judgment.verdict !== 'settled'
-      ? sanitizeDynamicNextActions(judgment.nextActions)
+      ? sanitizeDynamicNextActions(
+          // Never suggest the very step the user ruled out.
+          keepLocal && Array.isArray(judgment.nextActions)
+            ? judgment.nextActions.filter(
+                (action) => action?.toolRef !== 'task.push' && action?.toolRef !== 'task.create_pr',
+              )
+            : judgment.nextActions,
+        )
       : [];
   const semanticPending =
     Boolean(judgment) && judgment!.verdict !== 'settled' && sanitizedJudgeActions.length > 0;
@@ -679,6 +689,21 @@ const NEGATED_PR_RE =
   /(?:不要|别|不用|无需|暂不|先不|先别|切勿|禁止)\s*(?:直接|自动|帮我)?\s*(?:提|创建|发|开)\s*(?:个|一个)?\s*pr|(?:do\s+not|don't|never|without)\s+(?:open|create|submit|raise)\s+(?:a\s+)?(?:pr|pull\s+request)/i;
 const NEGATED_SEND_RE =
   /(?:不要|别|不用|无需|暂不|先不|先别|切勿|禁止)\s*(?:直接|自动|帮我)?\s*(?:发|发送|同步|发布|提交|通知)|(?:do\s+not|don't|never|without)\s+(?:send|post|publish|notify|sync)/i;
+
+/**
+ * Whether the user said not to push. What they said last decides; a goal built from a Needs you
+ * item quotes GitHub, so only their follow-ups count there.
+ */
+function userKeepsLocal(
+  input: Pick<EvaluateClosureInput, 'goal' | 'turnPrompt' | 'turnNum' | 'origin'>,
+): boolean {
+  const followUp = (input.turnNum ?? 1) > 1 ? input.turnPrompt?.trim() : undefined;
+  if (followUp) {
+    if (NEGATED_PUSH_RE.test(followUp)) return true;
+    if (EXPLICIT_PUSH_RE.test(followUp) || EXPLICIT_PR_RE.test(followUp)) return false;
+  }
+  return input.origin?.kind !== 'needs-you' && NEGATED_PUSH_RE.test(input.goal);
+}
 
 const EXPLICIT_PUSH_RE =
   /(?:推送|推上去|推到远端|推分支|直接推|顺便推|\bgit\s+push\b|\bpush\s+(?:the\s+|this\s+|my\s+)?branch\b|\bpush\s+it\b|\bpush\s+and\b|\bthen\s+push\b)/i;

@@ -168,6 +168,8 @@ export const DREAM_PROMPT = [
   '  no edits (if wording/facts also change, use `upsert_active` instead).',
   '- `archive`: use when an existing memory is obsolete, explicitly forgotten by the user, or violates',
   '  the "What NEVER to store" rules above (e.g. a previously saved scheduled routine).',
+  '- When the user asked to forget something, never write down what it was, in `summary` or',
+  '  anywhere else: say only that a memory was removed at their request.',
   '',
   'Style & safety:',
   '- Write in Chinese (matching the user), concise, factual, and unambiguous (record observed facts',

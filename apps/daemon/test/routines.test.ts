@@ -41,6 +41,22 @@ test('schedules: the next run, in words, and nothing too frequent or malformed',
   assert.equal(nextRun(once, local(2026, 11, 27, 14)), local(2026, 11, 27, 15));
   assert.equal(nextRun(once, local(2026, 11, 27, 15)), undefined);
   assert.equal(describeSchedule(weekdays), '工作日 09:00');
+
+  // Sunday 1 p.m. → Friday 5 p.m.; Friday after 5 → a week later.
+  const friday = parseSchedule({ type: 'daily', time: '17:00', days: [5] });
+  assert.equal(nextRun(friday, local(2026, 12, 13, 13)), local(2026, 12, 18, 17));
+  assert.equal(nextRun(friday, local(2026, 12, 18, 17)), local(2026, 12, 25, 17));
+  assert.equal(describeSchedule(friday), '每周五 17:00');
+  const twice = parseSchedule({ type: 'daily', time: '10:00', days: [7, 1, 1] });
+  assert.deepEqual(twice, { type: 'daily', time: '10:00', weekdays: false, days: [1, 7] });
+  assert.equal(describeSchedule(twice), '每周一、周日 10:00');
+  assert.deepEqual(parseSchedule({ type: 'daily', time: '10:00', days: [1, 2, 3, 4, 5] }), {
+    type: 'daily',
+    time: '10:00',
+    weekdays: true,
+  });
+  for (const days of [[], [0], [8], ['5'], 5])
+    assert.throws(() => parseSchedule({ type: 'daily', time: '10:00', days }), /时间设置不对/);
   assert.equal(describeSchedule(daily), '每天 23:30');
   assert.equal(describeSchedule(every), '每 60 分钟');
   assert.equal(describeSchedule(once), '11月27日 15:00');

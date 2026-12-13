@@ -211,3 +211,82 @@ export async function fetchRepoRef(
     return localRef;
   });
 }
+
+/** Where a task on the user's own checkout starts, and how that compares with the remote. */
+export interface FreshBase {
+  /** The commit to start from; absent means the checkout's own HEAD. */
+  base?: string;
+  /** The remote branch it was compared with, such as `origin/main`. */
+  remote: string;
+  /** Commits the remote branch has that the checkout does not. */
+  behind: number;
+  /** Set when the remote could not be read, so nobody knows whether the checkout is current. */
+  failed?: string;
+}
+
+/** Longer than this and the task starts from what is on disk rather than keep the user waiting. */
+const FRESH_BASE_TIMEOUT_MS = 60_000;
+
+/**
+ * Compare a checkout of the user's with its remote branch before a task starts in it, so new work
+ * does not quietly begin from an old version. Only remote-tracking refs are updated: the user's
+ * branches and files are never touched. A checkout that is simply behind starts from the remote's
+ * commit; one with commits of its own starts from those, since the remote does not have them.
+ * Undefined when there is nothing to compare with.
+ */
+export async function freshBase(
+  repository: string,
+  gate: ApprovalGate,
+  taskId: string,
+): Promise<FreshBase | undefined> {
+  const read = (...args: string[]) => git(repository, args).catch(() => '');
+  const branch = await read('symbolic-ref', '--quiet', '--short', 'HEAD');
+  if (!branch) return undefined;
+  const remoteName = (await read('config', '--get', `branch.${branch}.remote`)) || 'origin';
+  if (remoteName === '.' || !(await read('config', '--get', `remote.${remoteName}.url`)))
+    return undefined;
+  const merge = (await read('config', '--get', `branch.${branch}.merge`)) || `refs/heads/${branch}`;
+  const name = merge.replace(/^refs\/heads\//, '');
+  const tracking = `refs/remotes/${remoteName}/${name}`;
+  if (!isSafeRef(remoteName) || !isSafeRef(name) || !(await hasRepoRef(repository, tracking)))
+    return undefined;
+  const remote = `${remoteName}/${name}`;
+
+  const failed = await serialized(repository, async () => {
+    const outcome = await gate.request(
+      {
+        taskId,
+        runtime: 'quokka',
+        actor: 'tool:git',
+        tool: 'git.fetch',
+        effect: 'read-only',
+        what: t('repo.fetchLatest', { remote }),
+        where: repository,
+        preview: `git -C ${repository} fetch ${remoteName} +${merge}:${tracking}`,
+        reversible: true,
+      },
+      { watched: true },
+    );
+    if (!outcome.run) return t('repo.notAllowed', { repo: remote });
+    try {
+      await git(
+        repository,
+        ['fetch', '--quiet', '--no-tags', remoteName, `+${merge}:${tracking}`],
+        FRESH_BASE_TIMEOUT_MS,
+      );
+      gate.settle(outcome.auditId, 'done');
+      return undefined;
+    } catch (err) {
+      gate.settle(outcome.auditId, 'failed', (err as Error).message);
+      return (err as Error).message;
+    }
+  });
+
+  const count = async (range: string) => Number((await read('rev-list', '--count', range)) || 0);
+  const behind = await count(`HEAD..${tracking}`);
+  const base =
+    behind > 0 && (await count(`${tracking}..HEAD`)) === 0
+      ? await read('rev-parse', '--verify', `${tracking}^{commit}`)
+      : '';
+  return { remote, behind, ...(base ? { base } : {}), ...(failed ? { failed } : {}) };
+}

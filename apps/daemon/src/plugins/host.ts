@@ -36,15 +36,22 @@ import { redact } from '../shared/redact.ts';
 /** Runs a program and resolves with what it printed; rejects when it fails. */
 export type RunProgram = (program: string, args: string[]) => Promise<string>;
 
+const RUN_TIMEOUT_MS = 30_000;
+
 export const runProgram: RunProgram = (program, args) =>
   new Promise((resolve, reject) => {
     execFile(
       program,
       args,
-      { windowsHide: true, timeout: 30_000, maxBuffer: 16 << 20 },
+      { windowsHide: true, timeout: RUN_TIMEOUT_MS, maxBuffer: 16 << 20 },
       (err, stdout, stderr) => {
         if (!err) return resolve(stdout);
-        const detail = String(stderr).trim().split('\n')[0] || err.message;
+        const firstStderr = String(stderr).trim().split('\n')[0];
+        const detail =
+          firstStderr ||
+          (err.killed
+            ? `${program} timed out after ${RUN_TIMEOUT_MS / 1000}s`
+            : err.message.trim());
         reject(new Error(detail, { cause: err }));
       },
     );

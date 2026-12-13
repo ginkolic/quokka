@@ -828,7 +828,9 @@ describe('Phase 4: Task detail', () => {
     assert.ok(stepsHtml.includes(t('assistant.livePhase.searching')));
     assert.ok(stepsHtml.includes(t('task.session.stepsCount', { count: 8 })));
     assert.ok(!stepsHtml.includes('src/file-1.ts'));
-    assert.ok(!stepsHtml.includes('src/file-8.ts'));
+    assert.ok(!stepsHtml.includes('src/file-7.ts'));
+    // Only the current step shows, under the phase.
+    assert.ok(stepsHtml.includes('src/file-8.ts'));
 
     // 2. Long read sources (6 sources) fold by default, and flat research plan cards stay out of the main stream.
     const longResearchTask = makeTask('t-long-research', {
