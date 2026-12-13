@@ -37,6 +37,7 @@ export interface QuokkaDesktopBridge {
   cancelSshConnect(): Promise<void>;
   switchToLocal(): Promise<void>;
   pickDirectory(options?: { title?: string; defaultPath?: string }): Promise<PickDirectoryResult>;
+  openTaskFolder(taskId: string): Promise<boolean>;
   setOverlayActive(active: boolean): void;
 }
 
@@ -108,6 +109,8 @@ const bridge: QuokkaDesktopBridge = {
   switchToLocal: () => ipcRenderer.invoke('desktop:switch-local') as Promise<void>,
   pickDirectory: (options) =>
     ipcRenderer.invoke('desktop:pick-directory', options ?? {}) as Promise<PickDirectoryResult>,
+  openTaskFolder: (taskId) =>
+    ipcRenderer.invoke('desktop:open-task-folder', taskId) as Promise<boolean>,
   setOverlayActive: (active) => ipcRenderer.send('desktop:set-overlay-active', Boolean(active)),
 };
 

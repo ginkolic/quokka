@@ -1651,6 +1651,7 @@ export default function TaskDetailScreen() {
       task!.workspaceState === 'kept-dirty');
   const isStandaloneDirty = Boolean(
     task &&
+    task.status !== 'done' &&
     !task.branch &&
     !task.repository &&
     !task.repositories?.length &&

@@ -67,6 +67,7 @@ import {
   type ManagedSshSession,
   type SshTunnel,
 } from './ssh-tunnel.ts';
+import { taskFolder } from './task-folder.ts';
 import { DesktopTray } from './tray.ts';
 import {
   checkLatestRelease,
@@ -965,6 +966,14 @@ if (!gotLock) {
       return { canceled: false, path: result.filePaths[0]! };
     },
   );
+
+  // The page names a task, never a path, so it can only ever open a folder Quokka made.
+  ipcMain.handle('desktop:open-task-folder', async (event, taskId: unknown): Promise<boolean> => {
+    assertAuthorizedSender(event.senderFrame?.url);
+    if (activeConnection?.mode !== 'managed' && activeConnection?.mode !== 'attached') return false;
+    const folder = taskFolder(stateDirOverride ?? defaultStateDir(), taskId);
+    return folder !== undefined && (await shell.openPath(folder)) === '';
+  });
 
   let smokeAppearance: DesktopAppearance = { ...DEFAULT_DESKTOP_APPEARANCE };
   let smokeAppearancePersisted = false;

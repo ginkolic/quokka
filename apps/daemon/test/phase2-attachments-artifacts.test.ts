@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
@@ -341,4 +350,77 @@ test('buildAssistantContext enriches recent ended-task notices with bounded full
   const foldedContent = String(folded.messages[0]!.content);
   assert.doesNotMatch(foldedContent, /<task-result/);
   assert.ok(msg.id < newer.id);
+});
+
+test('GET /tasks/{id}/archive packs everything a standalone task made, and nothing else', async (t) => {
+  const root = tempDir(t);
+  const outside = join(root, 'secret.txt');
+  writeFileSync(outside, 'HOST_SECRET', 'utf8');
+  const { runtime } = makeTextOnlyFauxRuntime();
+  const daemon = await startDaemon({
+    stateDir: join(root, 'state'),
+    port: 0,
+    assistantRuntime: async () => runtime,
+    plugins: [],
+    runtimes: {},
+  });
+  t.after(() => daemon.stop());
+  const headers = {
+    Authorization: `Bearer ${readFileSync(daemon.paths.apiToken, 'utf8').trim()}`,
+  };
+  const create = (title: string, repository = '') =>
+    daemon.ledger.tasks.create({ title, goal: 'g', runtime: 'pi', repository });
+
+  const task = create('记账: 工具/v1');
+  const dir = join(daemon.paths.workspaces, task.id);
+  for (const sub of ['.quokka', 'node_modules', 'dist']) {
+    mkdirSync(join(dir, sub), { recursive: true });
+    writeFileSync(join(dir, sub, 'in.js'), sub);
+  }
+  writeFileSync(join(dir, 'ledger'), '#!/bin/sh\n', { mode: 0o755 });
+  writeFileSync(join(dir, '说明.md'), '# 用法\n');
+  try {
+    symlinkSync(outside, join(dir, 'escape.txt'));
+  } catch {
+    // Windows without Developer Mode may disallow file symlinks.
+  }
+  daemon.ledger.tasks.update(task.id, { status: 'done', workspace: dir });
+
+  const res = await fetch(`${daemon.url}/api/tasks/${task.id}/archive`, { headers });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'application/gzip');
+  assert.ok(
+    res.headers.get('content-disposition')?.includes(encodeURIComponent('记账 工具 v1.tar.gz')),
+  );
+  const file = join(root, 'out.tar.gz');
+  const out = join(root, 'out');
+  mkdirSync(out);
+  writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+  execFileSync('tar', ['-xzf', 'out.tar.gz', '-C', 'out'], { cwd: root });
+  const packed = join(out, '记账 工具 v1');
+  assert.deepEqual(readdirSync(packed).sort(), ['dist', 'ledger', '说明.md'].sort());
+  assert.equal(readFileSync(join(packed, '说明.md'), 'utf8'), '# 用法\n');
+  if (process.platform !== 'win32')
+    assert.ok(statSync(join(packed, 'ledger')).mode & 0o100, 'still runnable');
+
+  // Nothing made, a folder of the user's own, and a task on a repository have nothing to pack.
+  const empty = create('空');
+  mkdirSync(join(daemon.paths.workspaces, empty.id));
+  daemon.ledger.tasks.update(empty.id, {
+    status: 'done',
+    workspace: join(daemon.paths.workspaces, empty.id),
+  });
+  const own = create('我的文件夹');
+  daemon.ledger.tasks.update(own.id, { status: 'done', workspace: root });
+  const onRepo = create('仓库', root);
+  mkdirSync(join(daemon.paths.workspaces, onRepo.id));
+  writeFileSync(join(daemon.paths.workspaces, onRepo.id, 'a.txt'), 'a');
+  daemon.ledger.tasks.update(onRepo.id, {
+    status: 'done',
+    workspace: join(daemon.paths.workspaces, onRepo.id),
+  });
+  for (const { id } of [empty, own, onRepo]) {
+    const none = await fetch(`${daemon.url}/api/tasks/${id}/archive`, { headers });
+    assert.equal(none.status, 404);
+  }
 });

@@ -2094,6 +2094,15 @@ interface Tasks {
     @body content: bytes;
   } | Problem;
 
+  /**
+   * Download everything a task without a repository left in its workspace, as one gzipped tar that
+   * keeps the folder layout and which files can be run. 404 when there is nothing to download.
+   */
+  @get @route("/{id}/archive") downloadArchive(@path id: string): {
+    @header("content-type") contentType: string;
+    @body content: bytes;
+  } | Problem;
+
   /** Read a verified raster image (PNG, JPEG, WebP, or GIF) from the task's workspace for inline display. */
   @get @route("/{id}/image") image(@path id: string, @query path: string): {
     @header("content-type") contentType: string;
