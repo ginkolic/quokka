@@ -1368,7 +1368,10 @@ export function TaskPage({
       task.workspaceState === 'kept-unpushed' ||
       task.workspaceState === 'kept-dirty');
   const isStandaloneDirty =
-    !task.branch && !task.repository && task.workspaceState === 'kept-dirty';
+    task.status !== 'done' &&
+    !task.branch &&
+    !task.repository &&
+    task.workspaceState === 'kept-dirty';
 
   const runAction = async (
     key: string,

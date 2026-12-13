@@ -632,6 +632,10 @@ export const taskFile = (id: string, path: string, options: CallOptions = {}) =>
 export const taskFileDownloadUrl = (id: string, path: string, base = '/api'): string =>
   `${base}/tasks/${encodeURIComponent(id)}/download?path=${encodeURIComponent(path)}`;
 
+/** Download URL for everything a task without a repository left in its workspace, as one archive. */
+export const taskArchiveUrl = (id: string, base = '/api'): string =>
+  `${base}/tasks/${encodeURIComponent(id)}/archive`;
+
 /** Inline image URL for a verified raster image (PNG/JPEG/WebP/GIF) saved in a task's workspace. */
 export const taskImageUrl = (id: string, path: string, base = '/api'): string =>
   `${base}/tasks/${encodeURIComponent(id)}/image?path=${encodeURIComponent(path)}`;
@@ -1555,6 +1559,7 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
     },
     attachmentUrl: (id: string) => attachmentUrl(id, defaults.base),
     taskFileDownloadUrl: (id: string, path: string) => taskFileDownloadUrl(id, path, defaults.base),
+    taskArchiveUrl: (id: string) => taskArchiveUrl(id, defaults.base),
     taskImageUrl: (id: string, path: string) => taskImageUrl(id, path, defaults.base),
     sendMessage: (
       text: string,

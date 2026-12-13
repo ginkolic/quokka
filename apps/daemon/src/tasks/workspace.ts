@@ -30,6 +30,7 @@ import {
   sanitizeFilename,
 } from '../assistant/attachments.ts';
 import { GIT_GUARD } from '../platform/process.ts';
+import type { FileId, TarMember } from '../platform/tar.ts';
 import { UserError } from '../shared/errors.ts';
 import type { StagedSkillSource } from '../skills/store.ts';
 import { REFERENCE_INLINE_MAX, type BriefReference } from './brief.ts';
@@ -1251,6 +1252,105 @@ export function listWorkspaceFiles(root: string): TaskFile[] {
   };
   walk(base, 0);
   return out;
+}
+
+/** Folders no one would miss: git's and Quokka's own records, installed packages and caches. */
+const NOT_OUTPUT_DIRS = new Set(['.git', '.quokka', 'node_modules', '.next', '.cache']);
+
+export interface WorkspaceOutput {
+  /** Path inside the workspace, with forward slashes. */
+  path: string;
+  file: string;
+  size: number;
+  mode: number;
+  mtime: Date;
+  listed: FileId;
+}
+
+/**
+ * Every file a task left in its workspace. Unlike `listWorkspaceFiles`, which picks what to show,
+ * nothing is cut off here: build output, deep folders and long lists all count. Links are left out.
+ */
+export function workspaceOutputs(root: string): WorkspaceOutput[] {
+  const out: WorkspaceOutput[] = [];
+  const base = resolve(root);
+  const walk = (dir: string) => {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!NOT_OUTPUT_DIRS.has(entry.name)) walk(full);
+      } else if (entry.isFile() && entry.name !== '.DS_Store') {
+        const st = lstatSync(full, { bigint: true });
+        if (!st.isFile()) continue;
+        out.push({
+          path: relative(base, full).replaceAll('\\', '/'),
+          file: full,
+          size: Number(st.size),
+          mode: Number(st.mode) & 0o777,
+          mtime: st.mtime,
+          listed: st,
+        });
+      }
+    }
+  };
+  walk(base);
+  return out;
+}
+
+/**
+ * Whether removing this folder would lose something a task made. `except` names entries directly in
+ * it that are looked after elsewhere. A folder that cannot be read counts as holding something.
+ */
+export function hasWorkspaceOutputs(
+  root: string,
+  except: ReadonlySet<string> = new Set(),
+): boolean {
+  const any = (dir: string, top: boolean): boolean =>
+    readdirSync(dir, { withFileTypes: true }).some((entry) => {
+      if (top && except.has(entry.name)) return false;
+      if (entry.isDirectory())
+        return !NOT_OUTPUT_DIRS.has(entry.name) && any(join(dir, entry.name), false);
+      return entry.name !== '.DS_Store';
+    });
+  try {
+    return any(resolve(root), true);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT' || existsSync(root);
+  }
+}
+
+/** A task title as a folder name every system accepts. */
+export function archiveName(title: string): string {
+  const name = [...title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ')]
+    .slice(0, 60)
+    .join('')
+    .replace(/^[. ]+|[. ]+$/g, '');
+  return name || 'quokka';
+}
+
+/**
+ * What to pack when the user takes a task's whole folder. Only for a task without a repository in a
+ * folder Quokka made for it: a repository has git, and the user's own folder is already theirs.
+ */
+export function standaloneArchive(task: {
+  id: string;
+  title: string;
+  workspace?: string | undefined;
+  repositoryPath?: string | undefined;
+  repos?: readonly unknown[] | undefined;
+}): TarMember[] | undefined {
+  const root = task.workspace;
+  if (!root || task.repositoryPath || task.repos?.length) return undefined;
+  if (basename(root) !== task.id || basename(dirname(root)) !== 'workspaces') return undefined;
+  if (!existsSync(root)) return undefined;
+  const folder = archiveName(task.title);
+  const members = workspaceOutputs(root).map(({ path, ...rest }) => ({
+    ...rest,
+    name: `${folder}/${path}`,
+  }));
+  return members.length > 0 ? members : undefined;
 }
 
 /** Resolve a workspace-relative path safely, rejecting traversal, `.git`/`.quokka`, and symlink escapes. */

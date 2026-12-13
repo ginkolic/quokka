@@ -12,6 +12,7 @@ import {
   previewableSourceFilePath,
   safeSourceExternalUrl,
   selectTaskSourcesWindow,
+  taskArchiveUrl,
   taskFile,
   taskFileDownloadUrl,
   taskImageUrl,
@@ -35,18 +36,20 @@ import {
   DownloadSimple,
   FileText,
   Files,
+  FolderOpen,
   GitDiff,
   Globe,
   ListChecks,
   X,
 } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { desktopBridge, isLocalDesktopDaemon, useDesktopInfo } from '../lib/desktop.ts';
 import { RichText } from './rich-text.tsx';
 import { FoldableRegion } from './task-detail-parts.tsx';
 import { formatResearchSourceMeta } from './task-parts.tsx';
 import { TaskReposCard } from './task-repos-card.tsx';
 import { TaskStepsList } from './task-session-blocks.tsx';
-import { SegmentedControl, WorkingRing } from './ui.tsx';
+import { Alert, SegmentedControl, WorkingRing } from './ui.tsx';
 
 export type ArtifactTab = 'diff' | 'files' | 'sources' | 'steps';
 
@@ -197,6 +200,50 @@ function PatchBlock({
     </div>
   );
 }
+
+/** Taking a task's files out of Quokka: its folder on this computer, or all of them in one download. */
+function TakeFiles({ taskId, compact }: { taskId: string; compact: boolean }) {
+  const openTaskFolder = desktopBridge()?.openTaskFolder;
+  const local = isLocalDesktopDaemon(useDesktopInfo());
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [taskId]);
+  return (
+    <div
+      className={'flex flex-col gap-1 border-t border-line py-1 ' + (compact ? 'px-1.5' : 'px-2')}
+    >
+      <div className="flex flex-wrap items-center gap-1">
+        {openTaskFolder && local && (
+          <button
+            type="button"
+            onClick={() => {
+              setFailed(false);
+              void openTaskFolder(taskId).then(
+                (opened) => setFailed(!opened),
+                () => setFailed(true),
+              );
+            }}
+            className={takeFilesClass}
+          >
+            <FolderOpen aria-hidden size={16} />
+            {t('task.artifact.openFolder')}
+          </button>
+        )}
+        <a href={taskArchiveUrl(taskId)} download className={takeFilesClass}>
+          <DownloadSimple aria-hidden size={16} />
+          {t('task.artifact.downloadAll')}
+        </a>
+      </div>
+      {failed && (
+        <div className="px-2 pb-1">
+          <Alert message={t('task.artifact.openFolderFailed')} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+const takeFilesClass =
+  'inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-button px-2 text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary tablet:min-h-9';
 
 /**
  * Scheme A Inline Artifact Cards rendered inside the reading stream directly beneath worker
@@ -523,6 +570,9 @@ export function TaskInlineArtifactCards({
               </button>
             )}
           </div>
+          {!hasRepository && !task.repositories?.length && (
+            <TakeFiles taskId={task.id} compact={compact} />
+          )}
         </section>
       )}
 

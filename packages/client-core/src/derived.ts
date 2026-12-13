@@ -2418,6 +2418,12 @@ export interface ConversationTaskCards {
    * Stays anchored in-place across follow-up turns (`task.status` may be active or ended).
    */
   cardsByMessageId: Map<number, ResolvedTaskResult>;
+  /**
+   * Tasks whose newest result arrived after the conversation had moved on from their card, keyed by
+   * that result's notice message id. The card stays where it is; one quiet line stands here, so the
+   * result is also seen where the person is reading.
+   */
+  finishedLinesByMessageId: Map<number, Task>;
   /** Ended task ids currently represented by a notice-anchored Task Result Card. */
   resultCardTaskIds: ReadonlySet<string>;
   /**
@@ -2439,6 +2445,30 @@ export interface ConversationTaskCards {
 }
 
 /**
+ * The notice whose place in the conversation gets a finished line, if any: the task's newest result,
+ * unless nothing was said since its card (the card is in view then) or the person stopped it.
+ */
+function finishedLineNotice(
+  notices: readonly TaskResultCandidate[],
+  anchorIndex: number | undefined,
+  entries: readonly ConversationEntry[],
+): ChatMessage | undefined {
+  if (anchorIndex === undefined) return undefined;
+  const { task, message, entryIndex } = pickCanonicalWinner(notices);
+  if (task.status === 'stopped' || (!ended(task) && !isPendingNextTask(task))) return undefined;
+  if (message.text.trim() === t('assistant.notice.taskStopped', { title: task.title }))
+    return undefined;
+  const movedOn = entries
+    .slice(anchorIndex + 1, entryIndex)
+    .some((entry) =>
+      entry.kind === 'assistant'
+        ? Boolean(entry.text.trim())
+        : entry.message.role === 'user' || entry.message.routineId !== undefined,
+    );
+  return movedOn ? message : undefined;
+}
+
+/**
  * Coordinate all task cards and notices across a conversation so every task occupies at most ONE
  * stable timeline slot across its entire lifecycle (DESIGN 4, 15, 17.4):
  * - Tasks started from a Task Handoff Proposal stay anchored in-place on their `TaskHandoffCard`
@@ -2448,7 +2478,8 @@ export interface ConversationTaskCards {
  * - External-origin tasks (Needs you / Routine / legacy) stay anchored in-place on their single
  *   canonical notice entry (swapping between `TaskResultCard` and live card on follow-up turns).
  * - All redundant turn-ended, started, instructed, and skipped notices are omitted deterministically
- *   across refresh, reconnect, and history replay.
+ *   across refresh, reconnect, and history replay. A task's newest result keeps its place as one
+ *   quiet line when the conversation has moved on from the card.
  */
 export function resolveConversationTaskCards(input: {
   entries: readonly ConversationEntry[];
@@ -2464,6 +2495,7 @@ export function resolveConversationTaskCards(input: {
   const cardsByMessageId = new Map<number, ResolvedTaskResult>();
   const resultCardTaskIds = new Set<string>();
   const cardAnchoredTaskIds = new Set<string>();
+  const finishedLinesByMessageId = new Map<number, Task>();
   const omittedMessageIds = new Set<number>();
 
   // 1. Collect all live-resolved task proposals rendered in the conversation (attached + orphan).
@@ -2525,6 +2557,23 @@ export function resolveConversationTaskCards(input: {
     }
   }
 
+  // Where each anchored task's card stands, to tell whether the conversation moved on since.
+  const anchorIndexByTask = new Map<string, number>();
+  const messagesById = new Map(messages.map((message) => [message.id, message]));
+  entries.forEach((entry, index) => {
+    const ids = entry.kind === 'assistant' ? entry.messageIds : [entry.message.id];
+    for (const id of ids) {
+      for (const persisted of messagesById.get(id)?.proposals ?? []) {
+        const { taskId } = mergeProposalSnapshot(persisted, approvals, settled);
+        if (taskId && !anchorIndexByTask.has(taskId)) anchorIndexByTask.set(taskId, index);
+      }
+    }
+    const entryId = entry.kind === 'assistant' ? entry.id : entry.message.id;
+    for (const [taskId, anchorId] of assistantAnchorEntryIdByTask) {
+      if (anchorId === entryId) anchorIndexByTask.set(taskId, index);
+    }
+  });
+
   // 3. Collect all task-ended notices across both ended AND re-running tasks.
   const endedNoticesByTask = new Map<string, TaskResultCandidate[]>();
   for (let i = 0; i < entries.length; i++) {
@@ -2559,8 +2608,10 @@ export function resolveConversationTaskCards(input: {
     // Tasks anchored in-place on their originating proposal or assistant entry omit all separate
     // turn-ended notices so the single card updates in-place with zero position jumping.
     if (startedProposalTaskIds.has(taskId) || assistantAnchorEntryIdByTask.has(taskId)) {
+      const line = finishedLineNotice(uniqueByMsg, anchorIndexByTask.get(taskId), entries);
+      if (line) finishedLinesByMessageId.set(line.id, uniqueByMsg[0]!.task);
       for (const item of uniqueByMsg) {
-        omittedMessageIds.add(item.message.id);
+        if (item.message.id !== line?.id) omittedMessageIds.add(item.message.id);
       }
       continue;
     }
@@ -2593,7 +2644,12 @@ export function resolveConversationTaskCards(input: {
     if (entry.kind !== 'message') continue;
     const msg = entry.message;
     if (msg.role !== 'notice' || msg.routineId) continue;
-    if (omittedMessageIds.has(msg.id) || cardsByMessageId.has(msg.id)) continue;
+    if (
+      omittedMessageIds.has(msg.id) ||
+      cardsByMessageId.has(msg.id) ||
+      finishedLinesByMessageId.has(msg.id)
+    )
+      continue;
 
     if (msg.taskIds?.length === 1) {
       const tid = msg.taskIds[0]!;
@@ -2638,7 +2694,12 @@ export function resolveConversationTaskCards(input: {
       continue;
     }
     const msg = entry.message;
-    if (msg.role === 'user' || omittedMessageIds.has(msg.id) || cardsByMessageId.has(msg.id)) {
+    if (
+      msg.role === 'user' ||
+      omittedMessageIds.has(msg.id) ||
+      cardsByMessageId.has(msg.id) ||
+      finishedLinesByMessageId.has(msg.id)
+    ) {
       continue;
     }
     if (msg.role === 'notice' && msg.routineId) continue;
@@ -2688,6 +2749,7 @@ export function resolveConversationTaskCards(input: {
 
   return {
     cardsByMessageId,
+    finishedLinesByMessageId,
     resultCardTaskIds,
     omittedMessageIds,
     taskLinkIdsByEntryId,

@@ -107,6 +107,7 @@ import {
   TODAY_SETUP_DONE_KEY,
   writeLocalFlag,
 } from '../components/setup-view.tsx';
+import { TaskFinishedLine } from '../components/task-finished-line.tsx';
 import { TaskHandoffList } from '../components/task-handoff-card.tsx';
 import { TaskLineup } from '../components/task-lineup.tsx';
 import { StatusMark, TaskTime } from '../components/task-parts.tsx';
@@ -734,6 +735,7 @@ const Message = memo(function Message({
   tasks,
   taskLinkIds,
   resolvedTaskResult,
+  finishedTask,
   routines,
   now,
   highlighted,
@@ -759,6 +761,8 @@ const Message = memo(function Message({
   tasks: Task[];
   taskLinkIds?: string[] | undefined;
   resolvedTaskResult?: ResolvedTaskResult | undefined;
+  /** The task this notice says has finished, when its card is further up. */
+  finishedTask?: Task | undefined;
   routines: Routine[] | undefined;
   now: number;
   highlighted?: boolean;
@@ -934,6 +938,17 @@ const Message = memo(function Message({
     );
   }
   if (message.role === 'notice') {
+    if (finishedTask) {
+      return (
+        <li
+          ref={itemRef}
+          data-finished-line
+          className={'min-w-0 [[data-finished-line]+&]:-mt-8 ' + (highlighted ? highlightBg : '')}
+        >
+          <TaskFinishedLine task={finishedTask} at={message.at} />
+        </li>
+      );
+    }
     if (resolvedTaskResult) {
       return (
         <li
@@ -3328,6 +3343,9 @@ const Conversation = memo(
                               tasks={needsTasks ? state.tasks : EMPTY_TASKS}
                               taskLinkIds={entryTaskLinkIds}
                               resolvedTaskResult={resolvedTaskResult}
+                              finishedTask={taskCards.finishedLinesByMessageId.get(
+                                entry.message.id,
+                              )}
                               routines={
                                 entry.message.role === 'notice' && entry.message.routineId
                                   ? state.routines

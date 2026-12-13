@@ -113,6 +113,7 @@ import { Markdown } from './markdown.tsx';
 import { MobileMarkdownMediaProvider } from './markdown-context.tsx';
 import { TaskHandoffList } from './task-handoff-card.tsx';
 import { TaskLineup } from './task-lineup.tsx';
+import { MobileTaskFinishedLine } from './task-finished-line.tsx';
 import { MobileTaskResultCard } from './task-result-card.tsx';
 import {
   bottomBarPadding,
@@ -898,6 +899,7 @@ const MessageRow = memo(function MessageRow({
   tasksById,
   taskLinkIds,
   resolvedTaskResult,
+  finishedTask,
   routines,
   now,
   attachmentSource,
@@ -922,6 +924,8 @@ const MessageRow = memo(function MessageRow({
   tasksById?: ReadonlyMap<string, Task> | undefined;
   taskLinkIds?: string[] | undefined;
   resolvedTaskResult?: ResolvedTaskResult | undefined;
+  /** The task this notice says has finished, when its card is further up. */
+  finishedTask?: Task | undefined;
   routines: Routine[] | undefined;
   now: number;
   attachmentSource: (id: string) => MobileImageSource;
@@ -1093,6 +1097,7 @@ const MessageRow = memo(function MessageRow({
     );
   }
   if (message.role === 'notice') {
+    if (finishedTask) return <MobileTaskFinishedLine task={finishedTask} at={message.at} />;
     if (resolvedTaskResult) {
       return ended(resolvedTaskResult.task) || isPendingNextTask(resolvedTaskResult.task) ? (
         <MobileTaskResultCard
@@ -2530,6 +2535,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                             tasksById={rowTasksById}
                             taskLinkIds={entryTaskLinkIds}
                             resolvedTaskResult={resolvedTaskResult}
+                            finishedTask={taskCards.finishedLinesByMessageId.get(entry.message.id)}
                             routines={
                               entry.message.role === 'notice' && entry.message.routineId
                                 ? state.routines

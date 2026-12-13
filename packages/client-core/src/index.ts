@@ -29,6 +29,7 @@ export {
   taskDiff,
   taskFiles,
   taskFile,
+  taskArchiveUrl,
   taskFileDownloadUrl,
   taskImageUrl,
   pushTask,

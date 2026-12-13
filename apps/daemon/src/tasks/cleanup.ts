@@ -1,8 +1,8 @@
 // When the user turns it on in Settings, workspaces of tasks that ended some days ago are removed,
 // with the branch the task worked on, so the state directory and the user's repositories do not
-// fill up with old worktrees. Nothing that
-// could be lost is removed: a workspace whose commits are not on the remote stays, and its task's
-// record says so once.
+// fill up with old worktrees. Nothing that could be lost is removed: a workspace stays when its
+// commits are not on the remote or when it holds the only copy of files the task made, and its
+// task's record says so once.
 import { existsSync, lstatSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { t } from '@quokka/strings';
@@ -12,8 +12,9 @@ import {
   commitsSince,
   git,
   hasWorkspaceChanges,
+  hasWorkspaceOutputs,
   headCommit,
-  listWorkspaceFiles,
+  REPOS_AGENTS_FILE,
 } from './workspace.ts';
 
 /**
@@ -126,6 +127,9 @@ async function reposKeepReason(
     if (found === 'dirty') return 'dirty';
     if (found) reason = found;
   }
+  // Files the task left beside the repositories are in no repository at all.
+  const own = new Set([REPOS_AGENTS_FILE, ...task.repos.map((repo) => repo.dir)]);
+  if (hasWorkspaceOutputs(task.workspace!, own)) return 'dirty';
   return reason;
 }
 
@@ -232,6 +236,12 @@ export async function cleanWorkspaces(
       if (!repo) {
         // Never delete a user-owned mounted local directory outside `<stateDir>/workspaces/`.
         if (managed) {
+          // The files of a task without a repository exist nowhere else.
+          if (existsSync(path) && hasWorkspaceOutputs(path)) {
+            result.kept.push(task.id);
+            markWorkspaceKept(ledger, task.id, 'dirty', path);
+            continue;
+          }
           if (existsSync(path)) rmSync(path, { recursive: true, force: true });
           removeTaskSessionFiles(path, task.id);
         }
@@ -290,7 +300,7 @@ export async function cleanReadonlyCaches(
     try {
       if (!repo) {
         if (!managed) continue;
-        if (existsSync(path) && listWorkspaceFiles(path).length > 0) {
+        if (existsSync(path) && hasWorkspaceOutputs(path)) {
           result.kept.push(task.id);
           continue;
         }

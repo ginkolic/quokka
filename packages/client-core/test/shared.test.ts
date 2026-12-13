@@ -2758,3 +2758,77 @@ test('resolveConversationTaskCards keeps a single in-place card across multi-tur
   assert.equal(externalResolved.omittedMessageIds.has(302), true);
   assert.equal(externalResolved.taskLinkIdsByEntryId.size, 0);
 });
+
+test('a result that lands after the conversation moved on gets one line where it landed', () => {
+  const at = '2026-12-12T21:00:00.000Z';
+  const task = (over: Partial<Task> = {}): Task => ({
+    id: 't1',
+    title: '记账工具',
+    goal: 'g',
+    status: 'done',
+    runtime: 'pi',
+    createdAt: at,
+    updatedAt: at,
+    ...over,
+  });
+  const say = (id: number, role: ChatMessage['role'], text: string, over = {}): ChatMessage => ({
+    id,
+    at,
+    role,
+    text,
+    ...over,
+  });
+  const started = say(1, 'assistant', '开始做了', { taskIds: ['t1'] });
+  const done = (id: number, text = '任务「记账工具」已完成：好了') =>
+    say(id, 'notice', text, { taskIds: ['t1'] });
+  const lines = (messages: ChatMessage[], tasks: Task[] = [task()]) => {
+    const cards = resolveConversationTaskCards({
+      entries: groupConversation(messages, false).entries,
+      messages,
+      tasks,
+    });
+    for (const id of cards.finishedLinesByMessageId.keys())
+      assert.equal(cards.omittedMessageIds.has(id), false);
+    // The card itself never moves.
+    assert.deepEqual([...cards.taskLinkIdsByEntryId.keys()], [1]);
+    return [...cards.finishedLinesByMessageId.keys()];
+  };
+  const talk = [say(2, 'user', '另一件事'), say(3, 'assistant', '好')];
+
+  assert.deepEqual(lines([started, done(4)]), [], 'the card is right above');
+  assert.deepEqual(lines([started, ...talk, done(4)]), [4]);
+  assert.deepEqual(lines([started, ...talk, done(4), say(5, 'user', '嗯'), done(6)]), [6]);
+  assert.deepEqual(lines([started, done(4), ...talk]), [], 'it was seen before the talk went on');
+  assert.deepEqual(
+    lines([started, ...talk, done(4)], [task({ status: 'running' })]),
+    [],
+    'working again',
+  );
+  assert.deepEqual(lines([started, ...talk, done(4)], [task({ status: 'failed' })]), [4]);
+  assert.deepEqual(
+    lines([started, ...talk, done(4, '任务「记账工具」已停止')], [task({ status: 'stopped' })]),
+    [],
+    'the person stopped it',
+  );
+
+  // A task started from a proposal stands on its handoff card in the same way.
+  const proposal: TaskProposal = {
+    approvalId: 'a1',
+    title: '记账工具',
+    runtime: 'pi',
+    where: '独立工作区',
+    summary: 's',
+    goal: 'g',
+    willAsk: [],
+    state: 'started',
+    taskId: 't1',
+  };
+  const messages = [say(1, 'assistant', '要开始吗', { proposals: [proposal] }), ...talk, done(4)];
+  const cards = resolveConversationTaskCards({
+    entries: groupConversation(messages, false).entries,
+    messages,
+    tasks: [task()],
+  });
+  assert.deepEqual([...cards.finishedLinesByMessageId.keys()], [4]);
+  assert.equal(cards.taskLinkIdsByEntryId.size, 0);
+});

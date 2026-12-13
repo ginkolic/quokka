@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -7,6 +8,7 @@ import { Housekeeping } from '../src/platform/housekeeping.ts';
 import { Ledger } from '../src/platform/ledger.ts';
 import { cleanWorkspaces } from '../src/tasks/cleanup.ts';
 import {
+  REPOS_AGENTS_FILE,
   prepareStandaloneWorkspace,
   prepareWorkspace,
   pushBranch,
@@ -162,26 +164,93 @@ test('housekeeping runs a round on its own and stops cleanly', async (t) => {
   assert.equal(ledger.tasks.get(old.id)!.workspace, undefined);
 });
 
-test('old standalone workspaces are removed and audited during cleanup', async (t) => {
-  const { ledger } = setup(t);
-  const base = tempDir(t);
-  const at = Date.now() - 8 * DAY;
+/** A task without a repository that ended `daysAgo` days ago, in the folder Quokka made for it. */
+function standalone(ledger: Ledger, base: string, daysAgo = 8) {
+  const at = Date.now() - daysAgo * DAY;
   const created = ledger.tasks.create(
     { title: '调研报告', goal: '写报告', runtime: 'pi', repository: '' },
     at,
   );
   const ws = prepareStandaloneWorkspace(join(base, 'workspaces', created.id));
-  writeFileSync(join(ws.path, 'report.md'), '# report\n');
   ledger.tasks.update(created.id, { status: 'done', workspace: ws.path }, at);
+  return { id: created.id, path: ws.path };
+}
+
+test('old standalone workspaces with nothing a task made are removed and audited', async (t) => {
+  const { ledger } = setup(t);
+  const old = standalone(ledger, tempDir(t));
+  // Quokka's own records and installed packages are not results.
+  for (const dir of ['.quokka', 'node_modules/left-pad', 'src']) {
+    mkdirSync(join(old.path, dir), { recursive: true });
+    if (dir !== 'src') writeFileSync(join(old.path, dir, 'index.js'), '');
+  }
 
   const result = await cleanWorkspaces(ledger);
-  assert.deepEqual(result, { removed: [created.id], kept: [] });
-  assert.equal(existsSync(ws.path), false);
-  assert.equal(ledger.tasks.get(created.id)!.workspace, undefined);
-  const audit = ledger.audit.list({ taskId: created.id })[0]!;
+  assert.deepEqual(result, { removed: [old.id], kept: [] });
+  assert.equal(existsSync(old.path), false);
+  assert.equal(ledger.tasks.get(old.id)!.workspace, undefined);
+  const audit = ledger.audit.list({ taskId: old.id })[0]!;
   assert.equal(audit.tool, 'workspace.remove');
   assert.equal(audit.what, '清理任务「调研报告」的工作区');
   assert.equal(audit.outcome, 'done');
+});
+
+test('cleanup never removes files that exist only in a standalone workspace', async (t) => {
+  const { ledger } = setup(t);
+  const base = tempDir(t);
+  // Wherever they are: at the top, in a build folder the files card leaves out, or deep down.
+  for (const file of ['report.md', 'dist/app.js', 'a/b/c/d/e/f/g/deep.txt']) {
+    const old = standalone(ledger, base);
+    mkdirSync(join(old.path, file, '..'), { recursive: true });
+    writeFileSync(join(old.path, file), 'the only copy');
+
+    const result = await cleanWorkspaces(ledger);
+    assert.ok(result.kept.includes(old.id), file);
+    assert.deepEqual(result.removed, [], file);
+    assert.ok(existsSync(join(old.path, file)), file);
+    const task = ledger.tasks.get(old.id)!;
+    assert.equal(task.workspace, old.path);
+    assert.equal(task.workspaceState, 'kept-dirty');
+    await cleanWorkspaces(ledger);
+    const notes = ledger.tasks.steps(old.id).filter((s) => s.title.includes('产出文件'));
+    assert.equal(notes.length, 1, 'says so once');
+  }
+});
+
+test('cleanup keeps files left beside the repositories of a task on several', async (t) => {
+  const { ledger, repo } = setup(t);
+  const base = tempDir(t);
+  const at = Date.now() - 8 * DAY;
+  const make = async (report: boolean) => {
+    const member = { source: 'local', access: 'write', repository: repo } as const;
+    const created = ledger.tasks.create(
+      {
+        title: '两个仓库',
+        goal: 'g',
+        runtime: 'pi',
+        repository: '',
+        repos: [
+          { ...member, name: 'one' },
+          { ...member, name: 'two' },
+        ],
+      },
+      at,
+    );
+    const folder = join(base, 'workspaces', created.id);
+    mkdirSync(folder, { recursive: true });
+    for (const { dir } of created.repos!)
+      await prepareWorkspace(repo, join(folder, dir), randomUUID());
+    writeFileSync(join(folder, REPOS_AGENTS_FILE), 'layout');
+    if (report) writeFileSync(join(folder, 'compare.md'), 'the only copy');
+    ledger.tasks.update(created.id, { status: 'done', workspace: folder }, at);
+    return { id: created.id, folder };
+  };
+  const plain = await make(false);
+  const withReport = await make(true);
+  assert.deepEqual(await cleanWorkspaces(ledger), { removed: [plain.id], kept: [withReport.id] });
+  assert.equal(existsSync(plain.folder), false);
+  assert.ok(existsSync(join(withReport.folder, 'compare.md')));
+  assert.ok(existsSync(join(withReport.folder, 'one', 'README.md')));
 });
 
 test('saveWorkspaceContextTaskIds keeps git worktree clean, and cleanup removes pi session dir + resets sessionKept', async (t) => {

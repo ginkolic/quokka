@@ -13,6 +13,9 @@ import { existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createGzip } from 'node:zlib';
 import type {
   ApprovalAnswer,
   components,
@@ -23,6 +26,7 @@ import type {
 import { t } from '@quokka/strings';
 import { ApprovalError, type ApprovalGate } from '../approvals/gate.ts';
 import type { Ledger } from '../platform/ledger.ts';
+import { tarChunks } from '../platform/tar.ts';
 import { UserError } from '../shared/errors.ts';
 import { isMultiRepo, publicTask } from '../tasks/store.ts';
 import { REPOSITORY, type RepoTasks } from '../tasks/repo-tasks.ts';
@@ -35,6 +39,8 @@ import {
   readWorkspaceFileRaw,
   readWorkspaceImage,
   reposDiff,
+  standaloneArchive,
+  archiveName,
   workspaceDiff,
   type TaskAttachmentInput,
 } from '../tasks/workspace.ts';
@@ -1357,7 +1363,7 @@ function taskRoutes(
     return problem(res, 404, t('api.notFound'));
   }
   const match = path.match(
-    /^\/tasks\/([\w-]{1,64})(\/steps|\/turns|\/diff|\/files|\/file|\/download|\/image|\/stop|\/resume|\/instruct|\/push|\/pr|\/clean|\/next)?$/,
+    /^\/tasks\/([\w-]{1,64})(\/steps|\/turns|\/diff|\/files|\/file|\/download|\/archive|\/image|\/stop|\/resume|\/instruct|\/push|\/pr|\/clean|\/next)?$/,
   );
   if (!match) return problem(res, 404, t('api.notFound'));
   const [, id, action] = match as [string, string, string | undefined];
@@ -1446,6 +1452,27 @@ function taskRoutes(
       if (!(err instanceof UserError)) throw err;
       return problem(res, err.message === t('task.filesNotFound') ? 404 : 400, err.message);
     }
+  }
+  if (req.method === 'GET' && action === '/archive') {
+    let members;
+    try {
+      members = standaloneArchive(task);
+    } catch (err) {
+      console.error(err);
+    }
+    if (!members) return problem(res, 404, t('task.filesNotFound'));
+    res.writeHead(200, {
+      'Content-Type': 'application/gzip',
+      'Content-Disposition': contentDispositionAttachment(`${archiveName(task.title)}.tar.gz`),
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Cache-Control': 'no-store',
+    });
+    // A file that changes while it is read breaks the connection, so the download fails visibly.
+    void pipeline(Readable.from(tarChunks(members)), createGzip(), res).catch((err: unknown) => {
+      if ((err as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') console.error(err);
+    });
+    return;
   }
   if (req.method === 'GET' && action === '/image') {
     const filePath = query.get('path') ?? '';

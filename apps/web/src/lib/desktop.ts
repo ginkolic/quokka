@@ -103,6 +103,8 @@ export interface DesktopBridge {
     title?: string;
     defaultPath?: string;
   }) => Promise<DesktopPickDirectoryResult>;
+  /** Show a task's own folder in the system's file manager; false when it is not there. */
+  openTaskFolder?: (taskId: string) => Promise<boolean>;
   setOverlayActive?: (active: boolean) => void;
 }
 
