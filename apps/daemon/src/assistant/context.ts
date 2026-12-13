@@ -187,6 +187,13 @@ function readIntSetting(ledger: Ledger, key: string): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
+/**
+ * Follows a task's latest notice. Without it the assistant reads the notice as something still to
+ * pass on, and adds the result to its answer to an unrelated message.
+ */
+const SHOWN_ON_CARD_NOTE =
+  '(The user has already read this result on the task’s card, so nothing is left to pass on, even if you said earlier that you would. Use it only when the latest user message asks about this task; otherwise leave it out completely, also as an aside such as "另外" or "顺带一句".)';
+
 /** Indices of turn boundaries (user or notice rows) inside a slice of stored messages. */
 function turnStartIndices(rows: readonly StoredMessage[]): number[] {
   const starts: number[] = [];
@@ -345,6 +352,7 @@ function renderRows(
         row.routineId !== undefined &&
         row.id !== latestRoutineNoticeId &&
         body.text.length > 300;
+      let endedTask = false;
       let noticeText = foldNotice
         ? `[earlier routine notice #${row.id} (${row.routineTitle ?? 'routine'}) omitted; call read_history(kind="chat", id="${row.id}") if needed]`
         : body.text;
@@ -357,6 +365,11 @@ function renderRows(
       ) {
         const task = ledger.tasks.get(row.taskIds[0]!);
         if (task) {
+          endedTask =
+            task.status === 'done' ||
+            task.status === 'failed' ||
+            task.status === 'stopped' ||
+            (task.status === 'waiting' && task.closure?.stage === 'pending-next');
           const turnCount = Math.max(1, task.roundCount ?? task.turnCount ?? 1);
           const summary = task.summary?.trim() ?? '';
           const files =
@@ -447,6 +460,7 @@ function renderRows(
           }
         }
       }
+      if (endedTask) noticeText = `${noticeText}\n\n${SHOWN_ON_CARD_NOTE}`;
       out.push({ role: 'user', content: `[notice] ${noticeText}`, timestamp: body.timestamp });
       lastNoticeOutIdx = out.length - 1;
       lastNoticeAt = row.at;

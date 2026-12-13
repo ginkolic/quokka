@@ -691,6 +691,7 @@ export function TaskArtifactWorkbench({
   const [previewCache, setPreviewCache] = useState<Record<string, PreviewCacheEntry>>({});
   const requestedPreviewsRef = useRef<Set<string>>(new Set());
   const bodyScrollRef = useRef<HTMLDivElement>(null);
+  const fileRowRef = useRef<HTMLElement>(null);
 
   const files = parsedDiff?.files ?? [];
   const sources = researchData?.sources ?? [];
@@ -775,6 +776,18 @@ export function TaskArtifactWorkbench({
     if (!el) return;
     el.scrollTop = 0;
   }, [workbench.tab, workbench.index]);
+
+  // A file opened from a link or a card may sit past the edge of its row: bring its name into view.
+  useEffect(() => {
+    const row = fileRowRef.current;
+    const current = row?.querySelector<HTMLElement>('[aria-current]');
+    if (!row || !current) return;
+    const rowBox = row.getBoundingClientRect();
+    const box = current.getBoundingClientRect();
+    const gap = 12;
+    if (box.left < rowBox.left + gap) row.scrollLeft -= rowBox.left + gap - box.left;
+    else if (box.right > rowBox.right - gap) row.scrollLeft += box.right - rowBox.right + gap;
+  }, [workbench.tab, workbench.index, activeOutput?.path]);
 
   const availableTabs: { id: ArtifactTab; label: string }[] = [];
   if (hasDiff) {
@@ -936,6 +949,7 @@ export function TaskArtifactWorkbench({
       {workbench.tab === 'diff' && files.length > 0 && (
         <nav
           aria-label={t('task.diffJumpToFile')}
+          ref={fileRowRef}
           className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-2"
         >
           {files.map((file, idx) => {
@@ -946,6 +960,7 @@ export function TaskArtifactWorkbench({
                 key={file.path}
                 type="button"
                 title={file.path}
+                aria-current={selected || undefined}
                 onClick={() => onSelectIndex(idx)}
                 className={
                   'inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-button px-2.5 text-caption transition-colors ' +
@@ -965,6 +980,7 @@ export function TaskArtifactWorkbench({
       {workbench.tab === 'files' && outputFiles.length > 1 && (
         <nav
           aria-label={t('task.artifact.filesTitle', { count: outputFiles.length })}
+          ref={fileRowRef}
           className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-2"
         >
           {outputFiles.map((file, idx) => {
@@ -993,6 +1009,7 @@ export function TaskArtifactWorkbench({
       {workbench.tab === 'sources' && sources.length > 0 && (
         <nav
           aria-label={t('task.p4.sourcesTitle', { count: sources.length })}
+          ref={fileRowRef}
           className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-2"
         >
           {sources.map((src, idx) => {
@@ -1002,6 +1019,7 @@ export function TaskArtifactWorkbench({
                 key={`${src.ref}-${idx}`}
                 type="button"
                 title={src.ref}
+                aria-current={selected || undefined}
                 onClick={() => onSelectIndex(idx)}
                 className={
                   'inline-flex min-h-8 max-w-56 shrink-0 cursor-pointer items-center rounded-button px-2.5 font-mono text-caption transition-colors ' +
