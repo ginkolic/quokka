@@ -521,6 +521,20 @@ interface Done {
   proposalUpdate?: { goal: string; summary: string };
 }
 
+/** Tools after which a worker goes on by itself and the assistant hears nothing until the user writes. */
+const STARTS_WORK = new Set([
+  'assistant.start_task',
+  'assistant.instruct_task',
+  'assistant.assign_task',
+]);
+
+/**
+ * Said right next to the reply it governs: smaller models skip the same rule in the system prompt
+ * and promise to come back with the result, which nothing would make them do.
+ */
+const RESULT_CARD_NOTE =
+  'The result will show on the task’s card in this conversation. You are not woken when it ends, so in your reply do not say you will report, summarize or answer later (no "结论出来我告诉你", no "跑完我给你看"); say the result will show on the card ("结果会显示在任务卡片上").';
+
 /** What the conversation says when a task proposal started without a card, by who let it through. */
 function autoStartCopy(
   title: string,
@@ -611,7 +625,7 @@ async function gated(
               ...(fallbackTarget ? { target: fallbackTarget } : {}),
             }
           : undefined;
-      return text(result.said, {
+      return text(STARTS_WORK.has(op.tool) ? `${result.said}\n${RESULT_CARD_NOTE}` : result.said, {
         ...(result.taskIds ? { taskIds: result.taskIds } : {}),
         ...(meta ? { activity: meta } : {}),
       });
@@ -669,10 +683,11 @@ async function gated(
   const reasonNote = card?.reasonCode
     ? ` Reason: ${reasonDetail ?? card.why} (code=${card.reasonCode}${card.approvalMode ? `, mode=${card.approvalMode}` : ''}).`
     : '';
+  const cardNote = STARTS_WORK.has(op.tool) ? ` Once it runs: ${RESULT_CARD_NOTE}` : '';
   return text(
     op.proposal
-      ? `Proposed task on a handoff card: ${op.proposal.title}.${reasonNote} Nothing starts until the user presses 开始; they may also choose 改一下 or 先不用. Tell the user briefly and do not call start_task again.`
-      : `Asked the user on an approval card: ${op.what}.${reasonNote} Nothing happens until they approve; the outcome arrives as a [notice] message. Tell the user and do not call this tool again.`,
+      ? `Proposed task on a handoff card: ${op.proposal.title}.${reasonNote} Nothing starts until the user presses 开始; they may also choose 改一下 or 先不用. Tell the user briefly and do not call start_task again.${cardNote}`
+      : `Asked the user on an approval card: ${op.what}.${reasonNote} Nothing happens until they approve; the outcome arrives as a [notice] message. Tell the user and do not call this tool again.${cardNote}`,
     {
       ...(op.proposal ? { proposalIds: [approvalId] } : {}),
       activity: {

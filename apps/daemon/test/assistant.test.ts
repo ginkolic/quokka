@@ -1361,6 +1361,7 @@ test('main assistant can read task workspace files and diff, follow up with inst
   assert.match(diffOut, /\+第二部分：建议方案/);
 
   // Follow up via instruct_task in Ask mode so we verify the card and same-workspace continuation.
+  let instructOut = '';
   running.gate.setMode('ask');
   faux.setResponses([
     fauxAssistantMessage(
@@ -1372,12 +1373,16 @@ test('main assistant can read task workspace files and diff, follow up with inst
       ],
       { stopReason: 'toolUse' },
     ),
-    fauxAssistantMessage([fauxText('已请你确认继续该任务。')]),
+    (ctx) => {
+      instructOut = toolText(ctx.messages.at(-1));
+      return fauxAssistantMessage([fauxText('已请你确认继续该任务。')]);
+    },
   ]);
   await running.assistant.send('让刚才那个任务补充成本评估');
   await idle();
 
   const instructCard = await until(() => running.gate.list()[0], 'instruct card');
+  assert.match(instructOut, /You are not woken when it ends/, 'the reply is told not to promise');
   assert.equal(instructCard.confirmFloor, false);
   assert.equal(instructCard.what, '继续任务「评估 Firecrawl 方案」');
   running.gate.decide(instructCard.id, 'once');

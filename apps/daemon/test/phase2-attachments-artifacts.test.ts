@@ -322,6 +322,13 @@ test('buildAssistantContext enriches recent ended-task notices with bounded full
   assert.match(content, /FINAL_CONCLUSION_MARKER/);
   assert.match(content, /analysis\.md/);
   assert.match(content, /cleaned\.csv/);
+  assert.match(content, /already read this result on the task’s card/);
+
+  // A task that is running again has no result to hold back yet.
+  ledger.tasks.update(task.id, { status: 'running' });
+  const active = buildAssistantContext({ ledger, model: runtime.model });
+  assert.doesNotMatch(String(active.messages[0]!.content), /already read this result/);
+  ledger.tasks.update(task.id, { status: 'done' });
 
   // Once behind fold watermark (with a newer turn present), notice stays compact without re-injecting the full task block
   const newer = ledger.chat.append({
