@@ -184,7 +184,8 @@ test('a repository git cannot open is refused with the reason, never added as an
 
   const copied = await add(copiedWorktree(t));
   assert.equal(copied.ok, false);
-  assert.match(copied.text, /\/nowhere\/quokka-test/);
+  // In git's own words, which differ between versions.
+  assert.match(copied.text, /git 打不开.*fatal: .*(quokka-test|copied)/);
   assert.deepEqual(running.ledger.mounts.list(), []);
 
   // Once git can open it, it is added as the repository it is.
