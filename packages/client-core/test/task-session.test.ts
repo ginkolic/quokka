@@ -11,6 +11,7 @@ import {
   inferTaskStepCategory,
   instructTask,
   resolveTaskLivePhase,
+  resultCardsTurn,
   type EventSourceLike,
   type WatchOptions,
 } from '../src/index.ts';
@@ -438,4 +439,75 @@ test('createWatcher decodes task.draft SSE events and resets on terminal task.up
   assert.ok(resets.includes('t-live'));
 
   watcher.stop();
+});
+
+test('resultCardsTurn keeps the last result under its own turn until the newer turn has one', () => {
+  const first: TaskTurn = {
+    num: 1,
+    at: '2026-12-07T08:00:00.000Z',
+    finishedAt: '2026-12-07T08:01:00.000Z',
+    prompt: 'one',
+    reply: 'first answer',
+  };
+  const asked: TaskTurn = { num: 2, at: '2026-12-07T08:05:00.000Z', prompt: 'two' };
+  const answered: TaskTurn = {
+    ...asked,
+    finishedAt: '2026-12-07T08:06:00.000Z',
+    reply: 'second answer',
+  };
+  const place = (overrides: Partial<Task>, turns: TaskTurn[]) => {
+    const task = makeTask('t-cards', overrides);
+    return resultCardsTurn(task, buildTaskSessionStream({ task, turns, steps: undefined }).turns);
+  };
+
+  // The first turn has nothing above it to stay under.
+  assert.equal(place({ status: 'running' }, [{ ...asked, num: 1 }]), undefined);
+  assert.equal(place({ status: 'done' }, [first]), undefined);
+
+  // A follow-up that is queued, at work or waiting for an approval has no result yet.
+  for (const status of ['queued', 'running', 'waiting'] as const) {
+    assert.equal(place({ status }, [first, asked]), 1, status);
+  }
+  // It was sent, but the page has not heard yet that the task is at work again.
+  assert.equal(place({ status: 'done' }, [first, asked]), 1);
+
+  // The new turn answered, even while the daemon still decides what comes next.
+  const later = { updatedAt: '2026-12-07T08:06:00.000Z' };
+  assert.equal(place({ status: 'running' }, [first, answered]), undefined);
+  assert.equal(place({ status: 'done', ...later }, [first, answered]), undefined);
+  // It ended without an answer.
+  for (const status of ['stopped', 'failed'] as const) {
+    assert.equal(place({ status, ...later }, [first, asked]), undefined, status);
+  }
+  const pendingNext: Partial<Task> = {
+    status: 'waiting',
+    closure: {
+      stage: 'pending-next',
+      headline: 'Pushed, no PR yet',
+      nextActions: [],
+      updatedAt: later.updatedAt,
+    },
+  };
+  assert.equal(place({ ...pendingNext, ...later }, [first, answered]), undefined);
+  // A third message goes under the second answer.
+  assert.equal(
+    place({ status: 'running' }, [
+      first,
+      answered,
+      { num: 3, at: '2026-12-07T08:09:00.000Z', prompt: 'three' },
+    ]),
+    2,
+  );
+});
+
+test('a follow-up just sent never shows an earlier answer as its own', () => {
+  const task = makeTask('t-echo', { status: 'done', summary: 'second answer' });
+  const turns: TaskTurn[] = [
+    { num: 1, at: '2026-12-07T08:00:00.000Z', prompt: 'one', reply: 'first answer' },
+    { num: 2, at: '2026-12-07T08:00:30.000Z', prompt: 'two', reply: 'second answer' },
+    { num: 3, at: '2026-12-07T08:05:00.000Z', prompt: 'three' },
+  ];
+  const stream = buildTaskSessionStream({ task, turns, steps: undefined });
+  assert.deepEqual(stream.turns[2]?.blocks, []);
+  assert.equal(resultCardsTurn(task, stream.turns), 2);
 });

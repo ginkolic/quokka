@@ -32,6 +32,7 @@ import {
   previewableSourceFilePath,
   taskLine,
   resolveTaskLivePhase,
+  resultCardsTurn,
   runtimeLimitNote,
   safeSourceExternalUrl,
   selectTaskSourcesWindow,
@@ -1741,6 +1742,45 @@ export default function TaskDetailScreen() {
   const showStoppedResearchFindings = Boolean(
     task && researchData?.findings?.length && task.status === 'stopped' && !hasStreamProse,
   );
+  // The last result stays with the turn it came from until a newer one is there.
+  const openAfterCards = task ? resultCardsTurn(task, sessionStream?.turns ?? []) : undefined;
+  const cardsTurn = openAfterCards ?? sessionStream?.turns.at(-1)?.turn.num;
+  // Always in the stream under one key, so moving to a newer turn never closes a diff being read.
+  const resultCards = task && (
+    <Fragment key="result-cards">
+      {showStoppedResearchFindings && researchData && <ResearchFindingsBlock data={researchData} />}
+      {task.repositories?.length ? (
+        <TaskReposBlock task={task} files={parsedDiff?.files ?? (diff ? [] : undefined)} />
+      ) : null}
+      {effectiveDiff && parsedDiff && (
+        <DiffView taskId={task.id} diff={effectiveDiff} parsed={parsedDiff} borderless />
+      )}
+      {!effectiveDiff && (
+        <TaskOutputFilesBlock
+          taskId={task.id}
+          files={taskOutputFiles(task, files)}
+          imageSource={(path) => taskOutputImageSource(task.id, path)}
+          onPreviewImage={setPreviewSrc}
+        />
+      )}
+      {researchData && (
+        <ResearchSourcesBlock
+          taskId={task.id}
+          data={researchData}
+          canPreviewWorkspace={task.workspaceState !== 'cleaned' && task.canRunAgain !== false}
+          hasRepository={Boolean(task.repository)}
+          workspaceFiles={files}
+          collapsedByDefault={
+            openAfterCards !== undefined ||
+            task.status === 'done' ||
+            task.status === 'waiting' ||
+            task.status === 'failed'
+          }
+          resetKey={task.id}
+        />
+      )}
+    </Fragment>
+  );
   // On narrow phone screens, fold the initial goal quietly above Turn 1 (DESIGN 4) so live
   // progress is visible above the fold immediately.
 
@@ -2056,160 +2096,165 @@ export default function TaskDetailScreen() {
 
               {/* 3. Unified Single-Session Chronological Stream (Turn 1 = Turn 2+, Conversation-aligned) */}
               <View style={{ gap: theme.space['4'] }}>
-                {assignmentGroups(task, sessionStream?.turns ?? [], now).map((group, groupIdx) => (
-                  // Which parts are over is known once the turns are read, so a page opens with
-                  // them folded.
-                  <Fragment key={`${turns ? 'read' : 'reading'}-${group.key}`}>
-                    {/* What the person asked for stays in view when the part below it folds. */}
-                    {group.part && group.turns[0]?.isFirst && (
-                      <MobileTaskTurnUserBubble
-                        task={task}
-                        turn={group.turns[0].turn}
-                        isFirst
-                        attachmentSource={attachmentSource}
-                        onPreviewImage={setPreviewSrc}
-                      />
-                    )}
-                    <MobileAssignmentSection group={group} divided={groupIdx > 0}>
-                      {group.turns.map((entry, position) => {
-                        const startsPart = group.part !== undefined && position === 0;
-                        const { turn, isFirst, isInFlight, blocks } = entry;
-                        const lastCommittedTextIdx = blocks.findLastIndex(
-                          (b) => b.kind === 'text' && !b.streaming,
-                        );
-                        const hasStreamingText = blocks.some(
-                          (b) => b.kind === 'text' && b.streaming,
-                        );
-                        const livePhase = isInFlight
-                          ? resolveTaskLivePhase({
-                              task,
-                              steps,
-                              drafts: taskDrafts,
-                              turn: turn.num,
-                            })
-                          : undefined;
-                        const showLiveIndicator = Boolean(
-                          isInFlight &&
-                          livePhase &&
-                          (!hasStreamingText || livePhase.hasRunningTool),
-                        );
-                        const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
-                        const startedMs = Date.parse(turnStartedAt);
-                        const liveDelayMs = Number.isFinite(startedMs)
-                          ? Math.max(0, 2500 - Math.max(0, now - startedMs))
-                          : 2500;
+                {assignmentGroups(task, sessionStream?.turns ?? [], now).map((group, groupIdx) => {
+                  // Under a finished part rather than in it, so they stay in view when it folds.
+                  const cardsFollowPart =
+                    group.finished !== undefined && group.turns.at(-1)?.turn.num === cardsTurn;
+                  return (
+                    // Which parts are over is known once the turns are read, so a page opens with
+                    // them folded.
+                    <Fragment key={`${turns ? 'read' : 'reading'}-${group.key}`}>
+                      {/* What the person asked for stays in view when the part below it folds. */}
+                      {group.part && group.turns[0]?.isFirst && (
+                        <MobileTaskTurnUserBubble
+                          task={task}
+                          turn={group.turns[0].turn}
+                          isFirst
+                          attachmentSource={attachmentSource}
+                          onPreviewImage={setPreviewSrc}
+                        />
+                      )}
+                      <MobileAssignmentSection group={group} divided={groupIdx > 0}>
+                        {group.turns.flatMap((entry, position) => {
+                          const startsPart = group.part !== undefined && position === 0;
+                          const { turn, isFirst, isInFlight, blocks } = entry;
+                          const lastCommittedTextIdx = blocks.findLastIndex(
+                            (b) => b.kind === 'text' && !b.streaming,
+                          );
+                          const hasStreamingText = blocks.some(
+                            (b) => b.kind === 'text' && b.streaming,
+                          );
+                          const livePhase = isInFlight
+                            ? resolveTaskLivePhase({
+                                task,
+                                steps,
+                                drafts: taskDrafts,
+                                turn: turn.num,
+                              })
+                            : undefined;
+                          const showLiveIndicator = Boolean(
+                            isInFlight &&
+                            livePhase &&
+                            (!hasStreamingText || livePhase.hasRunningTool),
+                          );
+                          const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
+                          const startedMs = Date.parse(turnStartedAt);
+                          const liveDelayMs = Number.isFinite(startedMs)
+                            ? Math.max(0, 2500 - Math.max(0, now - startedMs))
+                            : 2500;
 
-                        return (
-                          <View
-                            key={turn.num}
-                            style={[
-                              { gap: theme.space['3'] },
-                              !isFirst && !startsPart
-                                ? {
-                                    borderTopWidth: StyleSheet.hairlineWidth,
-                                    borderTopColor: theme.color.line,
-                                    paddingTop: theme.space['4'],
-                                  }
-                                : undefined,
-                            ]}
-                          >
-                            {!(startsPart && isFirst) && !isAssignmentPrompt(task, turn) && (
-                              <MobileTaskTurnUserBubble
-                                task={task}
-                                turn={turn}
-                                isFirst={isFirst}
-                                attachmentSource={attachmentSource}
-                                onPreviewImage={setPreviewSrc}
-                              />
-                            )}
-
-                            {turn.stopped && (
-                              <Text
-                                style={[
-                                  textStyle(theme, 'caption', 'regular'),
-                                  { color: theme.color['text.muted'] },
-                                ]}
-                              >
-                                {task.status === 'done'
-                                  ? t('task.turn.stoppedPriorKept')
-                                  : t('task.turn.stoppedBadge')}
-                              </Text>
-                            )}
-
-                            {turn.sessionFresh && !startsPart && (
-                              <Text
-                                style={[
-                                  textStyle(theme, 'caption', 'regular'),
-                                  { color: theme.color['text.muted'] },
-                                ]}
-                              >
-                                {t('task.turnSessionFreshNotice')}
-                              </Text>
-                            )}
-
-                            {blocks.map((block, blockIdx) => {
-                              const isConclusion =
-                                block.kind === 'text' &&
-                                !block.streaming &&
-                                blockIdx === lastCommittedTextIdx;
-                              const item = (
-                                <MobileTaskSessionBlockItem
-                                  key={block.id}
-                                  block={block}
-                                  isTurnConclusion={isConclusion}
+                          const shown = (
+                            <View
+                              key={turn.num}
+                              style={[
+                                { gap: theme.space['3'] },
+                                !isFirst && !startsPart
+                                  ? {
+                                      borderTopWidth: StyleSheet.hairlineWidth,
+                                      borderTopColor: theme.color.line,
+                                      paddingTop: theme.space['4'],
+                                    }
+                                  : undefined,
+                              ]}
+                            >
+                              {!(startsPart && isFirst) && !isAssignmentPrompt(task, turn) && (
+                                <MobileTaskTurnUserBubble
+                                  task={task}
+                                  turn={turn}
+                                  isFirst={isFirst}
+                                  attachmentSource={attachmentSource}
+                                  onPreviewImage={setPreviewSrc}
                                 />
-                              );
-                              return isConclusion && turns && turn.num === turns.at(-1)?.num ? (
-                                <View key={block.id} ref={answerRef} onLayout={openAtAnswer}>
-                                  {item}
-                                </View>
-                              ) : (
-                                item
-                              );
-                            })}
+                              )}
 
-                            {turn.outputImages && turn.outputImages.length > 0 && (
-                              <MobileAttachmentGallery
-                                align="start"
-                                sources={turn.outputImages.map((img) =>
-                                  taskOutputImageSource(task.id, img.path),
-                                )}
-                                onPreview={setPreviewSrc}
-                              />
-                            )}
+                              {turn.stopped && (
+                                <Text
+                                  style={[
+                                    textStyle(theme, 'caption', 'regular'),
+                                    { color: theme.color['text.muted'] },
+                                  ]}
+                                >
+                                  {task.status === 'done'
+                                    ? t('task.turn.stoppedPriorKept')
+                                    : t('task.turn.stoppedBadge')}
+                                </Text>
+                              )}
 
-                            {showLiveIndicator && livePhase && (
-                              <ConversationLiveIndicator
-                                phase={livePhase}
-                                step={taskLine(task)}
-                                since={turnStartedAt}
-                                delayMs={liveDelayMs}
-                              />
-                            )}
+                              {turn.sessionFresh && !startsPart && (
+                                <Text
+                                  style={[
+                                    textStyle(theme, 'caption', 'regular'),
+                                    { color: theme.color['text.muted'] },
+                                  ]}
+                                >
+                                  {t('task.turnSessionFreshNotice')}
+                                </Text>
+                              )}
 
-                            {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
-                              <Text
-                                style={[
-                                  textStyle(theme, 'caption', 'regular'),
-                                  { color: theme.color['text.muted'] },
-                                ]}
-                              >
-                                {t('task.usage.turnTokens', {
-                                  tokens: formatTokens(turn.usage.total),
-                                })}
-                              </Text>
-                            )}
-                          </View>
-                        );
-                      })}
-                    </MobileAssignmentSection>
-                  </Fragment>
-                ))}
+                              {blocks.map((block, blockIdx) => {
+                                const isConclusion =
+                                  block.kind === 'text' &&
+                                  !block.streaming &&
+                                  blockIdx === lastCommittedTextIdx;
+                                const item = (
+                                  <MobileTaskSessionBlockItem
+                                    key={block.id}
+                                    block={block}
+                                    isTurnConclusion={isConclusion}
+                                  />
+                                );
+                                return isConclusion && turns && turn.num === turns.at(-1)?.num ? (
+                                  <View key={block.id} ref={answerRef} onLayout={openAtAnswer}>
+                                    {item}
+                                  </View>
+                                ) : (
+                                  item
+                                );
+                              })}
+
+                              {turn.outputImages && turn.outputImages.length > 0 && (
+                                <MobileAttachmentGallery
+                                  align="start"
+                                  sources={turn.outputImages.map((img) =>
+                                    taskOutputImageSource(task.id, img.path),
+                                  )}
+                                  onPreview={setPreviewSrc}
+                                />
+                              )}
+
+                              {showLiveIndicator && livePhase && (
+                                <ConversationLiveIndicator
+                                  phase={livePhase}
+                                  step={taskLine(task)}
+                                  since={turnStartedAt}
+                                  delayMs={liveDelayMs}
+                                />
+                              )}
+
+                              {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
+                                <Text
+                                  style={[
+                                    textStyle(theme, 'caption', 'regular'),
+                                    { color: theme.color['text.muted'] },
+                                  ]}
+                                >
+                                  {t('task.usage.turnTokens', {
+                                    tokens: formatTokens(turn.usage.total),
+                                  })}
+                                </Text>
+                              )}
+                            </View>
+                          );
+                          return !cardsFollowPart && turn.num === cardsTurn
+                            ? [shown, resultCards]
+                            : [shown];
+                        })}
+                      </MobileAssignmentSection>
+                      {cardsFollowPart && resultCards}
+                    </Fragment>
+                  );
+                })}
               </View>
-
-              {showStoppedResearchFindings && researchData && (
-                <ResearchFindingsBlock data={researchData} />
-              )}
 
               {/* Queued follow-up bubbles */}
               {task.queued && task.queued.length > 0 && client && (
@@ -2530,39 +2575,6 @@ export default function TaskDetailScreen() {
               )}
 
               <Alert message={actionError} />
-
-              {/* 4. Artifacts, Read Sources & Task Metadata */}
-              {task.repositories?.length ? (
-                <TaskReposBlock task={task} files={parsedDiff?.files ?? (diff ? [] : undefined)} />
-              ) : null}
-              {effectiveDiff && parsedDiff && (
-                <DiffView taskId={task.id} diff={effectiveDiff} parsed={parsedDiff} borderless />
-              )}
-
-              {!effectiveDiff && (
-                <TaskOutputFilesBlock
-                  taskId={task.id}
-                  files={taskOutputFiles(task, files)}
-                  imageSource={(path) => taskOutputImageSource(task.id, path)}
-                  onPreviewImage={setPreviewSrc}
-                />
-              )}
-
-              {researchData && (
-                <ResearchSourcesBlock
-                  taskId={task.id}
-                  data={researchData}
-                  canPreviewWorkspace={
-                    task.workspaceState !== 'cleaned' && task.canRunAgain !== false
-                  }
-                  hasRepository={Boolean(task.repository)}
-                  workspaceFiles={files}
-                  collapsedByDefault={
-                    task.status === 'done' || task.status === 'waiting' || task.status === 'failed'
-                  }
-                  resetKey={task.id}
-                />
-              )}
 
               {/* Task metadata, worker info, audit link, and workspace status */}
               <View style={{ gap: theme.space['2'] }}>

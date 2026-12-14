@@ -276,4 +276,77 @@ describe('Single-session task UI', () => {
     assert.equal(doneHtml.includes(t('task.p4.workspaceActive')), false);
     assert.equal(doneHtml.includes(t('task.p4.workspaceCleanShort')), false);
   });
+
+  test('result cards stay under the answer they came with while a follow-up is at work', () => {
+    const turns: TaskTurn[] = [
+      {
+        num: 1,
+        at: '2026-12-07T08:00:00.000Z',
+        finishedAt: '2026-12-07T08:01:00.000Z',
+        prompt: 'FIRST-ASK',
+        reply: 'FIRST-ANSWER',
+      },
+      { num: 2, at: '2026-12-07T08:05:00.000Z', prompt: 'SECOND-ASK' },
+    ];
+    const diff = {
+      stat: ' src/parser.ts | 2 +-',
+      patch:
+        'diff --git a/src/parser.ts b/src/parser.ts\n--- a/src/parser.ts\n+++ b/src/parser.ts\n@@ -1 +1 @@\n-a\n+b\n',
+    };
+    const cardLabel = `aria-label="${t('task.p4.changesTitle')}"`;
+    const render = (task: Task, shown: TaskTurn[]) =>
+      renderToStaticMarkup(
+        createElement(taskMod.TaskPage, {
+          id: task.id,
+          state: makeState({ tasks: [task] }),
+          initialTurns: shown,
+          initialSteps: [],
+          initialDiff: diff,
+        }),
+      );
+    const inOrder = (html: string, parts: string[]) => {
+      const at = parts.map((part) => html.lastIndexOf(part));
+      assert.ok(!at.includes(-1), `all shown: ${parts.join(', ')}`);
+      assert.deepEqual(
+        at,
+        [...at].sort((a, b) => a - b),
+        parts.join(' < '),
+      );
+      assert.equal(html.split(cardLabel).length, 2, 'the card is shown once');
+    };
+    const base = { turnCount: 2, branch: 'quokka/fix', workspaceState: 'active' as const };
+
+    inOrder(render(makeTask('t-follow', { ...base, status: 'running' }), turns), [
+      'FIRST-ANSWER',
+      cardLabel,
+      'SECOND-ASK',
+    ]);
+    const answered = [
+      turns[0]!,
+      { ...turns[1]!, finishedAt: '2026-12-07T08:06:00.000Z', reply: 'SECOND-ANSWER' },
+    ];
+    inOrder(render(makeTask('t-follow', { ...base, status: 'done' }), answered), [
+      'SECOND-ASK',
+      'SECOND-ANSWER',
+      cardLabel,
+    ]);
+
+    // The first agent's part folds once the next one starts; its result stays in view under it.
+    const lineup = makeTask('t-lineup', {
+      ...base,
+      status: 'running',
+      assignments: [
+        { runtime: 'claude', title: '起草方案', instruction: 'FIRST-ASK', state: 'done' },
+        { runtime: 'codex', title: '实现', instruction: 'SECOND-ASK', state: 'current' },
+      ],
+    });
+    const folded = render(lineup, [
+      { ...turns[0]!, runtime: 'claude', assignment: 0 },
+      { ...turns[1]!, runtime: 'codex', assignment: 1 },
+    ]);
+    inOrder(folded, ['FIRST-ANSWER', cardLabel]);
+    const between = folded.slice(folded.indexOf('FIRST-ANSWER'), folded.indexOf(cardLabel));
+    assert.ok(between.includes('</section>'), 'the card is outside the part that folds');
+    assert.ok(folded.indexOf(cardLabel) < folded.lastIndexOf('codex 实现'));
+  });
 });

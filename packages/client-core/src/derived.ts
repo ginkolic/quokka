@@ -1384,7 +1384,6 @@ export function taskTurnView(
 
   // If the task just finished and SSE delivered the new summary before GET /turns resolved,
   // surface that summary directly beneath the latest follow-up bubble with zero blank gap.
-  const first = baseTurns[0];
   const last = baseTurns.at(-1);
   const resolvedTurns =
     baseTurns.length > 1 &&
@@ -1392,7 +1391,8 @@ export function taskTurnView(
     last &&
     !last.reply &&
     task.summary &&
-    task.summary !== first?.reply
+    // Until the daemon starts a follow-up just sent, the summary is still an earlier turn's.
+    !baseTurns.slice(0, -1).some((turn) => turn.reply === task.summary)
       ? [...baseTurns.slice(0, -1), { ...last, reply: task.summary }]
       : baseTurns;
 
@@ -1711,6 +1711,21 @@ export function buildTaskSessionStream(input: {
     activeTurnNum: view.activeTurnNum,
     hasStreamingDraft,
   };
+}
+
+/**
+ * The turn whose reply the task's result cards (changes, files, sources) stay under while a newer
+ * turn has no result yet (DESIGN 4). Undefined when they belong under the newest turn.
+ */
+export function resultCardsTurn(task: Task, turns: readonly TaskSessionTurn[]): number | undefined {
+  const settled = ended(task) || Boolean(task.closure);
+  const open = turns.findIndex(({ turn, isInFlight, isWaiting, isLatest }) => {
+    if (turn.reply || turn.finishedAt) return false;
+    if (!settled) return isInFlight || isWaiting;
+    // Just sent: the page shows the turn before the daemon says the task is at work again.
+    return isLatest && Date.parse(turn.at) > Date.parse(task.updatedAt);
+  });
+  return turns[open - 1]?.turn.num;
 }
 
 /** Maximum number of recent tool steps shown inline while a task is active before folding earlier ones. */
