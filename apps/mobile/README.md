@@ -25,11 +25,12 @@ Pushes to `main` that touch the phone app or its shared packages run **Mobile OT
 
 ## Pairing & Deep Links
 
-- Open **Settings → Devices → Pair new device** on your computer and scan the QR code in the mobile app (or paste the pairing link).
+- Open **Settings → Devices & connections → Pair new device** on your computer and scan the QR code in the mobile app (or paste the pairing link).
 - Deep link scheme: `quokka://`
   - `quokka://needs-you?approval=<id>` (used by Feishu approval cards on mobile)
   - `quokka://tasks/<id>`
-  - `quokka://assistant`, `quokka://routines`, `quokka://settings`
+  - `quokka://routines`, `quokka://settings`
+  - `quokka://assistant` and `quokka://tasks` open Conversation, the home screen
   - `quokka://pair?url=<encodedPairingUrl>`
 
 ## Checks
