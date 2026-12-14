@@ -206,6 +206,53 @@ test('migrating chat_message to v20 succeeds with bound chat_attachment rows and
   assert.deepEqual(reply.about, { kind: 'message', id: String(seed.id), title: '带图消息' });
 });
 
+test('migrating to v50 keeps the conversation, reads earlier runs and takes briefs out of Needs you', (t) => {
+  const path = join(tempDir(t), 'migrate-v50.sqlite');
+  const first = Ledger.open(path);
+  const check = first.routines.create({
+    title: '看 CI',
+    kind: 'check',
+    schedule: { type: 'every', minutes: 60 },
+    text: '看看 CI',
+  });
+  first.routines.ran(check.id, { status: 'done', result: 'main 上 1 个失败' });
+  const said = first.chat.append({
+    role: 'notice',
+    body: { text: 'main 上 1 个失败', timestamp: 1 },
+    text: 'main 上 1 个失败',
+    routineId: check.id,
+    routineTitle: check.title,
+    routineKind: 'check',
+    refs: { skills: [{ id: 's', name: 's' }] },
+  });
+  first.chat.append({ role: 'notice', body: {}, text: '只给模型看', internal: true });
+  const put = (id: string, kind: 'review' | 'event') =>
+    first.needsYou.put({
+      id,
+      kind,
+      rank: 15,
+      title: id,
+      why: '',
+      createdAt: new Date().toISOString(),
+      source: 'routine',
+    });
+  put('routine:brief', 'review');
+  put('routine:reminder', 'event');
+  first.db.exec('PRAGMA user_version = 49');
+  first.close();
+
+  const migrated = Ledger.open(path);
+  t.after(() => migrated.close());
+  assert.deepEqual(migrated.chat.recent(), [said], 'earlier routine messages stay as they were');
+  assert.equal(migrated.routines.get(check.id)!.hasUnreadRun, undefined);
+  assert.equal(migrated.routines.get(check.id)!.report?.unread, false);
+  assert.equal(migrated.needsYou.get('routine:brief'), undefined);
+  assert.ok(migrated.needsYou.get('routine:reminder'));
+  const about = { kind: 'report' as const, id: `${check.id}/r`, title: '看 CI' };
+  const asked = migrated.chat.append({ role: 'user', body: {}, text: '怎么修', about });
+  assert.deepEqual(asked.about, about);
+});
+
 test('migrating v23 to v24 moves task.research.* settings into task_research, drops orphans, and survives restart', (t) => {
   const path = join(tempDir(t), 'migrate-v24.sqlite');
   const first = Ledger.open(path);

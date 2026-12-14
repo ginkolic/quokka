@@ -7,11 +7,13 @@ import {
   dismissItem,
   ended,
   groupTasks,
+  hasNewReport,
   isNoticeItem,
+  routineReports,
   taskLine,
   taskRowTime,
 } from '@quokka/client-core';
-import type { NeedsYouState } from '@quokka/client-core';
+import type { NeedsYouState, RoutineWithReport } from '@quokka/client-core';
 import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
@@ -25,6 +27,7 @@ import {
   Repeat,
   WarningCircle,
   X,
+  XCircle,
 } from '@phosphor-icons/react';
 import {
   useCallback,
@@ -59,6 +62,7 @@ import {
 } from '../lib/search.ts';
 import { useShell } from '../lib/shell-context.ts';
 import { resolveQuokkaAnchorState, shortcutLabel } from '../lib/shell-nav.ts';
+import { stripTrailingPeriod } from '../pages/report.tsx';
 import { relativeTime } from '../lib/time.ts';
 
 export type HubMode = 'closed' | 'peek' | 'full';
@@ -94,6 +98,7 @@ function anchorAriaLabel(
         : t('shell.hub.replying'));
     return t('shell.hub.ariaWorking', { summary });
   }
+  if (anchor.kind === 'new-report') return t('shell.hub.ariaNewReport');
   return state.connection === 'live' ? t('shell.hub.aria') : t('shell.hub.ariaOffline');
 }
 
@@ -219,6 +224,60 @@ function HubNoticeRow({
   );
 }
 
+/** The latest report of one routine, however often it ran: opening it reads the rest in place. */
+function HubReportRow({
+  routine,
+  now,
+  onOpen,
+}: {
+  routine: RoutineWithReport;
+  now: number;
+  onOpen: () => void;
+}) {
+  const { report } = routine;
+  const failed = report.status === 'failed';
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-row px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
+      >
+        <span className="flex size-4 shrink-0 items-center justify-center">
+          {failed ? (
+            <XCircle aria-hidden size={16} className="text-status-failed" />
+          ) : (
+            <FileText aria-hidden size={16} className="text-text-muted" />
+          )}
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span
+            className={
+              'truncate text-secondary text-text-primary ' +
+              (report.unread ? 'font-semibold' : 'font-medium')
+            }
+          >
+            {routine.title}
+          </span>
+          <span
+            className={
+              'truncate text-caption ' + (failed ? 'text-status-failed' : 'text-text-secondary')
+            }
+          >
+            {stripTrailingPeriod(report.summary)}
+          </span>
+        </span>
+        <span className="shrink-0 text-caption text-text-muted tabular-nums">
+          {report.unread && (
+            <span className="font-medium text-text-primary">{t('routines.p5.newIssue')} · </span>
+          )}
+          {relativeTime(report.at, now)}
+        </span>
+      </button>
+    </li>
+  );
+}
+
 function HubOverviewBody({
   state,
   now,
@@ -232,8 +291,9 @@ function HubOverviewBody({
   currentPlace: Place;
   onClose: () => void;
 }) {
-  const { openTaskPanel } = useShell();
+  const { openTaskPanel, openReport } = useShell();
   const { items, runningTasks, recentEnded } = useMemo(() => splitHubData(state), [state]);
+  const reports = useMemo(() => routineReports(state.routines), [state.routines]);
 
   const maxNeedsYou = compact ? 2 : 4;
   const [earlier, setEarlier] = useState(0);
@@ -242,8 +302,14 @@ function HubOverviewBody({
   const shownNeeds = items.slice(0, maxNeedsYou);
   // The full hub lists every running task: there is no separate task list to fall back on.
   const shownRunning = compact ? runningTasks.slice(0, 2) : runningTasks;
+  // Every unread report has its row; read ones only fill up to the usual four.
+  const unreadReports = reports.filter((r) => r.report.unread).length;
+  const shownReports = reports.slice(
+    0,
+    compact ? Math.min(2, unreadReports) : Math.max(4, unreadReports),
+  );
   const shownEnded =
-    compact && (shownNeeds.length > 0 || shownRunning.length > 0)
+    compact && (shownNeeds.length > 0 || shownRunning.length > 0 || shownReports.length > 0)
       ? []
       : recentEnded.slice(0, maxEnded);
 
@@ -386,9 +452,43 @@ function HubOverviewBody({
         </section>
       )}
 
+      {shownReports.length > 0 && (
+        <section aria-label={t('nav.routines')} className="flex flex-col gap-1">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="text-caption font-medium text-text-muted">{t('nav.routines')}</span>
+            {!compact && (
+              <a
+                href={PATHS.routines}
+                onClick={(event) => {
+                  onClose();
+                  onLinkClick('routines', currentPlace)(event);
+                }}
+                className="inline-flex items-center gap-0.5 text-caption font-medium text-text-secondary transition-colors hover:text-text-primary"
+              >
+                <span>{t('shell.hub.allRoutines')}</span>
+                <CaretRight aria-hidden size={12} />
+              </a>
+            )}
+          </div>
+          <ul className="flex flex-col gap-0.5">
+            {shownReports.map((routine) => (
+              <HubReportRow
+                key={routine.id}
+                routine={routine}
+                now={now}
+                onOpen={() => {
+                  onClose();
+                  openReport(routine.id, routine.report.runId, currentPlace);
+                }}
+              />
+            ))}
+          </ul>
+        </section>
+      )}
+
       {(!compact ||
         shownEnded.length > 0 ||
-        (shownNeeds.length === 0 && shownRunning.length === 0)) && (
+        (shownNeeds.length === 0 && shownRunning.length === 0 && shownReports.length === 0)) && (
         <section aria-label={t('shell.hub.recentEnded')} className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2 px-1">
             <span className="text-caption font-medium text-text-muted">
@@ -522,7 +622,7 @@ function HubSearchResults({
  * - Calm `BrandMark` at rest, `QuokkaEatingMark` + live summary when working, single amber
  *   `NeedsYouCount` badge when items wait, and quiet disconnect cue ONLY when offline/signed out.
  * - Desktop/tablet: hover ~170ms peeks in place; click or `Cmd/Ctrl+K` unfolds full pure hub
- *   (Search + Needs you + In progress + Recent ended, never Settings/Routines).
+ *   (Search + Needs you + In progress + routine reports + Recent ended, never Settings).
  * - Phone-width web: tap opens the 1:1 Right-Push Left Desk.
  */
 export function QuokkaTopBar({
@@ -547,7 +647,7 @@ export function QuokkaTopBar({
   /** The single NeedsYouCount rendered in app.tsx (DESIGN 2: one count only). */
   needsYouBadge: ReactNode;
 }) {
-  const { openTaskPanel } = useShell();
+  const { openTaskPanel, openReport } = useShell();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -557,6 +657,7 @@ export function QuokkaTopBar({
 
   const needsYouCount = state.items?.length ?? 0;
   const replying = Boolean(state.assistant?.replying);
+  const newReport = hasNewReport(state.routines);
   const anchor = useMemo(
     () =>
       resolveQuokkaAnchorState({
@@ -564,8 +665,9 @@ export function QuokkaTopBar({
         needsYouCount,
         tasks: state.tasks,
         replying,
+        newReport,
       }),
-    [state.connection, needsYouCount, state.tasks, replying],
+    [state.connection, needsYouCount, state.tasks, replying, newReport],
   );
 
   const clearTimers = useCallback(() => {
@@ -619,9 +721,13 @@ export function QuokkaTopBar({
           return;
         }
       }
+      if (item.report) {
+        openReport(item.report.routineId, item.report.runId, route.place);
+        return;
+      }
       openSearchItem(item, route.place);
     },
-    [closeHub, openTaskPanel, route.place],
+    [closeHub, openTaskPanel, openReport, route.place],
   );
 
   const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -728,7 +834,9 @@ export function QuokkaTopBar({
           {workingSummary}
         </span>
       ) : (
-        <span className="text-secondary font-medium text-text-secondary">{t('app.name')}</span>
+        <span className="text-secondary font-medium text-text-secondary">
+          {t(anchor.kind === 'new-report' ? 'shell.hub.newReport' : 'app.name')}
+        </span>
       )}
       {anchor.kind === 'needs-you' && needsYouBadge}
     </>
@@ -948,8 +1056,8 @@ export function BottomLeftSettingsButton({
 
 /**
  * Phone-width (<640px) Left Desk panel revealed by 1:1 right-push swipe or tapping top Quokka
- * (Mobile Mode C): Search + Offline notice (when disconnected) + Needs you + In progress + Recent
- * ended, anchored at bottom thumb zone by a single `⚙ 设置` row.
+ * (Mobile Mode C): Search + Offline notice (when disconnected) + Needs you + In progress + routine
+ * reports + Recent ended, anchored at bottom thumb zone by a single `⚙ 设置` row.
  */
 export function PhoneLeftDesk({
   open,
@@ -964,7 +1072,7 @@ export function PhoneLeftDesk({
   currentPlace: Place;
   onClose: () => void;
 }) {
-  const { openTaskPanel } = useShell();
+  const { openTaskPanel, openReport } = useShell();
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -995,6 +1103,10 @@ export function PhoneLeftDesk({
         openTaskPanel(taskId, currentPlace);
         return;
       }
+    }
+    if (item.report) {
+      openReport(item.report.routineId, item.report.runId, currentPlace);
+      return;
     }
     openSearchItem(item, currentPlace);
   };

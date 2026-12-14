@@ -126,7 +126,7 @@ test('the brief lists what waits, how tasks went and today’s reminders; outsid
   assert.equal(brief.summary, '1 项需要你，1 个任务完成，0 个失败');
 });
 
-test('a reminder says its text in the conversation and Needs you; a one-off then stops', async (t) => {
+test('a reminder says its text in Needs you and not in the conversation; a one-off then stops', async (t) => {
   const ledger = openLedger(t);
   const routine = ledger.routines.create(
     {
@@ -139,18 +139,17 @@ test('a reminder says its text in the conversation and Needs you; a one-off then
   );
   const scheduler = new Scheduler({ ledger, runCheck: async () => 'busy' });
   await scheduler.tick(Date.now());
-  assert.equal(ledger.chat.recent().length, 0, 'not yet');
+  assert.equal(ledger.needsYou.get(`routine:${routine.id}`), undefined, 'not yet');
   await scheduler.tick(Date.now() + 120_000);
-  const [said] = ledger.chat.recent();
-  assert.equal(said!.role, 'notice');
-  assert.equal(said!.text, '下午 3 点交周报');
-  assert.equal(said!.routineId, routine.id);
-  assert.equal(said!.routineKind, 'reminder');
+  assert.equal(ledger.chat.recent().length, 0);
   assert.equal(ledger.needsYou.get(`routine:${routine.id}`)!.title, '下午 3 点交周报');
   const after = ledger.routines.get(routine.id)!;
   assert.equal(after.lastStatus, 'done');
   assert.equal(after.enabled, false);
   assert.equal(after.nextRunAt, undefined);
+  assert.equal(after.report, undefined, 'a reminder is not a report to read');
+  assert.equal(after.hasUnreadRun, undefined);
+  assert.equal(ledger.routines.getRun(routine.id, after.lastRunId!)!.content, '下午 3 点交周报');
 });
 
 test('reminders: one-off catches up with original time noted; repeating catches up within 1h and misses past 1h', async (t) => {
@@ -195,19 +194,19 @@ test('reminders: one-off catches up with original time noted; repeating catches 
   await scheduler.tick(now);
   await scheduler.tick(now);
 
-  // Only onceLate and repeatWithin posted to chat/Needs you; repeatExpired stayed quiet.
-  const notices = ledger.chat.recent();
-  assert.equal(notices.length, 2);
-  const onceMsg = notices.find((m) => m.routineId === onceLate.id)!;
-  assert.equal(onceMsg.text, '（原定 09:00）交报销单');
+  // Only onceLate and repeatWithin reach Needs you; repeatExpired stayed quiet.
+  assert.equal(ledger.chat.recent().length, 0);
+  const said = (id: string) =>
+    ledger.routines.getRun(id, ledger.routines.get(id)!.lastRunId!)!.content;
+  assert.equal(said(onceLate.id), '（原定 09:00）交报销单');
   assert.match(ledger.needsYou.get(`routine:${onceLate.id}`)!.why, /原定 09:00/);
   const onceAfter = ledger.routines.get(onceLate.id)!;
   assert.equal(onceAfter.lastStatus, 'done');
   assert.equal(onceAfter.lastResult, '已补发提醒（原定 09:00）');
   assert.equal(onceAfter.enabled, false);
 
-  const withinMsg = notices.find((m) => m.routineId === repeatWithin.id)!;
-  assert.equal(withinMsg.text, '（原定 11:30）活动一下');
+  assert.equal(said(repeatWithin.id), '（原定 11:30）活动一下');
+  assert.match(ledger.needsYou.get(`routine:${repeatWithin.id}`)!.why, /原定 11:30/);
   const withinAfter = ledger.routines.get(repeatWithin.id)!;
   assert.equal(withinAfter.lastStatus, 'done');
   assert.ok(Date.parse(withinAfter.nextRunAt!) > now);
@@ -237,8 +236,16 @@ test('brief: catches up within 6h on the same local day, misses beyond 6h or acr
   // 5h30m late on the same day -> catches up once.
   const within = local(2026, 11, 27, 14, 30);
   await scheduler.tick(within);
-  assert.equal(ledger.routines.get(briefSameDay.id)!.lastStatus, 'done');
-  assert.equal(ledger.chat.recent().length, 1);
+  const sent = ledger.routines.get(briefSameDay.id)!;
+  assert.equal(sent.lastStatus, 'done');
+  assert.equal(sent.report?.unread, true);
+  assert.equal(sent.report?.runId, sent.lastRunId);
+  assert.equal(
+    ledger.needsYou.get(`routine:${briefSameDay.id}`),
+    undefined,
+    'a brief asks nothing',
+  );
+  assert.equal(ledger.chat.recent().length, 0);
 
   // Next day 09:00 missed until 16:00 (7h late) -> skipped as missed; lastRunAt stays at 09:00.
   const tooLate = local(2026, 11, 28, 16, 0);
@@ -247,7 +254,7 @@ test('brief: catches up within 6h on the same local day, misses beyond 6h or acr
   assert.equal(afterLate.lastStatus, 'missed');
   assert.equal(Date.parse(afterLate.lastRunAt!), local(2026, 11, 28, 9, 0));
   assert.equal(Date.parse(afterLate.nextRunAt!), local(2026, 11, 29, 9, 0));
-  assert.equal(ledger.chat.recent().length, 1, 'no stale brief sent');
+  assert.equal(afterLate.report?.runId, sent.lastRunId, 'the unread brief still shows');
 
   // Late-night brief crossing midnight (23:00 -> next day 00:30, only 1.5h late) -> missed.
   const nightBrief = ledger.routines.create(
@@ -261,10 +268,9 @@ test('brief: catches up within 6h on the same local day, misses beyond 6h or acr
   );
   await scheduler.tick(local(2026, 11, 28, 0, 30));
   assert.equal(ledger.routines.get(nightBrief.id)!.lastStatus, 'missed');
-  assert.equal(ledger.chat.recent().length, 1, 'crossing midnight skips brief');
 });
 
-test('checks: fail closed past 10m grace; one-off check posts quiet missed notice and can still run manually', async (t) => {
+test('checks: fail closed past 10m grace; a missed one-off check asks in Needs you and can still run manually', async (t) => {
   const ledger = openLedger(t);
   const base = local(2026, 11, 27, 10, 0);
   const withinCheck = ledger.routines.create(
@@ -322,14 +328,11 @@ test('checks: fail closed past 10m grace; one-off check posts quiet missed notic
   assert.equal(onceAfter.lastStatus, 'missed');
   assert.equal(onceAfter.enabled, false);
   assert.equal(onceAfter.nextRunAt, undefined);
-  const [missedNotice] = ledger.chat.recent();
-  assert.equal(missedNotice!.role, 'notice');
-  assert.equal(
-    missedNotice!.routineId,
-    undefined,
-    'renders as a visible inline notice, not folded',
+  assert.equal(ledger.chat.recent().length, 0);
+  assert.match(
+    ledger.routines.getRun(onceExpired.id, onceAfter.lastRunId!)!.content,
+    /原定 09:00 的定时检查「检查发布窗口」在离线期间错过了/,
   );
-  assert.match(missedNotice!.text, /原定 09:00 的定时检查「检查发布窗口」在离线期间错过了/);
   const missedItem = ledger.needsYou.get(`routine:${onceExpired.id}`)!;
   assert.equal(missedItem.url, '/routines');
   assert.match(missedItem.why, /原定 09:00/);
@@ -363,9 +366,9 @@ test('scheduler waits for its startup settle delay before the first tick', async
   t.after(() => scheduler.stop());
   scheduler.start();
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(ledger.chat.recent().length, 0, 'does not fire immediately on startup');
+  assert.equal(ledger.needsYou.list().length, 0, 'does not fire immediately on startup');
   await new Promise((r) => setTimeout(r, 120));
-  assert.equal(ledger.chat.recent().length, 1, 'fires once the settle delay passes');
+  assert.equal(ledger.needsYou.list().length, 1, 'fires once the settle delay passes');
 });
 
 /** A daemon with an assistant on pi's faux provider and routines checked often. */
@@ -439,12 +442,10 @@ test('the Routines API: the brief’s time is kept or changed, it runs on reques
   assert.equal(paused.enabled, false);
 
   assert.equal((await call('POST', `/routines/${brief!.id}/run`)).status, 200);
-  const said = await until(() =>
-    running.assistant.view().messages.find((m) => m.routineId === brief!.id),
-  );
-  assert.match(said.routineTitle!, /^\d+月\d+日的早报$/);
-  assert.equal(said.routineKind, 'brief');
-  assert.equal(running.ledger.needsYou.get(`routine:${brief!.id}`)!.kind, 'review');
+  const report = await until(() => running.ledger.routines.get(brief!.id)!.report);
+  assert.equal(report.unread, true);
+  assert.equal(running.assistant.view().messages.length, 0);
+  assert.equal(running.ledger.needsYou.get(`routine:${brief!.id}`), undefined);
 
   assert.equal((await call('DELETE', `/routines/${brief!.id}`)).status, 204);
   assert.deepEqual(await (await call('GET', '/routines')).json(), []);
@@ -503,7 +504,7 @@ test('the assistant can delete the daily brief once the user approves it on a ca
   assert.equal(running.ledger.needsYou.get(BRIEF_CONFIRM_ID), undefined);
 });
 
-test('a check runs with nobody watching: a card it raises expires, and the conversation says so', async (t) => {
+test('a check runs with nobody watching: a card it raises expires, and its report says so', async (t) => {
   const { running, script, until } = await setup(t);
   // The model is set up, so the default would be Auto; this is about a card nobody answers.
   running.gate.setMode('ask');
@@ -523,16 +524,155 @@ test('a check runs with nobody watching: a card it raises expires, and the conve
     { title: '看 CI', kind: 'check', schedule: { type: 'every', minutes: 60 }, text: '看看 CI' },
     Date.now() - 3_600_000,
   );
+  const report = () => {
+    const runId = running.ledger.routines.get(routine.id)!.lastRunId;
+    return runId ? running.ledger.routines.getRun(routine.id, runId) : undefined;
+  };
   const expired = await until(() =>
-    running.assistant.view().messages.find((m) => m.text.includes('卡片已过期')),
+    report()?.content.includes('卡片已过期') ? report() : undefined,
   );
-  assert.equal(expired.text, '开始任务「x」没有执行：当时没人确认，卡片已过期。');
+  assert.equal(
+    expired.content,
+    '已请求开任务，等确认。\n\n开始任务「x」没有执行：当时没人确认，卡片已过期。',
+  );
+  assert.equal(expired.unread, true);
   assert.equal(running.ledger.tasks.list().length, 0);
   const ran = running.ledger.routines.get(routine.id)!;
   assert.equal(ran.lastStatus, 'done');
   assert.equal(ran.lastResult, '已请求开任务，等确认。');
-  const trigger = running.assistant.view().messages.find((m) => m.routineId === routine.id);
-  assert.equal(trigger?.routineKind, 'check');
+  assert.equal(running.assistant.view().messages.length, 0, 'nothing in the conversation');
+});
+
+test('a check runs beside the conversation, which never shows it or waits for it', async (t) => {
+  const { running, script, until } = await setup(t);
+  const replying: boolean[] = [];
+  const stop = running.ledger.events.subscribe((event) => {
+    if (event.data.type === 'assistant.replying') replying.push(event.data.replying);
+  });
+  t.after(stop);
+  let finish!: () => void;
+  const held = new Promise<void>((resolve) => (finish = resolve));
+  const answer = async (context: { messages: unknown }) => {
+    if (!JSON.stringify(context.messages).includes('Nobody is watching'))
+      return fauxAssistantMessage([fauxText('在的。')]);
+    await held;
+    return fauxAssistantMessage([fauxText('CI 都通过了。')]);
+  };
+  script(answer, answer);
+  const routine = running.ledger.routines.create(
+    { title: '看 CI', kind: 'check', schedule: { type: 'every', minutes: 60 }, text: '看看 CI' },
+    Date.now() - 3_600_000,
+  );
+  await until(() => running.ledger.routines.get(routine.id)!.running);
+  assert.equal(running.assistant.isReplying(), false);
+  assert.deepEqual(replying, []);
+
+  await running.assistant.send('在吗');
+  await running.assistant.whenIdle();
+  assert.equal(running.assistant.view().messages.at(-1)!.text, '在的。');
+  assert.equal(running.ledger.routines.get(routine.id)!.running, true, 'the check goes on');
+
+  finish();
+  const done = await until(() => running.ledger.routines.get(routine.id)!.report);
+  assert.equal(done.summary, 'CI 都通过了。');
+  assert.equal(done.unread, true);
+  assert.deepEqual(
+    running.assistant.view().messages.map((m) => m.text),
+    ['在吗', '在的。'],
+  );
+});
+
+test('a failed check says why in its report', async (t) => {
+  const { running, script } = await setup(t);
+  script(fauxAssistantMessage([], { stopReason: 'error', errorMessage: '429 rate limited' }));
+  const routine = running.ledger.routines.create({
+    title: '看 CI',
+    kind: 'check',
+    schedule: { type: 'every', minutes: 60 },
+    text: '看看 CI',
+    quietWhenOk: true,
+  });
+  const outcome = await running.assistant.runRoutine(routine);
+  assert.ok(outcome !== 'busy');
+  assert.equal(outcome.status, 'failed');
+  assert.match(outcome.result, /^助手没能完成这次检查：.*429 rate limited/);
+  assert.equal(running.assistant.view().messages.length, 0);
+});
+
+test('the assistant hears of new reports with the next message, and a message can ask about one', async (t) => {
+  const { running, call, script } = await setup(t);
+  const { ledger } = running;
+  const routine = ledger.routines.create({
+    title: '依赖巡检',
+    kind: 'check',
+    schedule: { type: 'every', minutes: 60 },
+    text: '看依赖有没有漏洞',
+  });
+  ledger.routines.ran(routine.id, { status: 'done', result: '第一轮：没有问题' });
+  ledger.routines.ran(routine.id, {
+    status: 'done',
+    result: '发现 1 个高危依赖\n\nleft-pad 需要升级到 2.0。',
+  });
+  const runId = ledger.routines.get(routine.id)!.lastRunId!;
+  const seen: string[] = [];
+  const reply = (context: { messages: unknown }) => {
+    seen.push(JSON.stringify(context.messages));
+    return fauxAssistantMessage([fauxText('好。')]);
+  };
+
+  script(reply, reply, reply);
+  await running.assistant.send('早');
+  await running.assistant.whenIdle();
+  assert.match(seen[0]!, /\[reports\]/);
+  assert.match(seen[0]!, /发现 1 个高危依赖/);
+  assert.doesNotMatch(seen[0]!, /第一轮/, 'only the newest of each routine');
+  assert.equal(running.assistant.view().messages[0]!.text, '早');
+
+  const sent = await call('POST', '/assistant/messages', {
+    text: '帮我看看怎么升',
+    about: { report: { routineId: routine.id, runId } },
+  });
+  assert.equal(sent.status, 200);
+  await running.assistant.whenIdle();
+  const asked = running.assistant.view().messages.find((m) => m.text === '帮我看看怎么升')!;
+  assert.equal(asked.about?.kind, 'report');
+  assert.equal(asked.about?.id, `${routine.id}/${runId}`);
+  assert.match(asked.about!.title, /^依赖巡检 · \d+月\d+日 \d\d:\d\d$/);
+  assert.match(seen[1]!, /left-pad 需要升级到 2\.0/);
+  assert.equal(seen[1]!.split('new routine reports since').length, 2, 'noted once');
+
+  const missing = await call('POST', '/assistant/messages', {
+    text: '这个呢',
+    about: { report: { routineId: routine.id, runId: 'gone' } },
+  });
+  assert.equal(missing.status, 400);
+  const bad = await call('POST', '/assistant/messages', { text: 'x', about: { report: null } });
+  assert.equal(bad.status, 400);
+});
+
+test('a later quiet run never buries an unread report; reading the newest catches up the older ones', (t) => {
+  const ledger = openLedger(t);
+  const check = ledger.routines.create({
+    title: '看 CI',
+    kind: 'check',
+    schedule: { type: 'every', minutes: 60 },
+    text: '看看 CI',
+    quietWhenOk: true,
+  });
+  const at = Date.now();
+  ledger.routines.ran(check.id, { status: 'failed', result: '超时' }, at);
+  ledger.routines.ran(check.id, { status: 'done', result: 'main 上 1 个失败' }, at + 1000);
+  ledger.routines.ran(check.id, { status: 'done', result: '没有变化', quiet: true }, at + 2000);
+  const after = ledger.routines.get(check.id)!;
+  assert.equal(after.lastResult, '没有变化');
+  assert.equal(after.hasUnreadRun, true);
+  assert.equal(after.report!.summary, 'main 上 1 个失败');
+
+  ledger.routines.markRunRead(check.id, after.report!.runId);
+  const read = ledger.routines.get(check.id)!;
+  assert.equal(read.hasUnreadRun, undefined, 'the earlier failure is caught up too');
+  assert.equal(read.report!.summary, '没有变化');
+  assert.equal(read.report!.quiet, true);
 });
 
 test('a check waits while the assistant is replying to the user, and tries again later', async (t) => {
@@ -788,7 +928,7 @@ test('parseQuietCheckReply strips [QUIET] markers and keeps genuine findings non
   });
 });
 
-test('quiet-when-OK check suppresses chat and unread badge when quiet, alerts visibly on change, and never silences failures', async (t) => {
+test('quiet-when-OK check marks no new report when quiet, marks one on change, and never silences failures', async (t) => {
   const faux = fauxProvider({ provider: 'faux-quiet-routine' });
   const models = createModels();
   models.setProvider(faux.provider);
@@ -868,7 +1008,7 @@ test('quiet-when-OK check suppresses chat and unread badge when quiet, alerts vi
   assert.equal(quietRuns.runs[0]!.quiet, true);
   assert.equal(quietRuns.runs[0]!.unread, false);
 
-  // 2. Non-quiet finding: posts ONE visible routine notice in chat and marks run unread.
+  // 2. Non-quiet finding: a new report, still nothing in the conversation.
   faux.setResponses([
     fauxAssistantMessage([fauxText('发现 2 条高优客户反馈，需要你确认处理方式。')]),
   ]);
@@ -879,10 +1019,7 @@ test('quiet-when-OK check suppresses chat and unread badge when quiet, alerts vi
     assert.equal(alertOutcome.quiet, false);
     running.ledger.routines.ran(check.id, alertOutcome);
   }
-  const chatAfterAlert = running.ledger.chat.recent();
-  assert.equal(chatAfterAlert.length, beforeChatCount + 1);
-  assert.equal(chatAfterAlert.at(-1)!.routineId, check.id);
-  assert.equal(chatAfterAlert.at(-1)!.text, '发现 2 条高优客户反馈，需要你确认处理方式。');
+  assert.equal(running.ledger.chat.recent().length, beforeChatCount);
   const afterAlert = running.ledger.routines.get(check.id)!;
   assert.equal(afterAlert.hasUnreadRun, true);
   const alertRuns = running.ledger.routines.listRuns(check.id)!;

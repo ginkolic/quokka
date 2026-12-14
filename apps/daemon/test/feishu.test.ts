@@ -356,12 +356,16 @@ test('the bound person talks to the assistant; replies come back only to what th
   assert.equal(feishu.sent.length, count);
 
   // A reminder always comes.
-  running.ledger.chat.append({
-    role: 'notice',
-    body: { text: '该交周报了', timestamp: Date.now() },
+  const reminder = running.ledger.routines.create({
+    title: '周报',
+    kind: 'reminder',
+    schedule: { type: 'daily', time: '17:00', days: [5], weekdays: false },
     text: '该交周报了',
-    routineId: 'r1',
-    routineTitle: '周报',
+  });
+  running.ledger.routines.ran(reminder.id, {
+    status: 'done',
+    result: '已提醒',
+    content: '该交周报了',
   });
   await until(() => feishu.sent.some((m) => m.text === '该交周报了'));
 });
@@ -583,14 +587,18 @@ test('Feishu native replies map parent_id to the referenced Quokka message or ap
   const { running, feishu, until, script } = await bound(t);
 
   // 1. A brief arrives in Feishu; user replies natively to that Feishu message.
-  const brief = running.ledger.chat.append({
-    role: 'notice',
-    body: { text: '早报：今天有 2 个失败的 CI 需要处理。', timestamp: Date.now() },
-    text: '早报：今天有 2 个失败的 CI 需要处理。',
-    routineId: 'r-brief',
-    routineTitle: '早报',
-    routineKind: 'brief',
+  const brief = running.ledger.routines.create({
+    title: '早报',
+    kind: 'brief',
+    schedule: { type: 'daily', time: '09:00', weekdays: true },
+    text: '',
   });
+  running.ledger.routines.ran(brief.id, {
+    status: 'done',
+    result: '2 项需要你',
+    content: '早报：今天有 2 个失败的 CI 需要处理。',
+  });
+  const briefRun = running.ledger.routines.get(brief.id)!.lastRunId!;
   await until(() => feishu.sent.some((m) => m.text?.includes('2 个失败的 CI')));
   const feishuBriefId = feishu.sent.find((m) => m.text?.includes('2 个失败的 CI'))!.id;
 
@@ -609,8 +617,8 @@ test('Feishu native replies map parent_id to the referenced Quokka message or ap
   });
   await until(() => feishu.sent.some((m) => m.text === '好的，我来先看这两个 CI。'));
   const userReply = running.ledger.chat.recent().find((m) => m.text === '先看第一个');
-  assert.equal(userReply?.about?.kind, 'message');
-  assert.equal(userReply?.about?.id, String(brief.id));
+  assert.equal(userReply?.about?.kind, 'report');
+  assert.equal(userReply?.about?.id, `${brief.id}/${briefRun}`);
   assert.match(seenPrompt, /2 个失败的 CI/);
 
   // 2. An approval card arrives in Feishu; user replies natively to the card to ask a question.
@@ -838,7 +846,7 @@ test('Feishu falls back to http(s)-only card links when custom quokka:// scheme 
   await asked;
 });
 
-test('Feishu suppresses check-routine trigger prompt and delivers check report & missed check notice', async (t) => {
+test('Feishu delivers check reports in full from their run records, and a missed one-off check', async (t) => {
   const { running, feishu, until, script } = await bound(t, { enableMarkdown: true });
   // Put conversation on Web so `here` is false.
   script(fauxAssistantMessage([fauxText('网页端收到。')]));
@@ -854,7 +862,12 @@ test('Feishu suppresses check-routine trigger prompt and delivers check report &
     text: '检查所有仓库是否有失败的 CI 并总结',
   });
   script(fauxAssistantMessage([fauxText('## 巡检结果\n全部 CI 均通过。')]));
-  await running.assistant.runRoutine(routine);
+  const run = async (check: typeof routine) => {
+    const outcome = await running.assistant.runRoutine(check);
+    assert.ok(outcome !== 'busy');
+    running.ledger.routines.ran(check.id, outcome);
+  };
+  await run(routine);
   await until(() => feishu.sent.some((m) => m.text?.includes('全部 CI 均通过')));
   assert.equal(
     feishu.sent.some((m) => m.text?.includes('检查所有仓库是否有失败的 CI')),
@@ -874,27 +887,33 @@ test('Feishu suppresses check-routine trigger prompt and delivers check report &
   });
   feishu.sent.length = 0;
   script(fauxAssistantMessage([fauxText('[QUIET] 一切正常。')]));
-  await running.assistant.runRoutine(quietRoutine);
+  await run(quietRoutine);
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(feishu.sent.length, 0, 'quiet-when-OK normal run stays silent in Feishu');
 
   script(fauxAssistantMessage([fauxText('发现 1 条线上 5xx 告警。')]));
-  await running.assistant.runRoutine(quietRoutine);
+  await run(quietRoutine);
   await until(() => feishu.sent.some((m) => m.text?.includes('发现 1 条线上 5xx 告警')));
   assert.equal(
     feishu.sent.find((m) => m.text?.includes('发现 1 条线上 5xx 告警'))?.markdown?.title,
     '线上异常巡检',
   );
 
-  // Missed one-off check notice (routineKind: 'check', routineId: undefined) also reaches Feishu.
-  running.ledger.chat.append({
-    role: 'notice',
-    body: { text: '原定 09:00 的定时检查「发布检查」在离线期间错过了。', timestamp: Date.now() },
-    text: '原定 09:00 的定时检查「发布检查」在离线期间错过了。',
-    routineTitle: '发布检查',
-    routineKind: 'check',
+  // A missed slot of a repeating check is not worth a message; a missed one-off check is.
+  const missedAt = Date.now() - 3_600_000;
+  const once = running.ledger.routines.create({
+    title: '发布检查',
+    kind: 'check',
+    schedule: { type: 'once', at: new Date(missedAt).toISOString() },
+    text: '看发布状态',
   });
-  await until(() => feishu.sent.some((m) => m.text?.includes('在离线期间错过了')));
+  running.ledger.routines.missed(quietRoutine.id, missedAt, '离线期间错过，已跳过');
+  running.ledger.routines.missed(once.id, missedAt, '未自动运行', Date.now(), '发布检查错过了。');
+  await until(() => feishu.sent.some((m) => m.text?.includes('发布检查错过了')));
+  assert.equal(
+    feishu.sent.some((m) => m.text?.includes('已跳过')),
+    false,
+  );
 });
 
 test('Feishu deduplicates messageId, shows Typing reaction, supports file uploads, and cleans orphan attachments', async (t) => {

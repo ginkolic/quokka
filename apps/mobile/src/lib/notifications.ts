@@ -1,7 +1,8 @@
 // Pure mobile push & lock-screen notification rules (README §4.4 #7, §5.3 PhoneNotify; #118).
 // Push transport (APNs / FCM) is not built yet (PRODUCT §9, README §6.2.6); this module defines
-// the decision-only filter, quiet-hours ("夜里先攒着", 22:00–08:00) batching queue, lock-screen
+// the decisions-and-reminders filter, quiet-hours ("夜里先攒着", 22:00–08:00) batching queue, lock-screen
 // copy formatting, and open-only routing contract so delivery plugs straight into these rules.
+import { isReminderItem } from '@quokka/client-core';
 import type { Approval, Event, NeedsYouItem } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 
@@ -34,7 +35,7 @@ export type MobileDecisionRoute =
 
 export interface MobilePushPayload {
   id: string;
-  kind: 'approval' | 'question';
+  kind: 'approval' | 'question' | 'reminder';
   title: string;
   body: string;
   route: MobileDecisionRoute;
@@ -56,9 +57,12 @@ export function mobileDecisionRoute(approvalId?: string): MobileDecisionRoute {
     : { pathname: '/needs-you' };
 }
 
+/** A reminder fires every time it is due, under the same item id, so the moment is in its key. */
+const reminderKey = (item: NeedsYouItem): string => `ny:${item.id}@${item.createdAt}`;
+
 /**
- * Only items that require the user's decision (approvals and questions) are pushed to the phone.
- * Routine reports (`review`), passive event feeds (`event`), and finished or failed tasks are
+ * Items that require the user's decision (approvals and questions) are pushed to the phone, and so
+ * are reminders, which the user asked for (see `isReminderItem`). Routine reports, passive event feeds (`event`), and finished or failed tasks are
  * never pushed by default (README §4.4 #7, PhoneNotify).
  */
 export function isPushableDecisionItem(
@@ -156,7 +160,7 @@ export class MobilePushScheduler {
     this.pendingApprovals.clear();
     for (const item of items) {
       this.items.set(item.id, item);
-      this.notified.add(`ny:${item.id}`);
+      this.notified.add(isReminderItem(item) ? reminderKey(item) : `ny:${item.id}`);
       if (item.approvalId) {
         this.notified.add(`approval:${item.approvalId}`);
       }
@@ -189,6 +193,7 @@ export class MobilePushScheduler {
         const item = data.item;
         const alreadyKnown = this.items.has(item.id);
         this.items.set(item.id, item);
+        if (isReminderItem(item)) return this.dispatchReminder(item, now);
         if (alreadyKnown || !isPushableDecisionItem(item)) {
           return { deliverNow: [], deferred: [] };
         }
@@ -211,7 +216,9 @@ export class MobilePushScheduler {
           this.pendingApprovals.delete(removed.approvalId);
           this.dropDeferredByApprovalId(removed.approvalId);
         }
-        this.dropDeferredById(`ny:${data.id}`);
+        this.dropDeferredById(
+          removed && isReminderItem(removed) ? reminderKey(removed) : `ny:${data.id}`,
+        );
         return { deliverNow: [], deferred: [] };
       }
       default:
@@ -257,6 +264,24 @@ export class MobilePushScheduler {
       createdAt: approval.createdAt || item.createdAt,
     };
     return this.enqueueOrDeliver(payload, now);
+  }
+
+  private dispatchReminder(item: NeedsYouItem, now: Date): MobilePushStepResult {
+    const key = reminderKey(item);
+    if (this.notified.has(key)) return { deliverNow: [], deferred: [] };
+    this.notified.add(key);
+    return this.enqueueOrDeliver(
+      {
+        id: key,
+        kind: 'reminder',
+        title: t('notify.reminderTitle', { what: item.title }),
+        body: item.why.trim(),
+        route: mobileDecisionRoute(),
+        actions: [{ kind: 'open', label: t('notify.actionOpen') }],
+        createdAt: item.createdAt,
+      },
+      now,
+    );
   }
 
   private dispatchQuestion(item: NeedsYouItem, now: Date): MobilePushStepResult {

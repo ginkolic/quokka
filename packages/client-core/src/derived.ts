@@ -1080,6 +1080,7 @@ const THINKING_PHASE_TOOLS = new Set([
   'list_audit',
   'list_grants',
   'read_memory',
+  'read_routine_report',
   'list_skills',
   'read_skill',
 ]);
@@ -1301,11 +1302,64 @@ export function routineMessageKind(
 
 const MESSAGE_QUOTE_MAX = 72;
 
+/** A report's id in a `ChatAbout`: `<routineId>/<runId>`. */
+export const reportRefId = (routineId: string, runId: string): string => `${routineId}/${runId}`;
+
+export function parseReportRef(id: string): { routineId: string; runId: string } {
+  const cut = id.indexOf('/');
+  return cut < 0
+    ? { routineId: id, runId: '' }
+    : { routineId: id.slice(0, cut), runId: id.slice(cut + 1) };
+}
+
+/** A routine report as what a message is about; the daemon names it the same way. */
+export function reportAbout(routine: Pick<Routine, 'id' | 'title'>, runId: string, at: string) {
+  const date = new Date(at);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return {
+    kind: 'report',
+    id: reportRefId(routine.id, runId),
+    title: t('routine.report.title', {
+      title: routine.title,
+      month: date.getMonth() + 1,
+      day: date.getDate(),
+      time: `${pad(date.getHours())}:${pad(date.getMinutes())}`,
+    }),
+  } satisfies ChatAbout;
+}
+
+/**
+ * A reminder whose time has come. Along with decisions it is the only thing that sends a system
+ * notification (PRODUCT 3.3); a check that was missed only waits in Needs you.
+ */
+export const isReminderItem = (item: NeedsYouItem): boolean =>
+  item.source === 'routine' && item.kind === 'event' && item.url === '/assistant';
+
+export type RoutineWithReport = Routine & { report: NonNullable<Routine['report']> };
+
+/**
+ * The routines that show in the Quokka panel (DESIGN 2), one row each however often they ran:
+ * reports not read yet first, then the newest. A paused or finished one stays until it is read.
+ */
+export function routineReports(routines: readonly Routine[] | undefined): RoutineWithReport[] {
+  return (routines ?? [])
+    .filter((r): r is RoutineWithReport => Boolean(r.report && (r.enabled || r.report.unread)))
+    .sort(
+      (a, b) =>
+        Number(b.report.unread) - Number(a.report.unread) || b.report.at.localeCompare(a.report.at),
+    );
+}
+
+/** Whether a report came that nobody has opened on any device. It is never counted (DESIGN 2). */
+export const hasNewReport = (routines: readonly Routine[] | undefined): boolean =>
+  (routines ?? []).some((r) => r.report?.unread === true);
+
 /** Convert a UI `ChatAbout` reference into the wire shape accepted by `POST /assistant/messages`. */
 export function chatAboutRef(about: ChatAbout): NonNullable<NewChatMessage['about']> {
   if (about.kind === 'approval') return { approvalId: about.id };
   if (about.kind === 'task') return { taskId: about.id };
   if (about.kind === 'message') return { messageId: Number(about.id) };
+  if (about.kind === 'report') return { report: parseReportRef(about.id) };
   return { itemId: about.id };
 }
 

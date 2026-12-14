@@ -722,6 +722,15 @@ export async function seedPreviewData(
     trend.id,
     {
       status: 'done',
+      result:
+        'minimind 进了前十，其余名次没怎么变\n\nminimind 12 → 8，日增 683。来源：github.com/trending',
+    },
+    atToday(35, 9) - DAY,
+  );
+  ledger.routines.ran(
+    trend.id,
+    {
+      status: 'done',
       result: [
         '榜单没有新面孔，diagram-design 一天升了 5 位',
         '',
@@ -766,10 +775,15 @@ export async function seedPreviewData(
       kind: 'check',
       schedule: { type: 'every', minutes: 480 },
       text: '检查 acme/web 主要依赖是否有安全补丁或小版本更新',
+      quietWhenOk: true,
     },
     now - 10 * DAY,
   );
-  ledger.routines.ran(deps.id, { status: 'done', result: '没有变化。' }, atToday(45, 8));
+  ledger.routines.ran(
+    deps.id,
+    { status: 'done', result: '没有变化。', quiet: true },
+    atToday(45, 8),
+  );
 
   const security = ledger.routines.create(
     {
@@ -973,18 +987,8 @@ export async function seedPreviewData(
     ledger.audit.settle(id, 'done', undefined, ts + 500);
   }
 
-  // 8. Conversation history: daily brief + vector DB Q&A linking to the research task.
-  ledger.chat.append(
-    {
-      role: 'assistant',
-      body: { role: 'assistant', content: '完成 2 个任务，没有失败；1 个分支推送待批准。' },
-      text: '完成 2 个任务，没有失败；1 个分支推送待批准。',
-      routineId: brief.id,
-      routineTitle: brief.title,
-      routineKind: 'brief',
-    },
-    atToday(25, 10),
-  );
+  // 8. Conversation history: vector DB Q&A linking to the research task. Routine results are not
+  // part of it (PRODUCT 3.3).
   const questionText = '帮我看看本地向量数据库选哪个比较省心，比如 sqlite-vec、LanceDB、Qdrant。';
   ledger.chat.append(
     {

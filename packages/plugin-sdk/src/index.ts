@@ -11,6 +11,8 @@ import type {
   EffectKind,
   NeedsYouItem,
   NewChatMessage,
+  Routine,
+  RoutineRun,
   SourceStatus,
 } from '@quokka/protocol';
 
@@ -185,10 +187,15 @@ export interface PluginBinding {
   claim(text: string, who: BoundPerson): boolean;
 }
 
-/** What happens in the conversation and on approval cards, for a chat channel. */
+/**
+ * What happens in the conversation, on approval cards and in routines, for a chat channel. A
+ * routine's result is a `report` and never a message (PRODUCT 3.3); runs of a quiet-when-OK check
+ * that found nothing are left out.
+ */
 export type ChannelUpdate =
   | { kind: 'message'; message: ChatMessage; fromChannel?: boolean }
   | { kind: 'approval'; approval: Approval }
+  | { kind: 'report'; routine: Routine; run: RoutineRun }
   | { kind: 'replying'; replying: boolean };
 
 /** Raw image or file bytes a chat channel passes into the main assistant's conversation. */
@@ -217,7 +224,7 @@ export interface Conversation {
   ): Promise<ChatMessage>;
   /** Read a stored conversation attachment (e.g. an assistant-generated image or file) by id. */
   readAttachment?(id: string): { meta: ChatAttachment; bytes: Uint8Array } | undefined;
-  /** Hear every new message, replying state change, and card change from now on. Returns the function that stops. */
+  /** Hear every new message, replying state change, card change and routine report from now on. Returns the function that stops. */
   subscribe(listener: (update: ChannelUpdate) => void): () => void;
 }
 

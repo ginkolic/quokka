@@ -930,6 +930,8 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
       scrollRef: { current: null },
       openTaskPanel: () => {},
       closeTaskPanel: () => {},
+      openReport: () => {},
+      askAbout: () => {},
     };
 
     // 1. Task panel closed: inline sticky desktop outline renders; compact bar stays hidden on desktop.

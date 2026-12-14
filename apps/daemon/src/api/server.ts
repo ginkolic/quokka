@@ -933,7 +933,13 @@ function assistantRoutes(
             ids = attachmentIds as string[];
           }
           const ref = about as
-            | { approvalId?: unknown; itemId?: unknown; taskId?: unknown; messageId?: unknown }
+            | {
+                approvalId?: unknown;
+                itemId?: unknown;
+                taskId?: unknown;
+                messageId?: unknown;
+                report?: { routineId?: unknown; runId?: unknown } | null;
+              }
             | undefined;
           const id = (value: unknown) =>
             value === undefined || (typeof value === 'string' && value.length <= 200);
@@ -947,7 +953,12 @@ function assistantRoutes(
               !id(ref!.approvalId) ||
               !id(ref!.itemId) ||
               !id(ref!.taskId) ||
-              !msgId(ref!.messageId))
+              !msgId(ref!.messageId) ||
+              (ref!.report !== undefined &&
+                (typeof ref!.report?.routineId !== 'string' ||
+                  typeof ref!.report.runId !== 'string' ||
+                  !id(ref!.report.routineId) ||
+                  !id(ref!.report.runId))))
           )
             return problem(res, 400, t('assistant.badMessage'));
           const rawRefs = refs as
@@ -991,6 +1002,10 @@ function assistantRoutes(
                   ...(typeof ref.itemId === 'string' ? { itemId: ref.itemId } : {}),
                   ...(typeof ref.taskId === 'string' ? { taskId: ref.taskId } : {}),
                   ...(typeof ref.messageId === 'number' ? { messageId: ref.messageId } : {}),
+                  ...(typeof ref.report?.routineId === 'string' &&
+                  typeof ref.report.runId === 'string'
+                    ? { report: { routineId: ref.report.routineId, runId: ref.report.runId } }
+                    : {}),
                 },
                 ids,
                 parsedRefs,

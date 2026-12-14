@@ -35,6 +35,8 @@ export interface SearchItem {
   searchText: string;
   /** The message a chat result stands for; opening the result shows it. */
   messageId?: number;
+  /** The report a result stands for, so it can open beside the page. */
+  report?: { routineId: string; runId: string };
 }
 
 /** Open a result: its page and, for a message, the place in the conversation where it was said. */
@@ -135,6 +137,7 @@ function buildReportItems(routines: readonly Routine[], now: number): SearchItem
     .sort((a, b) => (b.lastRunAt ?? b.createdAt).localeCompare(a.lastRunAt ?? a.createdAt))
     .map((routine) => {
       const result = routine.lastResult ?? '';
+      const runId = routine.lastRunId ?? routine.lastRunAt ?? 'latest';
       const rawLine = firstLine(result);
       const headline = stripTrailingPeriod(
         (rawLine ? routinePreview(rawLine) : undefined) ?? (rawLine || routine.title),
@@ -145,10 +148,8 @@ function buildReportItems(routines: readonly Routine[], now: number): SearchItem
         title: headline,
         detail: routine.title,
         when: routine.lastRunAt ? dayAndTime(routine.lastRunAt, now) : '',
-        targetPath: routineReportPath(
-          routine.id,
-          routine.lastRunId ?? routine.lastRunAt ?? 'latest',
-        ),
+        targetPath: routineReportPath(routine.id, runId),
+        report: { routineId: routine.id, runId },
         searchText: [routine.title, result].join(' '),
       };
     });

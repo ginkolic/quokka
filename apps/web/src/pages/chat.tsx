@@ -29,6 +29,7 @@ import {
   resolveConversationActivities,
   resolveConversationTaskCards,
   resolveLiveReplyPhase,
+  parseReportRef,
   routineMessageKind,
   sendMessage,
   stopReply,
@@ -91,6 +92,7 @@ import { ApprovalCard } from '../components/approval-card.tsx';
 import { ChatActivityGroup, ConversationLiveIndicator } from '../components/chat-activity.tsx';
 import {
   Composer,
+  onComposerAbout,
   setAssistantPrefill,
   takeAssistantPrefill,
   useComposerSkills,
@@ -160,7 +162,14 @@ import {
 } from '../lib/task-handoff.ts';
 import { isImageChatAttachment } from '../lib/image.ts';
 import { formatPoliteAnnouncement } from '../lib/live-announce.ts';
-import { navigateTo, onLinkClick, PATHS, settingsPath, taskPath } from '../lib/router.ts';
+import {
+  navigateTo,
+  onLinkClick,
+  PATHS,
+  routineReportPath,
+  settingsPath,
+  taskPath,
+} from '../lib/router.ts';
 import { removeSettledCard, useSettledCards } from '../lib/settled-cards.ts';
 import { useShell } from '../lib/shell-context.ts';
 import { markChatSeen } from '../lib/since-left-seen.ts';
@@ -325,7 +334,7 @@ function AboutLine({
   canJump?: boolean;
   onJumpToMessage?: (messageId: number) => void;
 }) {
-  const { openTaskPanel } = useShell();
+  const { openTaskPanel, openReport } = useShell();
   if (about.kind === 'message') {
     const targetId = Number(about.id);
     if (canJump && onJumpToMessage && Number.isSafeInteger(targetId) && targetId > 0) {
@@ -348,10 +357,11 @@ function AboutLine({
       </span>
     );
   }
-  if (about.kind === 'task') {
+  if (about.kind === 'task' || about.kind === 'report') {
+    const report = about.kind === 'report' ? parseReportRef(about.id) : undefined;
     return (
       <a
-        href={taskPath(about.id)}
+        href={report ? routineReportPath(report.routineId, report.runId) : taskPath(about.id)}
         aria-label={t('assistant.openAbout', { title: about.title })}
         onClick={(event) => {
           if (
@@ -363,7 +373,8 @@ function AboutLine({
           )
             return;
           event.preventDefault();
-          openTaskPanel(about.id, 'chat');
+          if (report) openReport(report.routineId, report.runId, 'chat');
+          else openTaskPanel(about.id, 'chat');
         }}
         className="flex max-w-full items-center gap-1 text-caption text-text-muted transition-colors hover:text-text-primary"
       >
@@ -1740,7 +1751,7 @@ const Conversation = memo(
     draftStore?: DraftStore;
     active?: boolean;
   }) {
-    const { scrollRef, taskPanelOpen } = useShell();
+    const { scrollRef, taskPanelOpen, panelTaskId } = useShell();
     const now = useNow(30_000, active);
     const settle = useSettle();
     const [initialPrefill] = useState(takeAssistantPrefill);
@@ -2704,6 +2715,17 @@ const Conversation = memo(
       [],
     );
 
+    // A report being read beside the conversation is handed over without touching the draft.
+    useEffect(() => {
+      if (!active) return;
+      return onComposerAbout((next) => {
+        pendingQuoteBlockRef.current = null;
+        setInstructTarget(undefined);
+        setAbout(next);
+        setFocusSignal((n) => n + 1);
+      });
+    }, [active]);
+
     // Dispatch a message to the daemon. `byPerson=true` pins immediately to bottom so the new
     // message sits cleanly above the composer; `byPerson=false` (auto-dispatched from queue) leaves
     // a scrolled-up reader's position untouched.
@@ -3633,7 +3655,9 @@ const Conversation = memo(
                 <div
                   className={
                     'relative flex min-w-0 max-w-(--qk-reading-width) flex-1 flex-col gap-1 transition-opacity ' +
-                    (taskPanelOpen && !instructTarget ? 'opacity-50 focus-within:opacity-100' : '')
+                    (taskPanelOpen && panelTaskId && !instructTarget
+                      ? 'opacity-50 focus-within:opacity-100'
+                      : '')
                   }
                 >
                   <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">

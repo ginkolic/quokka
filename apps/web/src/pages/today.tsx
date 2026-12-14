@@ -1764,7 +1764,7 @@ export function TodayPage({
   searchOverride,
   settle: externalSettle,
 }: TodayPageProps) {
-  const { panelTaskId } = useShell();
+  const { taskPanelOpen } = useShell();
   const internalNow = useNow(30_000);
   const now = nowOverride ?? internalNow;
   const internalSettle = useSettle();
@@ -2032,7 +2032,7 @@ export function TodayPage({
   // negative -mx-4 bleeds surface.grouped cleanly to both screen edges without side strips (#119).
   const hasRightColumn =
     runningTasks.length > 0 || watchingTasks.length > 0 || earlierToday.length > 0;
-  const wideShellClass = panelTaskId
+  const wideShellClass = taskPanelOpen
     ? 'self-stretch tablet:w-full'
     : hasRightColumn
       ? 'self-stretch tablet:self-center tablet:w-[min(1136px,calc(100vw-104px))] tablet:px-6 desktop:px-10'

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   Routine,
   RoutineKind,
+  RoutineReport,
   RoutineRun,
   RoutineRunPage,
   RoutineRunStatus,
@@ -57,9 +58,6 @@ interface Row {
   last_status: 'done' | 'failed' | 'missed' | null;
   last_result: string | null;
   last_run_id?: string | null;
-  last_run_status?: RoutineRunStatus | null;
-  last_run_quiet?: number | null;
-  last_run_read_at?: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -103,14 +101,22 @@ function toRun(row: RunRow): RoutineRun {
   };
 }
 
-function toRoutine(row: Row, runningSince?: number): Routine {
+function toReport(row: RunRow): RoutineReport {
+  const run = toRunSummary(row);
+  return {
+    runId: run.id,
+    at: run.finishedAt,
+    status: run.status,
+    summary: run.summary,
+    unread: run.unread,
+    ...(run.quiet ? { quiet: true } : {}),
+  };
+}
+
+function toRoutine(row: Row, shown: RunRow | undefined, runningSince?: number): Routine {
   const schedule = JSON.parse(row.schedule) as RoutineSchedule;
   const hasLatest = row.last_run_id !== undefined && row.last_run_id !== null;
-  const hasUnread =
-    hasLatest &&
-    row.last_run_status !== 'missed' &&
-    row.last_run_quiet !== 1 &&
-    (row.last_run_read_at ?? null) === null;
+  const report = shown && toReport(shown);
   return {
     id: row.id,
     title: row.title,
@@ -126,7 +132,9 @@ function toRoutine(row: Row, runningSince?: number): Routine {
     ...(row.last_status === null ? {} : { lastStatus: row.last_status }),
     ...(row.last_result === null ? {} : { lastResult: row.last_result }),
     ...(hasLatest ? { lastRunId: row.last_run_id! } : {}),
-    ...(hasUnread ? { hasUnreadRun: true } : {}),
+    ...(report?.unread ? { hasUnreadRun: true } : {}),
+    // A reminder is done once it is said: it goes to Needs you and has no report to read.
+    ...(report && row.kind !== 'reminder' ? { report } : {}),
     ...(runningSince === undefined ? {} : { running: true, runningSince: iso(runningSince) }),
     createdAt: iso(row.created_at),
   };
@@ -134,10 +142,7 @@ function toRoutine(row: Row, runningSince?: number): Routine {
 
 const ROUTINE_SELECT = `
   SELECT r.*,
-    (SELECT rr.id FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_id,
-    (SELECT rr.status FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_status,
-    (SELECT rr.quiet FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_quiet,
-    (SELECT rr.read_at FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_read_at
+    (SELECT rr.id FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_id
   FROM routine r
 `;
 
@@ -153,8 +158,12 @@ export interface NewRoutine {
   confirmed?: boolean;
 }
 
+/** Hears each recorded run, after it is committed. */
+export type RunListener = (routine: Routine, run: RoutineRun) => void;
+
 export class RoutineStore {
   private readonly ledger: Ledger;
+  private readonly runListeners = new Set<RunListener>();
   /** In-memory active runs so restarts never leave stale running markers in SQLite. */
   private readonly runningStartedAt = new Map<string, number>();
   /** Monotonic per-routine edit counter so scheduler busy-retries detect pause/reschedule/delete. */
@@ -171,6 +180,45 @@ export class RoutineStore {
 
   private bumpVersion(id: string): void {
     this.editVersion.set(id, (this.editVersion.get(id) ?? 0) + 1);
+  }
+
+  /** Hear every recorded run from now on, such as a chat channel that sends reports out. */
+  subscribeRuns(listener: RunListener): () => void {
+    this.runListeners.add(listener);
+    return () => this.runListeners.delete(listener);
+  }
+
+  private announceRun(routine: Routine | undefined, runId: string): void {
+    const run = routine && this.getRun(routine.id, runId);
+    if (!run) return;
+    this.ledger.afterCommit(() => {
+      for (const listener of this.runListeners) {
+        try {
+          listener(routine, run);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+    });
+  }
+
+  /**
+   * The run a routine shows: the newest one the user has not read, so a later run that found
+   * nothing never buries it; otherwise the newest.
+   */
+  private shownRun(id: string): RunRow | undefined {
+    return this.ledger
+      .stmt(
+        `SELECT * FROM routine_run WHERE routine_id = ?
+         ORDER BY (read_at IS NULL AND quiet = 0 AND status <> 'missed') DESC,
+           started_at DESC, seq DESC
+         LIMIT 1`,
+      )
+      .get(id) as RunRow | undefined;
+  }
+
+  private routineOf(row: Row): Routine {
+    return toRoutine(row, this.shownRun(row.id), this.runningStartedAt.get(row.id));
   }
 
   /** Mark a routine as currently executing and broadcast `routine.updated`. */
@@ -215,7 +263,7 @@ export class RoutineStore {
   get(id: string): Routine | undefined {
     const row = this.ledger.db.prepare(`${ROUTINE_SELECT} WHERE r.id = ?`).get(id) as
       Row | undefined;
-    return row && toRoutine(row, this.runningStartedAt.get(row.id));
+    return row && this.routineOf(row);
   }
 
   /** Enabled ones in the order they run, then paused ones. */
@@ -226,7 +274,7 @@ export class RoutineStore {
          ORDER BY r.enabled DESC, r.next_run_at IS NULL, r.next_run_at, r.created_at`,
       )
       .all() as unknown as Row[];
-    return rows.map((row) => toRoutine(row, this.runningStartedAt.get(row.id)));
+    return rows.map((row) => this.routineOf(row));
   }
 
   /** Enabled routines whose time has come, oldest first. */
@@ -237,7 +285,7 @@ export class RoutineStore {
          ORDER BY r.next_run_at`,
       )
       .all(now) as unknown as Row[];
-    return rows.map((row) => toRoutine(row, this.runningStartedAt.get(row.id)));
+    return rows.map((row) => this.routineOf(row));
   }
 
   /** Change what the user changes. A new schedule or resuming works out the next run again. */
@@ -319,7 +367,8 @@ export class RoutineStore {
       const content = outcome.content ?? outcome.result;
       const error = outcome.status === 'failed' ? (outcome.error ?? outcome.result) : null;
       const quiet = outcome.status === 'done' && outcome.quiet === true;
-      const readAt = quiet ? finishedAt : null;
+      // A reminder is seen in Needs you, not as a report to read.
+      const readAt = quiet || routine.kind === 'reminder' ? finishedAt : null;
       const runId = randomUUID();
       this.ledger.db
         .prepare(
@@ -368,7 +417,26 @@ export class RoutineStore {
           id,
         );
       this.runningStartedAt.delete(id);
-      return this.changed(id, now);
+      const updated = this.changed(id, now);
+      this.announceRun(updated, runId);
+      return updated;
+    });
+  }
+
+  /**
+   * Add what happened after a run was recorded, such as a card it raised that nobody answered, so
+   * the report says so (PRODUCT 3.3). The run becomes a new report again.
+   */
+  addRunNote(id: string, startedAt: number, note: string, now = Date.now()): void {
+    this.ledger.atomic(() => {
+      const changed = this.ledger.db
+        .prepare(
+          `UPDATE routine_run
+           SET content = trim(content || char(10) || char(10) || ?), quiet = 0, read_at = NULL
+           WHERE routine_id = ? AND started_at = ? AND status <> 'missed'`,
+        )
+        .run(note, id, startedAt);
+      if (Number(changed.changes) > 0) this.changed(id, now);
     });
   }
 
@@ -377,7 +445,13 @@ export class RoutineStore {
    * Keeps `last_run_at` at `scheduledAt` so the UI shows when it was missed and the daily brief
    * does not skip events that happened between the missed slot and startup.
    */
-  missed(id: string, scheduledAt: number, result: string, now = Date.now()): Routine | undefined {
+  missed(
+    id: string,
+    scheduledAt: number,
+    result: string,
+    now = Date.now(),
+    content = result,
+  ): Routine | undefined {
     return this.ledger.atomic(() => {
       const routine = this.get(id);
       if (!routine) return undefined;
@@ -388,7 +462,7 @@ export class RoutineStore {
              (id, routine_id, started_at, finished_at, status, summary, content, error, read_at)
            VALUES (?, ?, ?, ?, 'missed', ?, ?, NULL, ?)`,
         )
-        .run(runId, id, scheduledAt, scheduledAt, result, result, now);
+        .run(runId, id, scheduledAt, scheduledAt, result, content, now);
       this.pruneRoutine(id, undefined, 1, ROUTINE_RUN_MAX_PER_ROUTINE);
       const next =
         routine.schedule.type === 'once' ? null : (nextRun(routine.schedule, now) ?? null);
@@ -399,7 +473,9 @@ export class RoutineStore {
         )
         .run(scheduledAt, result, next, next === null ? 0 : routine.enabled ? 1 : 0, now, id);
       this.runningStartedAt.delete(id);
-      return this.changed(id, now);
+      const updated = this.changed(id, now);
+      this.announceRun(updated, runId);
+      return updated;
     });
   }
 
@@ -455,7 +531,23 @@ export class RoutineStore {
     return row && toRun(row);
   }
 
-  /** Mark a recorded run as read on the server and announce `routine.updated` if it changed. */
+  /** Runs of every routine that finished after `sinceMs` and have something to say, newest first. */
+  reportsSince(sinceMs: number, limit: number): RoutineRunSummary[] {
+    const rows = this.ledger.db
+      .prepare(
+        `SELECT rr.* FROM routine_run rr JOIN routine r ON r.id = rr.routine_id
+         WHERE r.kind <> 'reminder' AND rr.status <> 'missed' AND rr.quiet = 0
+           AND rr.finished_at > ?
+         ORDER BY rr.finished_at DESC, rr.seq DESC LIMIT ?`,
+      )
+      .all(sinceMs, limit) as unknown as RunRow[];
+    return rows.map(toRunSummary);
+  }
+
+  /**
+   * Mark a recorded run and the routine's earlier ones as read, so a check that ran all night is
+   * caught up by reading its newest report, and announce `routine.updated` if that changed anything.
+   */
   markRunRead(routineId: string, runId: string, now = Date.now()): RoutineRun | undefined {
     return this.ledger.atomic(() => {
       const row = this.ledger.db
@@ -464,8 +556,12 @@ export class RoutineStore {
       if (!row) return undefined;
       if (row.read_at === null) {
         this.ledger.db
-          .prepare('UPDATE routine_run SET read_at = ? WHERE routine_id = ? AND id = ?')
-          .run(now, routineId, runId);
+          .prepare(
+            `UPDATE routine_run SET read_at = ?
+             WHERE routine_id = ? AND read_at IS NULL
+               AND (started_at < ? OR (started_at = ? AND seq <= ?))`,
+          )
+          .run(now, routineId, row.started_at, row.started_at, row.seq);
         this.changed(routineId, now);
       }
       return this.getRun(routineId, runId);

@@ -390,3 +390,40 @@ test('hasOnlyOpenAction rejects decision actions and EventPill uses 44px touch t
   assert.match(pillSource, /accessibilityLiveRegion="polite"/);
   assert.doesNotMatch(pillSource, /decideApproval|approval\.approveOnce|approval\.deny/);
 });
+
+test('a reminder is pushed each time it is due and is held at night like the rest', () => {
+  const scheduler = new MobilePushScheduler({ quietHoursEnabled: true });
+  const reminder = (createdAt: string): NeedsYouItem => ({
+    id: 'routine:r-water',
+    kind: 'event',
+    title: '喝水',
+    why: '你设的提醒',
+    source: 'routine',
+    url: '/assistant',
+    createdAt,
+  });
+  const added = (item: NeedsYouItem, now: Date) =>
+    scheduler.applyEvent(
+      { seq: 1, at: item.createdAt, data: { type: 'needs-you.added', item } },
+      now,
+    );
+  scheduler.hydrate([], []);
+  const day = localTime(2026, 12, 1, 10, 0);
+  const first = added(reminder('2026-12-01T02:00:00Z'), day);
+  assert.equal(first.deliverNow[0]?.title, t('notify.reminderTitle', { what: '喝水' }));
+  assert.equal(added(reminder('2026-12-01T02:00:00Z'), day).deliverNow.length, 0);
+  assert.equal(added(reminder('2026-12-01T03:00:00Z'), day).deliverNow.length, 1);
+
+  // Dealt with before morning, so nothing is left to send.
+  const night = localTime(2026, 12, 1, 23, 0);
+  assert.equal(added(reminder('2026-12-01T15:00:00Z'), night).deferred.length, 1);
+  assert.equal(scheduler.pendingDeferredCount, 1);
+  scheduler.applyEvent(
+    { seq: 2, at: '', data: { type: 'needs-you.removed', id: 'routine:r-water' } },
+    night,
+  );
+  assert.equal(scheduler.pendingDeferredCount, 0);
+
+  const missed = { ...reminder('2026-12-01T04:00:00Z'), id: 'routine:r-once', url: '/routines' };
+  assert.equal(added(missed, day).deliverNow.length, 0);
+});

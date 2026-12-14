@@ -68,6 +68,7 @@ export type Routine = Schemas['Routine'];
 export type RoutineKind = Schemas['RoutineKind'];
 export type RoutineSchedule = Schemas['RoutineSchedule'];
 export type RoutineChange = Schemas['RoutineChange'];
+export type RoutineReport = Schemas['RoutineReport'];
 export type RoutineRunStatus = Schemas['RoutineRunStatus'];
 export type RoutineRunSummary = Schemas['RoutineRunSummary'];
 export type RoutineRun = Schemas['RoutineRun'];
