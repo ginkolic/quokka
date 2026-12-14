@@ -631,7 +631,7 @@ export const zhCN = {
   'assistant.op.fixCi': '开始修复 {repo} 的 CI',
   'assistant.op.stopTask': '停止任务「{title}」',
   'assistant.why.startTask':
-    '执行器会在独立工作区里改代码，用的是执行器的额度；推送等离开工作区的操作按你选的审批方式处理',
+    '执行器会在任务的工作区里改代码，用的是执行器的额度；推送等离开工作区的操作按你选的审批方式处理',
   'assistant.why.instructTask':
     '会在同一个工作区里继续运行执行器，用的是执行器的额度；推送等离开工作区的操作按你选的审批方式处理',
   'assistant.why.assignTask':
@@ -1095,7 +1095,7 @@ export const zhCN = {
   'settings.approvals.scopeNote':
     '这里控制助手和 Quokka 插件的审批方式；外部执行器（agy、claude、codex、pi）按各自在「执行器」页的原生审批机制运行。',
   'settings.mode.ask': '每次都问',
-  'settings.mode.askBody': '工作区里的改动撤得回，不问；离开工作区的操作都先问你',
+  'settings.mode.askBody': '工作区里的改动不问；离开工作区的操作都先问你',
   'settings.mode.auto': '自动',
   'settings.mode.autoBody': '合你要求的直接做，其余仍然问你',
   'settings.mode.autoNeedsModel': '先设置好助手的模型',
@@ -2029,7 +2029,7 @@ export const zhCN = {
   'audit.undo.failedStep': '这一步没有执行成功，无需撤回',
   'audit.undo.readOnly': '只读操作没有改动，无需撤回',
   'audit.undo.alreadyUndone': '这一步已经撤回过了',
-  'audit.undo.workspaceWrite': '工作区里的改动留在任务里，可以让它改回去',
+  'audit.undo.workspaceWrite': '工作区里的改动不能在这里撤回，可以在任务里让它试着改回去',
   'audit.undo.gitBranchExisted': '推送前远端已有这个分支，不能通过删除分支来撤回',
   'audit.undo.gitBranchNotCreated': '无法确认这次推送是否新建了远端分支，不能通过删除分支来撤回',
   'audit.undo.gitRemoteMoved': '远端分支已经有了新的提交，不能删除整个分支',
@@ -2148,7 +2148,7 @@ export const zhCN = {
   'today.firstDayHowRoutinesTitle': '例行',
   'today.firstDayHowRoutinesBody': '定时跑的事，比如每日简报和 GitHub 趋势。',
   'today.firstDaySafetyNote':
-    '工作区里的改动都撤得回。离开工作区的事按你选的审批方式处理，代你发言、付款这类每次都问你。',
+    'Git 仓库默认在单独的副本里改；普通文件夹是直接改，撤不回。离开工作区的事按你选的审批方式处理，代你发言、付款这类每次都问你。',
   'today.firstDayMoreHeading': '还可以接上',
   'today.firstDayGithubTitle': 'GitHub',
   'today.firstDayGithubBody': '打开后，CI 失败、评审请求和分配给你的 issue 会出现在这里',
@@ -2769,7 +2769,7 @@ export const zhCN = {
     '处于自动审批模式，但审批模型本次调用超时或未返回有效结论，按保守策略先请你确认。',
   'approval.reason.askMode.short': '你选了每次都问',
   'approval.reason.askMode.detail':
-    '审批方式是「每次都问」，离开工作区的操作和开新任务都先等你确认。工作区里的改动撤得回，不会问。',
+    '审批方式是「每次都问」，离开工作区的操作和开新任务都先等你确认。工作区里的改动不问。',
   'approval.reason.noStandingGrant.short': '没有覆盖这一步的长期授权',
   'approval.reason.noStandingGrant.detail':
     '没有覆盖这一步的长期授权，当前审批方式也没有放行它，所以先等你确认。',

@@ -199,7 +199,7 @@ test('GET /audit supports task grouping, failed/denied/auto filters, today range
   assert.ok(byTask.entries.every((e) => e.taskId === task.id));
 });
 
-test('workspace file writes are not undoable and explain that changes stay in the task', async (t) => {
+test('workspace file writes are not undoable and point to the task instead', async (t) => {
   const { base, repo } = initRepo(t);
   const { running, call } = await setup(t);
   running.gate.setMode('full');
@@ -245,13 +245,16 @@ test('workspace file writes are not undoable and explain that changes stay in th
   const editEntry = page.entries.find((e) => e.id === editOutcome.auditId)!;
   assert.equal(editEntry.allowReason, 'workspace');
   assert.equal(editEntry.canUndo, false);
-  assert.equal(editEntry.undoUnavailableReason, '工作区里的改动留在任务里，可以让它改回去');
+  assert.equal(
+    editEntry.undoUnavailableReason,
+    '工作区里的改动不能在这里撤回，可以在任务里让它试着改回去',
+  );
 
   const undoRes = await call(`/audit/${editOutcome.auditId}/undo`, 'POST');
   assert.equal(undoRes.status, 409);
   assert.equal(
     ((await undoRes.json()) as { message: string }).message,
-    '工作区里的改动留在任务里，可以让它改回去',
+    '工作区里的改动不能在这里撤回，可以在任务里让它试着改回去',
   );
   assert.equal(
     readFileSync(readmePath, 'utf8').replaceAll('\r\n', '\n'),
