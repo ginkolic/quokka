@@ -108,7 +108,11 @@ export default function GeneralSettingsScreen() {
           </Text>
         </View>
 
-        {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+        {state.connection === 'reconnecting' && (
+          <OfflineBanner
+            message={t(state.items === undefined ? 'needsYou.readOffline' : 'needsYou.offline')}
+          />
+        )}
 
         <View style={{ gap: theme.space['2'] }}>
           <Text

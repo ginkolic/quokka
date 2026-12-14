@@ -44,13 +44,24 @@ test('only the person own send moves the page; streaming and queued messages nev
   assert.deepEqual(sent.scrollTo, { y: 1976, animated: false });
   assert.equal(ctrl.isFollowingStreaming(), false);
 
-  // Streaming answer grows below the question -> page MUST NOT scroll.
+  // Too little below the question at first: the move to the top finishes as the answer grows.
   const stream1 = ctrl.onContentSizeChange(2400, 1600, 'streaming');
-  assert.equal(stream1.scrollTo, undefined);
-
+  assert.deepEqual(stream1.scrollTo, { y: 1660, animated: false });
   const stream2 = ctrl.onContentSizeChange(3000, 1800, 'streaming');
-  assert.equal(stream2.scrollTo, undefined);
+  assert.deepEqual(stream2.scrollTo, { y: 1976, animated: false });
   assert.equal(stream2.showScrollBtn, true);
+
+  // Once the question leads the page, a growing answer MUST NOT scroll.
+  const stream3 = ctrl.onContentSizeChange(3600, 1850, 'streaming');
+  assert.equal(stream3.scrollTo, undefined);
+
+  // Nor when the person has taken over.
+  const dragged = createChatScrollController({ initialPinned: true });
+  dragged.onViewportLayout(740, 1000);
+  dragged.onContentSizeChange(2000, 1005, 'initial');
+  dragged.onSend(1500, 2000);
+  dragged.onScrollBeginDrag();
+  assert.equal(dragged.onContentSizeChange(2400, 1600, 'streaming').scrollTo, undefined);
 
   // Person types a queued follow-up while assistant is still replying -> MUST NOT scroll.
   const queued = ctrl.onQueuedMessage();

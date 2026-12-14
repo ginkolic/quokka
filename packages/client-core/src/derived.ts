@@ -734,6 +734,10 @@ export function finishedRoutineLabel(routine: Routine): string {
   return t(routine.kind === 'reminder' ? 'routines.finished.reminded' : 'routines.finished.ran');
 }
 
+/** What the button to an item's own task says: only a GitHub item's task is a fix (修复). */
+export const viewTaskLabel = (item: Pick<NeedsYouItem, 'source'>): string =>
+  t(item.source === 'github' ? 'needsYou.viewFix' : 'needsYou.viewTask');
+
 export function suggestedAction(
   item: NeedsYouItem,
   task: Task | undefined,
@@ -2763,6 +2767,16 @@ export function formatTaskStartedAt(iso: string | undefined): string | undefined
   const parsed = Date.parse(iso);
   if (!Number.isFinite(parsed)) return undefined;
   return t('task.startedAt', { time: clockTime(iso) });
+}
+
+/**
+ * Who asks for an approval: the worker's name, or 助手 for the main assistant. The daemon records
+ * the assistant's own actions under the engine it runs on (`pi`), so the task id decides.
+ */
+export function approvalRuntimeLabel(approval: Pick<Approval, 'taskId' | 'runtime'>): string {
+  return approval.taskId === 'assistant' || approval.runtime === 'assistant'
+    ? t('today.approvalAssistant')
+    : approval.runtime;
 }
 
 export interface ComposerActionInput {

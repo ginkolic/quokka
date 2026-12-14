@@ -49,8 +49,11 @@ test('serializeSnapshot trims drafts, caps history, and round-trips cleanly', ()
 
   const encoded = serializeSnapshot(live, 1234);
   assert.ok(encoded);
-  const restored = parseSnapshot(encoded);
-  assert.ok(restored);
+  const parsed = parseSnapshot(encoded);
+  assert.ok(parsed);
+  // The time it was saved comes back too: offline, the app says how old the screen is.
+  assert.equal(parsed.savedAt, 1234);
+  const restored = parsed.state;
   assert.equal(restored.items?.length, 1);
   assert.equal(restored.assistant?.replying, false);
   assert.equal(restored.assistant?.draft, '');

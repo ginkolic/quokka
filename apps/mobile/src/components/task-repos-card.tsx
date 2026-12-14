@@ -1,6 +1,11 @@
 // What a task on several repositories changed, on the phone (PRODUCT 3.2; DESIGN 4, 7, 9, 10, 12).
 // Only repositories with changes get a row, folded by default; the rest share one quiet line.
-import { groupRepoChanges, type RepoChangeFile, type RepoChanges } from '@quokka/client-core';
+import {
+  groupRepoChanges,
+  repoChangesLine,
+  type RepoChangeFile,
+  type RepoChanges,
+} from '@quokka/client-core';
 import type { Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { CaretDown } from 'phosphor-react-native';
@@ -126,11 +131,18 @@ function RepoRow({ entry, first }: { entry: RepoChanges; first: boolean }) {
   );
 }
 
-export function TaskReposBlock({ task, files }: { task: Task; files: readonly RepoChangeFile[] }) {
+export function TaskReposBlock({
+  task,
+  files,
+}: {
+  task: Task;
+  /** What changed, or undefined when it could not be read. */
+  files: readonly RepoChangeFile[] | undefined;
+}) {
   const theme = useTheme();
   const repos = task.repositories ?? [];
   if (repos.length === 0) return null;
-  const { changed, unchanged } = groupRepoChanges(repos, files);
+  const { changed, unchanged } = groupRepoChanges(repos, files ?? []);
   const title = task.project
     ? t('task.repos.whereProject', { project: task.project, count: repos.length })
     : t('task.repos.where', { count: repos.length });
@@ -168,7 +180,7 @@ export function TaskReposBlock({ task, files }: { task: Task; files: readonly Re
             { color: theme.color['text.secondary'] },
           ]}
         >
-          {t('task.repos.changedCount', { count: changed.length })}
+          {repoChangesLine(task, files && changed.length)}
         </Text>
       </View>
       {changed.map((entry, index) => (
@@ -187,10 +199,12 @@ export function TaskReposBlock({ task, files }: { task: Task; files: readonly Re
             },
           ]}
         >
-          {t('task.repos.unchanged', {
-            count: unchanged.length,
-            names: unchanged.map((r) => r.name).join('、'),
-          })}
+          {files
+            ? t('task.repos.unchanged', {
+                count: unchanged.length,
+                names: unchanged.map((r) => r.name).join('、'),
+              })
+            : unchanged.map((r) => r.name).join('、')}
         </Text>
       ) : null}
     </View>

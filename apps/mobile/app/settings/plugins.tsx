@@ -515,7 +515,11 @@ export default function PluginsSettingsScreen() {
           {t('settings.plugins.title')}
         </Text>
 
-        {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+        {state.connection === 'reconnecting' && (
+          <OfflineBanner
+            message={t(state.items === undefined ? 'needsYou.readOffline' : 'needsYou.offline')}
+          />
+        )}
 
         {!plugins ? (
           <SkeletonRows count={4} />

@@ -1,7 +1,8 @@
 // Edits to a start card for a task on several repositories, for this task only (PRODUCT 3.2):
 // switch a repository between 改 and 只读, or remove it; the last one left to change stays. Also
 // what such a task changed, one repository at a time.
-import type { TaskRepository, TaskRepositoryChoice } from '@quokka/protocol';
+import type { Task, TaskRepository, TaskRepositoryChoice } from '@quokka/protocol';
+import { t } from '@quokka/strings';
 
 /** How many repositories the start card shows before folding the rest (DESIGN 4). */
 export const HANDOFF_REPO_FOLD = 4;
@@ -84,6 +85,20 @@ export interface RepoChanges {
 }
 
 /** Split changed files (paths in the task's folder) by the repository folder they start with. */
+/**
+ * The short line beside a task's repositories. Changes that were never read (offline, still
+ * loading, or the workspace is gone) are said to be so, never counted as no changes.
+ */
+export function repoChangesLine(
+  task: Pick<Task, 'workspaceState'>,
+  changed: number | undefined,
+): string {
+  if (changed !== undefined) return t('task.repos.changedCount', { count: changed });
+  return t(
+    task.workspaceState === 'cleaned' ? 'task.repos.changesGone' : 'task.repos.changesUnread',
+  );
+}
+
 export function groupRepoChanges(
   repos: readonly TaskRepository[],
   files: readonly RepoChangeFile[],

@@ -240,7 +240,8 @@ test('a refused stream reads the list again, and a sign-out says so and stops', 
 test('an unreachable daemon is retried until it answers', async () => {
   const h = harness([() => ({ status: 500 }), () => ({ status: 200, body: [], seq: 0 })]);
   await tick();
-  assert.equal(h.last().connection, 'connecting');
+  // A failed first try is said at once, even with nothing on screen yet.
+  assert.equal(h.last().connection, 'reconnecting');
   await tick(20);
   assert.deepEqual(h.last(), {
     items: [],
@@ -250,7 +251,7 @@ test('an unreachable daemon is retried until it answers', async () => {
     assistant: { replying: false, messages: [], draft: '' },
     routines: [],
     settings: SETTINGS,
-    connection: 'connecting',
+    connection: 'reconnecting',
   });
   assert.equal(FakeSource.opened.length, 1);
   h.stop();

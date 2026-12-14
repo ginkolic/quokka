@@ -2779,6 +2779,21 @@ const Conversation = memo(
       [setSpoken],
     );
 
+    // A waiting message that fails to send goes back to the queue as not sent, never away.
+    const sendQueued = useCallback(
+      async (item: QueuedMessage, byPerson: boolean) => {
+        const sent = await dispatchMessage(
+          item.text,
+          item.about,
+          item.attachments ?? [],
+          byPerson,
+          item.refs,
+        );
+        if (!sent) setQueue((prev) => [{ ...item, state: 'held' }, ...prev]);
+      },
+      [dispatchMessage],
+    );
+
     // Sync queue states on connection change.
     useEffect(() => {
       setQueue((prev) => syncQueueConnection(prev, offline));
@@ -2802,7 +2817,7 @@ const Conversation = memo(
           pendingImmediateRef.current = null;
           setPendingImmediate(null);
           userStoppedRef.current = false;
-          void dispatchMessage(next.text, next.about, next.attachments ?? [], true, next.refs);
+          void sendQueued(next, true);
           return;
         }
         if (userStoppedRef.current) {
@@ -2831,10 +2846,10 @@ const Conversation = memo(
         const next = queue.find((item) => item.state === 'queued');
         if (next) {
           setQueue((prev) => prev.filter((item) => item.id !== next.id));
-          void dispatchMessage(next.text, next.about, next.attachments ?? [], false, next.refs);
+          void sendQueued(next, false);
         }
       }
-    }, [replying, offline, queue, visibleEntries, dispatchMessage, settle]);
+    }, [replying, offline, queue, visibleEntries, sendQueued, settle]);
 
     const handleComposerSend = async (
       text: string,
@@ -2924,7 +2939,7 @@ const Conversation = memo(
         });
         return;
       }
-      void dispatchMessage(item.text, item.about, item.attachments ?? [], true, item.refs);
+      void sendQueued(item, true);
     };
 
     const handleWithdrawQueued = (id: number) => {

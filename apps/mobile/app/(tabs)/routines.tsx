@@ -1291,7 +1291,11 @@ export default function RoutinesScreen() {
           />
         }
       >
-        {connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+        {connection === 'reconnecting' && (
+          <OfflineBanner
+            message={t(routines === undefined ? 'needsYou.readOffline' : 'needsYou.offline')}
+          />
+        )}
 
         <View style={{ paddingHorizontal: theme.space['1'], gap: theme.space['2'] }}>
           <Text

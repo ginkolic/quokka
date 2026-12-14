@@ -542,7 +542,11 @@ export default function SkillsSettingsScreen() {
           {t('settings.skills.title')}
         </Text>
 
-        {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+        {state.connection === 'reconnecting' && (
+          <OfflineBanner
+            message={t(state.items === undefined ? 'needsYou.readOffline' : 'needsYou.offline')}
+          />
+        )}
 
         {error && (
           <View style={{ gap: theme.space['2'] }}>

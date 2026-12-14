@@ -260,12 +260,15 @@ export function TaskInlineArtifactCards({
   workspaceFiles,
   outputFiles,
   activeWorkbench,
+  changesRead = true,
   compact = false,
   onOpen,
 }: {
   task: Task;
   diff: TaskDiff | undefined;
   parsedDiff: ParsedDiff | undefined;
+  /** Whether the changes were read at all; false offline, while loading, or once cleaned. */
+  changesRead?: boolean;
   researchData: TaskResearch | undefined;
   canPreviewWorkspace: boolean;
   hasRepository: boolean;
@@ -387,7 +390,9 @@ export function TaskInlineArtifactCards({
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      {hasMultiRepo && <TaskReposCard task={task} files={parsedDiff?.files ?? []} />}
+      {hasMultiRepo && (
+        <TaskReposCard task={task} files={parsedDiff?.files ?? (changesRead ? [] : undefined)} />
+      )}
 
       {hasDiffCard && diff && parsedDiff && (
         <section

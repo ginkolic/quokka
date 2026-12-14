@@ -10,6 +10,7 @@ import {
   duration,
   type ConversationState,
   parsePushRepos,
+  approvalRuntimeLabel,
 } from '@quokka/client-core';
 import type { Approval, ApprovalAnswer } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -109,10 +110,6 @@ export function floorKind(approval: Approval): string {
   if (approval.effect === 'public') return t('approval.floor.public');
   if (approval.effect === 'money') return t('approval.floor.money');
   return t('approval.floor.other');
-}
-
-export function approvalRuntimeLabel(runtime: string): string {
-  return runtime === 'assistant' ? t('today.approvalAssistant') : runtime;
 }
 
 export function approvalAgeLabel(createdAt: string, now: number): string {
@@ -409,7 +406,7 @@ export function ApprovalCard({
   const busy = sending !== undefined;
   const hasMoreWays = offers('task') || offers('always');
   const canEdit = approval.editable && approval.confirmFloor;
-  const runtimeLabel = approvalRuntimeLabel(approval.runtime);
+  const runtimeLabel = approvalRuntimeLabel(approval);
   const age = approvalAgeLabel(approval.createdAt, now);
   const bandMeta = age
     ? t('today.approvalTaskMeta', { runtime: runtimeLabel, time: age })

@@ -1897,6 +1897,7 @@ export function TaskPage({
                   {/* 4. Scheme A Inline Artifact Cards (Workspace Diff & Read Sources) */}
                   <TaskInlineArtifactCards
                     task={task}
+                    changesRead={diff !== undefined}
                     diff={effectiveDiff}
                     parsedDiff={parsedDiff}
                     researchData={researchData}

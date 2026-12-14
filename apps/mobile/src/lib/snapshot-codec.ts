@@ -38,14 +38,19 @@ export function serializeSnapshot(state: NeedsYouState, now = Date.now()): strin
 }
 
 /** Parse a previously saved snapshot; returns undefined if corrupted or from another version. */
-export function parseSnapshot(raw: string | undefined): Partial<NeedsYouState> | undefined {
+export function parseSnapshot(
+  raw: string | undefined,
+): { state: Partial<NeedsYouState>; savedAt: number | undefined } | undefined {
   if (!raw) return undefined;
   try {
     const parsed = JSON.parse(raw) as Partial<CachedSnapshot>;
     if (parsed.v !== SNAPSHOT_VERSION || !parsed.state || typeof parsed.state !== 'object')
       return undefined;
     if (!Array.isArray(parsed.state.items)) return undefined;
-    return parsed.state;
+    return {
+      state: parsed.state,
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : undefined,
+    };
   } catch {
     return undefined;
   }

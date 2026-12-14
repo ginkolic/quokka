@@ -1,7 +1,12 @@
 // What a task on several repositories changed, one repository at a time (PRODUCT 3.2; DESIGN 4, 7,
 // 9, 10, 12, 13). Only repositories with changes get a row, folded by default; the ones without
 // changes share one quiet line at the end, so ten repositories with two changes read as two rows.
-import { groupRepoChanges, type RepoChangeFile, type RepoChanges } from '@quokka/client-core';
+import {
+  groupRepoChanges,
+  repoChangesLine,
+  type RepoChangeFile,
+  type RepoChanges,
+} from '@quokka/client-core';
 import type { Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { CaretDown } from '@phosphor-icons/react';
@@ -69,10 +74,17 @@ function RepoRow({ entry }: { entry: RepoChanges }) {
   );
 }
 
-export function TaskReposCard({ task, files }: { task: Task; files: readonly RepoChangeFile[] }) {
+export function TaskReposCard({
+  task,
+  files,
+}: {
+  task: Task;
+  /** What changed, or undefined when it could not be read. */
+  files: readonly RepoChangeFile[] | undefined;
+}) {
   const repos = task.repositories ?? [];
   if (repos.length === 0) return null;
-  const { changed, unchanged } = groupRepoChanges(repos, files);
+  const { changed, unchanged } = groupRepoChanges(repos, files ?? []);
   const title = task.project
     ? t('task.repos.whereProject', { project: task.project, count: repos.length })
     : t('task.repos.where', { count: repos.length });
@@ -81,7 +93,7 @@ export function TaskReposCard({ task, files }: { task: Task; files: readonly Rep
       <div className="flex min-h-11 flex-wrap items-center gap-x-2 border-b border-line px-4 py-2 tablet:px-5">
         <h3 className="font-semibold text-text-primary">{title}</h3>
         <span className="text-secondary text-text-secondary">
-          {t('task.repos.changedCount', { count: changed.length })}
+          {repoChangesLine(task, files && changed.length)}
         </span>
       </div>
       {changed.length > 0 && (
@@ -97,10 +109,12 @@ export function TaskReposCard({ task, files }: { task: Task; files: readonly Rep
             changed.length > 0 ? 'border-t border-line' : ''
           }`}
         >
-          {t('task.repos.unchanged', {
-            count: unchanged.length,
-            names: unchanged.map((r) => r.name).join('、'),
-          })}
+          {files
+            ? t('task.repos.unchanged', {
+                count: unchanged.length,
+                names: unchanged.map((r) => r.name).join('、'),
+              })
+            : unchanged.map((r) => r.name).join('、')}
         </p>
       )}
     </section>

@@ -243,7 +243,11 @@ export default function AssistantSettingsScreen() {
           {t('settings.assistant.title')}
         </Text>
 
-        {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+        {state.connection === 'reconnecting' && (
+          <OfflineBanner
+            message={t(state.items === undefined ? 'needsYou.readOffline' : 'needsYou.offline')}
+          />
+        )}
 
         {!setup ? (
           <SkeletonRows count={3} />

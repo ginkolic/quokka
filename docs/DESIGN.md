@@ -261,7 +261,7 @@ Every screen and component designs these, and a PR shows them:
 - empty (with one clear next step; an empty conversation shows the brand mark and one example that fills the composer and never sends by itself),
 - loading (gently breathing skeletons for structure, no spinner walls; inline `WorkingRing` on slow user-triggered actions),
 - error (what failed and a way forward),
-- offline and reconnecting (keep showing the last known state, mark it, and sync when back),
+- offline and reconnecting (keep showing the last known state, mark it with when it was last synced, and sync when back; what was never read is said to be unread, never shown as empty, zero or nothing to do),
 - long text and many items,
 - narrow width and large text,
 - light and dark.

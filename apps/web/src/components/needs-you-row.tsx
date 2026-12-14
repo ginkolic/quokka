@@ -14,6 +14,8 @@ import {
   suggestedAction as suggested,
   updateRoutine,
   type SuggestedAction as Suggested,
+  approvalRuntimeLabel,
+  viewTaskLabel,
 } from '@quokka/client-core';
 import type { Approval, NeedsYouItem, Routine, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -30,7 +32,7 @@ import { navigateTo, onLinkClick, PATHS, taskPath } from '../lib/router.ts';
 import { useShell } from '../lib/shell-context.ts';
 import { relativeTime } from '../lib/time.ts';
 import { setAssistantPrefill } from '../pages/chat.tsx';
-import { approvalAgeLabel, approvalRuntimeLabel } from './approval-card.tsx';
+import { approvalAgeLabel } from './approval-card.tsx';
 import { StatusMark } from './task-parts.tsx';
 import {
   Alert,
@@ -109,7 +111,7 @@ function ItemAction({
         className={chipClass('page')}
       >
         <StatusMark status={task.status} />
-        {t('needsYou.viewFix')}
+        {viewTaskLabel(item)}
       </a>
     );
 
@@ -334,7 +336,7 @@ export function CollapsedApprovalRow({
   onOpen: () => void;
   settle?: SettleGuard | undefined;
 }) {
-  const runtimeLabel = approvalRuntimeLabel(approval.runtime);
+  const runtimeLabel = approvalRuntimeLabel(approval);
   const age = approvalAgeLabel(approval.createdAt, now);
   const meta = age
     ? t('today.approvalTaskMeta', { runtime: runtimeLabel, time: age })

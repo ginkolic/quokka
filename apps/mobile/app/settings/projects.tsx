@@ -815,7 +815,11 @@ export default function ProjectsSettingsScreen() {
           {t('settings.nav.projects')}
         </Text>
 
-        {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+        {state.connection === 'reconnecting' && (
+          <OfflineBanner
+            message={t(state.items === undefined ? 'needsYou.readOffline' : 'needsYou.offline')}
+          />
+        )}
 
         {!settings ? <SkeletonRows count={3} /> : <ProjectsCard projects={projects} />}
       </ScrollView>

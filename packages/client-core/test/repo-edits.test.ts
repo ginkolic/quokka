@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TaskRepository } from '@quokka/protocol';
+import { t } from '@quokka/strings';
 import {
   groupRepoChanges,
   initialRepoEdits,
   isLastWritable,
   parsePushRepos,
+  repoChangesLine,
   repoChoices,
   summarizeRepoEdits,
   toggleRepoAccess,
@@ -84,5 +86,15 @@ test('changed files are split by repository folder; unchanged repositories are l
   assert.deepEqual(
     unchanged.map((r) => r.name),
     ['acme/docs'],
+  );
+});
+
+test('changes that were never read are said to be so, not counted as none', () => {
+  assert.equal(repoChangesLine({}, 2), t('task.repos.changedCount', { count: 2 }));
+  assert.equal(repoChangesLine({}, 0), t('task.repos.changedCount', { count: 0 }));
+  assert.equal(repoChangesLine({}, undefined), t('task.repos.changesUnread'));
+  assert.equal(
+    repoChangesLine({ workspaceState: 'cleaned' }, undefined),
+    t('task.repos.changesGone'),
   );
 });

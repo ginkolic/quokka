@@ -91,7 +91,8 @@ export function HandoffRepos({
                     },
                   ]}
                 >
-                  {edit.name}
+                  {/* The zero-width space lets a narrow row break after the owner, not inside a name. */}
+                  {edit.name.replace('/', '/\u200b')}
                 </Text>
                 {edit.source === 'local' ? (
                   <Text
@@ -174,11 +175,10 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    flexWrap: 'wrap',
   },
   name: {
     flex: 1,
-    minWidth: 120,
+    minWidth: 0,
   },
   start: {
     alignItems: 'flex-start',

@@ -61,6 +61,8 @@ import {
   previewableSourceFilePath,
   relativeTime,
   requestStopReply,
+  approvalRuntimeLabel,
+  viewTaskLabel,
   resolveComposerAction,
   resolveConversationActivities,
   resolveConversationTaskCards,
@@ -2831,4 +2833,17 @@ test('a result that lands after the conversation moved on gets one line where it
   });
   assert.deepEqual([...cards.finishedLinesByMessageId.keys()], [4]);
   assert.equal(cards.taskLinkIdsByEntryId.size, 0);
+});
+
+test('an approval the main assistant raised names 助手, not the engine it runs on', () => {
+  assert.equal(
+    approvalRuntimeLabel({ taskId: 'assistant', runtime: 'pi' }),
+    t('today.approvalAssistant'),
+  );
+  assert.equal(approvalRuntimeLabel({ taskId: 'task-1', runtime: 'pi' }), 'pi');
+});
+
+test('only a GitHub item calls its task a fix; a stalled task is just opened', () => {
+  assert.equal(viewTaskLabel({ source: 'github' }), t('needsYou.viewFix'));
+  assert.equal(viewTaskLabel({ source: 'watchdog' }), t('needsYou.viewTask'));
 });
