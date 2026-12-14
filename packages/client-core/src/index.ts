@@ -141,6 +141,7 @@ export {
   approvalReplyToView,
   buildTaskCardSummary,
   buildTaskSessionStream,
+  resultCardsTurn,
   canAskAssistant,
   canContinueTaskResult,
   finishedRoutineLabel,
