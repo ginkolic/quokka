@@ -624,7 +624,17 @@ export class PluginHost {
             }
           : {}),
         subscribe: (listener) => {
-          const stop = ledger.events.subscribe((event) => {
+          const tell = (update: ChannelUpdate) => {
+            try {
+              listener(update);
+            } catch (err) {
+              console.error(err);
+            }
+          };
+          const stopReports = ledger.routines.subscribeRuns((routine, run) => {
+            if (on() && !run.quiet) tell({ kind: 'report', routine, run });
+          });
+          const stopEvents = ledger.events.subscribe((event) => {
             if (!on()) return;
             let update: ChannelUpdate | undefined;
             if (event.data.type === 'assistant.message') {
@@ -640,13 +650,12 @@ export class PluginHost {
             } else if (event.data.type === 'assistant.replying') {
               update = { kind: 'replying', replying: event.data.replying };
             }
-            if (!update) return;
-            try {
-              listener(update);
-            } catch (err) {
-              console.error(err);
-            }
+            if (update) tell(update);
           });
+          const stop = () => {
+            stopEvents();
+            stopReports();
+          };
           undo.add(stop);
           return () => {
             stop();

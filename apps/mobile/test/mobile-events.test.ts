@@ -119,6 +119,16 @@ test('LivingQuokkaHeader resolves live states, MobileLeftDesk keeps single Setti
     'offline',
   );
 
+  // A new report is only worth a word at rest.
+  const atRest = {
+    connection: 'live',
+    needsYouCount: 0,
+    replying: false,
+    newReport: true,
+  } as const;
+  assert.equal(resolveQuokkaHeaderState({ ...atRest, tasks: [] }).kind, 'new-report');
+  assert.equal(resolveQuokkaHeaderState({ ...atRest, tasks: running }).kind, 'working');
+
   const thumbSource = readFileSync(
     fileURLToPath(new URL('../src/components/thumb-nav.tsx', import.meta.url)),
     'utf8',

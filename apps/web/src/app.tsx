@@ -3,6 +3,7 @@
 // Cmd+K Full Hub on desktop/tablet; 1:1 right-push Left Desk on phone-width web). Settings sits
 // quietly at bottom-left on desktop (Cmd/Ctrl+,) and inside the Left Desk footer on phone, with
 // Routines folded into Settings -> Routines. Connection state surfaces only when offline/signed out.
+import type { ChatAbout } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { ArrowsOutSimple, X } from '@phosphor-icons/react';
 import {
@@ -20,6 +21,7 @@ import {
   QuokkaTopBar,
   type HubMode,
 } from './components/quokka-hub.tsx';
+import { offerComposerAbout, setAssistantPrefill } from './components/composer.tsx';
 import { preloadMarkdown } from './components/rich-text.tsx';
 import { desktopBridge } from './lib/desktop.ts';
 import { formatPoliteAnnouncement, nextNeedsYouAnnouncement } from './lib/live-announce.ts';
@@ -28,6 +30,7 @@ import {
   onLinkClick,
   PATHS,
   PLACE_LABEL_KEYS,
+  routineReportPath,
   taskPath,
   useRoute,
   type Place,
@@ -37,11 +40,15 @@ import { isSearchShortcut, isSettingsShortcut } from './lib/shell-nav.ts';
 import { useNeedsYouWithDraft } from './lib/use-needs-you.ts';
 import { useNow } from './lib/use-now.ts';
 import { ChatPage } from './pages/chat.tsx';
-import { ReportPage } from './pages/report.tsx';
+import { ReportPage, ReportPanel } from './pages/report.tsx';
 import { RoutinesPage } from './pages/routines.tsx';
 import { SettingsPage } from './pages/settings.tsx';
 import { TaskPage } from './pages/task.tsx';
 import { TodayPage } from './pages/today.tsx';
+
+/** What the wide-screen detail panel shows; one thing at a time. */
+type DetailPanel =
+  { kind: 'task'; taskId: string } | { kind: 'report'; routineId: string; runId: string };
 
 const labelOf = (place: Place) => t(PLACE_LABEL_KEYS[place]);
 
@@ -96,7 +103,8 @@ export function App() {
   const [deskWidth, setDeskWidth] = useState<number>(computeDeskWidth);
   const [dragOffset, setDragOffset] = useState<number | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
-  const [panelTaskId, setPanelTaskId] = useState<string | undefined>();
+  const [panel, setPanel] = useState<DetailPanel | undefined>();
+  const panelTaskId = panel?.kind === 'task' ? panel.taskId : undefined;
   const [panelFocusToken, setPanelFocusToken] = useState(0);
   const [chatMounted, setChatMounted] = useState(() => place === 'chat');
   const [shellNeedsYouAnnouncement, setShellNeedsYouAnnouncement] = useState('');
@@ -169,12 +177,12 @@ export function App() {
     });
   }, []);
 
-  // Close overlays and right task panel on route transitions.
+  // Close overlays on route transitions, and the right panel when its content gets its own page.
   useEffect(() => {
     setHubMode('closed');
     setPhoneDeskOpen(false);
-    if (route.taskId) setPanelTaskId(undefined);
-  }, [route.taskId, place]);
+    if (route.taskId || route.runId) setPanel(undefined);
+  }, [route.taskId, route.runId, place]);
 
   // Global keyboard shortcuts: Cmd/Ctrl+K (Quokka hub), Cmd/Ctrl+, (Settings), Escape (back/close).
   useEffect(() => {
@@ -206,9 +214,9 @@ export function App() {
           setPhoneDeskOpen(false);
           return;
         }
-        if (panelTaskId) {
+        if (panel) {
           event.preventDefault();
-          setPanelTaskId(undefined);
+          setPanel(undefined);
           return;
         }
         if (place !== 'chat' && !isEditableOrOverlayTarget(event.target)) {
@@ -219,7 +227,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hubMode, phoneDeskOpen, panelTaskId, place, isPhone]);
+  }, [hubMode, phoneDeskOpen, panel, place, isPhone]);
 
   // Gently fade bottom-left Settings icon while typing in Conversation composer.
   useEffect(() => {
@@ -265,7 +273,7 @@ export function App() {
     (taskId: string, from?: Place, options?: { focusComposer?: boolean }) => {
       if (typeof window !== 'undefined' && window.matchMedia(WIDE_DETAIL_QUERY).matches) {
         if (from === 'today' || from === 'chat' || from === 'routines' || from === 'settings') {
-          setPanelTaskId(taskId);
+          setPanel({ kind: 'task', taskId });
           if (options?.focusComposer) setPanelFocusToken((n) => n + 1);
           return;
         }
@@ -275,7 +283,25 @@ export function App() {
     [],
   );
 
-  const closeTaskPanel = useCallback(() => setPanelTaskId(undefined), []);
+  const closeTaskPanel = useCallback(() => setPanel(undefined), []);
+
+  const openReport = useCallback((routineId: string, runId: string, from?: Place) => {
+    if (
+      window.matchMedia(WIDE_DETAIL_QUERY).matches &&
+      (from === 'today' || from === 'chat' || from === 'settings')
+    ) {
+      setPanel({ kind: 'report', routineId, runId });
+      return;
+    }
+    navigateTo(routineReportPath(routineId, runId), from);
+  }, []);
+
+  const askAbout = useCallback((about: ChatAbout, from?: Place) => {
+    // Already in Conversation: what is being written there stays, the reference joins it.
+    if (offerComposerAbout(about)) return;
+    setAssistantPrefill('', about);
+    navigateTo(PATHS.chat, from);
+  }, []);
 
   // Phone-width 1:1 right-push touch gesture on Conversation (Mobile Mode C).
   const handleTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
@@ -339,7 +365,7 @@ export function App() {
 
   const titleBar = desktopBridge()?.titleBar;
   const isWinOverlay = titleBar === 'win-overlay';
-  const showPanel = Boolean(panelTaskId && !route.taskId && wideDetail);
+  const showPanel = Boolean(panel && !route.taskId && !route.runId && wideDetail);
 
   const shellValue = useMemo(
     () => ({
@@ -350,9 +376,25 @@ export function App() {
       panelFocusToken,
       openTaskPanel,
       closeTaskPanel,
+      openReport,
+      askAbout,
     }),
-    [taskDraftStore, panelTaskId, showPanel, panelFocusToken, openTaskPanel, closeTaskPanel],
+    [
+      taskDraftStore,
+      panelTaskId,
+      showPanel,
+      panelFocusToken,
+      openTaskPanel,
+      closeTaskPanel,
+      openReport,
+      askAbout,
+    ],
   );
+
+  const panelPath =
+    panel?.kind === 'report'
+      ? routineReportPath(panel.routineId, panel.runId)
+      : taskPath(panelTaskId ?? '');
 
   const currentDeskOffset = isPhone
     ? dragOffset !== null
@@ -482,9 +524,9 @@ export function App() {
             </div>
           </div>
 
-          {showPanel && panelTaskId && (
+          {showPanel && panel && (
             <aside
-              aria-label={t('detail.panelLabel')}
+              aria-label={t(panel.kind === 'task' ? 'detail.panelLabel' : 'detail.reportLabel')}
               className="hidden h-full w-105 shrink-0 flex-col overflow-hidden border-l border-line bg-surface-page transition-[width,opacity] duration-200 motion-reduce:transition-none min-[1280px]:flex"
             >
               <div
@@ -494,14 +536,14 @@ export function App() {
                   (isWinOverlay ? 'pr-40' : '')
                 }
               >
-                {/* The task page right below says the title, and its sticky bar keeps it in view. */}
+                {/* The page right below says the title. */}
                 <span className="min-w-0 truncate text-secondary font-medium text-text-secondary">
-                  {t('nav.tasks')}
+                  {t(panel.kind === 'task' ? 'nav.tasks' : 'nav.routines')}
                 </span>
                 <div className="flex shrink-0 items-center gap-1">
                   <a
-                    href={taskPath(panelTaskId)}
-                    onClick={onLinkClick(taskPath(panelTaskId), place)}
+                    href={panelPath}
+                    onClick={onLinkClick(panelPath, place)}
                     aria-label={t('detail.openFull')}
                     title={t('detail.openFull')}
                     className="qk-no-drag flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
@@ -520,7 +562,17 @@ export function App() {
                 </div>
               </div>
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                <TaskPage id={panelTaskId} state={needsYou} embedded />
+                {panel.kind === 'task' ? (
+                  <TaskPage id={panel.taskId} state={needsYou} embedded />
+                ) : (
+                  <ReportPanel
+                    routineId={panel.routineId}
+                    runId={panel.runId}
+                    state={needsYou}
+                    from={place}
+                    onRunChange={(runId) => setPanel({ ...panel, runId })}
+                  />
+                )}
               </div>
             </aside>
           )}

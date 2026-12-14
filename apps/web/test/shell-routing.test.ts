@@ -427,6 +427,80 @@ describe('desktop rail, BackLink, and search overlay', () => {
     assert.doesNotMatch(deskHtml, new RegExp(t('connection.connected')));
   });
 
+  test('routine reports: one row each in the hub, and a word without a count on the resting anchor', () => {
+    const now = Date.parse('2026-12-01T10:05:00Z');
+    const report = (over: Partial<NonNullable<Routine['report']>> = {}) => ({
+      runId: 'run-1',
+      at: '2026-12-01T10:00:00Z',
+      status: 'done' as const,
+      summary: 'main 上 1 个失败',
+      unread: true,
+      ...over,
+    });
+    const failed = makeRoutine('r-fail', {
+      title: '安全公告',
+      report: report({ status: 'failed', summary: '助手没能完成这次检查：网络连接中断' }),
+    });
+    const read = makeRoutine('r-read', {
+      title: '依赖巡检',
+      report: report({ unread: false, at: '2026-12-01T10:04:00Z', summary: '没有变化' }),
+    });
+    const paused = makeRoutine('r-paused', {
+      title: '检查磁盘',
+      enabled: false,
+      report: report({ unread: false }),
+    });
+    const reminder = makeRoutine('r-remind', { title: '交周报', kind: 'reminder' });
+    const state = {
+      items: [],
+      approvals: {},
+      settled: {},
+      tasks: [],
+      assistant: undefined,
+      routines: [read, paused, reminder, failed],
+      settings: undefined,
+      connection: 'live' as const,
+    };
+    const anchor = (over: object) =>
+      renderToStaticMarkup(
+        createElement(hubMod.QuokkaTopBar, {
+          route: routeOf('/chat'),
+          state: { ...state, ...over },
+          now,
+          hubMode: 'closed',
+          onHubModeChange: () => {},
+          onOpenPhoneDesk: () => {},
+          needsYouBadge: null,
+        }),
+      );
+    const fresh = anchor({});
+    assert.ok(fresh.includes(`>${t('shell.hub.newReport')}<`));
+    assert.ok(fresh.includes(`aria-label="${t('shell.hub.ariaNewReport')}"`));
+    assert.doesNotMatch(fresh, /bg-status-needs-you/);
+    assert.ok(!anchor({ routines: [read, paused, reminder] }).includes(t('shell.hub.newReport')));
+    // Work in progress says more than a report that can wait.
+    assert.ok(
+      !anchor({ tasks: [makeTask('t-1', { status: 'running' })] }).includes(
+        t('shell.hub.newReport'),
+      ),
+    );
+
+    const desk = renderToStaticMarkup(
+      createElement(hubMod.PhoneLeftDesk, {
+        open: true,
+        state,
+        now,
+        currentPlace: 'chat',
+        onClose: () => {},
+      }),
+    );
+    assert.ok(desk.includes('助手没能完成这次检查：网络连接中断'));
+    assert.ok(desk.indexOf('安全公告') < desk.indexOf('依赖巡检'), 'unread ones come first');
+    assert.ok(!desk.includes('检查磁盘'), 'a paused routine that was read leaves');
+    assert.ok(!desk.includes('交周报'), 'a reminder has no report');
+    assert.ok(desk.includes(t('shell.hub.allRoutines')));
+  });
+
   test('the hub lists every running task, since there is no task list to fall back on', () => {
     const tasks = Array.from({ length: 7 }, (_, i) => makeTask(`t-${i}`, { title: `进行中 ${i}` }));
     const deskHtml = renderToStaticMarkup(

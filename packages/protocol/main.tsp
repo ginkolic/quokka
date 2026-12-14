@@ -885,9 +885,10 @@ model ChatRefs {
 
 /** What a user message is about, shown with it. */
 model ChatAbout {
-  kind: "approval" | "item" | "task" | "message";
+  kind: "approval" | "item" | "task" | "message" | "report";
+  /** For a routine report: `<routineId>/<runId>`. */
   id: string;
-  /** The card's verb and object, the item's title, the task's title, or a short summary of the quoted message. */
+  /** The card's verb and object, the item's title, the task's title, the report's routine and time, or a short summary of the quoted message. */
   title: string;
 }
 
@@ -908,7 +909,7 @@ model NewChatMessage {
   /** Uploaded attachment ids (at most 4). When set, `text` may be empty. */
   attachmentIds?: string[];
   /**
-   * A card, Needs you item, task, or earlier message the message asks about or replies to. The
+   * A card, Needs you item, task, routine report, or earlier message the message asks about or replies to. The
    * assistant is told what it is; the user sees its title with the message. A question about a
    * card does not decide it.
    */
@@ -917,6 +918,11 @@ model NewChatMessage {
     itemId?: string;
     taskId?: string;
     messageId?: int64;
+    /** One recorded run of a routine (PRODUCT 3.3): the conversation holds it only once asked about. */
+    report?: {
+      routineId: string;
+      runId: string;
+    };
   };
   /** Explicit structured references picked in the composer (at most 1 project/repository and 3 enabled skills). */
   refs?: {
@@ -1030,6 +1036,18 @@ model RoutineRunPage {
   nextBefore?: string;
 }
 
+/** The one report a routine shows in the Quokka panel, however often it ran (DESIGN 2). */
+model RoutineReport {
+  runId: string;
+  at: utcDateTime;
+  status: RoutineRunStatus;
+  /** One-line conclusion, or why it failed. */
+  summary: string;
+  unread: boolean;
+  /** True when a quiet-when-OK check found nothing notable. */
+  quiet?: boolean;
+}
+
 /** A task that starts by itself on a schedule (PRODUCT 3.3). */
 model Routine {
   id: string;
@@ -1041,7 +1059,7 @@ model Routine {
   /** What a reminder says, or what a check asks the assistant to do. Empty for the brief. */
   text: string;
   enabled: boolean;
-  /** For checks: stay quiet in Conversation and unread badges when nothing notable changed. */
+  /** For checks: record the run without marking it as a new report when nothing notable changed. */
   quietWhenOk?: boolean;
   /** For the brief: the user has seen its time and kept or changed it. */
   confirmed: boolean;
@@ -1052,8 +1070,10 @@ model Routine {
   lastResult?: string;
   /** Id of the latest recorded run, for opening its report directly. */
   lastRunId?: string;
-  /** True when the latest recorded run has not been marked read yet ("新一期"). */
+  /** True while any report of this routine has not been read yet, even after later quiet runs. */
   hasUnreadRun?: boolean;
+  /** For the brief and checks: the newest unread report, or the newest run when all are read. */
+  report?: RoutineReport;
   /** True while this routine is currently carrying out a run. */
   running?: boolean;
   /** When the current run started, while `running` is true. */

@@ -253,6 +253,17 @@ export class ChatStore {
     });
   }
 
+  /** When the user last said something in the conversation, in ms. */
+  lastUserAt(): number | undefined {
+    const row = this.ledger
+      .stmt(
+        `SELECT at FROM chat_message WHERE context_scope = 'main' AND role = 'user'
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get() as { at: number } | undefined;
+    return row?.at;
+  }
+
   /** Keep a message; one the user sees is also an event. */
   append(row: NewChatRow, now = Date.now()): ChatMessage {
     const scope: ChatContextScope = row.contextScope ?? 'main';

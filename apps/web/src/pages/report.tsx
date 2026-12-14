@@ -4,7 +4,11 @@
 // via POST /routines/{id}/runs/{runId}/read, in-page conversation, and sticky "就着它聊" composer.
 import {
   canAskAssistant,
+  chatAboutRef,
   markRoutineRunRead,
+  parseReportRef,
+  reportAbout,
+  reportRefId,
   resolveLiveReplyPhase,
   routinePreview,
   routineRun,
@@ -20,7 +24,16 @@ import type {
   RoutineRunSummary,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { ArrowUp, Check, FileText, X, XCircle } from '@phosphor-icons/react';
+import {
+  ArrowUp,
+  CaretLeft,
+  CaretRight,
+  ChatCircle,
+  Check,
+  FileText,
+  X,
+  XCircle,
+} from '@phosphor-icons/react';
 import {
   useEffect,
   useId,
@@ -59,6 +72,7 @@ import {
   routeOf,
   routineReportPath,
   type PagePlace,
+  type Place,
 } from '../lib/router.ts';
 import { dayAndTime } from '../lib/time.ts';
 import { useNow } from '../lib/use-now.ts';
@@ -191,6 +205,7 @@ export function isQuietRoutineResult(raw: string | undefined): boolean {
 /** Whether a routine has an unread new issue ("新一期"). */
 export function isRoutineUnread(routine: Routine, readMap: ReadMap): boolean {
   if (!routine.enabled || routine.kind === 'reminder') return false;
+  if (routine.report) return routine.report.unread && routine.report.status === 'done';
   if (routine.hasUnreadRun === false) return false;
   if (routine.lastStatus !== 'done' || !routine.lastRunAt || !routine.lastResult?.trim()) {
     return false;
@@ -291,6 +306,7 @@ export function resolveActiveRun(
 export function extractReportMessages(
   messages: readonly ChatMessage[] | undefined,
   routine: Routine,
+  runId?: string,
 ): ChatMessage[] {
   if (!messages || messages.length === 0) return [];
   const prefixToken = routine.title;
@@ -300,7 +316,11 @@ export function extractReportMessages(
     const msg = messages[i]!;
     const aboutRoutine =
       msg.role === 'user' &&
-      (msg.routineId === routine.id ||
+      ((msg.about?.kind === 'report' &&
+        (runId
+          ? msg.about.id === reportRefId(routine.id, runId)
+          : parseReportRef(msg.about.id).routineId === routine.id)) ||
+        msg.routineId === routine.id ||
         msg.about?.id === routine.id ||
         (msg.about?.kind === 'message' && msg.about.title.includes(prefixToken)) ||
         msg.text.includes(quoteMarker));
@@ -317,51 +337,16 @@ export function extractReportMessages(
   return out;
 }
 
-export interface ReportPageProps {
-  routineId: string;
-  runId: string;
-  state: NeedsYouState;
-  /** Explicit origin override for BackLink (defaults to browser history origin or 'routines'). */
-  from?: PagePlace | undefined;
-  /** Optional past-runs fixture (ready for daemon issue 110; hidden when <= 1 run). */
-  runs?: readonly RoutineRun[] | undefined;
-}
-
-export function ReportPage({
-  routineId,
-  runId,
-  state,
-  from: fromProp,
-  runs: runsProp,
-}: ReportPageProps) {
-  const now = useNow(30_000);
-  const [browserFrom, setBrowserFrom] = useState<PagePlace | undefined>(() =>
-    typeof window !== 'undefined' ? openedFrom() : undefined,
-  );
-  const [quoting, setQuoting] = useState(true);
-  const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | undefined>();
-  const [runningNow, setRunningNow] = useState(false);
-  const [runError, setRunError] = useState<string | undefined>();
+/** One report and the runs around it, read from the daemon and marked read once it shows. */
+function useReport(
+  routineId: string,
+  runId: string,
+  state: NeedsYouState,
+  runsProp: readonly RoutineRun[] | undefined,
+) {
   const [fetchedSummaries, setFetchedSummaries] = useState<RoutineRunSummary[] | undefined>();
   const [runDetailsById, setRunDetailsById] = useState<Record<string, ProtocolRoutineRun>>({});
   const markedReadRef = useRef<Set<string>>(new Set());
-  const composerId = useId();
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const sync = () => setBrowserFrom(openedFrom());
-    sync();
-    window.addEventListener('popstate', sync);
-    return () => window.removeEventListener('popstate', sync);
-  }, [routineId, runId]);
-
-  useEffect(() => {
-    setQuoting(true);
-    setSendError(undefined);
-    setRunError(undefined);
-  }, [routineId, runId]);
 
   const routine = useMemo(
     () => state.routines?.find((r) => r.id === routineId),
@@ -373,8 +358,8 @@ export function ReportPage({
     if (runsProp !== undefined || !routine || state.connection === 'signedOut') return;
     let active = true;
     void routineRuns(routine.id, { limit: 5 }).then((res) => {
-      if (!active || !res.ok) return;
-      setFetchedSummaries(res.value.runs);
+      if (!active) return;
+      setFetchedSummaries(res.ok ? res.value.runs : []);
     });
     return () => {
       active = false;
@@ -391,7 +376,32 @@ export function ReportPage({
     () => (routine ? extractRoutineRuns(routine, runsProp ?? loadedRuns) : []),
     [routine, runsProp, loadedRuns],
   );
-  const activeRun = useMemo(() => resolveActiveRun(runs, runId), [runs, runId]);
+  // An earlier run than the latest few, such as one the conversation refers to, is read by its id.
+  const wanted = runId && runId !== 'latest' ? runId : undefined;
+  const listed = !wanted || runs.some((run) => run.id === wanted || run.at === wanted);
+  const [goneRunId, setGoneRunId] = useState<string | undefined>();
+  const finding =
+    runsProp === undefined && !listed && goneRunId !== wanted && state.connection !== 'signedOut';
+  const activeRun = useMemo(
+    () => (finding ? undefined : resolveActiveRun(runs, runId)),
+    [finding, runs, runId],
+  );
+  useEffect(() => {
+    if (!finding || !routine || !wanted || !fetchedSummaries) return;
+    let active = true;
+    void routineRun(routine.id, wanted).then((res) => {
+      if (!active) return;
+      if (!res.ok) {
+        setGoneRunId(wanted);
+        return;
+      }
+      setRunDetailsById((prev) => ({ ...prev, [wanted]: res.value }));
+      setFetchedSummaries((prev) => [...(prev ?? []), res.value]);
+    });
+    return () => {
+      active = false;
+    };
+  }, [finding, routine?.id, wanted, fetchedSummaries]);
 
   // Fetch full Markdown content for the active recorded run via GET /routines/{id}/runs/{runId}.
   const [loadingRunId, setLoadingRunId] = useState<string | undefined>();
@@ -457,6 +467,192 @@ export function ReportPage({
     });
   }, [routine, activeRun, runsProp, state.connection]);
 
+  const loadingBody = finding || Boolean(activeRun?.persisted && loadingRunId === activeRun.id);
+  return { routine, runs, activeRun, loadingBody };
+}
+
+/** A report as it reads anywhere: the conclusion first, then the rest (or why there is none). */
+function ReportBody({
+  routine,
+  run,
+  loading,
+  offline,
+  when,
+}: {
+  routine: Routine;
+  run: RoutineRun | undefined;
+  loading: boolean;
+  offline: boolean;
+  /** When it ran, unless the runs beside it already say so. */
+  when: string | undefined;
+}) {
+  const [runningNow, setRunningNow] = useState(false);
+  const [runError, setRunError] = useState<string | undefined>();
+  const { headline, detail } = splitReportResult(run?.result);
+  const failed = run?.status === 'failed';
+  const missed = run?.status === 'missed';
+  const headlineTooLong = !failed && !missed && headline.length > 100;
+  // The reason stands right below in red, so the heading does not repeat it.
+  const displayHeadline = failed
+    ? t('routines.p5.failedHeadline')
+    : headlineTooLong
+      ? routine.title
+      : headline || routine.title;
+  const displayDetail = headlineTooLong ? run?.result : detail;
+  const isRoutineRunning = Boolean(routine.running) || runningNow;
+
+  const handleRunNow = () => {
+    setRunningNow(true);
+    setRunError(undefined);
+    void runRoutine(routine.id).then((res) => {
+      setRunningNow(false);
+      if (!res.ok) {
+        setRunError(
+          res.status === 0 ? t('needsYou.actOffline') : (res.message ?? t('routines.failed')),
+        );
+      }
+    });
+  };
+
+  return (
+    <>
+      {/* Report header: routine title + headline (BackLink already links to Routines) */}
+      <header className="flex min-w-0 flex-col gap-1 px-1 tablet:px-0">
+        <p className="max-w-full text-secondary [overflow-wrap:anywhere] text-text-secondary">
+          {when ? `${routine.title} · ${when}` : routine.title}
+        </p>
+        <h1 className="max-w-full text-display font-semibold [overflow-wrap:anywhere] text-text-primary">
+          {displayHeadline}
+        </h1>
+        {routine.running && (
+          <p
+            role="status"
+            className="mt-1 inline-flex items-center gap-2 text-secondary text-accent"
+          >
+            <WorkingRing size="sm" tone="accent" />
+            <span>{t('routines.running')}</span>
+            <LiveElapsed since={routine.runningSince} prefix="· " />
+          </p>
+        )}
+      </header>
+
+      {/* Report body */}
+      {!run && !loading ? (
+        <p className="px-1 text-body text-text-secondary tablet:px-0">
+          {t('routines.p5.reportNoResult')}
+        </p>
+      ) : failed ? (
+        <section
+          aria-label={t('routines.p5.reportDetailTitle')}
+          className="flex min-w-0 flex-col gap-4 rounded-card bg-surface-card p-4 tablet:rounded-none tablet:bg-transparent tablet:p-0"
+        >
+          <div className="flex flex-wrap items-start gap-3">
+            <span className="inline-flex min-w-0 flex-1 items-start gap-2 text-body text-status-failed">
+              <XCircle aria-hidden size={16} className="mt-1 shrink-0" />
+              <span className="max-h-60 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {run.result}
+              </span>
+            </span>
+            {!offline && (
+              <Button
+                variant="secondary"
+                loading={isRoutineRunning}
+                loadingLabel={t('routines.running')}
+                onClick={handleRunNow}
+                className="rounded-full tablet:rounded-button"
+              >
+                {t('routines.runNow')}
+              </Button>
+            )}
+          </div>
+          <Alert message={runError} />
+        </section>
+      ) : missed ? (
+        <section
+          aria-label={t('routines.p5.reportDetailTitle')}
+          className="flex min-w-0 flex-col gap-4 rounded-card bg-surface-card p-4 tablet:rounded-none tablet:bg-transparent tablet:p-0"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="min-w-0 flex-1 text-body text-text-secondary">
+              {t('routines.p5.missedExplain')}
+            </p>
+            {!offline && (
+              <Button
+                variant="secondary"
+                loading={isRoutineRunning}
+                loadingLabel={t('routines.running')}
+                onClick={handleRunNow}
+                className="rounded-full tablet:rounded-button"
+              >
+                {t('routines.runNow')}
+              </Button>
+            )}
+          </div>
+          <Alert message={runError} />
+        </section>
+      ) : displayDetail || loading ? (
+        <section
+          aria-label={t('routines.p5.reportDetailTitle')}
+          className="flex min-w-0 max-w-full flex-col gap-3 text-body text-text-primary"
+        >
+          {loading && (
+            <p
+              role="status"
+              className="inline-flex items-center gap-2 text-secondary text-text-muted"
+            >
+              <WorkingRing size="xs" tone="accent" />
+              {t('routines.loadingRun')}
+            </p>
+          )}
+          {displayDetail && <RichText>{displayDetail}</RichText>}
+        </section>
+      ) : null}
+    </>
+  );
+}
+
+export interface ReportPageProps {
+  routineId: string;
+  runId: string;
+  state: NeedsYouState;
+  /** Explicit origin override for BackLink (defaults to browser history origin or 'routines'). */
+  from?: PagePlace | undefined;
+  /** Optional past-runs fixture (ready for daemon issue 110; hidden when <= 1 run). */
+  runs?: readonly RoutineRun[] | undefined;
+}
+
+export function ReportPage({
+  routineId,
+  runId,
+  state,
+  from: fromProp,
+  runs: runsProp,
+}: ReportPageProps) {
+  const now = useNow(30_000);
+  const [browserFrom, setBrowserFrom] = useState<PagePlace | undefined>(() =>
+    typeof window !== 'undefined' ? openedFrom() : undefined,
+  );
+  const [quoting, setQuoting] = useState(true);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | undefined>();
+  const composerId = useId();
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sync = () => setBrowserFrom(openedFrom());
+    sync();
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, [routineId, runId]);
+
+  useEffect(() => {
+    setQuoting(true);
+    setSendError(undefined);
+  }, [routineId, runId]);
+
+  const { routine, runs, activeRun, loadingBody } = useReport(routineId, runId, state, runsProp);
+
   const pastRunOptions = useMemo<readonly SegmentedOption<string>[]>(
     () =>
       runs.map((run) => {
@@ -474,8 +670,8 @@ export function ReportPage({
   );
 
   const reportMessages = useMemo(
-    () => (routine ? extractReportMessages(state.assistant?.messages, routine) : []),
-    [state.assistant?.messages, routine],
+    () => (routine ? extractReportMessages(state.assistant?.messages, routine, activeRun?.id) : []),
+    [state.assistant?.messages, routine, activeRun?.id],
   );
 
   const route = routeOf(routineReportPath(routineId, runId), fromProp ?? browserFrom);
@@ -540,21 +736,10 @@ export function ReportPage({
   const offline = state.connection !== 'live';
   const showPastRuns = runs.length > 1;
   const activeWhen = activeRun?.at ? dayAndTime(activeRun.at, now) : undefined;
-  const { headline, detail } = splitReportResult(activeRun?.result);
-  const failed = activeRun?.status === 'failed';
-  const missed = activeRun?.status === 'missed';
-  const headlineTooLong = !failed && !missed && headline.length > 100;
-  const displayHeadline = headlineTooLong ? routine.title : headline || routine.title;
-  const displayDetail = headlineTooLong ? activeRun?.result : detail;
   const canChat = canAskAssistant(state.assistant);
   const quoteLabel = activeWhen
     ? t('routines.p5.reportAbout', { title: routine.title, when: activeWhen })
     : t('routines.p5.reportAboutSimple', { title: routine.title });
-
-  const latestRoutineMsg = state.assistant?.messages
-    .slice()
-    .reverse()
-    .find((m) => m.routineId === routine.id);
 
   const handleSend = async () => {
     const trimmed = draft.trim();
@@ -565,16 +750,9 @@ export function ReportPage({
     }
     setSending(true);
     setSendError(undefined);
-    const bodyText = quoting
-      ? `${
-          activeWhen
-            ? t('routines.p5.reportQuotePrefix', { title: routine.title, when: activeWhen })
-            : t('routines.p5.reportQuotePrefixSimple', { title: routine.title })
-        }${trimmed}`
-      : trimmed;
-    const options =
-      quoting && latestRoutineMsg ? { about: { messageId: latestRoutineMsg.id } } : undefined;
-    const res = await sendMessage(bodyText, options);
+    const about =
+      quoting && activeRun ? reportAbout(routine, activeRun.id, activeRun.at) : undefined;
+    const res = await sendMessage(trimmed, about ? { about: chatAboutRef(about) } : undefined);
     setSending(false);
     if (!res.ok) {
       setSendError(
@@ -598,22 +776,7 @@ export function ReportPage({
     }
   };
 
-  const handleRunNow = () => {
-    setRunningNow(true);
-    setRunError(undefined);
-    void runRoutine(routine.id).then((res) => {
-      setRunningNow(false);
-      if (!res.ok) {
-        setRunError(
-          res.status === 0 ? t('needsYou.actOffline') : (res.message ?? t('routines.failed')),
-        );
-      }
-    });
-  };
-
   const canSubmit = draft.trim().length > 0 && !sending && !offline;
-  const isRoutineRunning = Boolean(routine.running) || runningNow;
-  const loadingBody = Boolean(activeRun?.persisted && loadingRunId === activeRun.id);
 
   return (
     <div className="-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] flex min-h-0 min-w-0 flex-1 flex-col gap-6 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:p-0">
@@ -640,97 +803,14 @@ export function ReportPage({
           )}
         </div>
 
-        {/* Report header: routine title + headline (BackLink already links to Routines) */}
-        <header className="flex min-w-0 flex-col gap-1 px-1 tablet:px-0">
-          <p className="max-w-full text-secondary [overflow-wrap:anywhere] text-text-secondary">
-            {activeWhen && !showPastRuns ? `${routine.title} · ${activeWhen}` : routine.title}
-          </p>
-          <h1 className="max-w-full text-display font-semibold [overflow-wrap:anywhere] text-text-primary">
-            {displayHeadline}
-          </h1>
-          {routine.running && (
-            <p
-              role="status"
-              className="mt-1 inline-flex items-center gap-2 text-secondary text-accent"
-            >
-              <WorkingRing size="sm" tone="accent" />
-              <span>{t('routines.running')}</span>
-              <LiveElapsed since={routine.runningSince} prefix="· " />
-            </p>
-          )}
-        </header>
-
-        {/* Report body */}
-        {!activeRun ? (
-          <p className="px-1 text-body text-text-secondary tablet:px-0">
-            {t('routines.p5.reportNoResult')}
-          </p>
-        ) : failed ? (
-          <section
-            aria-label={t('routines.p5.reportDetailTitle')}
-            className="flex min-w-0 flex-col gap-4 rounded-card bg-surface-card p-4 tablet:rounded-none tablet:bg-transparent tablet:p-0"
-          >
-            <div className="flex flex-wrap items-start gap-3">
-              <span className="inline-flex min-w-0 flex-1 items-start gap-2 text-body text-status-failed">
-                <XCircle aria-hidden size={16} className="mt-1 shrink-0" />
-                <span className="max-h-60 min-w-0 flex-1 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
-                  {t('routines.p5.failedPrefix', { reason: activeRun.result })}
-                </span>
-              </span>
-              {!offline && (
-                <Button
-                  variant="secondary"
-                  loading={isRoutineRunning}
-                  loadingLabel={t('routines.running')}
-                  onClick={handleRunNow}
-                  className="rounded-full tablet:rounded-button"
-                >
-                  {t('routines.runNow')}
-                </Button>
-              )}
-            </div>
-            <Alert message={runError} />
-          </section>
-        ) : missed ? (
-          <section
-            aria-label={t('routines.p5.reportDetailTitle')}
-            className="flex min-w-0 flex-col gap-4 rounded-card bg-surface-card p-4 tablet:rounded-none tablet:bg-transparent tablet:p-0"
-          >
-            <div className="flex flex-wrap items-center gap-3">
-              <p className="min-w-0 flex-1 text-body text-text-secondary">
-                {t('routines.p5.missedExplain')}
-              </p>
-              {!offline && (
-                <Button
-                  variant="secondary"
-                  loading={isRoutineRunning}
-                  loadingLabel={t('routines.running')}
-                  onClick={handleRunNow}
-                  className="rounded-full tablet:rounded-button"
-                >
-                  {t('routines.runNow')}
-                </Button>
-              )}
-            </div>
-            <Alert message={runError} />
-          </section>
-        ) : displayDetail || loadingBody ? (
-          <section
-            aria-label={t('routines.p5.reportDetailTitle')}
-            className="flex min-w-0 max-w-full flex-col gap-3 text-body text-text-primary"
-          >
-            {loadingBody && (
-              <p
-                role="status"
-                className="inline-flex items-center gap-2 text-secondary text-text-muted"
-              >
-                <WorkingRing size="xs" tone="accent" />
-                {t('routines.loadingRun')}
-              </p>
-            )}
-            {displayDetail && <RichText>{displayDetail}</RichText>}
-          </section>
-        ) : null}
+        <ReportBody
+          key={activeRun?.id ?? 'none'}
+          routine={routine}
+          run={activeRun}
+          loading={loadingBody}
+          offline={offline}
+          when={showPastRuns ? undefined : activeWhen}
+        />
 
         {/* In-page conversation about this issue */}
         {(reportMessages.length > 0 || reportReplying) && (
@@ -857,5 +937,95 @@ export function ReportPage({
         <Alert message={sendError} />
       </div>
     </div>
+  );
+}
+
+/**
+ * A report beside the page on wide screens (DESIGN 2). It has no composer of its own: 就着它聊 puts
+ * the report into the one the conversation already has.
+ */
+export function ReportPanel({
+  routineId,
+  runId,
+  state,
+  from,
+  onRunChange,
+}: {
+  routineId: string;
+  runId: string;
+  state: NeedsYouState;
+  from: Place;
+  onRunChange: (runId: string) => void;
+}) {
+  const now = useNow(30_000);
+  const { askAbout } = useShell();
+  const { routine, runs, activeRun, loadingBody } = useReport(routineId, runId, state, undefined);
+  if (!routine)
+    return state.routines === undefined ? (
+      <SkeletonRows count={3} />
+    ) : (
+      <EmptyState icon={FileText} title={t('routines.p5.reportMissing')} />
+    );
+  const at = activeRun ? runs.findIndex((run) => run.id === activeRun.id) : -1;
+  const step = (by: -1 | 1) => {
+    const next = at < 0 ? undefined : runs[at + by];
+    return { disabled: !next, onClick: () => next && onRunChange(next.id) };
+  };
+  const stepClass =
+    'flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-40 disabled:hover:bg-transparent';
+  return (
+    <>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4">
+        {runs.length > 1 && (
+          <div
+            role="group"
+            aria-label={t('routines.p5.pastRuns')}
+            className="-mx-2 -my-2 flex items-center justify-between"
+          >
+            <button
+              type="button"
+              aria-label={t('routines.p5.olderRun')}
+              title={t('routines.p5.olderRun')}
+              {...step(-1)}
+              className={stepClass}
+            >
+              <CaretLeft aria-hidden size={20} />
+            </button>
+            <span className="text-secondary text-text-secondary tabular-nums" aria-live="polite">
+              {activeRun ? dayAndTime(activeRun.at, now) : t('routines.loadingRun')}
+            </span>
+            <button
+              type="button"
+              aria-label={t('routines.p5.newerRun')}
+              title={t('routines.p5.newerRun')}
+              {...step(1)}
+              className={stepClass}
+            >
+              <CaretRight aria-hidden size={20} />
+            </button>
+          </div>
+        )}
+        <ReportBody
+          key={activeRun?.id ?? 'none'}
+          routine={routine}
+          run={activeRun}
+          loading={loadingBody}
+          offline={state.connection !== 'live'}
+          when={runs.length > 1 || !activeRun ? undefined : dayAndTime(activeRun.at, now)}
+        />
+      </div>
+      {activeRun?.persisted && (
+        <div className="shrink-0 border-t border-line px-4 py-3">
+          <Button
+            variant="secondary"
+            onClick={() => askAbout(reportAbout(routine, activeRun.id, activeRun.at), from)}
+            className="w-full"
+          >
+            <ChatCircle aria-hidden size={16} />
+            {t('routines.p5.askAbout')}
+          </Button>
+        </div>
+      )}
+    </>
   );
 }

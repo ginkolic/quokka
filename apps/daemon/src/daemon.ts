@@ -450,11 +450,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       runRoutineNow: (id) => {
         const routine = open.routines.get(id);
         if (!routine || !schedulerRef) return;
-        if (routine.kind === 'check') {
-          void assistant.whenIdle().then(() => schedulerRef?.runNow(id));
-        } else {
-          void schedulerRef.runNow(id);
-        }
+        void schedulerRef.runNow(id);
       },
       runtime: assistantRuntime,
       fastRuntime,
@@ -511,7 +507,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const dreamer = new Dreamer({
       ledger,
       runtime: assistantRuntime,
-      isBusy: () => assistant.isReplying(),
+      isBusy: () => assistant.isWorking(),
       ...options.dream,
     });
     const memory = new MemoryControl({ ledger, gate, dreamer });

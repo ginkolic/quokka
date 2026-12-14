@@ -90,6 +90,19 @@ export interface ComposerAttachment {
 }
 
 let prefill: AssistantPrefill | undefined;
+const aboutListeners = new Set<(about: ChatAbout) => void>();
+
+/** Hear a reference handed over while Conversation is already open, so a draft there is kept. */
+export function onComposerAbout(listener: (about: ChatAbout) => void): () => void {
+  aboutListeners.add(listener);
+  return () => aboutListeners.delete(listener);
+}
+
+/** Hand a reference to the open Conversation composer; false when none is listening. */
+export function offerComposerAbout(about: ChatAbout): boolean {
+  for (const listener of aboutListeners) listener(about);
+  return aboutListeners.size > 0;
+}
 
 /**
  * Hand a draft to the Conversation composer, such as from Today or Tasks. `about`, `refs`, and

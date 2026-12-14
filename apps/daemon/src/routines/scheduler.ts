@@ -1,9 +1,10 @@
 // Runs routines when their time comes (PRODUCT 3.3). After start the scheduler waits briefly so
 // plugins and connections can settle. Missed routines follow a fail-closed grace window by
 // side-effect risk: checks only catch up within 10 minutes (otherwise marked missed; a one-off
-// check posts a quiet missed notice instead of running late), the brief catches up within 6 hours
+// check asks in Needs you instead of running late), the brief catches up within 6 hours
 // on the same local day, one-off reminders always deliver once (noting their original time when
-// delayed more than 10 minutes), and repeating reminders catch up within 1 hour.
+// delayed more than 10 minutes), and repeating reminders catch up within 1 hour. Results live in the
+// run records, never in the conversation: reminders also go to Needs you, reports to the Quokka panel.
 import type { Routine } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
@@ -36,7 +37,7 @@ export interface CheckRunContext {
 
 export interface SchedulerOptions {
   ledger: Ledger;
-  /** Carries out a check; 'busy' while the assistant is replying to the user. */
+  /** Carries out a check; 'busy' when it cannot start now and should be tried again soon. */
   runCheck: (routine: Routine, context?: CheckRunContext) => Promise<RoutineOutcome>;
   /** Optional hook invoked after a routine run finishes with `done` or `failed`. */
   onRoutineRan?: (routine: Routine, outcome: Exclude<RoutineOutcome, 'busy'>, now: number) => void;
@@ -290,16 +291,10 @@ export class Scheduler {
     const isOnceCheck = routine.kind === 'check' && routine.schedule.type === 'once';
     const result = t(isOnceCheck ? 'routine.missed.onceCheckResult' : 'routine.missed.result');
     ledger.atomic(() => {
+      let content = result;
       if (isOnceCheck) {
         const when = formatScheduledWhen(scheduledAt, now);
-        const notice = t('routine.missed.notice', { when, title: routine.title });
-        ledger.chat.append({
-          role: 'notice',
-          body: { text: notice, timestamp: now },
-          text: notice,
-          routineTitle: routine.title,
-          routineKind: routine.kind,
-        });
+        content = t('routine.missed.notice', { when, title: routine.title });
         ledger.needsYou.put(
           {
             id: `routine:${routine.id}`,
@@ -314,7 +309,7 @@ export class Scheduler {
           now,
         );
       }
-      ledger.routines.missed(routine.id, scheduledAt, result, now);
+      ledger.routines.missed(routine.id, scheduledAt, result, now, content);
     });
   }
 
@@ -322,73 +317,35 @@ export class Scheduler {
     const { ledger } = this.options;
     const delayed = scheduledAt !== undefined && now - scheduledAt > LATE_NOTE_MS;
     const when = delayed ? formatScheduledWhen(scheduledAt, now) : undefined;
-    const chatText = delayed
+    const content = delayed
       ? t('routine.reminder.delayedText', { when: when!, text: routine.text })
       : routine.text;
-    const bodyText = delayed
-      ? t('routine.reminder.saidDelayed', { when: when!, text: routine.text })
-      : t('routine.reminder.said', { text: routine.text });
     const why = delayed
       ? t('routine.reminder.whyDelayed', { title: routine.title, when: when! })
       : t('routine.reminder.why', { title: routine.title });
     const result = delayed
       ? t('routine.reminder.resultDelayed', { when: when! })
       : t('routine.reminder.result');
-    ledger.atomic(() => {
-      ledger.chat.append({
-        role: 'notice',
-        body: { text: bodyText, timestamp: now },
-        text: chatText,
-        routineId: routine.id,
-        routineTitle: routine.title,
-        routineKind: routine.kind,
-      });
-      ledger.needsYou.put(
-        {
-          id: `routine:${routine.id}`,
-          kind: 'event',
-          rank: 15,
-          title: routine.text,
-          why,
-          createdAt: new Date(now).toISOString(),
-          source: 'routine',
-          url: '/assistant',
-        },
-        now,
-      );
-    });
-    return { status: 'done', result, content: chatText };
+    ledger.needsYou.put(
+      {
+        id: `routine:${routine.id}`,
+        kind: 'event',
+        rank: 15,
+        title: routine.text,
+        why,
+        createdAt: new Date(now).toISOString(),
+        source: 'routine',
+        url: '/assistant',
+      },
+      now,
+    );
+    return { status: 'done', result, content };
   }
 
   private brief(routine: Routine, now: number): RoutineOutcome {
     const { ledger } = this.options;
     const since = routine.lastRunAt ? Date.parse(routine.lastRunAt) : now - DAY_MS;
     const brief = composeBrief(ledger, since, now);
-    const date = new Date(now);
-    const title = t('routine.brief.itemTitle', { month: date.getMonth() + 1, day: date.getDate() });
-    ledger.atomic(() => {
-      ledger.chat.append({
-        role: 'notice',
-        body: { text: `${title}\n${brief.text}`, timestamp: now },
-        text: brief.text,
-        routineId: routine.id,
-        routineTitle: title,
-        routineKind: routine.kind,
-      });
-      ledger.needsYou.put(
-        {
-          id: `routine:${routine.id}`,
-          kind: 'review',
-          rank: 15,
-          title,
-          why: brief.summary,
-          createdAt: date.toISOString(),
-          source: 'routine',
-          url: '/assistant',
-        },
-        now,
-      );
-    });
     return { status: 'done', result: brief.summary, content: brief.text };
   }
 }

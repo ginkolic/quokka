@@ -6,7 +6,8 @@ export type HomePage = 'chat' | 'today';
 export type MobilePlace = 'chat' | 'tasks' | 'today' | 'routines' | 'settings';
 export type ActiveScreen = 'today' | 'chat' | 'needs-you' | 'other';
 export type OrbIndicator = 'needs-you' | 'running' | 'idle';
-export type QuokkaHeaderKind = 'signed-out' | 'offline' | 'needs-you' | 'working' | 'idle';
+export type QuokkaHeaderKind =
+  'signed-out' | 'offline' | 'needs-you' | 'working' | 'new-report' | 'idle';
 
 export interface QuokkaHeaderState {
   kind: QuokkaHeaderKind;
@@ -22,8 +23,10 @@ export function resolveQuokkaHeaderState(params: {
   needsYouCount: number;
   tasks: readonly Task[];
   replying: boolean;
+  /** A routine report nobody has read yet: worth a word at rest, never a count. */
+  newReport?: boolean;
 }): QuokkaHeaderState {
-  const { connection, needsYouCount, tasks, replying } = params;
+  const { connection, needsYouCount, tasks, replying, newReport } = params;
   const activeTasks = tasks.filter((task) => !ended(task));
   const runningTasks = activeTasks.filter((task) => task.status !== 'waiting');
   const runningCount = runningTasks.length;
@@ -53,7 +56,12 @@ export function resolveQuokkaHeaderState(params: {
       ...(workingTitle ? { workingTitle } : {}),
     };
   }
-  return { kind: 'idle', needsYouCount: 0, runningCount: 0, replying: false };
+  return {
+    kind: newReport ? 'new-report' : 'idle',
+    needsYouCount: 0,
+    runningCount: 0,
+    replying: false,
+  };
 }
 
 export interface MobileEventAlert {

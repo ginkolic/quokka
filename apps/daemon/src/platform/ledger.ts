@@ -40,7 +40,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 49;
+export const LEDGER_SCHEMA = 50;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1196,6 +1196,45 @@ const MIGRATIONS: Record<number, MigrationStep> = {
     // those have finished, so a retry runs only the rest.
     addColumnIfMissing(db, 'task_assignment', 'together', 'INTEGER NOT NULL DEFAULT 0');
     addColumnIfMissing(db, 'task_assignment', 'finished', 'INTEGER NOT NULL DEFAULT 0');
+  },
+  50: (db) => {
+    // Routine results live in their run records and not in the conversation (PRODUCT 3.3): a message
+    // can be about a report. Earlier runs were already shown in the conversation, so they start
+    // read, and briefs leave Needs you.
+    db.exec(`
+      CREATE TABLE chat_message_v50 (
+        id INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'toolResult', 'notice')),
+        body TEXT NOT NULL,
+        text TEXT NOT NULL,
+        activity TEXT,
+        error TEXT,
+        task_ids TEXT,
+        routine_id TEXT,
+        routine_title TEXT,
+        routine_kind TEXT CHECK (routine_kind IN ('brief', 'reminder', 'check')),
+        about_kind TEXT CHECK (about_kind IN ('approval', 'item', 'task', 'message', 'report')),
+        about_id TEXT,
+        about_title TEXT,
+        context_scope TEXT NOT NULL DEFAULT 'main' CHECK (context_scope IN ('main', 'routine')),
+        internal INTEGER NOT NULL DEFAULT 0,
+        refs TEXT
+      );
+      INSERT INTO chat_message_v50
+        (id, at, role, body, text, activity, error, task_ids, routine_id, routine_title,
+         routine_kind, about_kind, about_id, about_title, context_scope, internal, refs)
+      SELECT id, at, role, body, text, activity, error, task_ids, routine_id, routine_title,
+             routine_kind, about_kind, about_id, about_title, context_scope, internal, refs
+      FROM chat_message;
+      DROP TABLE chat_message;
+      ALTER TABLE chat_message_v50 RENAME TO chat_message;
+      CREATE INDEX chat_message_scope ON chat_message (context_scope, id);
+      CREATE INDEX chat_message_task_ids ON chat_message (task_ids) WHERE task_ids IS NOT NULL;
+
+      UPDATE routine_run SET read_at = finished_at WHERE read_at IS NULL;
+      DELETE FROM needs_you WHERE source = 'routine' AND kind = 'review';
+    `);
   },
 };
 

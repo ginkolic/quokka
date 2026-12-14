@@ -3,13 +3,29 @@
 // - Zero bottom `[≡]` orb; zero permanent `已连接` indicator when connected.
 // - LivingQuokkaHeader carries the product's ONLY numeric badge (NeedsYouCount, 99+ cap).
 // - MobileLeftDesk holds Search, disconnect prompt (only when offline), Needs you, In progress,
-//   Recent ended, and a single sticky bottom `⚙ 设置` footer.
-import { groupTasks, requestChatJump, taskLine } from '@quokka/client-core';
+//   routine reports, Recent ended, and a single sticky bottom `⚙ 设置` footer.
+import {
+  groupTasks,
+  hasNewReport,
+  relativeTime,
+  requestChatJump,
+  routineReports,
+  taskLine,
+  type RoutineWithReport,
+} from '@quokka/client-core';
 import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import { CaretRight, GearSix, MagnifyingGlass, WarningCircle, X } from 'phosphor-react-native';
+import {
+  CaretRight,
+  FileText,
+  GearSix,
+  MagnifyingGlass,
+  WarningCircle,
+  X,
+  XCircle,
+} from 'phosphor-react-native';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
@@ -27,9 +43,10 @@ import {
   resolveQuokkaHeaderState,
   type MobileSheetSearchResult,
 } from '../lib/mobile-events.ts';
-import { useQuokka } from '../state/quokka.tsx';
+import { useNow, useQuokka } from '../state/quokka.tsx';
 import { textStyle, useTheme } from '../theme/index.tsx';
 import { BrandMark, QuokkaEatingMark } from './brand-mark.tsx';
+import { PhoneReportModal, stripTrailingPeriod } from './report-modal.tsx';
 import { Button, KEYBOARD_DISMISS_MODE, StatusMark, useSettle, WorkingRing } from './ui.tsx';
 
 function itemTitle(item: NeedsYouItem, approvals: Record<string, Approval>): string {
@@ -56,6 +73,7 @@ export function LivingQuokkaHeader({ onOpenDesk }: { onOpenDesk: () => void }) {
 
   const needsYouCount = state.items?.length ?? 0;
   const replying = Boolean(state.assistant?.replying);
+  const newReport = hasNewReport(state.routines);
   const anchor = useMemo(
     () =>
       resolveQuokkaHeaderState({
@@ -63,8 +81,9 @@ export function LivingQuokkaHeader({ onOpenDesk }: { onOpenDesk: () => void }) {
         needsYouCount,
         tasks: state.tasks,
         replying,
+        newReport,
       }),
-    [state.connection, needsYouCount, state.tasks, replying],
+    [state.connection, needsYouCount, state.tasks, replying, newReport],
   );
 
   const badgeText = needsYouCount > 99 ? '99+' : String(needsYouCount);
@@ -98,7 +117,9 @@ export function LivingQuokkaHeader({ onOpenDesk }: { onOpenDesk: () => void }) {
         ? t('shell.hub.ariaNeedsYou', { count: needsYouCount })
         : anchor.kind === 'working'
           ? t('shell.hub.ariaWorking', { summary: workingSummary })
-          : t('shell.hub.openDesk');
+          : anchor.kind === 'new-report'
+            ? t('shell.hub.ariaNewReport')
+            : t('shell.hub.openDesk');
 
   const handlePress = () => {
     void Haptics.selectionAsync().catch(() => {});
@@ -193,7 +214,7 @@ export function LivingQuokkaHeader({ onOpenDesk }: { onOpenDesk: () => void }) {
               { color: theme.color['text.secondary'] },
             ]}
           >
-            {t('app.name')}
+            {t(anchor.kind === 'new-report' ? 'shell.hub.newReport' : 'app.name')}
           </Text>
         )}
 
@@ -301,13 +322,84 @@ function DeskTaskRow({ task, onSelect }: { task: Task; onSelect: () => void }) {
   );
 }
 
+/** The latest report of one routine, however often it ran. */
+function DeskReportRow({
+  routine,
+  now,
+  onSelect,
+}: {
+  routine: RoutineWithReport;
+  now: number;
+  onSelect: () => void;
+}) {
+  const theme = useTheme();
+  const { report } = routine;
+  const failed = report.status === 'failed';
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onSelect}
+      style={({ pressed }) => [
+        styles.taskRow,
+        {
+          minHeight: 52,
+          paddingHorizontal: theme.space['3'],
+          paddingVertical: theme.space['2'],
+          borderRadius: theme.radius.row,
+          gap: theme.space['3'],
+          backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
+        },
+      ]}
+    >
+      <View style={styles.taskMarkWrap}>
+        {failed ? (
+          <XCircle size={16} color={theme.color['status.failed']} />
+        ) : (
+          <FileText size={16} color={theme.color['text.muted']} />
+        )}
+      </View>
+      <View style={styles.flex1}>
+        <Text
+          numberOfLines={1}
+          style={[
+            textStyle(theme, 'secondary', report.unread ? 'semibold' : 'medium'),
+            { color: theme.color['text.primary'] },
+          ]}
+        >
+          {routine.title}
+        </Text>
+        <Text
+          numberOfLines={1}
+          style={[
+            textStyle(theme, 'caption', 'regular'),
+            { color: failed ? theme.color['status.failed'] : theme.color['text.secondary'] },
+          ]}
+        >
+          {stripTrailingPeriod(report.summary)}
+        </Text>
+      </View>
+      <Text style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}>
+        {report.unread && (
+          <Text
+            style={[textStyle(theme, 'caption', 'medium'), { color: theme.color['text.primary'] }]}
+          >
+            {t('routines.p5.newIssue')} ·{' '}
+          </Text>
+        )}
+        {relativeTime(report.at, now)}
+      </Text>
+    </Pressable>
+  );
+}
+
 /** Ended tasks shown at first, and how many more each press of 显示更早的 adds. */
 const ENDED_FIRST = 4;
 const ENDED_STEP = 10;
 
 /**
  * Full-height Left Desk revealed by 1:1 right-push swipe or tapping top Quokka (Mobile Mode C):
- * Search + Offline notice (only when disconnected) + Needs you + In progress + Recent ended,
+ * Search + Offline notice (only when disconnected) + Needs you + In progress + routine reports +
+ * Recent ended,
  * anchored at bottom thumb zone by a single `⚙ 设置` row.
  */
 export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -319,6 +411,9 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
   const [query, setQuery] = useState('');
   const [endedShown, setEndedShown] = useState(ENDED_FIRST);
   const prevOpenRef = useRef(open);
+  const now = useNow(30_000);
+  const [reading, setReading] = useState<{ routineId: string; runId?: string } | undefined>();
+  const readingRoutine = state.routines?.find((r) => r.id === reading?.routineId);
 
   useEffect(() => {
     if (prevOpenRef.current !== open) {
@@ -339,6 +434,12 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
     () => [...done].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     [done],
   );
+
+  // Every unread report has its row; read ones only fill up to the usual four.
+  const reports = useMemo(() => {
+    const all = routineReports(state.routines);
+    return all.slice(0, Math.max(4, all.filter((r) => r.report.unread).length));
+  }, [state.routines]);
 
   const searchResults = useMemo(
     () =>
@@ -388,6 +489,8 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
       void Haptics.selectionAsync().catch(() => {});
       onClose();
       if (item.targetId) requestChatJump(Number(item.targetId));
+    } else if (item.kind === 'report' && item.targetId) {
+      setReading({ routineId: item.targetId });
     } else if (item.kind === 'settings') {
       pushAndClose(() => router.push('/settings'));
     } else {
@@ -691,6 +794,46 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
               </View>
             )}
 
+            {reports.length > 0 && (
+              <View style={{ gap: theme.space['1'] }}>
+                <View style={[styles.sectionHead, { paddingHorizontal: theme.space['2'] }]}>
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'medium'),
+                      { color: theme.color['text.muted'] },
+                    ]}
+                  >
+                    {t('nav.routines')}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={settle.guard(() => pushAndClose(() => router.push('/routines')))}
+                    style={[styles.inlineRow, { gap: 2, minHeight: 32 }]}
+                  >
+                    <Text
+                      style={[
+                        textStyle(theme, 'caption', 'medium'),
+                        { color: theme.color['text.secondary'] },
+                      ]}
+                    >
+                      {t('shell.hub.allRoutines')}
+                    </Text>
+                    <CaretRight size={12} color={theme.color['text.secondary']} />
+                  </Pressable>
+                </View>
+                {reports.map((routine) => (
+                  <DeskReportRow
+                    key={routine.id}
+                    routine={routine}
+                    now={now}
+                    onSelect={settle.guard(() =>
+                      setReading({ routineId: routine.id, runId: routine.report.runId }),
+                    )}
+                  />
+                ))}
+              </View>
+            )}
+
             <View style={{ gap: theme.space['1'] }}>
               <View style={[styles.sectionHead, { paddingHorizontal: theme.space['2'] }]}>
                 <Text
@@ -790,6 +933,16 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
           <CaretRight size={16} color={theme.color['text.muted']} />
         </Pressable>
       </View>
+
+      {reading && readingRoutine && (
+        <PhoneReportModal
+          key={`${reading.routineId}:${reading.runId ?? ''}`}
+          routine={readingRoutine}
+          {...(reading.runId ? { runId: reading.runId } : {})}
+          now={now}
+          onClose={() => setReading(undefined)}
+        />
+      )}
     </View>
   );
 }

@@ -2,6 +2,7 @@
 // Runs directly in the Electron main process so items that need a decision still notify the user
 // even when the main window is hidden in the system tray (DESIGN 1.1, 1.2, 2; README §4.4 #7, §5.9).
 // Notifications only inform and open the app at the target item — never offer approve or deny.
+import { isReminderItem } from '@quokka/client-core';
 import type { Approval, Event, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 
@@ -13,7 +14,7 @@ export interface DesktopNotificationAction {
 
 export interface DesktopNotificationPayload {
   id: string;
-  kind: 'approval' | 'question';
+  kind: 'approval' | 'question' | 'reminder';
   title: string;
   body: string;
   route: string;
@@ -33,9 +34,14 @@ export interface EventWatcherCallbacks {
 }
 
 /**
- * Only items that require the user's decision (approvals and questions) trigger system
- * notifications. Routine reports (`review`), passive event feeds (`event`), and finished or
- * failed tasks are intentionally silent by default (README §4.4 #7).
+ * A reminder fires every time it is due, under the same item id, so the moment is part of its key.
+ */
+const reminderKey = (item: NeedsYouItem): string => `ny:${item.id}@${item.createdAt}`;
+
+/**
+ * Items that require the user's decision (approvals and questions) trigger system notifications,
+ * and so do reminders, which the user asked for. Routine reports, passive event feeds (`event`),
+ * and finished or failed tasks are intentionally silent by default (README §4.4 #7).
  */
 export function isDecisionNeedsYouItem(
   item: NeedsYouItem,
@@ -127,7 +133,7 @@ export class NotificationTracker {
     this.pendingApprovals.clear();
     for (const item of items) {
       this.items.set(item.id, item);
-      this.notified.add(`ny:${item.id}`);
+      this.notified.add(isReminderItem(item) ? reminderKey(item) : `ny:${item.id}`);
       if (item.approvalId) {
         this.notified.add(`approval:${item.approvalId}`);
       }
@@ -163,6 +169,10 @@ export class NotificationTracker {
         const alreadyKnown = this.items.has(item.id);
         this.items.set(item.id, item);
         this.callbacks.onNeedsYouCount(this.items.size);
+        if (isReminderItem(item)) {
+          this.emitReminder(item);
+          return;
+        }
         if (alreadyKnown || !isDecisionNeedsYouItem(item)) return;
         if (item.kind === 'approval') {
           if (!item.approvalId) return;
@@ -190,7 +200,7 @@ export class NotificationTracker {
         return;
       }
       default:
-        // Reports, finished/failed tasks, routines, and chat messages do not trigger desktop push.
+        // Reports, finished/failed tasks, and chat messages do not trigger desktop push.
         return;
     }
   }
@@ -214,6 +224,20 @@ export class NotificationTracker {
       route: `/today?approval=${encodeURIComponent(approval.id)}`,
       actions: [{ kind: 'open', label: t('notify.actionOpen') }],
       approvalId: approval.id,
+    });
+  }
+
+  private emitReminder(item: NeedsYouItem): void {
+    const key = reminderKey(item);
+    if (this.notified.has(key)) return;
+    this.notified.add(key);
+    this.callbacks.onNotify({
+      id: key,
+      kind: 'reminder',
+      title: t('notify.reminderTitle', { what: item.title }),
+      body: item.why.trim(),
+      route: '/today',
+      actions: [{ kind: 'open', label: t('notify.actionOpen') }],
     });
   }
 

@@ -32,6 +32,7 @@ import {
   taskRounds,
   isNoticeItem,
   onChatJump,
+  parseReportRef,
   takeChatJump,
   toNewChatMessageRefs,
   type ConversationEntry,
@@ -114,6 +115,7 @@ import { MobileAttachmentGallery, MobileFileAttachmentPills } from './composer-a
 import { ImagePreviewModal } from './image-preview-modal.tsx';
 import { Markdown } from './markdown.tsx';
 import { MobileMarkdownMediaProvider } from './markdown-context.tsx';
+import { PhoneReportModal } from './report-modal.tsx';
 import { TaskHandoffList } from './task-handoff-card.tsx';
 import { TaskLineup } from './task-lineup.tsx';
 import { MobileTaskFinishedLine } from './task-finished-line.tsx';
@@ -568,6 +570,11 @@ function AboutLine({
 }) {
   const theme = useTheme();
   const router = useRouter();
+  const { state } = useQuokka();
+  const now = useNow(30_000);
+  const [reading, setReading] = useState(false);
+  const report = about.kind === 'report' ? parseReportRef(about.id) : undefined;
+  const routine = report && state.routines?.find((r) => r.id === report.routineId);
   if (about.kind === 'message') {
     const targetId = Number(about.id);
     if (canJump && onJumpToMessage && Number.isSafeInteger(targetId) && targetId > 0) {
@@ -616,6 +623,10 @@ function AboutLine({
     );
   }
   const onPress = () => {
+    if (report) {
+      setReading(true);
+      return;
+    }
     if (about.kind === 'task') {
       router.push({ pathname: '/tasks/[id]', params: { id: about.id, from: 'chat' } });
       return;
@@ -625,11 +636,13 @@ function AboutLine({
       ...(about.kind === 'approval' ? { params: { approval: about.id } } : {}),
     });
   };
-  return (
+  const line = (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={t('assistant.openAbout', { title: about.title })}
       hitSlop={8}
+      // A deleted routine took its reports along; the line only says what was meant.
+      disabled={Boolean(report && !routine)}
       onPress={onPress}
       style={[styles.inlineRow, { gap: theme.space['1'], maxWidth: '85%' }]}
     >
@@ -644,6 +657,18 @@ function AboutLine({
         {t('assistant.about', { title: about.title })}
       </Text>
     </Pressable>
+  );
+  if (!reading || !report || !routine) return line;
+  return (
+    <>
+      {line}
+      <PhoneReportModal
+        routine={routine}
+        runId={report.runId}
+        now={now}
+        onClose={() => setReading(false)}
+      />
+    </>
   );
 }
 

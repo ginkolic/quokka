@@ -1515,7 +1515,7 @@ test('main assistant can update and run routines, and read audit trail and stand
   assert.deepEqual(updated.schedule, { type: 'daily', time: '10:30', weekdays: true });
 
   // Switch to Full access to verify:
-  // 1) run_routine on a check routine waits for the current reply to finish instead of hitting busy;
+  // 1) run_routine on a check routine runs it beside the current reply;
   // 2) list_audit and list_grants read audit entries and standing grants read-only.
   running.gate.setMode('full');
   const toolText = (msg: { content?: unknown } | undefined): string =>
@@ -1530,6 +1530,14 @@ test('main assistant can update and run routines, and read audit trail and stand
       : '';
   let auditOut = '';
   let grantsOut = '';
+  const replyOrCheck: FauxResponseStep = (ctx) =>
+    fauxAssistantMessage([
+      fauxText(
+        JSON.stringify(ctx.messages).includes('Nobody is watching')
+          ? '巡检完成：目前没有挂起的任务。'
+          : '已查询审计与授权，并已触发立即运行巡检待办。',
+      ),
+    ]);
   script(
     fauxAssistantMessage([fauxToolCall('list_audit', { limit: 10 })], { stopReason: 'toolUse' }),
     (ctx) => {
@@ -1542,9 +1550,9 @@ test('main assistant can update and run routines, and read audit trail and stand
         stopReason: 'toolUse',
       });
     },
-    fauxAssistantMessage([fauxText('已查询审计与授权，并已触发立即运行巡检待办。')]),
-    // Next scripted response is consumed by the isolated check routine run right after this reply!
-    fauxAssistantMessage([fauxText('巡检完成：目前没有挂起的任务。')]),
+    // The reply and the check run at the same time and may take these in either order.
+    replyOrCheck,
+    replyOrCheck,
   );
 
   await say('查下审计记录和授权，再立刻跑一下巡检待办');

@@ -347,3 +347,38 @@ test('shouldSuppressDesktopNotification normalizes Today and Conversation routes
     false,
   );
 });
+
+test('a reminder notifies each time it is due; a missed check only waits in Needs you', () => {
+  const notifications: DesktopNotificationPayload[] = [];
+  const tracker = new NotificationTracker({
+    onNeedsYouCount: () => {},
+    onNotify: (payload) => notifications.push(payload),
+  });
+  const reminder = (createdAt: string): NeedsYouItem => ({
+    id: 'routine:r-water',
+    kind: 'event',
+    title: '喝水',
+    why: '你设的提醒',
+    source: 'routine',
+    url: '/assistant',
+    createdAt,
+  });
+  const added = (item: NeedsYouItem) =>
+    tracker.applyEvent({ seq: 1, at: item.createdAt, data: { type: 'needs-you.added', item } });
+
+  // One from before this start is already in the list and stays quiet.
+  tracker.hydrate([reminder('2026-12-01T09:00:00Z')], [], []);
+  added(reminder('2026-12-01T09:00:00Z'));
+  assert.equal(notifications.length, 0);
+
+  // Due again while the last one is still open: same item, new moment.
+  added(reminder('2026-12-01T10:00:00Z'));
+  added(reminder('2026-12-01T10:00:00Z'));
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0]?.kind, 'reminder');
+  assert.equal(notifications[0]?.title, t('notify.reminderTitle', { what: '喝水' }));
+  assert.equal(notifications[0]?.route, '/today');
+
+  added({ ...reminder('2026-12-01T11:00:00Z'), id: 'routine:r-once', url: '/routines' });
+  assert.equal(notifications.length, 1);
+});

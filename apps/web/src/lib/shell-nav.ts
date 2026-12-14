@@ -7,7 +7,8 @@ export const RAIL_PRIMARY_PLACES: readonly Place[] = ['chat'];
 export const RAIL_FOOT_PLACES: readonly Place[] = ['settings'];
 export const ALL_PLACES: readonly Place[] = ['chat', 'today', 'settings'];
 
-export type QuokkaAnchorKind = 'signed-out' | 'offline' | 'needs-you' | 'working' | 'idle';
+export type QuokkaAnchorKind =
+  'signed-out' | 'offline' | 'needs-you' | 'working' | 'new-report' | 'idle';
 
 export interface QuokkaAnchorState {
   kind: QuokkaAnchorKind;
@@ -24,8 +25,10 @@ export function resolveQuokkaAnchorState(params: {
   needsYouCount: number;
   tasks: readonly Task[];
   replying: boolean;
+  /** A routine report nobody has read yet: worth a word at rest, never a count. */
+  newReport?: boolean;
 }): QuokkaAnchorState {
-  const { connection, needsYouCount, tasks, replying } = params;
+  const { connection, needsYouCount, tasks, replying, newReport } = params;
   const activeTasks = tasks.filter((task) => !ended(task));
   const runningTasks = activeTasks.filter((task) => task.status !== 'waiting');
   const runningCount = runningTasks.length;
@@ -55,7 +58,12 @@ export function resolveQuokkaAnchorState(params: {
       ...(workingTitle ? { workingTitle } : {}),
     };
   }
-  return { kind: 'idle', needsYouCount: 0, runningCount: 0, replying: false };
+  return {
+    kind: newReport ? 'new-report' : 'idle',
+    needsYouCount: 0,
+    runningCount: 0,
+    replying: false,
+  };
 }
 
 /** DESIGN 2 ("One count only"): only Needs you carries a count badge. */

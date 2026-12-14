@@ -13,7 +13,7 @@ import {
   type ChatMessage,
   type PluginContext,
 } from '@quokka/plugin-sdk';
-import type { SourceStatus } from '@quokka/protocol';
+import type { Routine, RoutineRun, SourceStatus } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { approvalCard, confirmable, settledCard, sliceSafe } from './cards.ts';
 import {
@@ -69,7 +69,11 @@ export function formatOutboundText(text: string, appUrl?: string): string {
   return `${excerpt.trimEnd()}${suffix}`;
 }
 
-type ReplyTarget = { messageId: number } | { approvalId: string };
+type ReplyTarget =
+  { messageId: number } | { approvalId: string } | { report: { routineId: string; runId: string } };
+
+/** Pictures and files a report shows, by the address the product gives them. */
+const REPORT_ATTACHMENT = /(!?)\[([^\]]*)\]\(\/api\/assistant\/attachments\/([\w-]+)\)/g;
 
 interface StoredCard {
   messageId: string;
@@ -105,7 +109,12 @@ function isTooLargeError(err: unknown): boolean {
 
 function isStaleReferenceError(err: unknown): boolean {
   if (!(err instanceof UserError)) return false;
-  return err.message === t('assistant.messageNotFound') || err.message === t('approval.notFound');
+  return (
+    err.message === t('assistant.messageNotFound') ||
+    err.message === t('approval.notFound') ||
+    err.message === t('routine.notFound') ||
+    err.message === t('routine.run.notFound')
+  );
 }
 
 export class FeishuChannel implements Channel {
@@ -131,12 +140,6 @@ export class FeishuChannel implements Channel {
   private isReplying = false;
   /** Assistant turns accumulated during the current replying cycle. */
   private pendingTurns: ChatMessage[] = [];
-  /** Active scheduled `check` routine whose assistant report should be delivered to Feishu. */
-  private activeCheck: { routineId: string; routineTitle?: string } | undefined;
-  /** Most recent check-routine notice id seen synchronously, paired with an immediate `replying: true`. */
-  private lastCheckNoticeId: number | undefined;
-  /** Message ids of non-quiet check triggers (followed synchronously by `assistant.replying: true`). */
-  private readonly checkTriggerIds = new Set<number>();
   /** Typing reaction currently placed on the user's latest Feishu message. */
   private activeReaction: { messageId: string; reactionId: string } | undefined;
   /** Timestamp until which post-decision approval outcome notices should also route to Feishu. */
@@ -232,14 +235,19 @@ export class FeishuChannel implements Channel {
               continue;
             const [feishuId, target] = entry as [string, unknown];
             if (!target || typeof target !== 'object') continue;
-            const { messageId, approvalId } = target as {
+            const { messageId, approvalId, report } = target as {
               messageId?: unknown;
               approvalId?: unknown;
+              report?: { routineId?: unknown; runId?: unknown };
             };
             if (typeof messageId === 'number' && Number.isSafeInteger(messageId) && messageId > 0) {
               map.set(feishuId, { messageId });
             } else if (typeof approvalId === 'string' && approvalId) {
               map.set(feishuId, { approvalId });
+            } else if (typeof report?.routineId === 'string' && typeof report.runId === 'string') {
+              map.set(feishuId, {
+                report: { routineId: report.routineId, runId: report.runId },
+              });
             }
           }
         }
@@ -312,25 +320,6 @@ export class FeishuChannel implements Channel {
       },
     );
     this.unsubscribe = this.ctx.conversation.subscribe((update) => {
-      // Distinguish non-quiet check triggers (which emit `assistant.replying: true` synchronously in
-      // the same transaction) from quiet-when-OK check alert notices (emitted standalone after done).
-      if (
-        update.kind === 'message' &&
-        update.message.role === 'notice' &&
-        update.message.routineId &&
-        update.message.routineKind === 'check'
-      ) {
-        this.lastCheckNoticeId = update.message.id;
-      } else if (
-        update.kind === 'replying' &&
-        update.replying &&
-        this.lastCheckNoticeId !== undefined
-      ) {
-        this.checkTriggerIds.add(this.lastCheckNoticeId);
-        this.lastCheckNoticeId = undefined;
-      } else {
-        this.lastCheckNoticeId = undefined;
-      }
       void this.enqueue(() => this.onUpdate(update));
     });
   }
@@ -348,7 +337,6 @@ export class FeishuChannel implements Channel {
     this.connection = undefined;
     this.isReplying = false;
     this.pendingTurns = [];
-    this.activeCheck = undefined;
     await Promise.allSettled([...this.pending]);
   }
 
@@ -469,8 +457,8 @@ export class FeishuChannel implements Channel {
     options: {
       markdown?: boolean;
       title?: string;
-      targetPath: '/chat' | '/routines';
-      replyMessageId?: number;
+      targetPath: string;
+      replyTo?: ReplyTarget;
     },
   ): Promise<void> {
     const appUrl = this.ctx.appLink(options.targetPath);
@@ -483,16 +471,14 @@ export class FeishuChannel implements Channel {
       const body = title && !formatted.startsWith(title) ? `${title}\n\n${formatted}` : formatted;
       sentId = await connection.sendText(openId, body);
     }
-    if (sentId && options.replyMessageId !== undefined) {
-      this.rememberReplyTarget(sentId, { messageId: options.replyMessageId });
-    }
+    if (sentId && options.replyTo) this.rememberReplyTarget(sentId, options.replyTo);
   }
 
   private async sendOutboundAttachments(
     connection: FeishuConnection,
     openId: string,
-    attachments: readonly ChatAttachment[],
-    replyMessageId?: number,
+    attachments: readonly Pick<ChatAttachment, 'id'>[],
+    replyTo?: ReplyTarget,
   ): Promise<void> {
     if (attachments.length === 0 || !this.ctx.conversation.readAttachment) return;
     for (const att of attachments) {
@@ -500,7 +486,7 @@ export class FeishuChannel implements Channel {
       if (!loaded) continue;
       let sentId: string | undefined;
       try {
-        if (att.kind === 'image' && connection.sendImage) {
+        if (loaded.meta.kind === 'image' && connection.sendImage) {
           sentId = await connection.sendImage(openId, loaded.bytes, loaded.meta.mimeType);
         } else if (connection.sendFile) {
           const fileName = loaded.meta.filename || `${att.id}.bin`;
@@ -509,10 +495,39 @@ export class FeishuChannel implements Channel {
       } catch (err) {
         this.ctx.warn(t('feishu.sendFailed', { detail: this.ctx.redact((err as Error).message) }));
       }
-      if (sentId && replyMessageId !== undefined) {
-        this.rememberReplyTarget(sentId, { messageId: replyMessageId });
-      }
+      if (sentId && replyTo) this.rememberReplyTarget(sentId, replyTo);
     }
+  }
+
+  /** A routine's result, in full: whoever reads it here may be away from the app for a while. */
+  private async sendReport(
+    connection: FeishuConnection,
+    openId: string,
+    routine: Routine,
+    run: RoutineRun,
+  ): Promise<void> {
+    // A slot that passed while Quokka was off only matters when it was the only one.
+    if (run.status === 'missed' && routine.schedule.type !== 'once') return;
+    const replyTo = { report: { routineId: routine.id, runId: run.id } };
+    const ids = new Set([...run.content.matchAll(REPORT_ATTACHMENT)].map((match) => match[3]!));
+    const text = run.content
+      .replace(REPORT_ATTACHMENT, (_all, image: string, label: string) => (image ? '' : label))
+      .trim();
+    if (text) {
+      const markdown = routine.kind !== 'reminder';
+      await this.sendOutboundMessage(connection, openId, text, {
+        markdown,
+        ...(markdown ? { title: routine.title } : {}),
+        targetPath: `/routines/${routine.id}/runs/${run.id}`,
+        replyTo,
+      });
+    }
+    await this.sendOutboundAttachments(
+      connection,
+      openId,
+      [...ids].map((id) => ({ id })),
+      replyTo,
+    );
   }
 
   private async flushPendingTurns(): Promise<void> {
@@ -551,19 +566,18 @@ export class FeishuChannel implements Channel {
       .filter(Boolean);
     const combined = parts.join('\n\n');
     const anchor = substantive.at(-1) ?? turns.at(-1)!;
-    const targetPath = this.activeCheck ? '/routines' : '/chat';
-    const title = this.activeCheck?.routineTitle;
 
     if (combined) {
       await this.sendOutboundMessage(connection, bound.id, combined, {
         markdown: true,
-        ...(title ? { title } : {}),
-        targetPath,
-        replyMessageId: anchor.id,
+        targetPath: '/chat',
+        replyTo: { messageId: anchor.id },
       });
     }
     if (attachments.length > 0) {
-      await this.sendOutboundAttachments(connection, bound.id, attachments, anchor.id);
+      await this.sendOutboundAttachments(connection, bound.id, attachments, {
+        messageId: anchor.id,
+      });
     }
   }
 
@@ -707,7 +721,6 @@ export class FeishuChannel implements Channel {
         this.isReplying = false;
         await this.clearActiveReaction();
         await this.flushPendingTurns();
-        this.activeCheck = undefined;
       }
       return;
     }
@@ -728,42 +741,21 @@ export class FeishuChannel implements Channel {
       }
 
       if (message.role === 'notice') {
-        // Non-quiet scheduled `check` trigger: suppress raw instruction and forward its report instead.
-        // Standalone quiet-when-OK alert notices (not followed by `replying: true`) fall through and deliver.
-        if (
-          message.routineId &&
-          message.routineKind === 'check' &&
-          this.checkTriggerIds.delete(message.id)
-        ) {
-          this.activeCheck = {
-            routineId: message.routineId,
-            ...(message.routineTitle ? { routineTitle: message.routineTitle } : {}),
-          };
-          return;
-        }
-        const isRoutineDelivery = Boolean(message.routineId) || message.routineKind === 'check';
         const isTrackedTaskNotice = this.hasTrackedTask(message.taskIds);
         const isApprovalOutcomeNotice = Date.now() <= this.recentApprovalUntil;
-        if (!isRoutineDelivery && !this.here && !isTrackedTaskNotice && !isApprovalOutcomeNotice) {
-          return;
-        }
+        if (!this.here && !isTrackedTaskNotice && !isApprovalOutcomeNotice) return;
         const text = message.error ? `${message.text}\n${message.error}`.trim() : message.text;
         if (text) {
-          const isMarkdownNotice =
-            message.routineKind === 'brief' ||
-            (Boolean(message.routineId) && message.routineKind === 'check');
           await this.sendOutboundMessage(connection, bound.id, text, {
-            markdown: isMarkdownNotice,
-            ...(isMarkdownNotice && message.routineTitle ? { title: message.routineTitle } : {}),
-            targetPath: isRoutineDelivery ? '/routines' : '/chat',
-            replyMessageId: message.id,
+            targetPath: '/chat',
+            replyTo: { messageId: message.id },
           });
         }
         return;
       }
 
-      // Assistant reply (either for a scheduled `check` routine or a Feishu-originated conversation).
-      if (this.activeCheck || this.here) {
+      // A reply in a conversation that was last used here.
+      if (this.here) {
         this.rememberTaskIds(message.taskIds);
         if (this.isReplying) {
           this.pendingTurns.push(message);
@@ -772,6 +764,11 @@ export class FeishuChannel implements Channel {
           await this.flushPendingTurns();
         }
       }
+      return;
+    }
+
+    if (update.kind === 'report') {
+      await this.sendReport(connection, bound.id, update.routine, update.run);
       return;
     }
 
