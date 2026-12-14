@@ -25,6 +25,7 @@
 - [愿景 (Vision)](docs/VISION.md)：为什么做 Quokka，以及它明确不做什么。
 - [产品设计 (Product)](docs/PRODUCT.md)：核心概念、首版场景、执行器与审批机制。
 - [界面规范 (Design)](docs/DESIGN.md)：视觉、文案与交互规则。
+- [内部机制 (Architecture)](docs/ARCHITECTURE.md)：任务交接、工作区、执行器和插件网关如何运作。
 
 ## 目录结构
 
@@ -41,7 +42,7 @@ packages/
   strings/       用户可见文案目录
   plugin-sdk/    插件开发接口定义
 plugins/         内置插件：Web、GitHub、Feishu（飞书）
-docs/            愿景、产品与设计文档
+docs/            愿景、产品、设计与内部机制文档
 ```
 
 ## 快速开始与开发

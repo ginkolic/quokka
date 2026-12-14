@@ -3,6 +3,7 @@
 ## Before you change anything
 
 - Read [docs/VISION.md](docs/VISION.md) and [docs/PRODUCT.md](docs/PRODUCT.md). Design new work against them; if a change needs them to change, change them in the same PR and say why.
+- Each document has one job: PRODUCT.md says what the product does, DESIGN.md how it looks and reads, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) how it works inside (protocols, command lines, endpoints, limits). Say a thing once, in the document it belongs to. Keep section numbers: code comments cite them.
 - Before changing any UI, read [docs/DESIGN.md](docs/DESIGN.md). Follow its numbered rules, name the rules you followed in the PR, and include screenshots (desktop and phone, light and dark).
 
 ## Ground rules
