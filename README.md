@@ -27,6 +27,7 @@ The interface is in Chinese only for now.
 - [Vision](docs/VISION.md): why this exists and what it won't do.
 - [Product](docs/PRODUCT.md): users, concepts, first-version scenarios, runtimes, and approvals.
 - [Design](docs/DESIGN.md): the rules for how it looks, reads, and behaves.
+- [Architecture](docs/ARCHITECTURE.md): how it works inside, from handing over a task to the plugin gateway.
 
 ## Layout
 
@@ -43,7 +44,7 @@ packages/
   strings/       the string catalog: every user-facing string
   plugin-sdk/    what a plugin is, and what it can add
 plugins/         the plugins shipped with the app: Web, GitHub, Feishu
-docs/            vision, product and design
+docs/            vision, product, design and architecture
 ```
 
 ## Quick Start & Development
