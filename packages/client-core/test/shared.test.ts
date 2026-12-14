@@ -79,6 +79,7 @@ import {
   selectWorkspaceFilesWindow,
   taskBoundaryMessage,
   taskResultError,
+  taskConversationConclusion,
   taskResultKey,
   taskResultNoticeTask,
   taskResultStoppedNote,
@@ -2754,9 +2755,10 @@ test('resolveConversationTaskCards keeps a single in-place card across multi-tur
     tasks: [taskRunningTurn3],
   });
   assert.equal(externalResolved.cardsByMessageId.size, 1);
-  assert.equal(externalResolved.cardsByMessageId.get(301)?.task.status, 'running');
-  assert.equal(externalResolved.cardsByMessageId.get(301)?.task.turnCount, 3);
-  assert.equal(externalResolved.omittedMessageIds.has(300), true);
+  // The card stays at the task's first result instead of jumping to each later one.
+  assert.equal(externalResolved.cardsByMessageId.get(300)?.task.status, 'running');
+  assert.equal(externalResolved.cardsByMessageId.get(300)?.task.turnCount, 3);
+  assert.equal(externalResolved.omittedMessageIds.has(301), true);
   assert.equal(externalResolved.omittedMessageIds.has(302), true);
   assert.equal(externalResolved.taskLinkIdsByEntryId.size, 0);
 });
@@ -2833,6 +2835,69 @@ test('a result that lands after the conversation moved on gets one line where it
   });
   assert.deepEqual([...cards.finishedLinesByMessageId.keys()], [4]);
   assert.equal(cards.taskLinkIdsByEntryId.size, 0);
+});
+
+test('a task started outside the conversation keeps its card and gets a line for a later result', () => {
+  const at = '2026-12-12T21:00:00.000Z';
+  const task: Task = {
+    id: 't1',
+    title: '修 CI',
+    goal: 'g',
+    status: 'done',
+    runtime: 'pi',
+    createdAt: at,
+    updatedAt: at,
+  };
+  const done = (id: number): ChatMessage => ({
+    id,
+    at,
+    role: 'notice',
+    text: '任务「修 CI」已完成：好了',
+    taskIds: ['t1'],
+  });
+  const resolve = (messages: ChatMessage[]) => {
+    const cards = resolveConversationTaskCards({
+      entries: groupConversation(messages, false).entries,
+      messages,
+      tasks: [task],
+    });
+    return {
+      card: [...cards.cardsByMessageId.keys()],
+      line: [...cards.finishedLinesByMessageId.keys()],
+      omitted: [...cards.omittedMessageIds],
+    };
+  };
+  assert.deepEqual(resolve([done(1), done(2)]), { card: [1], line: [], omitted: [2] });
+  assert.deepEqual(
+    resolve([done(1), { id: 2, at, role: 'user', text: '另一件事' }, done(3), done(4)]),
+    { card: [1], line: [4], omitted: [3] },
+  );
+});
+
+test('the conversation shows what a task waits for, else its conclusion, and makes nothing up', () => {
+  const base = { status: 'done' as const, resultSummary: { conclusion: '选方案 A 最省事' } };
+  assert.equal(taskConversationConclusion(base), '选方案 A 最省事');
+  assert.equal(
+    taskConversationConclusion({
+      ...base,
+      status: 'waiting',
+      closure: {
+        stage: 'pending-next',
+        headline: '改动已提交，尚未推送',
+        nextActions: [],
+        updatedAt: '2026-12-12T21:00:00.000Z',
+      },
+    }),
+    '改动已提交，尚未推送',
+  );
+  assert.equal(
+    taskConversationConclusion({ status: 'done', summary: t('task.noSummary') }),
+    undefined,
+  );
+  assert.equal(
+    taskConversationConclusion({ status: 'failed', error: '额度用完了，没有执行' }),
+    '额度用完了，没有执行',
+  );
 });
 
 test('an approval the main assistant raised names 助手, not the engine it runs on', () => {

@@ -628,6 +628,7 @@ export class PluginHost {
             if (!on()) return;
             let update: ChannelUpdate | undefined;
             if (event.data.type === 'assistant.message') {
+              if (ledger.chat.isRepeatedTaskEnding(event.data.message)) return;
               const fromChannel = event.data.message.role === 'user' && this.sendingPlugin === id;
               update = {
                 kind: 'message',

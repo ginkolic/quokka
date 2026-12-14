@@ -10,6 +10,7 @@ import {
   isPendingNextTask,
   pendingHandover,
   relativeTime,
+  taskConversationConclusion,
   taskRounds,
 } from '@quokka/client-core';
 import type { Task } from '@quokka/protocol';
@@ -140,9 +141,7 @@ export function MobileTaskResultCard({
     );
   }
 
-  const cardConclusion = pendingNext
-    ? closure?.headline || summaryView.conclusion
-    : summaryView.conclusion;
+  const cardConclusion = taskConversationConclusion(task);
   const primaryAction = closure?.nextActions.find((a) => a.primary) ?? closure?.nextActions[0];
 
   const runQuick = async (key: string, kind: 'action' | 'settle', actionId?: string) => {

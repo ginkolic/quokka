@@ -142,4 +142,30 @@ describe('TaskNextCard, NeedsYouRow review, and TaskResultCard pending-next', ()
     assert.ok(html.includes(t('task.closure.settle')));
     assert.ok(html.includes(t('task.closure.viewAllOptions')));
   });
+
+  test('TaskFinishedLine shows the result where it arrived, and only the title row without one', async () => {
+    const { TaskFinishedLine } = await loadWebModule<
+      typeof import('../src/components/task-finished-line.tsx')
+    >('/src/components/task-finished-line.tsx');
+    const { closure: _, ...settled } = makePendingTask({ status: 'done' });
+    const render = (task: Task) =>
+      renderToStaticMarkup(createElement(TaskFinishedLine, { task, at: '2026-12-06T08:15:00Z' }));
+
+    const done = render({ ...settled, resultSummary: { conclusion: '选方案 A，迁移成本最低' } });
+    assert.ok(done.includes(settled.title));
+    assert.ok(done.includes(t('task.status.done')));
+    assert.ok(done.includes('选方案 A，迁移成本最低'));
+    assert.ok(done.includes('line-clamp-2'));
+
+    assert.ok(render(makePendingTask()).includes('请选择推进路径'));
+    assert.equal(
+      render({ ...settled, summary: t('task.noSummary') }).includes('line-clamp-2'),
+      false,
+    );
+    assert.ok(
+      render({ ...settled, status: 'failed', error: '额度用完了，没有执行' }).includes(
+        'text-status-failed',
+      ),
+    );
+  });
 });

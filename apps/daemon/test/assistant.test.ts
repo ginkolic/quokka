@@ -1563,7 +1563,7 @@ test('main assistant can update and run routines, and read audit trail and stand
   assert.match(grantsOut, /owner\/repo/);
 });
 
-test('notifyTaskEnded emits only one visible completion notice per task across multi-turn follow-ups', async (t) => {
+test('notifyTaskEnded posts a visible notice each time a task ends and marks the repeats for channels', async (t) => {
   const { running } = await setup(t);
   const emitted: ChatMessage[] = [];
   const stop = running.ledger.events.subscribe((ev) => {
@@ -1591,7 +1591,7 @@ test('notifyTaskEnded emits only one visible completion notice per task across m
   });
   running.assistant.notifyTaskEnded(turn1Done);
 
-  // Turn 2 ends on the same task -> stays internal (visible to model, NOT a second visible notice).
+  // Turn 2 ends on the same task -> a second visible notice, so the result shows where it arrived.
   const turn2Done = running.ledger.tasks.update(taskA.id, {
     status: 'done',
     summary: '第二轮已 push 并创建 PR。',
@@ -1608,14 +1608,15 @@ test('notifyTaskEnded emits only one visible completion notice per task across m
   const visible = running.ledger.chat.recent(20);
   const visibleForA = visible.filter((m) => m.taskIds?.includes(taskA.id));
   const visibleForB = visible.filter((m) => m.taskIds?.includes(taskB.id));
-  assert.equal(visibleForA.length, 1, 'same task must have only one visible completion notice');
+  assert.equal(visibleForA.length, 2, 'each result of the same task is visible');
   assert.equal(visibleForB.length, 1, 'different task id must still get its own notice');
 
   const emittedForA = emitted.filter((m) => m.taskIds?.includes(taskA.id));
-  assert.equal(
-    emittedForA.length,
-    1,
-    'SSE / channel subscribers must receive only one completion notice per task',
+  assert.equal(emittedForA.length, 2, 'the app hears of each result as it arrives');
+  assert.deepEqual(
+    visible.map((m) => running.ledger.chat.isRepeatedTaskEnding(m)),
+    [false, true, false],
+    'only a later ending of the same task is a repeat',
   );
 
   // Model context still receives both turns so the assistant sees the latest outcome.
@@ -1624,4 +1625,13 @@ test('notifyTaskEnded emits only one visible completion notice per task across m
     .filter((m) => m.taskIds?.includes(taskA.id));
   assert.equal(modelCtxForA.length, 2);
   assert.match(modelCtxForA[1]!.text, /第二轮已 push 并创建 PR/);
+
+  // Something else said about the task is not an ending, so channels still get it.
+  const pushed = running.ledger.chat.append({
+    role: 'notice',
+    body: {},
+    text: '已推送分支',
+    taskIds: [taskA.id],
+  });
+  assert.equal(running.ledger.chat.isRepeatedTaskEnding(pushed), false);
 });

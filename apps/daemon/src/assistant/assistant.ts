@@ -883,7 +883,10 @@ export class MainAssistant {
     }
   }
 
-  /** Append a lightweight notice in the conversation when a background task ends. */
+  /**
+   * Append a lightweight notice in the conversation each time a background task ends. Clients keep
+   * one card per task and show only its newest result where it arrived (DESIGN 4).
+   */
   notifyTaskEnded(task: TaskRecord): void {
     if (this.closing.signal.aborted) return;
     const summaryLine = (raw: string | undefined) => {
@@ -910,14 +913,12 @@ export class MainAssistant {
     } else {
       return;
     }
-    const alreadyNotified = this.options.ledger.chat.hasVisibleTaskEndedNotice(task.id, task.title);
     this.options.ledger.chat.append({
       role: 'notice',
       body: { text, timestamp: Date.now() },
       text,
       taskIds: [task.id],
       contextScope: 'main',
-      ...(alreadyNotified ? { internal: true } : {}),
     });
   }
 
