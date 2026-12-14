@@ -731,17 +731,49 @@ export async function stageEnabledSkills(
 /** The branch a task's workspace works on. */
 export const taskBranch = (taskId: string) => `quokka/${taskId.slice(0, 8)}`;
 
+/** The top folder of the repository `path` is in; rejects with what git said, see `gitProblem`. */
+export const gitTop = (path: string) =>
+  // In English, so the reason can be told apart whatever language the computer uses.
+  git(path, ['rev-parse', '--show-toplevel'], undefined, { LC_ALL: 'C' });
+
+/**
+ * Why git could not open the repository at `path`, from what `gitTop` rejected with; undefined
+ * when the folder simply is not in a repository.
+ */
+export function gitProblem(err: unknown, path: string): string | undefined {
+  const { message, cause } = err as Error;
+  if (/not a git repository \(or any/i.test(message)) return undefined;
+  if ((cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return t('git.missing');
+  const owned = message.match(/dubious ownership in repository at '(.+)'/);
+  if (owned) return t('git.otherOwner', { path: owned[1] ?? path });
+  return message;
+}
+
+/**
+ * The top folder of a task's repository. Git refuses for many reasons (the folder is gone, it
+ * belongs to another user, git itself does not run), so only a folder that really is not in a
+ * repository is called that.
+ */
+async function repositoryTop(repository: string): Promise<string> {
+  try {
+    return await gitTop(repository);
+  } catch (err) {
+    const detail = gitProblem(err, repository);
+    const message = !existsSync(repository)
+      ? t('task.repositoryMissing', { path: repository })
+      : detail
+        ? t('task.repositoryUnreadable', { path: repository, detail })
+        : t('task.notRepository', { path: repository });
+    throw new UserError(message, { cause: err });
+  }
+}
+
 export async function prepareReadonlyWorkspace(
   repository: string,
   path: string,
   base?: string,
 ): Promise<Workspace> {
-  let top: string;
-  try {
-    top = await git(repository, ['rev-parse', '--show-toplevel']);
-  } catch (err) {
-    throw new UserError(t('task.notRepository', { path: repository }), { cause: err });
-  }
+  const top = await repositoryTop(repository);
   let baseCommit: string;
   try {
     baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
@@ -805,12 +837,7 @@ export async function prepareWorkspace(
   base?: string,
   requestedBranch?: string,
 ): Promise<GitWorkspace> {
-  let top: string;
-  try {
-    top = await git(repository, ['rev-parse', '--show-toplevel']);
-  } catch (err) {
-    throw new UserError(t('task.notRepository', { path: repository }), { cause: err });
-  }
+  const top = await repositoryTop(repository);
   let baseCommit: string;
   try {
     baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
@@ -852,12 +879,7 @@ export async function reopenWorkspace(
   branch: string,
   baseCommit: string,
 ): Promise<GitWorkspace> {
-  let top: string;
-  try {
-    top = await git(repository, ['rev-parse', '--show-toplevel']);
-  } catch (err) {
-    throw new UserError(t('task.notRepository', { path: repository }), { cause: err });
-  }
+  const top = await repositoryTop(repository);
   // A workspace folder removed by hand still has its worktree entry; drop such entries first.
   await git(top, ['worktree', 'prune']).catch(() => '');
   mkdirSync(dirname(path), { recursive: true });

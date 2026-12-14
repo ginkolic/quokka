@@ -1261,7 +1261,19 @@ function taskRoutes(
                   });
             } else if (repository) {
               const localMount = ledger.mounts.get(repository);
-              if (localMount && localMount.mode === 'git-worktree') {
+              if (localMount && localMount.mode === 'read-write') {
+                created = tasks.start({
+                  title,
+                  goal,
+                  intent: goal,
+                  origin,
+                  mount: ledger.mounts.resolveForWorker(localMount.alias),
+                  ...(runtime ? { runtime } : {}),
+                  ...(model ? { model } : {}),
+                  ...(thinking ? { thinking } : {}),
+                  ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
+                });
+              } else if (localMount) {
                 if (!localMount.available) {
                   throw new UserError(t('mounts.unavailable', { alias: localMount.alias }));
                 }

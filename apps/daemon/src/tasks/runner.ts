@@ -3122,10 +3122,16 @@ export class TaskRunner {
         const path = join(folder, repo.dir);
         const named = { dir: repo.dir, name: repo.name, access: repo.access };
         if (!repo.repositoryPath) throw new UserError(t('task.repos.unknown', { repo: repo.name }));
-        // Non-Git local folder in a multi-folder project: link directly into the task folder
-        // without creating a git worktree; cleanup unlinks the symlink/junction without touching
-        // user-owned files.
-        if (repo.source === 'local' && !existsSync(join(repo.repositoryPath, '.git'))) {
+        // Local folder that is changed in place: link directly into the task folder without
+        // creating a git worktree; cleanup unlinks the symlink/junction without touching user-owned
+        // files. Settings decides this, not `.git` alone: a folder whose `.git` git cannot open is
+        // an ordinary folder there. One that already has a worktree here keeps it.
+        const inPlace =
+          !repo.baseCommit && this.options.ledger.mounts.get(repo.name)?.mode === 'read-write';
+        if (
+          repo.source === 'local' &&
+          (inPlace || !existsSync(join(repo.repositoryPath, '.git')))
+        ) {
           let linked = false;
           try {
             lstatSync(path);

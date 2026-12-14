@@ -1860,6 +1860,25 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
               ...(contextTaskIds.length > 0 ? { contextTaskIds } : {}),
               ...(skillIds.length > 0 ? { skillIds } : {}),
             };
+            // One local folder (a repository on its own branch, an ordinary folder in place), or none.
+            const startLocal = (mount: typeof resolvedMount, project: string | undefined) =>
+              tasks.start({
+                title,
+                goal: finalGoal,
+                ...(project ? { project } : {}),
+                ...(mount?.mode === 'git-worktree'
+                  ? {
+                      repository: mount.realPath,
+                      repoName: `mount:${mount.alias}`,
+                      ...(branch ? { branch } : {}),
+                    }
+                  : mount
+                    ? { mount }
+                    : {}),
+                runtime,
+                origin,
+                ...extra,
+              });
             const started = only
               ? only.source === 'provider'
                 ? repoTasks.start({
@@ -1871,16 +1890,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                     origin,
                     ...extra,
                   })
-                : tasks.start({
-                    title,
-                    goal: finalGoal,
-                    repository: only.repository!,
-                    repoName: `mount:${only.name}`,
-                    ...(branch ? { branch } : {}),
-                    runtime,
-                    origin,
-                    ...extra,
-                  })
+                : startLocal(ledger.mounts.resolveForWorker(only.name), multi?.project)
               : multi && kept
                 ? repoTasks.startMulti({
                     title,
@@ -1902,27 +1912,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                       origin,
                       ...extra,
                     })
-                  : resolvedMount?.mode === 'git-worktree'
-                    ? tasks.start({
-                        title,
-                        goal: finalGoal,
-                        repository: resolvedMount.realPath,
-                        repoName: `mount:${resolvedMount.alias}`,
-                        ...(singleProjectName ? { project: singleProjectName } : {}),
-                        ...(branch ? { branch } : {}),
-                        runtime,
-                        origin,
-                        ...extra,
-                      })
-                    : tasks.start({
-                        title,
-                        goal: finalGoal,
-                        runtime,
-                        ...(singleProjectName ? { project: singleProjectName } : {}),
-                        ...(resolvedMount ? { mount: resolvedMount } : {}),
-                        origin,
-                        ...extra,
-                      });
+                  : startLocal(resolvedMount, singleProjectName);
             return {
               said: t('assistant.notice.started', { title }),
               taskIds: [started.id],

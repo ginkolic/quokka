@@ -136,8 +136,17 @@ export async function prepareProjectChange(
     const source = r.source as RepositorySource;
     let ref = typeof r.ref === 'string' ? r.ref.trim() : '';
 
+    // A folder the project already has, sent back as Settings shows it: nothing new to check.
+    const sentPath = typeof r.path === 'string' ? r.path.trim() : '';
+    const kept =
+      source === 'local' && ref && sentPath
+        ? existingMounts.find((m) => m.alias === ref && normPath(m.path) === normPath(sentPath))
+        : undefined;
+
     let isGit = source === 'provider';
-    if (source === 'provider') {
+    if (kept) {
+      isGit = kept.mode === 'git-worktree';
+    } else if (source === 'provider') {
       if (!ref || !PROVIDER_REPO.test(ref) || ref.includes('..'))
         throw new UserError(t('repo.badName', { repo: ref }));
     } else if (typeof r.path === 'string' && r.path.trim().length > 0) {
