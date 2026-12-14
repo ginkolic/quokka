@@ -23,7 +23,7 @@ body:
     attributes:
       label: Affected area
       options:
-        - Daemon / Sandbox
+        - Daemon
         - Web app
         - Desktop app (Electron)
         - Mobile app (Expo / Android)
