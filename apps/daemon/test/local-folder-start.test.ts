@@ -13,8 +13,10 @@ import {
   fauxToolCall,
 } from '@earendil-works/pi-ai';
 import type { Task } from '@quokka/protocol';
-import { startDaemon } from '../src/daemon.ts';
+import { startDaemon, type DaemonOptions } from '../src/daemon.ts';
 import { cleanWorkspaces } from '../src/tasks/cleanup.ts';
+import { toOperation } from '../src/tasks/permissions.ts';
+import type { WorkerTurn } from '../src/tasks/worker.ts';
 import { mountTempDir, tempDir } from './helpers.ts';
 
 function gitRepo(t: TestContext, name: string): string {
@@ -38,7 +40,11 @@ function plainFolder(t: TestContext, name: string): string {
   return dir;
 }
 
-async function setup(t: TestContext) {
+async function setup(
+  t: TestContext,
+  work?: (turn: WorkerTurn) => Promise<void>,
+  options: Partial<DaemonOptions> = {},
+) {
   const faux = fauxProvider({ provider: 'faux' });
   const models = createModels();
   models.setProvider(faux.provider);
@@ -59,11 +65,13 @@ async function setup(t: TestContext) {
         name: 'codex',
         async run(turn) {
           cwds.push(turn.cwd);
+          await work?.(turn);
           return { stopReason: 'end_turn', text: 'Done.' };
         },
       },
     },
     defaultRuntime: 'codex',
+    ...options,
   });
   t.after(() => running.stop());
   const token = readFileSync(running.paths.apiToken, 'utf8').trim();
@@ -246,4 +254,124 @@ test('a repository git cannot open says why instead of "not a git repository"', 
   rmSync(repo, { recursive: true });
   assert.match(await start(repo), /不存在/);
   assert.match(await start(plainFolder(t, 'plain')), /不是 git 仓库/);
+});
+
+async function until<T>(find: () => T | undefined): Promise<T> {
+  for (let i = 0; i < 800; i++) {
+    const found = find();
+    if (found !== undefined) return found;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('timed out');
+}
+
+test('a card about work in a folder changed in place never says it can be undone', async (t) => {
+  // The worker asks before it edits each of these, as an external CLI does in its own ask mode.
+  let edits: string[] = [];
+  const { running, faux, api } = await setup(t, async (turn) => {
+    for (const file of edits) {
+      const { taskId, runtime, actor, ...action } = toOperation(
+        {
+          sessionId: '',
+          options: [],
+          toolCall: {
+            toolCallId: file,
+            title: file,
+            kind: 'edit',
+            locations: [{ path: join(turn.cwd, file) }],
+          },
+        },
+        { taskId: turn.taskId, runtime: 'codex', workspace: turn.cwd },
+      );
+      (await turn.ask({ ...action, nativeApproval: true }))?.settle('done');
+    }
+  });
+  const { ledger, gate, tasks, assistant } = running;
+  gate.setMode('ask');
+  ledger.mounts.add('app', gitRepo(t, 'app'), 'git-worktree');
+  ledger.mounts.add('notes', plainFolder(t, 'notes'), 'read-write');
+  ledger.projects.save({
+    name: 'Mixed',
+    repositories: [
+      { source: 'local', ref: 'app', readonly: false },
+      { source: 'local', ref: 'notes', readonly: false },
+    ],
+  });
+
+  /** Run a task to its end and return what each edit's card said about undoing it. */
+  const run = async (where: object, files: string[]) => {
+    edits = files;
+    const res = await api('/tasks', { title: 'Tidy', goal: 'Tidy up.', ...where });
+    assert.ok(res.ok);
+    const { id } = (await res.json()) as Task;
+    const said: boolean[] = [];
+    for (const _ of files) {
+      const card = await until(() => gate.list().find((c) => c.taskId === id));
+      said.push(card.reversible);
+      gate.decide(card.id, 'once');
+    }
+    edits = [];
+    assert.equal((await tasks.settled(id))!.error, undefined);
+    return { id, said };
+  };
+
+  const inPlace = await run({ repository: 'notes' }, ['todo.md']);
+  assert.deepEqual(inPlace.said, [false], 'the folder itself');
+  const copy = await run({ repository: 'app' }, ['README.md', '../elsewhere.md']);
+  assert.deepEqual(copy.said, [true, false], 'a git copy, then a file outside it');
+  const standalone = await run({}, ['report.md']);
+  assert.deepEqual(standalone.said, [true], 'a workspace of its own');
+  const mixed = await run({ project: 'Mixed' }, ['app/README.md', 'notes/todo.md']);
+  assert.deepEqual(mixed.said, [true, false], 'each folder of a project speaks for itself');
+
+  // Telling the task what to do next works in the same place.
+  const followUp = async (id: string) => {
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall('instruct_task', { id, instruction: 'Sort it.' })], {
+        stopReason: 'toolUse',
+      }),
+      fauxAssistantMessage([fauxText('Asked.')]),
+    ]);
+    await api('/assistant/messages', { text: 'Sort it too' });
+    const card = await until(() => gate.list().find((c) => c.preview.includes('Sort it.')));
+    gate.decide(card.id, 'deny');
+    await until(() => (assistant.view().replying ? undefined : true));
+    return card.reversible;
+  };
+  assert.equal(await followUp(inPlace.id), false);
+  assert.equal(await followUp(copy.id), true);
+  assert.equal(await followUp(standalone.id), true);
+  assert.equal(await followUp(mixed.id), false, 'one of its folders is changed in place');
+});
+
+test('the next step raised for a folder changed in place never says it can be undone', async (t) => {
+  const { running, api } = await setup(t, undefined, {
+    judgeClosure: async () => ({
+      verdict: 'needs_decision',
+      nextActions: [
+        {
+          id: 'draft',
+          label: '写草稿',
+          summary: '在这个任务里写一份草稿',
+          executor: 'worker',
+          crossesBoundary: false,
+          instruction: '写一份草稿',
+          primary: true,
+        },
+      ],
+    }),
+  });
+  const { ledger, gate } = running;
+  ledger.mounts.add('app', gitRepo(t, 'app'), 'git-worktree');
+  ledger.mounts.add('notes', plainFolder(t, 'notes'), 'read-write');
+  const said = async (repository: string) => {
+    const res = await api('/tasks', { title: '整理', goal: '整理完之后写一份草稿', repository });
+    const { id } = (await res.json()) as Task;
+    const card = await until(() =>
+      gate.list().find((c) => c.taskId === id && c.what.includes('写草稿')),
+    );
+    return card.reversible;
+  };
+  assert.equal(await said('notes'), false);
+  assert.equal(await said('app'), true);
 });

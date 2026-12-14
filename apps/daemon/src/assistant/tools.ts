@@ -2007,7 +2007,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             what: t('assistant.op.instructTask', { title: found.title }),
             where: found.repository || t('worker.whereStandalone'),
             preview: `${header}\n\n${instruction}${attNote}`,
-            reversible: true,
+            reversible: !tasks.worksInPlace(found),
             why: t('assistant.why.instructTask'),
             scope: found.repository
               ? `assistant.instruct_task:${found.repository}`

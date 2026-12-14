@@ -1166,7 +1166,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
               outcome: failed ? 'failed' : 'done',
               ...(failed && step?.detail ? { detail: step.detail } : {}),
               ...(action.scope ? { scope: action.scope } : {}),
-              reversible: true,
+              reversible: action.reversible,
             });
           }
         }
