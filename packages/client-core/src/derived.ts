@@ -2494,11 +2494,11 @@ function finishedLineNotice(
  *   (live while active, `TaskResultCard` when ended, updating in-place on follow-up turns).
  * - Tasks started directly by an assistant turn stay anchored in-place on their originating
  *   assistant entry (never jumping to later notices or follow-up assistant turns).
- * - External-origin tasks (Needs you / Routine / legacy) stay anchored in-place on their single
- *   canonical notice entry (swapping between `TaskResultCard` and live card on follow-up turns).
+ * - External-origin tasks (Needs you / Routine / legacy) stay anchored in-place on their
+ *   first result notice (swapping between `TaskResultCard` and live card on follow-up turns).
  * - All redundant turn-ended, started, instructed, and skipped notices are omitted deterministically
  *   across refresh, reconnect, and history replay. A task's newest result keeps its place as one
- *   quiet line when the conversation has moved on from the card.
+ *   quiet line, with its conclusion, when the conversation has moved on from the card.
  */
 export function resolveConversationTaskCards(input: {
   entries: readonly ConversationEntry[];
@@ -2635,9 +2635,13 @@ export function resolveConversationTaskCards(input: {
       continue;
     }
 
-    // External-origin task: keep exactly ONE canonical notice entry as its in-place anchor.
-    const winner = pickCanonicalWinner(uniqueByMsg);
-    const resultId = winner.explicitResultId ?? `turn:${Math.max(1, winner.task.turnCount ?? 1)}`;
+    // External-origin task: its first result's notice is the card's place, and the card stays there.
+    // A later result follows the same rule as above: one line, if the conversation has moved on.
+    const winner = uniqueByMsg.find((item) => item.canonicalEnded) ?? uniqueByMsg[0]!;
+    const newest = pickCanonicalWinner(uniqueByMsg);
+    const line = finishedLineNotice(uniqueByMsg, winner.entryIndex, entries);
+    if (line) finishedLinesByMessageId.set(line.id, winner.task);
+    const resultId = newest.explicitResultId ?? `turn:${Math.max(1, winner.task.turnCount ?? 1)}`;
     cardsByMessageId.set(winner.message.id, {
       task: winner.task,
       resultId,
@@ -2648,7 +2652,8 @@ export function resolveConversationTaskCards(input: {
       resultCardTaskIds.add(taskId);
     }
     for (const item of uniqueByMsg) {
-      if (item.message.id !== winner.message.id) omittedMessageIds.add(item.message.id);
+      if (item.message.id !== winner.message.id && item.message.id !== line?.id)
+        omittedMessageIds.add(item.message.id);
     }
   }
 
@@ -3097,6 +3102,18 @@ export function buildTaskCardSummary(
     hasConclusion: Boolean(conclusion),
     ...(structured ? { structured } : {}),
   };
+}
+
+/**
+ * The one-sentence result shown for a task in the conversation, on its card and on its finished
+ * line: what it waits for while paused for the user, its conclusion otherwise. Undefined when the
+ * worker stated none; nothing is made up for it.
+ */
+export function taskConversationConclusion(
+  task: Parameters<typeof buildTaskCardSummary>[0] & Pick<Task, 'closure'>,
+): string | undefined {
+  const headline = isPendingNextTask(task) ? task.closure?.headline : undefined;
+  return headline || buildTaskCardSummary(task).conclusion;
 }
 
 /** Max entries shown in Today's "你上次离开之后" card to keep Today calm (DESIGN 1.1). */

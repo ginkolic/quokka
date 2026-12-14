@@ -1081,6 +1081,33 @@ test('Feishu persists here across restart, routes approval notices, and updates 
   assert.equal(plugin((await call('/settings')).body).health?.status, 'ok');
 });
 
+test('Feishu gets a task ending once, though the app shows every one', async (t) => {
+  const { running, feishu, until, script } = await bound(t);
+  script(fauxAssistantMessage([fauxText('在飞书收到。')]));
+  await feishu.say('ou_me', '你好', { messageId: 'om_repeat_1' });
+  await until(() => feishu.sent.some((m) => m.text === '在飞书收到。'));
+  feishu.sent.length = 0;
+
+  const task = running.ledger.tasks.create({
+    title: '对比方案',
+    goal: 'g',
+    runtime: 'codex',
+    repository: '',
+  });
+  for (const summary of ['第一轮结论', '第二轮结论'])
+    running.assistant.notifyTaskEnded(
+      running.ledger.tasks.update(task.id, { status: 'done', summary }),
+    );
+  running.ledger.chat.append({ role: 'notice', body: {}, text: '后面的另一条' });
+  await until(() => feishu.sent.some((m) => m.text === '后面的另一条'));
+
+  assert.deepEqual(
+    feishu.sent.map((m) => m.text),
+    ['任务「对比方案」已完成：第一轮结论', '后面的另一条'],
+  );
+  assert.equal(running.ledger.chat.recent().filter((m) => m.taskIds?.includes(task.id)).length, 2);
+});
+
 test('Feishu parses rich post links/code blocks, strips mentions, and renders replyTo & proposal cards', () => {
   const post = parsePost(
     JSON.stringify({

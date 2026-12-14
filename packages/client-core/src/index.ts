@@ -226,6 +226,7 @@ export {
   taskLine,
   taskOriginMessage,
   taskLineSaysStatus,
+  taskConversationConclusion,
   taskResultError,
   taskResultKey,
   taskResultNoticeTask,

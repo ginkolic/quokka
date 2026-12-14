@@ -10,6 +10,7 @@ import {
   formatTaskStartedAt,
   isPendingNextTask,
   pendingHandover,
+  taskConversationConclusion,
   taskRounds,
 } from '@quokka/client-core';
 import type { DynamicNextAction, Task } from '@quokka/protocol';
@@ -158,9 +159,7 @@ export const TaskResultCard = memo(function TaskResultCard({
   };
 
   const quickActions = closure?.nextActions.slice(0, 2) ?? [];
-  const cardConclusion = pendingNext
-    ? closure?.headline || summaryView.conclusion
-    : summaryView.conclusion;
+  const cardConclusion = taskConversationConclusion(task);
 
   return (
     <article

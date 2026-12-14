@@ -158,6 +158,18 @@ function toMessage(
   };
 }
 
+/** Whether a notice's text is the one posted when the task titled `title` ended or paused. */
+function saysTaskEnded(text: string, title: string): boolean {
+  const said = text.trim();
+  return (
+    said === t('assistant.notice.taskDoneNoSummary', { title }) ||
+    said === t('assistant.notice.taskStopped', { title }) ||
+    said.startsWith(t('assistant.notice.taskDone', { title, summary: '' })) ||
+    said.startsWith(t('assistant.notice.taskFailed', { title, reason: '' })) ||
+    said.startsWith(t('assistant.notice.taskPendingNext', { title, headline: '' }))
+  );
+}
+
 export class ChatStore {
   private readonly ledger: Ledger;
 
@@ -439,36 +451,27 @@ export class ChatStore {
   }
 
   /**
-   * Whether a visible task-ended notice for `taskId` has already been posted to the conversation.
-   * Subsequent turn completions for the same task stay internal (visible to the model, never
-   * emitting duplicate visible completion notices or SSE/channel spam).
+   * Whether `message` says a task ended and an earlier visible message already said so. The app
+   * shows each new result on the task's one card and line; a channel such as Feishu cannot replace
+   * what it sent, so it gets only the first.
    */
-  hasVisibleTaskEndedNotice(taskId: string, title: string): boolean {
-    const rows = this.ledger
+  isRepeatedTaskEnding(message: ChatMessage): boolean {
+    if (message.role !== 'notice' || message.routineId || message.taskIds?.length !== 1) {
+      return false;
+    }
+    const title = this.ledger.tasks.get(message.taskIds[0]!)?.title;
+    if (title === undefined || !saysTaskEnded(message.text, title)) return false;
+    const earlier = this.ledger
       .stmt(
         `SELECT text FROM chat_message
          WHERE role = 'notice'
            AND internal = 0
            AND routine_id IS NULL
-           AND task_ids = ?`,
+           AND task_ids = ?
+           AND id < ?`,
       )
-      .all(JSON.stringify([taskId])) as unknown as { text: string }[];
-    if (rows.length === 0) return false;
-    const doneNoSummary = t('assistant.notice.taskDoneNoSummary', { title });
-    const stopped = t('assistant.notice.taskStopped', { title });
-    const donePrefix = t('assistant.notice.taskDone', { title, summary: '' });
-    const failedPrefix = t('assistant.notice.taskFailed', { title, reason: '' });
-    const pendingPrefix = t('assistant.notice.taskPendingNext', { title, headline: '' });
-    return rows.some((row) => {
-      const text = row.text.trim();
-      return (
-        text === doneNoSummary ||
-        text === stopped ||
-        (Boolean(donePrefix) && text.startsWith(donePrefix)) ||
-        (Boolean(failedPrefix) && text.startsWith(failedPrefix)) ||
-        (Boolean(pendingPrefix) && text.startsWith(pendingPrefix))
-      );
-    });
+      .all(JSON.stringify(message.taskIds), message.id) as unknown as { text: string }[];
+    return earlier.some((row) => saysTaskEnded(row.text, title));
   }
 
   private toStored(
