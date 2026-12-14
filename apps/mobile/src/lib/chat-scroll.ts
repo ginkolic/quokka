@@ -314,6 +314,18 @@ export function createChatScrollController(options: ChatScrollOptions = {}): Cha
       }
       contentHeight = nextContentHeight;
 
+      // An anchored message may not have had enough below it to reach the top yet: finish the move
+      // as its reply grows, then stay put.
+      if (anchorY !== undefined && !userDragging) {
+        const target = Math.min(anchorY, maxScrollOffset(contentHeight, viewportHeight));
+        if (target > scrollY + 1) {
+          scrollY = target;
+          programmaticUntil = now + programmaticGraceMs;
+          showBtn = computeShowBtn(target, contentHeight, viewportHeight);
+          return { scrollTo: { y: target, animated: false }, showScrollBtn: showBtn };
+        }
+      }
+
       if (kind === 'queued') {
         const dist = distanceFromBottom(contentHeight, scrollY, viewportHeight);
         pinnedToBottom = dist <= atEndThreshold;
@@ -420,7 +432,7 @@ export function createChatScrollController(options: ChatScrollOptions = {}): Cha
       if (targetY !== undefined) {
         const target = Math.max(0, targetY - 24);
         anchorY = target;
-        scrollY = target;
+        scrollY = Math.min(target, maxScrollOffset(contentHeight, viewportHeight));
         pinnedToBottom =
           distanceFromBottom(contentHeight, target, viewportHeight) <= atEndThreshold;
         showBtn = computeShowBtn(target, contentHeight, viewportHeight);

@@ -11,6 +11,7 @@ import {
   isGithubThread,
   relativeTime,
   suggestedAction,
+  viewTaskLabel,
 } from '@quokka/client-core';
 import type { NeedsYouItem, Routine, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -333,7 +334,7 @@ export function NeedsYouRow({
     action === 'fix-ci'
       ? t('needsYou.fixCi')
       : action === 'view-fix'
-        ? t('needsYou.viewFix')
+        ? viewTaskLabel(item)
         : action === 'keep-brief'
           ? t('routines.keepTime')
           : action === 'ask'
@@ -346,7 +347,7 @@ export function NeedsYouRow({
     action === 'fix-ci'
       ? t('today.shortFixCi')
       : action === 'view-fix'
-        ? t('needsYou.viewFix')
+        ? viewTaskLabel(item)
         : action === 'keep-brief'
           ? t('routines.keepTime')
           : action === 'ask'

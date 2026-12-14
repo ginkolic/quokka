@@ -52,7 +52,8 @@ export default function HomeStackLayout() {
         name="settings"
         options={{
           headerShown: true,
-          title: t('nav.settings'),
+          // The page shows its own large title.
+          title: '',
         }}
       />
     </Stack>

@@ -46,6 +46,7 @@ import {
   type NeedsYouState,
   type RunningTimelineItem,
   type SinceLeftSeenState,
+  approvalRuntimeLabel,
 } from '@quokka/client-core';
 import type {
   Approval,
@@ -77,7 +78,6 @@ import {
   ApprovalPreviewContent,
   SettledCard,
   approvalAgeLabel,
-  approvalRuntimeLabel,
   floorKind,
   parsePreviewGitStat,
 } from '../components/approval-card.tsx';
@@ -1131,7 +1131,7 @@ function PhoneWebDecisionView({
   const busy = sending !== undefined;
   const hasMoreWays = offers('task') || offers('always');
   const canEdit = approval.editable && approval.confirmFloor;
-  const runtimeLabel = approvalRuntimeLabel(approval.runtime);
+  const runtimeLabel = approvalRuntimeLabel(approval);
   const age = approvalAgeLabel(approval.createdAt, now);
   const gitStat = !approval.editable ? parsePreviewGitStat(approval.preview) : undefined;
   const replyTo = approvalReplyToView(approval);
@@ -1658,7 +1658,7 @@ function PhoneWebNeedsView({
               {waitingApprovals.map((approval) => {
                 const detail = approval.confirmFloor
                   ? `${floorKind(approval)} · ${t('approval.irreversible')}`
-                  : `${approvalRuntimeLabel(approval.runtime)} · ${
+                  : `${approvalRuntimeLabel(approval)} · ${
                       approval.reversible ? t('approval.reversible') : t('approval.irreversible')
                     }`;
                 return (
@@ -2255,7 +2255,7 @@ export function TodayPage({
             {phoneHeroApproval &&
               (() => {
                 const heroTask = taskOfApproval(phoneHeroApproval);
-                const runtimeLabel = approvalRuntimeLabel(phoneHeroApproval.runtime);
+                const runtimeLabel = approvalRuntimeLabel(phoneHeroApproval);
                 const age = approvalAgeLabel(phoneHeroApproval.createdAt, now);
                 const summary = heroTask?.summary ? taskLine(heroTask) : undefined;
                 return (
@@ -2321,7 +2321,7 @@ export function TodayPage({
                       >
                         {approval.confirmFloor
                           ? `${floorKind(approval)} · ${t('approval.irreversible')}`
-                          : `${approvalRuntimeLabel(approval.runtime)} · ${
+                          : `${approvalRuntimeLabel(approval)} · ${
                               approval.reversible
                                 ? t('approval.reversible')
                                 : t('approval.irreversible')

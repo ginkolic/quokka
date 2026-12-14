@@ -569,7 +569,7 @@ export default function MemorySettingsScreen() {
     setLoading(false);
     setRefreshing(false);
     if (!res.ok) {
-      setError(errorOf(res));
+      setError(res.status === 0 ? t('needsYou.readOffline') : errorOf(res));
       return;
     }
     setView(res.value);
@@ -668,7 +668,9 @@ export default function MemorySettingsScreen() {
           {t('settings.memory.title')}
         </Text>
 
-        {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+        {state.connection === 'reconnecting' && view !== undefined && (
+          <OfflineBanner message={t('needsYou.offline')} />
+        )}
 
         {loading && !view ? (
           <SkeletonRows count={3} />

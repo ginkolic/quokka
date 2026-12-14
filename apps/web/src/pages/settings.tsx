@@ -3264,9 +3264,9 @@ const SECTION_META: Record<SettingsSection, { label: () => string; icon: Phospho
 };
 
 function projectsSummary(settings: Settings): string {
-  const dirs = (settings.mounts ?? []).length;
-  if (dirs > 0) {
-    return t('settings.projects.summaryDirs', { dirs });
+  const count = (settings.projects ?? []).length;
+  if (count > 0) {
+    return t('settings.projects.summaryCount', { count });
   }
   return t('settings.projects.summaryEmpty');
 }

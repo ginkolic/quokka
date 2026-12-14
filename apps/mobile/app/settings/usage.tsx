@@ -17,7 +17,7 @@ import type { UsageModelItem, UsageRange, UsageSourceItem, UsageSummary } from '
 import { t } from '@quokka/strings';
 import { Stack, useRouter } from 'expo-router';
 import { CaretDown, CaretRight, ChartBar } from 'phosphor-react-native';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -81,7 +81,10 @@ function TrendBars({ summary }: { summary: UsageSummary }) {
     >
       <View style={styles.trendHeader}>
         <Text
-          style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
+          style={[
+            textStyle(theme, 'caption', 'regular'),
+            { color: theme.color['text.muted'], flexShrink: 0 },
+          ]}
         >
           {t('settings.usage.trendHeading')}
         </Text>
@@ -602,7 +605,9 @@ export default function UsageSettingsScreen() {
         setData(res.value);
       } else {
         setError(
-          res.status === 0 ? t('needsYou.actOffline') : (res.message ?? t('settings.usage.failed')),
+          res.status === 0
+            ? t('needsYou.readOffline')
+            : (res.message ?? t('settings.usage.failed')),
         );
       }
       setLoading(false);
@@ -614,6 +619,14 @@ export default function UsageSettingsScreen() {
   useEffect(() => {
     void load(range, false);
   }, [load, range]);
+
+  // What could not be read while offline is read once the connection is back.
+  const live = state.connection === 'live';
+  const unreadRef = useRef(false);
+  unreadRef.current = error !== undefined && data === undefined;
+  useEffect(() => {
+    if (live && unreadRef.current) void load(range, false);
+  }, [live, load, range]);
 
   const hasAnyData =
     data !== undefined &&
@@ -657,7 +670,9 @@ export default function UsageSettingsScreen() {
           {t('settings.usage.title')}
         </Text>
 
-        {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+        {state.connection === 'reconnecting' && data !== undefined && (
+          <OfflineBanner message={t('needsYou.offline')} />
+        )}
 
         <SegmentedControl
           accessibilityLabel={t('settings.usage.rangeLabel')}

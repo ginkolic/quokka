@@ -2533,7 +2533,7 @@ export default function TaskDetailScreen() {
 
               {/* 4. Artifacts, Read Sources & Task Metadata */}
               {task.repositories?.length ? (
-                <TaskReposBlock task={task} files={parsedDiff?.files ?? []} />
+                <TaskReposBlock task={task} files={parsedDiff?.files ?? (diff ? [] : undefined)} />
               ) : null}
               {effectiveDiff && parsedDiff && (
                 <DiffView taskId={task.id} diff={effectiveDiff} parsed={parsedDiff} borderless />
@@ -2730,25 +2730,28 @@ export default function TaskDetailScreen() {
 
                   {startupAudit && <MobileTaskStartupAuditRow entry={startupAudit} />}
 
-                  {showWorkspaceRow && over && task.workspaceState === 'cleaned' && (
-                    <View
-                      style={{
-                        borderTopWidth: StyleSheet.hairlineWidth,
-                        borderTopColor: theme.color.line,
-                        paddingHorizontal: theme.space['4'],
-                        paddingVertical: theme.space['3'],
-                      }}
-                    >
-                      <Text
-                        style={[
-                          textStyle(theme, 'caption', 'regular'),
-                          { color: theme.color['text.muted'] },
-                        ]}
+                  {showWorkspaceRow &&
+                    over &&
+                    task.workspaceState === 'cleaned' &&
+                    task.canRunAgain !== false && (
+                      <View
+                        style={{
+                          borderTopWidth: StyleSheet.hairlineWidth,
+                          borderTopColor: theme.color.line,
+                          paddingHorizontal: theme.space['4'],
+                          paddingVertical: theme.space['3'],
+                        }}
                       >
-                        {t('task.workspaceCleaned')}
-                      </Text>
-                    </View>
-                  )}
+                        <Text
+                          style={[
+                            textStyle(theme, 'caption', 'regular'),
+                            { color: theme.color['text.muted'] },
+                          ]}
+                        >
+                          {t('task.workspaceCleaned')}
+                        </Text>
+                      </View>
+                    )}
 
                   {showWorkspaceRow &&
                     task.status !== 'stopped' &&

@@ -39,6 +39,7 @@ import {
   type UpdateCheckStatus,
 } from '../lib/updates.ts';
 import { clearSession, loadSession, saveSession, type MobileSession } from './session.ts';
+import { clearQueue } from './queue-store.ts';
 import { clearSnapshot, loadSnapshot, saveSnapshot } from './snapshot.ts';
 import type { DraftImageAttachment } from '../lib/images.ts';
 
@@ -69,6 +70,8 @@ interface QuokkaContextValue {
   draftStore: DraftStore;
   taskDraftStore: TaskDraftStore;
   showOfflineBanner: boolean;
+  /** When what is on screen last matched the computer; undefined when never known. */
+  lastSyncedAt: () => number | undefined;
   reconnect: () => void;
   setSession: (next: MobileSession) => Promise<void>;
   signOut: (fromRevoke?: boolean) => Promise<void>;
@@ -102,6 +105,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
   >('idle');
   const watcherRef = useRef<WatcherHandle | undefined>(undefined);
   const connectionRef = useRef<Connection>(EMPTY_STATE.connection);
+  const lastSyncedRef = useRef<number | undefined>(undefined);
   const foregroundRef = useRef(AppState.currentState !== 'background');
   const prefillRef = useRef<AssistantPrefill | undefined>(undefined);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -111,7 +115,8 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
     void Promise.all([loadSession(), loadSnapshot()]).then(([loaded, snap]) => {
       if (!active) return;
       setSessionState(loaded);
-      setInitialSnapshot(loaded ? snap : undefined);
+      lastSyncedRef.current = loaded ? snap?.savedAt : undefined;
+      setInitialSnapshot(loaded ? snap?.state : undefined);
       setReady(true);
     });
     return () => {
@@ -133,9 +138,10 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       watcherRef.current?.stop();
       watcherRef.current = undefined;
       configureUpdates(undefined);
-      await Promise.all([clearSession(), clearSnapshot()]);
+      await Promise.all([clearSession(), clearSnapshot(), clearQueue()]);
       setSessionState(undefined);
       setInitialSnapshot(undefined);
+      lastSyncedRef.current = undefined;
       draftStore.reset();
       taskDraftStore.reset();
       setState(EMPTY_STATE);
@@ -202,6 +208,10 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
         else taskDraftStore.reset();
       },
       onChange: (next) => {
+        // The moment a live connection drops is the last one this screen was known to be right.
+        if (connectionRef.current === 'live' || next.connection === 'live') {
+          lastSyncedRef.current = Date.now();
+        }
         connectionRef.current = next.connection;
         bannerGate.update(next.connection, foregroundRef.current);
         setState(next);
@@ -247,6 +257,8 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
     watcherRef.current?.reconnect();
   }, []);
 
+  const lastSyncedAt = useCallback(() => lastSyncedRef.current, []);
+
   const setAssistantPrefill = useCallback(
     (text: string, about?: ChatAbout, images?: DraftImageAttachment[], refs?: ChatRefs) => {
       const next: AssistantPrefill = {
@@ -278,6 +290,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       draftStore,
       taskDraftStore,
       showOfflineBanner,
+      lastSyncedAt,
       reconnect,
       setSession,
       signOut,
@@ -297,6 +310,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       draftStore,
       taskDraftStore,
       showOfflineBanner,
+      lastSyncedAt,
       reconnect,
       setSession,
       signOut,

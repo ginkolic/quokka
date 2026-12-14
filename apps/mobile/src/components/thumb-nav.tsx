@@ -713,7 +713,9 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
                     },
                   ]}
                 >
-                  {t('shell.hub.emptyTasks')}
+                  {t(
+                    state.items === undefined ? 'chat.offline.nothingYet' : 'shell.hub.emptyTasks',
+                  )}
                 </Text>
               ) : (
                 recentEnded

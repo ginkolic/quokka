@@ -4,7 +4,12 @@
 // - Fixed 17px (heading) answers at the bottom.
 // - Nothing auto-opens after deciding: returns to Today / previous screen and activates the shared
 //   500ms settle guard protecting both these buttons and Today's bottom composer Send button.
-import { approvalReplyToView, canAskAssistant, taskLine } from '@quokka/client-core';
+import {
+  approvalReplyToView,
+  approvalRuntimeLabel,
+  canAskAssistant,
+  taskLine,
+} from '@quokka/client-core';
 import type { ApprovalAnswer } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
@@ -16,7 +21,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   approvalAgeLabel,
   ApprovalPreviewContent,
-  approvalRuntimeLabel,
   CardQuestionBlock,
   floorKind,
   markMobileDecisionSettled,
@@ -111,7 +115,7 @@ export default function DecisionScreen() {
     approval.taskId === 'assistant'
       ? undefined
       : state.tasks.find((item) => item.id === approval.taskId);
-  const runtimeLabel = approvalRuntimeLabel(approval.runtime);
+  const runtimeLabel = approvalRuntimeLabel(approval);
   const age = approvalAgeLabel(approval.createdAt, now);
   const workerSummary = !approval.confirmFloor && task?.summary ? taskLine(task) : undefined;
   const offers = (choice: ApprovalAnswer) => approval.answers.includes(choice);

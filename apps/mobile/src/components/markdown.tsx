@@ -5,7 +5,15 @@
 import { resolveMarkdownImageUrl } from '@quokka/client-core';
 import { t } from '@quokka/strings';
 import * as WebBrowser from 'expo-web-browser';
-import { CaretDown, CaretUp, Check, Copy, ImageBroken } from 'phosphor-react-native';
+import {
+  CaretDown,
+  CaretUp,
+  Check,
+  CheckSquare,
+  Copy,
+  ImageBroken,
+  Square,
+} from 'phosphor-react-native';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Image,
@@ -488,14 +496,27 @@ function MarkdownList({
     >
       {list.items.map((item, idx) => {
         const visibleChildren = item.tokens.filter(
-          (child) => child.type !== 'space' && child.type !== 'html',
+          (child) => child.type !== 'space' && child.type !== 'html' && child.type !== 'checkbox',
         );
         return (
           <View
             key={idx}
             style={[styles.listItem, { gap: list.ordered ? theme.space['1'] : theme.space['2'] }]}
           >
-            {list.ordered ? (
+            {item.task ? (
+              <View
+                accessible
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: Boolean(item.checked), disabled: true }}
+                style={[styles.bulletWrap, { width: proseSpec.size, height: proseLineHeight }]}
+              >
+                {item.checked ? (
+                  <CheckSquare size={proseSpec.size} color={theme.color['text.secondary']} />
+                ) : (
+                  <Square size={proseSpec.size} color={theme.color['text.muted']} />
+                )}
+              </View>
+            ) : list.ordered ? (
               <Text
                 style={[
                   readingProseStyle(theme, reading, 'medium', compact),

@@ -6,7 +6,12 @@
 // - Event-source items grouped below with Chip quick actions, tap-to-open detail & actions Sheet,
 //   left-swipe cleanup (with a transient surface.card Undo pill), and progressive group cleanup
 //   (on-demand multi-select + batch CI/all actions).
-import { BRIEF_CONFIRM_ID, canMarkItemDone, needsGithubHint } from '@quokka/client-core';
+import {
+  approvalRuntimeLabel,
+  BRIEF_CONFIRM_ID,
+  canMarkItemDone,
+  needsGithubHint,
+} from '@quokka/client-core';
 import type { Approval, NeedsYouItem } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
@@ -15,11 +20,7 @@ import { CaretLeft, CaretRight, Check, CheckCircle, EyeSlash, Wrench } from 'pho
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import {
-  approvalRuntimeLabel,
-  floorKind,
-  SettledCard,
-} from '../../src/components/approval-card.tsx';
+import { floorKind, SettledCard } from '../../src/components/approval-card.tsx';
 import { NeedsYouRow } from '../../src/components/needs-you-row.tsx';
 import {
   Alert,
@@ -309,7 +310,11 @@ export default function NeedsYouScreen() {
                 },
               ]}
             >
-              {count > 0 ? t('today.headline', { count }) : t('today.headlineQuiet')}
+              {items === undefined
+                ? t('nav.needsYou')
+                : count > 0
+                  ? t('today.headline', { count })
+                  : t('today.headlineQuiet')}
             </Text>
           </>
         )}
@@ -333,7 +338,11 @@ export default function NeedsYouScreen() {
           />
         }
       >
-        {offline && <OfflineBanner message={t('needsYou.offline')} />}
+        {offline && (
+          <OfflineBanner
+            message={t(items === undefined ? 'needsYou.readOffline' : 'needsYou.offline')}
+          />
+        )}
         {batchBusy && (
           <View
             accessibilityLiveRegion="polite"
@@ -427,7 +436,7 @@ export default function NeedsYouScreen() {
                   {waitingApprovals.map((approval, idx) => {
                     const detail = approval.confirmFloor
                       ? `${floorKind(approval)} · ${t('approval.irreversible')}`
-                      : `${approvalRuntimeLabel(approval.runtime)} · ${
+                      : `${approvalRuntimeLabel(approval)} · ${
                           approval.reversible
                             ? t('approval.reversible')
                             : t('approval.irreversible')

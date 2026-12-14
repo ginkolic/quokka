@@ -108,9 +108,9 @@ export default function SettingsScreen() {
 
   const projectsSubtitle = (() => {
     if (!settings) return undefined;
-    const dirs = (settings.mounts ?? []).length;
-    if (dirs > 0) {
-      return t('settings.projects.summaryDirs', { dirs });
+    const count = (settings.projects ?? []).length;
+    if (count > 0) {
+      return t('settings.projects.summaryCount', { count });
     }
     return t('settings.projects.summaryEmpty');
   })();
@@ -255,7 +255,11 @@ export default function SettingsScreen() {
           {t('nav.settings')}
         </Text>
 
-        {connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+        {connection === 'reconnecting' && (
+          <OfflineBanner
+            message={t(settings === undefined ? 'needsYou.readOffline' : 'needsYou.offline')}
+          />
+        )}
 
         {!settings ? (
           <SkeletonRows count={5} />

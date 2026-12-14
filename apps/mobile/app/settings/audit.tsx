@@ -633,7 +633,7 @@ export default function AuditSettingsScreen() {
           setRefreshing(false);
           setLoadingMore(false);
           if (!res.ok) {
-            setError(failMessage(res));
+            setError(res.status === 0 ? t('needsYou.readOffline') : failMessage(res));
             return;
           }
           const incoming = res.value.groups ?? [];
@@ -780,7 +780,9 @@ export default function AuditSettingsScreen() {
           {t('settings.audit.title')}
         </Text>
 
-        {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+        {state.connection === 'reconnecting' && groups !== undefined && (
+          <OfflineBanner message={t('needsYou.offline')} />
+        )}
 
         <View style={{ gap: theme.space['3'] }}>
           <SegmentedControl
@@ -860,7 +862,7 @@ export default function AuditSettingsScreen() {
         )}
 
         {groups === undefined ? (
-          <SkeletonRows count={4} />
+          !error && <SkeletonRows count={4} />
         ) : groups.length === 0 ? (
           <Text
             style={[

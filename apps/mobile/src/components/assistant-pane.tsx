@@ -8,6 +8,7 @@ import {
   chatAboutRef,
   cleanStepTitle,
   clockTime,
+  dayAndTime,
   dayHeading,
   dayKey,
   duration,
@@ -79,6 +80,8 @@ import {
 import { Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { createChatScrollController, type ScrollDirective } from '../lib/chat-scroll.ts';
+import type { QueuedMessage } from '../lib/queue-codec.ts';
+import { loadQueue, saveQueue } from '../state/queue-store.ts';
 import {
   computeVisibleWindow,
   expandWindowByStep,
@@ -145,17 +148,6 @@ interface Outgoing {
   about?: ChatAbout;
   refs?: ChatRefs;
   previews?: MobileImageSource[];
-}
-
-type QueuedState = 'queued' | 'held' | 'offline';
-
-interface QueuedMessage {
-  id: number;
-  text: string;
-  about?: ChatAbout;
-  refs?: ChatRefs;
-  attachments?: { id: string; uri: string }[];
-  state: QueuedState;
 }
 
 interface MobileOutlineBaseGroup {
@@ -1387,8 +1379,16 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
   const settle = useSettle();
   const isFocused = useIsFocused();
   const prevFocusedRef = useRef(isFocused);
-  const { client, session, state, draftStore, prefill, consumeAssistantPrefill, reconnect } =
-    useQuokka();
+  const {
+    client,
+    session,
+    state,
+    draftStore,
+    prefill,
+    consumeAssistantPrefill,
+    reconnect,
+    lastSyncedAt,
+  } = useQuokka();
   const { assistant: conversation, connection } = state;
   const offline = connection === 'reconnecting';
   const latestReplyMs = useMemo(
@@ -1429,7 +1429,6 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
   const [passagePick, setPassagePick] = useState<PassagePick | null>(null);
   const [approvalOutOfView, setApprovalOutOfView] = useState(false);
   const [keepSpace, setKeepSpace] = useState(0);
-  const [lastLiveTime, setLastLiveTime] = useState(() => clockTime(new Date().toISOString()));
 
   const counterRef = useRef(0);
   const queueIdRef = useRef(0);
@@ -1446,6 +1445,8 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
     createChatScrollController({ initialPinned: true, followPinnedStreaming: true }),
   );
   const initialAnchoredRef = useRef(false);
+  const cardBelowRef = useRef(false);
+  const anchorSendKeyRef = useRef<number | undefined>(undefined);
   const prevReplyingRef = useRef(conversation?.replying ?? false);
   const userStoppedRef = useRef(false);
   const pendingImmediateRef = useRef<QueuedMessage | null>(null);
@@ -1458,6 +1459,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
     [state.approvals],
   );
   const settled = useSettledCards(state, (a) => a.taskId === 'assistant' && !a.proposal);
+  cardBelowRef.current = cards.length > 0 || settled.length > 0;
   const markdownMedia = useMemo(() => ({ onPreviewImage: setPreviewSrc }), []);
 
   const attachmentSource = useCallback(
@@ -1469,12 +1471,25 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
     [client, session?.token],
   );
 
+  // Unsent messages survive the app being closed; nothing is written before they are read back.
+  const [queueLoaded, setQueueLoaded] = useState(false);
   useEffect(() => {
-    if (connection === 'live') {
-      const latestAt = conversation?.messages.at(-1)?.at;
-      setLastLiveTime(latestAt ? clockTime(latestAt) : clockTime(new Date().toISOString()));
-    }
-  }, [connection, conversation?.messages]);
+    let active = true;
+    void loadQueue().then((saved) => {
+      if (!active) return;
+      if (saved.length > 0) {
+        queueIdRef.current = Math.max(queueIdRef.current, ...saved.map((item) => item.id));
+        setQueue((prev) => [...saved, ...prev]);
+      }
+      setQueueLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (queueLoaded) void saveQueue(queue);
+  }, [queue, queueLoaded]);
 
   useEffect(() => {
     if (!isFocused || !prefill) return;
@@ -1736,7 +1751,10 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
         },
       ]);
       if (byPerson) {
-        applyScrollDirective(scrollCtrlRef.current.onSend(Date.now()), true);
+        // A pending card sits below the conversation: landing at the very end would hide both the
+        // message just sent and its reply behind that card, so the message leads instead.
+        if (cardBelowRef.current) anchorSendKeyRef.current = key;
+        else applyScrollDirective(scrollCtrlRef.current.onSend(Date.now()), true);
       }
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
 
@@ -1757,6 +1775,21 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
       return true;
     },
     [client, applyScrollDirective],
+  );
+
+  // A waiting message that fails to send goes back to the queue as not sent, never away.
+  const sendQueued = useCallback(
+    async (item: QueuedMessage, byPerson: boolean) => {
+      const sent = await dispatchMessage(
+        item.text,
+        item.about,
+        item.attachments ?? [],
+        byPerson,
+        item.refs,
+      );
+      if (!sent) setQueue((prev) => [{ ...item, state: 'held' }, ...prev]);
+    },
+    [dispatchMessage],
   );
 
   // Sync queued items with offline state.
@@ -1780,7 +1813,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
         const next = pendingImmediateRef.current;
         pendingImmediateRef.current = null;
         userStoppedRef.current = false;
-        void dispatchMessage(next.text, next.about, next.attachments ?? [], true, next.refs);
+        void sendQueued(next, true);
         return;
       }
       if (userStoppedRef.current) {
@@ -1811,10 +1844,10 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
       const next = queue.find((item) => item.state === 'queued');
       if (next) {
         setQueue((prev) => prev.filter((item) => item.id !== next.id));
-        void dispatchMessage(next.text, next.about, next.attachments ?? [], false, next.refs);
+        void sendQueued(next, false);
       }
     }
-  }, [conversation?.replying, offline, queue, grouped.entries, dispatchMessage, settle]);
+  }, [conversation?.replying, offline, queue, grouped.entries, sendQueued, settle]);
 
   // Keep scroll position stable when approval card collapses near the bottom.
   useEffect(() => {
@@ -1919,7 +1952,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
       });
       return;
     }
-    void dispatchMessage(item.text, item.about, item.attachments ?? [], true, item.refs);
+    void sendQueued(item, true);
   };
 
   const handleWithdrawQueued = (id: number) => {
@@ -2093,10 +2126,35 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
             paddingTop: (standalone ? 0 : insets.top) + theme.space['4'],
             paddingHorizontal: theme.space['4'],
             paddingBottom: bottomBarPadding(insets.bottom),
-            justifyContent: 'space-between',
+            gap: theme.space['4'],
           },
         ]}
       >
+        {offline && (
+          <View style={[styles.inlineRow, { gap: theme.space['3'] }]}>
+            <View style={styles.flex1}>
+              <Text
+                style={[
+                  textStyle(theme, 'secondary', 'medium'),
+                  { color: theme.color['text.primary'] },
+                ]}
+              >
+                {t('chat.offline.title')}
+              </Text>
+              <Text
+                style={[
+                  textStyle(theme, 'secondary', 'regular'),
+                  { color: theme.color['text.secondary'] },
+                ]}
+              >
+                {t('chat.offline.nothingYet')}
+              </Text>
+            </View>
+            <Button variant="ghost" onPress={reconnect}>
+              {t('chat.offline.reconnect')}
+            </Button>
+          </View>
+        )}
         <SkeletonRows />
       </View>
     );
@@ -2178,6 +2236,8 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
     outlineBaseGroups.find((g) => g.entryId === activeEntryId) ??
     outlineBaseGroups[outlineBaseGroups.length - 1];
   const latestApproval = cards[0] ?? settled[settled.length - 1];
+  const syncedMs = lastSyncedAt();
+  const syncedIso = syncedMs === undefined ? undefined : new Date(syncedMs).toISOString();
 
   return (
     <MobileMarkdownMediaProvider value={markdownMedia}>
@@ -2248,7 +2308,14 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                     { color: theme.color['text.secondary'] },
                   ]}
                 >
-                  {t('chat.offline.lastSync', { time: lastLiveTime })}
+                  {syncedIso === undefined
+                    ? t('chat.offline.lastSyncBare')
+                    : t('chat.offline.lastSync', {
+                        time:
+                          dayKey(syncedIso) === dayKey(new Date(now).toISOString())
+                            ? clockTime(syncedIso)
+                            : dayAndTime(syncedIso, now),
+                      })}
                 </Text>
               </View>
               <Button
@@ -2575,7 +2642,17 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                 })}
 
                 {visibleOutgoing.map((o) => (
-                  <View key={`out-${o.key}`} style={[styles.userWrap, { gap: theme.space['1'] }]}>
+                  <View
+                    key={`out-${o.key}`}
+                    onLayout={(ev) => {
+                      if (anchorSendKeyRef.current !== o.key) return;
+                      anchorSendKeyRef.current = undefined;
+                      applyScrollDirective(
+                        scrollCtrlRef.current.onSend(Date.now(), ev.nativeEvent.layout.y),
+                      );
+                    }}
+                    style={[styles.userWrap, { gap: theme.space['1'] }]}
+                  >
                     {o.about && (
                       <AboutLine
                         about={o.about}
@@ -2831,6 +2908,35 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
             isSettlingExtra={isMobileDecisionSettling}
             topContent={
               <>
+                {conversation.runtime === undefined && conversation.messages.length > 0 && (
+                  <Pressable
+                    accessibilityRole="link"
+                    onPress={() => router.push('/settings/assistant')}
+                    style={[
+                      styles.inlineRow,
+                      {
+                        minHeight: theme.size.touch,
+                        borderRadius: theme.radius.row,
+                        paddingHorizontal: theme.space['3'],
+                        gap: theme.space['2'],
+                        backgroundColor: theme.color['surface.sunken'],
+                      },
+                    ]}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        textStyle(theme, 'secondary', 'regular'),
+                        styles.flex1,
+                        { color: theme.color['text.secondary'] },
+                      ]}
+                    >
+                      {t('today.noModelCompact')}
+                    </Text>
+                    <CaretRight size={16} color={theme.color['text.muted']} />
+                  </Pressable>
+                )}
+
                 {/* One-handed Needs-you strip above composer when items wait outside view. */}
                 {!approvalOutOfView &&
                   (state.items?.length ?? 0) > 0 &&

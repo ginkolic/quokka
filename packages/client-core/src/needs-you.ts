@@ -1246,7 +1246,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     currentTaskDrafts.clear();
     if (!stopped) options.onTaskDraftReset?.();
   };
-  const down = () => set({ connection: state.items ? 'reconnecting' : 'connecting' });
+  const down = () => set({ connection: 'reconnecting' });
   const later = () => {
     down();
     if (!stopped && !paused) retry = setTimeout(() => void sync(), retryMs);

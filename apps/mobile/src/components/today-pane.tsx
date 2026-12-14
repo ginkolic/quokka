@@ -22,6 +22,7 @@ import {
   selectPhoneNeedsPreview,
   taskLine,
   type SinceLeftSeenState,
+  approvalRuntimeLabel,
 } from '@quokka/client-core';
 import type { Approval, NeedsYouItem, Routine } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -48,12 +49,7 @@ import {
   markMobileTodaySeen,
 } from '../state/since-left-seen.ts';
 import { textStyle, useTheme } from '../theme/index.tsx';
-import {
-  approvalAgeLabel,
-  approvalRuntimeLabel,
-  floorKind,
-  SettledCard,
-} from './approval-card.tsx';
+import { approvalAgeLabel, floorKind, SettledCard } from './approval-card.tsx';
 import { BrandMark } from './brand-mark.tsx';
 import { NeedsYouRow } from './needs-you-row.tsx';
 import {
@@ -677,7 +673,7 @@ export function TodayPane({
                       heroApproval.taskId === 'assistant'
                         ? undefined
                         : state.tasks.find((tk) => tk.id === heroApproval.taskId);
-                    const runtimeLabel = approvalRuntimeLabel(heroApproval.runtime);
+                    const runtimeLabel = approvalRuntimeLabel(heroApproval);
                     const age = approvalAgeLabel(heroApproval.createdAt, now);
                     const summary = heroTask?.summary ? taskLine(heroTask) : undefined;
                     return (
@@ -821,7 +817,7 @@ export function TodayPane({
                           >
                             {secondApproval.confirmFloor
                               ? `${floorKind(secondApproval)} · ${t('approval.irreversible')}`
-                              : `${approvalRuntimeLabel(secondApproval.runtime)} · ${
+                              : `${approvalRuntimeLabel(secondApproval)} · ${
                                   secondApproval.reversible
                                     ? t('approval.reversible')
                                     : t('approval.irreversible')

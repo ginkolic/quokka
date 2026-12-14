@@ -10,7 +10,7 @@ function snapshotFile(): File {
   return new File(Paths.cache, SNAPSHOT_NAME);
 }
 
-export async function loadSnapshot(): Promise<Partial<NeedsYouState> | undefined> {
+export async function loadSnapshot(): Promise<ReturnType<typeof parseSnapshot>> {
   try {
     const file = snapshotFile();
     if (!file.exists) return undefined;
