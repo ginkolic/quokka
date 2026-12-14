@@ -267,9 +267,10 @@ export function toOperation(request: RequestPermissionRequest, ctx: WorkerContex
     what,
     where,
     preview: preview(call),
-    // A command can do anything; a deletion cannot be taken back. Edits in a git worktree and
-    // proven read-only commands (such as `gh api` GET) can.
-    reversible: kind === 'edit' || kind === 'move' || readOnlyGhApi,
+    // A command can do anything; a deletion cannot be taken back. Edits that stay in the workspace
+    // and proven read-only commands (such as `gh api` GET) can. The runner knows whether the
+    // workspace is the user's own folder, where edits cannot.
+    reversible: ((kind === 'edit' || kind === 'move') && boundary === 'inside') || readOnlyGhApi,
     // "For this task" covers the same command run the same way, or the same files.
     scope: mcp
       ? `acp.mcp:${mcp.label}`

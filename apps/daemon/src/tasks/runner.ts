@@ -1657,7 +1657,7 @@ export class TaskRunner {
           what: t('task.closure.directNextWhat', { label: primary.label }),
           where: task.repoName ?? task.title,
           preview: primary.instruction,
-          reversible: !primary.crossesBoundary,
+          reversible: !primary.crossesBoundary && !this.worksInPlace(task),
           why: t('task.closure.directNextWhy'),
           scope: `task.next_handoff:${task.id}`,
           confirmFloor: true,
@@ -3381,6 +3381,10 @@ export class TaskRunner {
     };
 
     const setup = own ? part!.current : current;
+    // A worker only knows that an edit stays in its workspace; when that is the user's own folder,
+    // nothing brings the earlier file back. With several folders no flag is needed: one changed in
+    // place is a link, so an edit there already lands outside the workspace.
+    const inPlace = !workspace.repos && this.worksInPlace(current);
     const prompt = renderTaskBrief(brief, runtime.briefProfile ?? DEFAULT_BRIEF_PROFILE);
     const effectiveFollowUp = followUpPrompt
       ? renderFollowUpDelta(followUpPrompt, {
@@ -3427,7 +3431,9 @@ export class TaskRunner {
           ...(entry.reasonCode === undefined ? {} : { reasonCode: entry.reasonCode }),
           ...(entry.approvalMode === undefined ? {} : { approvalMode: entry.approvalMode }),
           ...(entry.scope === undefined ? {} : { scope: entry.scope }),
-          ...(entry.reversible === undefined ? {} : { reversible: entry.reversible }),
+          ...(entry.reversible === undefined
+            ? {}
+            : { reversible: entry.reversible && !(inPlace && entry.effect === 'local-write') }),
           ...(outsideWorkspace ? { outsideWorkspace } : {}),
         });
         ledger.audit.settle(auditId, entry.outcome, entry.detail);
@@ -3456,7 +3462,13 @@ export class TaskRunner {
       signal,
       ask: async (action) => {
         const outcome = await gate.request(
-          { ...action, taskId, runtime: runtime.name, actor: `worker:${runtime.name}` },
+          {
+            ...action,
+            reversible: action.reversible && !(inPlace && action.effect === 'local-write'),
+            taskId,
+            runtime: runtime.name,
+            actor: `worker:${runtime.name}`,
+          },
           {
             watched,
             signal,
