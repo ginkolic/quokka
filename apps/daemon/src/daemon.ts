@@ -33,6 +33,7 @@ import { QuokkaMcpGateway } from './mcp/gateway.ts';
 import type { McpPluginOptions } from './mcp/plugin.ts';
 import { signInPath } from './api/web-session.ts';
 import { Ledger } from './platform/ledger.ts';
+import { repairGitConfigEnvironment } from './platform/process.ts';
 import { restrictSecrets } from './platform/secrets-acl.ts';
 import { lockState, type StateLock } from './platform/state-lock.ts';
 import { ensureApiToken, ensureStopToken, statePaths, type StatePaths } from './platform/state.ts';
@@ -215,6 +216,8 @@ export const CLEANUP_KEY = 'cleanup.workspaceDays';
 
 /** Take the state directory, or throw a UserError when another daemon or a restore holds it. */
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
+  // Before anything runs git, here or in a worker.
+  repairGitConfigEnvironment();
   const paths = statePaths(options.stateDir);
   const lock: StateLock = await lockState(paths.root);
   let ledger: Ledger | undefined;
