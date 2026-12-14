@@ -132,13 +132,26 @@ test('a task started directly on an ordinary folder by its alias works in that f
   );
 });
 
-/** Run `work` while git says every repository belongs to another user, as on an external disk. */
-async function asOtherOwner<T>(work: () => Promise<T>): Promise<T> {
-  process.env['GIT_TEST_ASSUME_DIFFERENT_OWNER'] = '1';
+/**
+ * Run `work` while git says every repository belongs to another user, as on an external disk. The
+ * computer's own git settings are left out: some (GitHub's runners) trust every folder.
+ */
+async function asOtherOwner<T>(t: TestContext, work: () => Promise<T>): Promise<T> {
+  const noConfig = join(tempDir(t), 'gitconfig');
+  writeFileSync(noConfig, '');
+  const env = {
+    GIT_TEST_ASSUME_DIFFERENT_OWNER: '1',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: noConfig,
+  };
+  const before = Object.keys(env).map((name) => [name, process.env[name]] as const);
+  Object.assign(process.env, env);
   try {
     return await work();
   } finally {
-    delete process.env['GIT_TEST_ASSUME_DIFFERENT_OWNER'];
+    for (const [name, value] of before)
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
   }
 }
 
@@ -159,7 +172,7 @@ test('a repository git cannot open is refused with the reason, never added as an
     return { ok: res.ok, text: await res.text() };
   };
   const repo = gitRepo(t, 'app');
-  const other = await asOtherOwner(() => add(repo));
+  const other = await asOtherOwner(t, () => add(repo));
   assert.equal(other.ok, false);
   assert.match(other.text, /另一个用户.*safe\.directory/);
 
@@ -182,7 +195,7 @@ test('a repository git cannot open is refused with the reason, never added as an
   // Changing a project does not check the folders it already has again.
   const project = running.ledger.projects.byName('P')!;
   const repositories = [{ source: 'local', ref: mount.alias, path: mount.path }];
-  const renamed = await asOtherOwner(() =>
+  const renamed = await asOtherOwner(t, () =>
     api(`/settings/projects/${project.id}`, { name: 'Renamed', repositories }, 'PUT'),
   );
   assert.ok(renamed.ok);
@@ -226,7 +239,7 @@ test('a repository git cannot open says why instead of "not a git repository"', 
     return (await running.tasks.settled(task.id))!.error!;
   };
   const repo = gitRepo(t, 'app');
-  const error = await asOtherOwner(() => start(repo));
+  const error = await asOtherOwner(t, () => start(repo));
   assert.match(error, /另一个用户/);
   assert.doesNotMatch(error, /不是 git 仓库/);
   rmSync(repo, { recursive: true });
