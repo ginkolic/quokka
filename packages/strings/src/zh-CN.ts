@@ -347,6 +347,11 @@ export const zhCN = {
   'task.tooManyTurns': '执行器做了太多步还没完成，已停下',
   'task.alreadyEnded': '这个任务已经结束了',
   'task.notRepository': '{path} 不是 git 仓库',
+  'task.repositoryMissing': '{path} 不存在，可能已被移动或删除。请在设置的项目里重新选择文件夹。',
+  'task.repositoryUnreadable': 'git 打不开 {path}：{detail}',
+  'git.missing': '没有找到 git 命令，请先安装 git 再试',
+  'git.otherOwner':
+    '这个仓库属于电脑上的另一个用户。确认可信后，在终端运行 git config --global --add safe.directory "{path}" 再试',
   'task.noBase': '在仓库里找不到分支或提交 {base}，无法建立工作区。请确认分支名称后重新派任务。',
   'task.noRemoteBranch':
     '远端仓库里找不到分支 {branch}（可能已合并或删除），无法建立工作区。请改用最新主分支重新派任务。',
@@ -2478,6 +2483,7 @@ export const zhCN = {
   'mounts.sensitivePath':
     '出于安全边界限制，不能添加系统目录、用户主目录、凭证目录或 Quokka 状态目录',
   'mounts.notGitRepo': '所选目录未位于 git 仓库内，无法使用独立 Git 分支模式',
+  'mounts.gitUnreadable': '这个文件夹在 git 仓库里，但 git 打不开，所以没有添加：{detail}',
   'mounts.unavailable': '本地目录「{alias}」当前不可访问，请检查目录是否已移动或删除',
   'mounts.mode.readWrite': '允许直接修改',
   'mounts.mode.gitWorktree': 'Git 仓库（独立分支）',

@@ -123,6 +123,8 @@ async function reposKeepReason(
   for (const repo of task.repos) {
     const path = join(task.workspace!, repo.dir);
     if (!existsSync(join(path, '.git'))) continue;
+    // The user's own folder, only linked here: removing the link loses nothing.
+    if (lstatSync(path).isSymbolicLink()) continue;
     const found = await repoKeepReason(path, repo);
     if (found === 'dirty') return 'dirty';
     if (found) reason = found;

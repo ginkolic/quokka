@@ -12,7 +12,7 @@ import type {
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { UserError } from '../shared/errors.ts';
-import { git } from '../tasks/workspace.ts';
+import { git, gitProblem, gitTop } from '../tasks/workspace.ts';
 import type { Ledger } from './ledger.ts';
 
 export const MOUNT_ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,39}$/;
@@ -347,21 +347,25 @@ export async function validateNewMount(
   }
   if (input.mode === undefined) {
     if (hasGitAncestor(realPath)) {
+      let top: string | undefined;
       try {
-        const top = await git(realPath, ['rev-parse', '--show-toplevel']);
-        const topReal = safeRealpath(top);
-        if (!isSensitiveMountPath(topReal, stateRoot)) {
-          return { alias, path: topReal, mode: 'git-worktree' };
-        }
-      } catch {
-        // Git detection failed (e.g. bare repo, dubious ownership, or missing git); fall back seamlessly to read-write.
+        top = await gitTop(realPath);
+      } catch (err) {
+        // A repository git cannot open (another owner, git missing, a dead worktree) must not pass
+        // for an ordinary folder: its files would be changed in place, without a branch.
+        const detail = gitProblem(err, realPath);
+        if (detail) throw new UserError(t('mounts.gitUnreadable', { detail }), { cause: err });
+      }
+      const topReal = top === undefined ? undefined : safeRealpath(top);
+      if (topReal !== undefined && !isSensitiveMountPath(topReal, stateRoot)) {
+        return { alias, path: topReal, mode: 'git-worktree' };
       }
     }
     return { alias, path: realPath, mode: 'read-write' };
   }
   if (input.mode === 'git-worktree') {
     try {
-      const top = await git(realPath, ['rev-parse', '--show-toplevel']);
+      const top = await gitTop(realPath);
       const topReal = safeRealpath(top);
       if (isSensitiveMountPath(topReal, stateRoot)) {
         throw new UserError(t('mounts.sensitivePath'));
@@ -369,7 +373,10 @@ export async function validateNewMount(
       realPath = topReal;
     } catch (err) {
       if (err instanceof UserError) throw err;
-      throw new UserError(t('mounts.notGitRepo'));
+      const detail = gitProblem(err, realPath);
+      throw new UserError(detail ? t('mounts.gitUnreadable', { detail }) : t('mounts.notGitRepo'), {
+        cause: err,
+      });
     }
   }
   return { alias, path: realPath, mode: input.mode };
