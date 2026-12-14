@@ -17,7 +17,7 @@ Agents can already write code, research and handle chores, but using them is sti
 
 1. **One way in.** You talk to one main assistant. It understands, breaks work down, delegates and reports back, so you never have to decide which agent a job belongs to.
 2. **Interrupt only when needed.** Everything that needs your decision collects in **Needs you**; everything else carries on quietly.
-3. **Boundaries before trust.** Inside its own workspace an agent acts freely. Only actions that cross the boundary, reach other people or cannot be undone come to you, and when they do you see exactly what will happen.
+3. **Boundaries before trust.** Inside its own workspace an agent acts freely. How much it may do beyond that is your choice. Whatever Quokka itself does in your name, in public, with money or beyond undoing always comes to you first, and you see exactly what will happen. The agent CLIs you bring keep their own approval settings, and Quokka tells you which of them ask and which don't.
 4. **Your data stays on your machine.** It runs locally by default and depends on no cloud service of ours. The model providers and apps you connect are the exception, and you know which they are.
 5. **Bring your own agent.** Use the subscriptions and API keys you already have; Claude Code, Codex and other runtimes plug in. We build the layer above the agents.
 6. **Pick up on any device.** Desktop, web and phone show the same assistant and the same progress.
@@ -35,4 +35,4 @@ Agents can already write code, research and handle chores, but using them is sti
 
 - The author uses it every day for GitHub activity and everyday tasks, and keeps work moving from the phone when away from the desk.
 - A technical newcomer installs it, signs in to a subscription they already have, sends their first task within ten minutes, and approves its first boundary crossing on their phone.
-- People are willing to let it work freely inside its workspace, because they know anything that crosses the line will always be asked.
+- People are willing to let it work freely, because they chose how far it may go, the few things that must never happen by themselves are always asked, and they can look up what went ahead without asking.
