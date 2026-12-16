@@ -1107,6 +1107,34 @@ test('a resumed ACP turn ignores the history the agent replays on session/load',
   assert.equal(second.seen.usage, 15);
 });
 
+test('ACP worker isolates final reply text from pre-tool intermediate narration', async (t) => {
+  const cwd = tempDir(t);
+  git(cwd, 'init');
+  const worker = acpRuntime({
+    name: 'fake-narration',
+    command: process.execPath,
+    args: [agentScript, '--dangerously-skip-permissions'],
+    env: { FAKE_AGENT_NARRATION: 'Let me run the tests first.' },
+    mode: 'auto',
+    isolation: 'workspace-sandbox',
+  });
+  const textSteps: string[] = [];
+  const result = await worker.run({
+    taskId: 'task-narration',
+    cwd,
+    prompt: 'Fix the flaky test',
+    approvalMode: 'auto',
+    watched: true,
+    signal: new AbortController().signal,
+    ask: async () => undefined,
+    step: (s) => {
+      if (s.kind === 'text' && s.detail) textSteps.push(s.detail);
+    },
+  });
+  assert.equal(result.text, 'Fixed the flaky test (mode auto).');
+  assert.deepEqual(textSteps, ['Let me run the tests first.', 'Fixed the flaky test (mode auto).']);
+});
+
 test('a resumed ACP turn prefers session/resume over session/load when advertised', async (t) => {
   const cwd = tempDir(t);
   const worker = acpRuntime({

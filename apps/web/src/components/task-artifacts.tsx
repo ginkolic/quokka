@@ -755,6 +755,7 @@ export function TaskArtifactWorkbench({
   );
   const hasSources = sources.length > 0;
   const hasSteps = toolSteps.length > 0;
+  const toolStepCount = toolSteps.filter((s) => s.kind !== 'thought' && s.kind !== 'text').length;
   const activeOutput =
     workbench.tab === 'files' && outputFiles.length > 0
       ? outputFiles[Math.min(workbench.index, outputFiles.length - 1)]
@@ -869,7 +870,10 @@ export function TaskArtifactWorkbench({
   if (hasSteps) {
     availableTabs.push({
       id: 'steps',
-      label: `${t('task.artifact.tabSteps')} ${toolSteps.length}`,
+      label:
+        toolStepCount > 0
+          ? `${t('task.artifact.tabSteps')} ${toolStepCount}`
+          : t('task.artifact.tabSteps'),
     });
   }
 

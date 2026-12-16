@@ -2465,10 +2465,22 @@ export class TaskRunner {
           ? rewriteWorkspaceMarkdownImagePaths(completedTurn.text, workspace.path)
           : '';
         const collectTurnOutputImages = (): TaskOutputImage[] => {
+          // Deduplicate only against the final conclusion text displayed in the main stream so
+          // images mentioned only in intermediate narration (hidden into Execution Steps on settle)
+          // are still collected onto the turn.
           const referenced = extractWorkspaceMarkdownImagePaths(normalizedTurnText);
-          for (const s of tasks.steps(task.id)) {
-            if (s.turn === turnNum && s.kind === 'text' && s.detail) {
-              for (const p of extractWorkspaceMarkdownImagePaths(s.detail)) referenced.add(p);
+          if (!normalizedTurnText) {
+            const lastTextStep = tasks
+              .steps(task.id)
+              .findLast(
+                (s) => s.turn === turnNum && s.kind === 'text' && Boolean(s.detail?.trim()),
+              );
+            if (lastTextStep?.detail) {
+              const normalized = rewriteWorkspaceMarkdownImagePaths(
+                lastTextStep.detail,
+                workspace.path,
+              );
+              for (const p of extractWorkspaceMarkdownImagePaths(normalized)) referenced.add(p);
             }
           }
           return collectNewWorkspaceImages(workspace.path, beforeImages, referenced);

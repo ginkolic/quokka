@@ -17,6 +17,7 @@ import {
   dayKey,
   duration,
   ended,
+  filterProcessSteps,
   filterToolSteps,
   findTaskStartupAudit,
   formatTokens,
@@ -35,6 +36,7 @@ import {
   resultCardsTurn,
   runtimeLimitNote,
   safeSourceExternalUrl,
+  selectMainStreamBlocks,
   selectTaskSourcesWindow,
   selectTaskWatchdogAlert,
   shouldShowWorkspaceRow,
@@ -1660,6 +1662,10 @@ export default function TaskDetailScreen() {
     () => (task ? buildTaskSessionStream({ task, turns, steps, drafts: taskDrafts }) : undefined),
     [task, turns, steps, taskDrafts],
   );
+  const processSteps = useMemo(
+    () => filterProcessSteps(steps ?? [], sessionStream),
+    [steps, sessionStream],
+  );
   const liveStepOutputs = useMemo(() => {
     const map: Record<number, string> = {};
     for (const entry of sessionStream?.turns ?? []) {
@@ -1737,7 +1743,7 @@ export default function TaskDetailScreen() {
         .join(' · ')
     : '';
   const hasStreamProse = Boolean(
-    sessionStream?.turns.some((entry) => entry.blocks.some((block) => block.kind === 'text')),
+    sessionStream?.turns.some((entry) => selectMainStreamBlocks(entry).blocks.length > 0),
   );
   const showStoppedResearchFindings = Boolean(
     task && researchData?.findings?.length && task.status === 'stopped' && !hasStreamProse,
@@ -2117,11 +2123,10 @@ export default function TaskDetailScreen() {
                       <MobileAssignmentSection group={group} divided={groupIdx > 0}>
                         {group.turns.flatMap((entry, position) => {
                           const startsPart = group.part !== undefined && position === 0;
-                          const { turn, isFirst, isInFlight, blocks } = entry;
-                          const lastCommittedTextIdx = blocks.findLastIndex(
-                            (b) => b.kind === 'text' && !b.streaming,
-                          );
-                          const hasStreamingText = blocks.some(
+                          const { turn, isFirst, isInFlight } = entry;
+                          const { blocks: visibleBlocks, conclusionId } =
+                            selectMainStreamBlocks(entry);
+                          const hasStreamingText = visibleBlocks.some(
                             (b) => b.kind === 'text' && b.streaming,
                           );
                           const livePhase = isInFlight
@@ -2191,11 +2196,11 @@ export default function TaskDetailScreen() {
                                 </Text>
                               )}
 
-                              {blocks.map((block, blockIdx) => {
+                              {visibleBlocks.map((block) => {
                                 const isConclusion =
                                   block.kind === 'text' &&
                                   !block.streaming &&
-                                  blockIdx === lastCommittedTextIdx;
+                                  block.id === conclusionId;
                                 const item = (
                                   <MobileTaskSessionBlockItem
                                     key={block.id}
@@ -2731,10 +2736,10 @@ export default function TaskDetailScreen() {
 
                   {task.usage && <MobileTaskUsageRow usage={task.usage} />}
 
-                  {toolSteps.length > 0 && (
+                  {processSteps.length > 0 && (
                     <MobileTaskStepsInfoRow
                       taskFailed={task.status === 'failed'}
-                      steps={toolSteps}
+                      steps={processSteps}
                       liveOutputs={liveStepOutputs}
                       headings={agentTurnHeadings(task, turns ?? [], now)}
                     />

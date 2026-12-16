@@ -65,6 +65,12 @@ const app = agent({ name: 'fake' })
     const sessionId = params.sessionId;
     const update = (u: object) =>
       client.notify('session/update', { sessionId, update: u as never });
+    if (process.env.FAKE_AGENT_NARRATION) {
+      await update({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: process.env.FAKE_AGENT_NARRATION },
+      });
+    }
     const toolCall = {
       toolCallId: 'call-1',
       title: 'npm test',

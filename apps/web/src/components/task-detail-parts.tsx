@@ -1140,11 +1140,19 @@ export function TaskHeaderMetaStrip({
   const auditMode = startupAudit ? approvalModeText(startupAudit.approvalMode) : undefined;
   const auditSummary = auditMode ?? auditReason?.short;
 
-  const failedSteps = toolSteps.filter((s) => s.status === 'failed').length;
+  const actualToolSteps = toolSteps.filter((s) => s.kind !== 'thought' && s.kind !== 'text');
+  const toolCount = actualToolSteps.length;
+  const failedSteps = actualToolSteps.filter((s) => s.status === 'failed').length;
   const stepsValueLabel =
-    failedSteps > 0
-      ? t('task.session.stepsCountFailed', { count: toolSteps.length, failed: failedSteps })
-      : t('task.session.stepsCount', { count: toolSteps.length });
+    toolCount > 0
+      ? failedSteps > 0
+        ? t('task.session.stepsCountFailed', { count: toolCount, failed: failedSteps })
+        : t('task.session.stepsCount', { count: toolCount })
+      : t('task.session.stepsProcessOnly');
+  const stepsOpenAria =
+    toolCount > 0
+      ? t('task.session.stepsOpenAria', { count: toolCount })
+      : t('task.session.stepsProcessOpenAria');
 
   const usage = task.usage;
   const hitRate = usage?.reported ? cacheHitPercent(usage) : undefined;
@@ -1329,7 +1337,7 @@ export function TaskHeaderMetaStrip({
             {toolSteps.length > 0 && (
               <button
                 type="button"
-                aria-label={t('task.session.stepsOpenAria', { count: toolSteps.length })}
+                aria-label={stepsOpenAria}
                 onClick={onOpenSteps}
                 className={
                   '-mx-1 inline-flex cursor-pointer items-center gap-1 rounded-mark px-1 py-0.5 font-medium tabular-nums transition-colors hover:bg-surface-sunken pointer-coarse:min-h-11 ' +
