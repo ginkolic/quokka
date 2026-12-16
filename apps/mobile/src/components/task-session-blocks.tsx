@@ -2,14 +2,21 @@
 // Unified Turn 1/Turn 2+ user bubbles, smooth streaming prose, calm streams that keep all tool
 // calls (routine and failed) out of the main timeline, and a secondary Execution Steps modal row
 // inside Task Info.
-import { cleanStepTitle, inferTaskStepCategory, type TaskSessionBlock } from '@quokka/client-core';
+import {
+  cleanStepTitle,
+  inferTaskStepCategory,
+  processStepPreview,
+  type TaskSessionBlock,
+} from '@quokka/client-core';
 import type { Task, TaskStep, TaskStepCategory, TaskTurn } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import {
+  Brain,
   CaretDown,
   CaretRight,
   CaretUp,
+  ChatText,
   Check,
   Copy,
   FileText,
@@ -235,13 +242,21 @@ export function MobileTaskStreamTextBlock({
 }
 
 function StepCategoryIcon({
+  kind,
   category,
   status,
 }: {
+  kind: TaskStep['kind'];
   category: TaskStepCategory | undefined;
   status: TaskStep['status'];
 }) {
   const theme = useTheme();
+  if (kind === 'thought') {
+    return <Brain size={15} color={theme.color['text.muted']} />;
+  }
+  if (kind === 'text') {
+    return <ChatText size={15} color={theme.color['text.muted']} />;
+  }
   if (status === 'running') {
     return <WorkingRing size={13} borderWidth={2} color={theme.color.accent} />;
   }
@@ -266,14 +281,22 @@ function StepCategoryIcon({
   }
 }
 
-function MobileStepOutputBox({ output, failed }: { output: string; failed: boolean }) {
+function MobileStepOutputBox({
+  output,
+  failed,
+  prose = false,
+}: {
+  output: string;
+  failed: boolean;
+  prose?: boolean;
+}) {
   const theme = useTheme();
   return (
     <ScrollView
       nestedScrollEnabled
       style={{
         marginLeft: 24,
-        maxHeight: 200,
+        maxHeight: prose ? 240 : 200,
         borderRadius: theme.radius.mark,
         backgroundColor: theme.color['surface.sunken'],
       }}
@@ -285,7 +308,7 @@ function MobileStepOutputBox({ output, failed }: { output: string; failed: boole
       <Text
         selectable
         style={[
-          monoStyle(theme, 'caption'),
+          prose ? textStyle(theme, 'secondary', 'regular') : monoStyle(theme, 'caption'),
           { color: failed ? theme.color['status.failed'] : theme.color['text.secondary'] },
         ]}
       >
@@ -318,25 +341,48 @@ export function MobileTaskStepsInfoRow({
 
   if (steps.length === 0) return null;
 
-  const failedCount = steps.filter((s) => s.status === 'failed').length;
+  const toolSteps = steps.filter((s) => s.kind !== 'thought' && s.kind !== 'text');
+  const toolCount = toolSteps.length;
+  const failedCount = toolSteps.filter((s) => s.status === 'failed').length;
   const valueLabel =
-    failedCount > 0
-      ? t('task.session.stepsCountFailed', { count: steps.length, failed: failedCount })
-      : t('task.session.stepsCount', { count: steps.length });
+    toolCount > 0
+      ? failedCount > 0
+        ? t('task.session.stepsCountFailed', { count: toolCount, failed: failedCount })
+        : t('task.session.stepsCount', { count: toolCount })
+      : t('task.session.stepsProcessOnly');
+  const openAria =
+    toolCount > 0
+      ? t('task.session.stepsOpenAria', { count: toolCount })
+      : t('task.session.stepsProcessOpenAria');
 
   const turnNumbers = [...new Set(steps.map((s) => s.turn ?? 1))].sort((a, b) => a - b);
   const multiTurn = turnNumbers.length > 1;
 
   const renderSteps = (list: readonly TaskStep[]) =>
     list.map((step, idx) => {
-      const label = cleanStepTitle(step.title);
+      const isNote = step.kind === 'thought' || step.kind === 'text';
       const output = liveOutputs?.[step.id] ?? step.detail;
       const hasOutput = Boolean(output?.trim());
-      const isFailed = step.status === 'failed';
-      const category = inferTaskStepCategory(step);
-      const detailOpen = openStepIds[step.id] ?? (isFailed && hasOutput);
+      const isFailed = !isNote && step.status === 'failed';
+      const category = isNote ? undefined : inferTaskStepCategory(step);
+      const detailOpen = openStepIds[step.id] ?? (!isNote && isFailed && hasOutput);
+      const notePreview = isNote ? processStepPreview(step) : '';
+      const noteHeading =
+        step.kind === 'thought' ? t('task.session.thoughtTitle') : t('task.session.narrationTitle');
+      const label = isNote
+        ? detailOpen
+          ? noteHeading
+          : step.kind === 'thought' && notePreview !== noteHeading
+            ? `${noteHeading} · ${notePreview}`
+            : notePreview
+        : cleanStepTitle(step.title);
       const time = formatClock(step.at);
-      const icon = <StepCategoryIcon category={category} status={step.status} />;
+      const icon = <StepCategoryIcon kind={step.kind} category={category} status={step.status} />;
+      const labelColor = isFailed
+        ? theme.color['status.failed']
+        : isNote
+          ? theme.color['text.secondary']
+          : theme.color['text.primary'];
 
       return (
         <View
@@ -361,9 +407,7 @@ export function MobileTaskStepsInfoRow({
                 style={[
                   textStyle(theme, 'secondary', 'regular'),
                   styles.flex1,
-                  {
-                    color: isFailed ? theme.color['status.failed'] : theme.color['text.primary'],
-                  },
+                  { color: labelColor },
                 ]}
               >
                 {label}
@@ -392,9 +436,7 @@ export function MobileTaskStepsInfoRow({
                 style={[
                   textStyle(theme, 'secondary', 'regular'),
                   styles.flex1,
-                  {
-                    color: isFailed ? theme.color['status.failed'] : theme.color['text.primary'],
-                  },
+                  { color: labelColor },
                 ]}
               >
                 {label}
@@ -412,7 +454,9 @@ export function MobileTaskStepsInfoRow({
               ) : null}
             </View>
           )}
-          {hasOutput && detailOpen && <MobileStepOutputBox output={output!} failed={isFailed} />}
+          {hasOutput && detailOpen && (
+            <MobileStepOutputBox output={output!} failed={isFailed} prose={isNote} />
+          )}
         </View>
       );
     });
@@ -421,7 +465,7 @@ export function MobileTaskStepsInfoRow({
     <>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={t('task.session.stepsOpenAria', { count: steps.length })}
+        accessibilityLabel={openAria}
         onPress={() => setModalOpen(true)}
         style={({ pressed }) => [
           styles.inlineRow,

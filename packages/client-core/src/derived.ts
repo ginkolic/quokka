@@ -1587,6 +1587,12 @@ export interface TaskSessionTurn {
   isLatest: boolean;
   isInFlight: boolean;
   isWaiting: boolean;
+  /**
+   * True when this turn finished normally (not in flight, not paused mid-turn on an approval,
+   * and not stopped/failed), so the main stream shows only its final conclusion block while
+   * intermediate narration and thoughts live in the Execution Steps inspector (DESIGN 4).
+   */
+  isSettled: boolean;
   blocks: TaskSessionBlock[];
 }
 
@@ -1645,6 +1651,14 @@ export function buildTaskSessionStream(input: {
     const isInFlight =
       isOpen && (task.status === 'queued' || task.status === 'running') && !turn.reply;
     const isWaiting = isOpen && task.status === 'waiting';
+    const isSettled =
+      !isInFlight &&
+      !turn.stopped &&
+      (!isOpen ||
+        task.status === 'done' ||
+        isPendingNextTask(task) ||
+        isWatchingTask(task) ||
+        (task.status === 'waiting' && Boolean(turn.finishedAt || turn.reply?.trim())));
     const turnSteps = stepsByTurn.get(turn.num) ?? [];
     const latestToolOutput = isOpen
       ? liveToolOutputs.findLast((d) => d.turn === turn.num)?.text
@@ -1756,6 +1770,7 @@ export function buildTaskSessionStream(input: {
       isLatest,
       isInFlight,
       isWaiting,
+      isSettled,
       blocks,
     };
   });
@@ -1765,6 +1780,125 @@ export function buildTaskSessionStream(input: {
     activeTurnNum: view.activeTurnNum,
     hasStreamingDraft,
   };
+}
+
+/**
+ * Select blocks rendered in the calm main task timeline for one turn (DESIGN 4):
+ * - `thought` and `tool-group` blocks always stay out of the main timeline (they live in the
+ *   Execution Steps inspector).
+ * - While a turn is in flight, waiting mid-turn on an approval, or ended via stop/failure, all
+ *   `text` blocks remain visible so live progress and partial findings are never lost.
+ * - Once a turn settles normally (`entry.isSettled`), only its final committed conclusion `text`
+ *   block renders in the main timeline; earlier intermediate narration stays inspectable in the
+ *   Execution Steps inspector alongside tool steps and thoughts.
+ */
+export function selectMainStreamBlocks(entry: TaskSessionTurn): {
+  blocks: TaskSessionBlock[];
+  conclusionId: string | undefined;
+} {
+  const textBlocks = entry.blocks.filter((b) => b.kind === 'text');
+  const lastCommitted = textBlocks.findLast((b) => !b.streaming);
+  const conclusionId = lastCommitted?.id;
+  if (!entry.isSettled) {
+    return { blocks: textBlocks, conclusionId };
+  }
+  return {
+    blocks: lastCommitted ? [lastCommitted] : [],
+    conclusionId,
+  };
+}
+
+/**
+ * Chronological execution-process timeline for the Execution Steps inspector (DESIGN 4, 15).
+ * Combines tool steps with persisted `thought` records and intermediate narration (`kind: 'text'`)
+ * in causal `step.id` order, excluding boilerplate instruction/reply rows and each turn's final
+ * conclusion text (which already renders as the turn's main reply).
+ */
+export function filterProcessSteps(
+  steps: readonly TaskStep[],
+  sessionStream?: TaskSessionStream,
+): TaskStep[] {
+  const shown: string[] = [
+    t('task.step.instruction'),
+    t('task.step.reply'),
+    t('task.step.replyBefore'),
+  ];
+  const ordered = [...steps]
+    .filter((step) => !(step.kind === 'message' && shown.includes(step.title)))
+    .sort((a, b) => a.id - b.id);
+
+  const defaultTurnNum =
+    sessionStream && sessionStream.turns.length === 1 ? sessionStream.turns[0]!.turn.num : 1;
+  const isMultiTurn = (sessionStream?.turns.length ?? 0) > 1;
+  const turnBucket = (step: TaskStep) =>
+    isMultiTurn ? (step.turn ?? defaultTurnNum) : defaultTurnNum;
+
+  const conclusionStepIds = new Set<number>();
+  const unsettledTurns = new Set<number>();
+  if (sessionStream) {
+    for (const entry of sessionStream.turns) {
+      const lastCommitted = entry.blocks.findLast(
+        (b): b is Extract<TaskSessionBlock, { kind: 'text' }> =>
+          b.kind === 'text' && !b.streaming && b.stepId !== undefined,
+      );
+      if (lastCommitted?.stepId !== undefined) {
+        conclusionStepIds.add(lastCommitted.stepId);
+      }
+      if (!entry.isSettled) {
+        unsettledTurns.add(entry.turn.num);
+      }
+    }
+  } else {
+    const lastTextByTurn = new Map<number, number>();
+    for (const step of ordered) {
+      if (step.kind === 'text' && (step.detail ?? step.title).trim()) {
+        lastTextByTurn.set(step.turn ?? 1, step.id);
+      }
+    }
+    for (const id of lastTextByTurn.values()) conclusionStepIds.add(id);
+  }
+
+  const lastToolIdByTurn = new Map<number, number>();
+  for (const step of ordered) {
+    if (step.kind !== 'thought' && step.kind !== 'text') {
+      lastToolIdByTurn.set(turnBucket(step), step.id);
+    }
+  }
+
+  return ordered.filter((step) => {
+    if (step.kind === 'thought') {
+      return Boolean((step.detail ?? step.title).trim());
+    }
+    if (step.kind === 'text') {
+      if (!(step.detail ?? step.title).trim()) return false;
+      if (!conclusionStepIds.has(step.id)) return true;
+      const bucket = turnBucket(step);
+      if (unsettledTurns.has(bucket)) {
+        const lastToolId = lastToolIdByTurn.get(bucket);
+        return lastToolId !== undefined && lastToolId > step.id;
+      }
+      return false;
+    }
+    return true;
+  });
+}
+
+/** Single-line plain preview for a thought or intermediate narration entry in Execution Steps. */
+export function processStepPreview(step: Pick<TaskStep, 'kind' | 'title' | 'detail'>): string {
+  const raw = (step.detail ?? step.title ?? '').trim();
+  const fallback =
+    step.kind === 'thought' ? t('task.session.thoughtTitle') : t('task.session.narrationTitle');
+  if (!raw) return fallback;
+  const flat = raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[*_~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!flat) return fallback;
+  return flat.length > 96 ? `${flat.slice(0, 96).trimEnd()}…` : flat;
 }
 
 /**

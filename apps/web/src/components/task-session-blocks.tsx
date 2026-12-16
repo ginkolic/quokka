@@ -7,13 +7,16 @@ import {
   attachmentUrl,
   cleanStepTitle,
   inferTaskStepCategory,
+  processStepPreview,
   type TaskSessionBlock,
 } from '@quokka/client-core';
 import type { Task, TaskStep, TaskStepCategory, TaskTurn } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
+  Brain,
   CaretDown,
   CaretRight,
+  ChatText,
   Check,
   FileText,
   Globe,
@@ -185,12 +188,20 @@ export function TaskStreamTextBlock({
 }
 
 function StepCategoryIcon({
+  kind,
   category,
   status,
 }: {
+  kind: TaskStep['kind'];
   category: TaskStepCategory | undefined;
   status: TaskStep['status'];
 }) {
+  if (kind === 'thought') {
+    return <Brain aria-hidden size={15} className="shrink-0 text-text-muted" />;
+  }
+  if (kind === 'text') {
+    return <ChatText aria-hidden size={15} className="shrink-0 text-text-muted" />;
+  }
   if (status === 'running') return <WorkingRing size="xs" tone="accent" />;
   if (status === 'failed') {
     return <XCircle aria-hidden size={16} className="shrink-0 text-status-failed" />;
@@ -213,7 +224,25 @@ function StepCategoryIcon({
   }
 }
 
-function StepOutputBlock({ output, failed }: { output: string; failed: boolean }) {
+function StepOutputBlock({
+  output,
+  failed,
+  prose = false,
+}: {
+  output: string;
+  failed: boolean;
+  prose?: boolean;
+}) {
+  if (prose) {
+    return (
+      <div
+        tabIndex={0}
+        className="mt-1 mb-1 ml-6 max-h-64 overflow-auto rounded-mark bg-surface-sunken px-3 py-2 text-secondary whitespace-pre-wrap [overflow-wrap:anywhere] text-text-secondary"
+      >
+        {output}
+      </div>
+    );
+  }
   return (
     <pre
       tabIndex={0}
@@ -253,13 +282,30 @@ export function TaskStepsList({
   const renderList = (list: readonly TaskStep[]) => (
     <ul className="flex min-w-0 flex-col divide-y divide-line">
       {list.map((step) => {
-        const cleanTitle = cleanStepTitle(step.title);
+        const isNote = step.kind === 'thought' || step.kind === 'text';
         const output = liveOutputs?.[step.id] ?? step.detail;
         const hasOutput = Boolean(output?.trim());
-        const isFailed = step.status === 'failed';
-        const category = inferTaskStepCategory(step);
-        const detailOpen = openStepIds[step.id] ?? (isFailed && hasOutput);
+        const isFailed = !isNote && step.status === 'failed';
+        const category = isNote ? undefined : inferTaskStepCategory(step);
+        const detailOpen = openStepIds[step.id] ?? (!isNote && isFailed && hasOutput);
+        const notePreview = isNote ? processStepPreview(step) : '';
+        const noteHeading =
+          step.kind === 'thought'
+            ? t('task.session.thoughtTitle')
+            : t('task.session.narrationTitle');
+        const cleanTitle = isNote
+          ? detailOpen
+            ? noteHeading
+            : step.kind === 'thought' && notePreview !== noteHeading
+              ? `${noteHeading} · ${notePreview}`
+              : notePreview
+          : cleanStepTitle(step.title);
         const time = formatClock(step.at);
+        const titleToneClass = isFailed
+          ? 'text-status-failed'
+          : isNote
+            ? 'text-text-secondary'
+            : 'text-text-primary';
 
         return (
           <li key={step.id} className="flex min-w-0 flex-col py-1.5">
@@ -272,12 +318,12 @@ export function TaskStepsList({
                   className="inline-flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-row py-1 text-left transition-colors hover:text-text-primary"
                   title={cleanTitle}
                 >
-                  <StepCategoryIcon category={category} status={step.status} />
+                  <StepCategoryIcon kind={step.kind} category={category} status={step.status} />
                   <span
                     className={
                       'min-w-0 flex-1 ' +
                       (detailOpen ? 'break-words ' : 'truncate ') +
-                      (isFailed ? 'text-status-failed' : 'text-text-primary')
+                      titleToneClass
                     }
                   >
                     {cleanTitle}
@@ -302,13 +348,8 @@ export function TaskStepsList({
                   className="inline-flex min-h-9 min-w-0 flex-1 items-center gap-2 py-1"
                   title={cleanTitle}
                 >
-                  <StepCategoryIcon category={category} status={step.status} />
-                  <span
-                    className={
-                      'min-w-0 flex-1 [overflow-wrap:anywhere] ' +
-                      (isFailed ? 'text-status-failed' : 'text-text-primary')
-                    }
-                  >
+                  <StepCategoryIcon kind={step.kind} category={category} status={step.status} />
+                  <span className={'min-w-0 flex-1 [overflow-wrap:anywhere] ' + titleToneClass}>
                     {cleanTitle}
                   </span>
                   {step.outsideWorkspace && <OutsideWorkspaceTag />}
@@ -320,7 +361,9 @@ export function TaskStepsList({
                 </div>
               )}
             </div>
-            {hasOutput && detailOpen && <StepOutputBlock output={output!} failed={isFailed} />}
+            {hasOutput && detailOpen && (
+              <StepOutputBlock output={output!} failed={isFailed} prose={isNote} />
+            )}
           </li>
         );
       })}
@@ -358,11 +401,19 @@ export function TaskStepsInfoRow({
 
   if (steps.length === 0) return null;
 
-  const failedCount = steps.filter((s) => s.status === 'failed').length;
+  const toolSteps = steps.filter((s) => s.kind !== 'thought' && s.kind !== 'text');
+  const toolCount = toolSteps.length;
+  const failedCount = toolSteps.filter((s) => s.status === 'failed').length;
   const valueLabel =
-    failedCount > 0
-      ? t('task.session.stepsCountFailed', { count: steps.length, failed: failedCount })
-      : t('task.session.stepsCount', { count: steps.length });
+    toolCount > 0
+      ? failedCount > 0
+        ? t('task.session.stepsCountFailed', { count: toolCount, failed: failedCount })
+        : t('task.session.stepsCount', { count: toolCount })
+      : t('task.session.stepsProcessOnly');
+  const openAria =
+    toolCount > 0
+      ? t('task.session.stepsOpenAria', { count: toolCount })
+      : t('task.session.stepsProcessOpenAria');
 
   return (
     <>
@@ -371,7 +422,7 @@ export function TaskStepsInfoRow({
         <dd className="min-w-0 text-right">
           <button
             type="button"
-            aria-label={t('task.session.stepsOpenAria', { count: steps.length })}
+            aria-label={openAria}
             onClick={() => setOpen(true)}
             className={
               'inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-mark font-medium tabular-nums transition-colors hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ' +

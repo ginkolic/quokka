@@ -2948,6 +2948,7 @@ export const zhCN = {
 
   // Single-session task timeline, cockpit & direct launcher
   'task.session.thoughtTitle': '思考过程',
+  'task.session.narrationTitle': '过程说明',
   'task.session.thinkingLive': '正在思考',
   'task.session.toolGroupDone': '已执行 {count} 步 · {latest}',
   'task.session.toolGroupRunning': '正在执行（{count} 步）',
@@ -2955,9 +2956,11 @@ export const zhCN = {
   'task.session.stepsLabel': '执行步骤',
   'task.session.stepsCount': '{count} 步',
   'task.session.stepsCountFailed': '{count} 步 · {failed} 步失败',
+  'task.session.stepsProcessOnly': '查看过程',
   'task.session.stepsDialogTitle': '执行步骤',
   'task.session.stepsTurnHeading': '第 {num} 轮',
   'task.session.stepsOpenAria': '查看全部 {count} 条执行步骤',
+  'task.session.stepsProcessOpenAria': '查看执行过程记录',
   'task.session.stepsEmpty': '暂无执行步骤',
   'task.session.originManual': '直接新建',
   'task.session.originFromAssistant': '来自对话',

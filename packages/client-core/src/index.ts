@@ -275,8 +275,11 @@ export {
   type TaskStepsSummaryView,
   type TaskTurnEntry,
   type TaskTurnView,
+  filterProcessSteps,
   filterToolSteps,
   parsePushRepos,
+  processStepPreview,
+  selectMainStreamBlocks,
 } from './derived.ts';
 export {
   AUDIT_SUMMARY_PAGE_SIZE,

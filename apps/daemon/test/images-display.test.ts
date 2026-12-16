@@ -149,6 +149,15 @@ test('daemon serves task workspace images inline, records turn attachments/outpu
         const embeddedPath = join(turn.cwd, 'plots', 'embedded.png');
         writeFileSync(embeddedPath, ONE_PX_PNG);
         writeFileSync(join(turn.cwd, 'plots', 'bad.svg'), '<svg></svg>');
+        // Intermediate narration mentioning auto.png must not prevent auto-collection onto the turn,
+        // because intermediate narration moves into Execution Steps once the turn settles.
+        turn.step({
+          id: 'txt-narration',
+          kind: 'text',
+          title: '',
+          status: 'done',
+          detail: 'Inspecting preview ![Auto](plots/auto.png) before finalizing.',
+        });
         const text = `Generated two charts:\n\n![Embedded](${embeddedPath})`;
         turn.step({ id: 'txt-1', kind: 'text', title: 'reply', status: 'done', detail: text });
         return { text, stopReason: 'end_turn' };

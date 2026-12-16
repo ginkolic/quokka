@@ -9,6 +9,7 @@ import { loadWebModule } from './ssr-loader.ts';
 import { routeOf } from '../src/lib/router.ts';
 
 type TaskModule = typeof import('../src/pages/task.tsx');
+type TaskBlocksModule = typeof import('../src/components/task-session-blocks.tsx');
 
 function makeTask(id: string, overrides: Partial<Task> = {}): Task {
   return {
@@ -55,9 +56,11 @@ function makeState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
 
 describe('Single-session task UI', () => {
   let taskMod: TaskModule;
+  let blocksMod: TaskBlocksModule;
 
   before(async () => {
     taskMod = await loadWebModule<TaskModule>('/src/pages/task.tsx');
+    blocksMod = await loadWebModule<TaskBlocksModule>('/src/components/task-session-blocks.tsx');
   });
 
   test('router resolves /tasks/:id cleanly without a separate new-session route', () => {
@@ -275,6 +278,165 @@ describe('Single-session task UI', () => {
     );
     assert.equal(doneHtml.includes(t('task.p4.workspaceActive')), false);
     assert.equal(doneHtml.includes(t('task.p4.workspaceCleanShort')), false);
+
+    // Settled task (done / pending-next) hides pre-tool intermediate narration from the main stream
+    // while keeping tool step count and chronological process steps in Execution Steps.
+    const settledSteps: TaskStep[] = [
+      {
+        id: 21,
+        taskId: 't-settled-cot',
+        at: '2026-12-07T08:00:02.000Z',
+        kind: 'thought',
+        title: '思考过程',
+        detail: '先检查依赖与测试',
+        status: 'done',
+        turn: 1,
+      },
+      {
+        id: 22,
+        taskId: 't-settled-cot',
+        at: '2026-12-07T08:00:03.000Z',
+        kind: 'text',
+        title: '',
+        detail: '我先读取配置文件并定位原因。',
+        status: 'done',
+        turn: 1,
+      },
+      {
+        id: 23,
+        taskId: 't-settled-cot',
+        at: '2026-12-07T08:00:04.000Z',
+        kind: 'tool',
+        category: 'read',
+        title: '读取 · package.json',
+        status: 'done',
+        turn: 1,
+      },
+      {
+        id: 24,
+        taskId: 't-settled-cot',
+        at: '2026-12-07T08:00:08.000Z',
+        kind: 'text',
+        title: '',
+        detail: '问题已定位并修复，全部测试通过。',
+        status: 'done',
+        turn: 1,
+      },
+    ];
+    const settledTask = makeTask('t-settled-cot', {
+      status: 'done',
+      summary: '问题已定位并修复，全部测试通过。',
+    });
+    const settledHtml = renderToStaticMarkup(
+      createElement(taskMod.TaskPage, {
+        id: settledTask.id,
+        state: makeState({ tasks: [settledTask] }),
+        initialTurns: [
+          {
+            num: 1,
+            at: settledTask.createdAt,
+            prompt: settledTask.goal,
+            reply: '问题已定位并修复，全部测试通过。',
+            finishedAt: '2026-12-07T08:00:10.000Z',
+          },
+        ],
+        initialSteps: settledSteps,
+      }),
+    );
+    assert.equal(
+      settledHtml.includes('我先读取配置文件并定位原因。'),
+      false,
+      'settled turn hides intermediate pre-tool narration from the main stream',
+    );
+    assert.ok(
+      settledHtml.includes('问题已定位并修复，全部测试通过。'),
+      'settled turn keeps its final conclusion prose in the main stream',
+    );
+    assert.ok(
+      settledHtml.includes(t('task.session.stepsCount', { count: 1 })),
+      'header meta strip still reports tool step count without inflating it with thoughts/narration',
+    );
+
+    // Stopped task keeps partial narration visible in the main stream as fallback.
+    const stoppedTask = makeTask('t-stopped-cot', { status: 'stopped' });
+    const stoppedHtml = renderToStaticMarkup(
+      createElement(taskMod.TaskPage, {
+        id: stoppedTask.id,
+        state: makeState({ tasks: [stoppedTask] }),
+        initialTurns: [
+          {
+            num: 1,
+            at: stoppedTask.createdAt,
+            prompt: stoppedTask.goal,
+            stopped: true,
+          },
+        ],
+        initialSteps: settledSteps.map((s) => ({ ...s, taskId: stoppedTask.id })),
+      }),
+    );
+    assert.ok(
+      stoppedHtml.includes('我先读取配置文件并定位原因。'),
+      'stopped turn preserves partial narration in the main stream',
+    );
+    assert.ok(stoppedHtml.includes('问题已定位并修复，全部测试通过。'));
+
+    // Thought-only task with 0 tool steps still exposes Execution Steps with "查看过程".
+    const thoughtOnlyTask = makeTask('t-thought-only', { status: 'done', summary: '直接结论。' });
+    const thoughtOnlyHtml = renderToStaticMarkup(
+      createElement(taskMod.TaskPage, {
+        id: thoughtOnlyTask.id,
+        state: makeState({ tasks: [thoughtOnlyTask] }),
+        initialTurns: [
+          {
+            num: 1,
+            at: thoughtOnlyTask.createdAt,
+            prompt: thoughtOnlyTask.goal,
+            reply: '直接结论。',
+          },
+        ],
+        initialSteps: [
+          {
+            id: 31,
+            taskId: thoughtOnlyTask.id,
+            at: '2026-12-07T08:00:01.000Z',
+            kind: 'thought',
+            title: '思考过程',
+            detail: '推理步骤',
+            status: 'done',
+            turn: 1,
+          },
+          {
+            id: 32,
+            taskId: thoughtOnlyTask.id,
+            at: '2026-12-07T08:00:02.000Z',
+            kind: 'text',
+            title: '',
+            detail: '直接结论。',
+            status: 'done',
+            turn: 1,
+          },
+        ],
+      }),
+    );
+    assert.ok(thoughtOnlyHtml.includes(t('task.session.stepsProcessOnly')));
+
+    // TaskStepsList renders thoughts, intermediate narration, and tool steps chronologically
+    // inside Execution Steps.
+    const stepsListHtml = renderToStaticMarkup(
+      createElement(blocksMod.TaskStepsList, { steps: settledSteps.slice(0, 3) }),
+    );
+    const thoughtPos = stepsListHtml.indexOf(t('task.session.thoughtTitle'));
+    const narrationPos = stepsListHtml.indexOf('我先读取配置文件并定位原因。');
+    const toolPos = stepsListHtml.indexOf('读取 · package.json');
+    assert.ok(thoughtPos >= 0, 'thought row renders inside Execution Steps');
+    assert.ok(
+      narrationPos > thoughtPos,
+      'intermediate narration renders chronologically after thought inside Execution Steps',
+    );
+    assert.ok(
+      toolPos > narrationPos,
+      'tool step renders chronologically after intermediate narration inside Execution Steps',
+    );
   });
 
   test('result cards stay under the answer they came with while a follow-up is at work', () => {

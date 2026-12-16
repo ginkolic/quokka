@@ -77,7 +77,7 @@ The first version is not for teams or enterprises.
 
 #### While it runs
 
-- From any device the user can follow live progress, answer questions, handle approvals, send instructions or stop the task. What the worker says and does appears in the order it happened.
+- From any device the user can follow live progress, answer questions, handle approvals, send instructions or stop the task. While a turn runs, its live narration stays visible; once a turn settles normally, the main stream keeps its final conclusion while thoughts, intermediate narration and tool steps remain in causal order under Execution Steps.
 - **A task is one thread bound to its workspace.** Follow-ups continue the worker's own session, so it keeps what it knows. If a saved session cannot be resumed, the turn fails and says so, and offers **用新会话继续**, which goes on in the same workspace with a summary of the earlier turns. A turn that runs in a new session is marked as one.
 - **New instructions queue by default** while a turn runs or waits on an approval, and can be withdrawn. The user can also **interrupt**: that stops the current turn, takes back its waiting cards and starts the next turn in the same workspace.
 - **Watchdog.** When a task makes no progress for too long, keeps failing the same way, or raises an unusual number of approval cards while its worker runs on its own, one alert appears in Needs you and a quiet notice in the conversation. The task is never stopped by this. The alert goes away once the condition is over.

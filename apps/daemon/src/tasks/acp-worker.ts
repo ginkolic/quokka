@@ -446,6 +446,7 @@ export async function runAcpTurn(
     Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
   );
   let text = '';
+  let lastText = '';
   // While a session is being resumed, the agent replays its history as session updates (ACP
   // `session/load`). Those belong to earlier turns: they must not reach this turn's reply, steps,
   // plan, sources, audit records or usage. The flag stays up from the load request until this
@@ -480,8 +481,17 @@ export async function runAcpTurn(
           emittedUsageFromUpdate = true;
         }
       }
-      if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text')
+      if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
         text += update.content.text;
+        const trimmed = text.trim();
+        if (trimmed) lastText = trimmed;
+      } else if (update.sessionUpdate === 'tool_call') {
+        // Keep intermediate narration before tool calls separate from the final reply segment so
+        // `result.text` matches codex and pi workers (last assistant message only).
+        const trimmed = text.trim();
+        if (trimmed) lastText = trimmed;
+        text = '';
+      }
       options.hooks.update(update);
     });
 
@@ -684,7 +694,7 @@ export async function runAcpTurn(
             if (!emittedUsageFromUpdate) {
               emitAcpUsage(response.usage ?? response._meta?.usage);
             }
-            return { stopReason: response.stopReason, text: text.trim() };
+            return { stopReason: response.stopReason, text: text.trim() || lastText };
           } finally {
             options.signal.removeEventListener('abort', cancel);
           }
@@ -754,7 +764,7 @@ export async function runAcpTurn(
           if (!emittedUsageFromUpdate) {
             emitAcpUsage(response.usage ?? response._meta?.usage);
           }
-          return { stopReason: response.stopReason, text: text.trim() };
+          return { stopReason: response.stopReason, text: text.trim() || lastText };
         } finally {
           options.signal.removeEventListener('abort', cancel);
         }

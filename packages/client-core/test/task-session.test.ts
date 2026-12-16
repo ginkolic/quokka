@@ -7,11 +7,14 @@ import {
   createTask,
   createTaskDraftStore,
   createWatcher,
+  filterProcessSteps,
   filterToolSteps,
   inferTaskStepCategory,
   instructTask,
+  processStepPreview,
   resolveTaskLivePhase,
   resultCardsTurn,
+  selectMainStreamBlocks,
   type EventSourceLike,
   type WatchOptions,
 } from '../src/index.ts';
@@ -510,4 +513,169 @@ test('a follow-up just sent never shows an earlier answer as its own', () => {
   const stream = buildTaskSessionStream({ task, turns, steps: undefined });
   assert.deepEqual(stream.turns[2]?.blocks, []);
   assert.equal(resultCardsTurn(task, stream.turns), 2);
+});
+
+test('selectMainStreamBlocks hides intermediate narration on settled turns while preserving active, approval-paused, and stopped/failed turns', () => {
+  const steps: TaskStep[] = [
+    {
+      id: 1,
+      taskId: 't-settle',
+      at: '2026-12-07T08:00:01.000Z',
+      kind: 'thought',
+      title: '思考过程',
+      detail: '先检查 parser.ts 的边界条件',
+      status: 'done',
+      turn: 1,
+    },
+    {
+      id: 2,
+      taskId: 't-settle',
+      at: '2026-12-07T08:00:02.000Z',
+      kind: 'text',
+      title: '',
+      detail: '我先读一下 `src/parser.ts` 看看问题出在哪里。',
+      status: 'done',
+      turn: 1,
+    },
+    {
+      id: 3,
+      taskId: 't-settle',
+      at: '2026-12-07T08:00:03.000Z',
+      kind: 'tool',
+      category: 'read',
+      title: '读取 · src/parser.ts',
+      status: 'done',
+      turn: 1,
+    },
+    {
+      id: 4,
+      taskId: 't-settle',
+      at: '2026-12-07T08:00:04.000Z',
+      kind: 'text',
+      title: '',
+      detail: '已修复空值处理，所有测试均已通过。',
+      status: 'done',
+      turn: 1,
+    },
+  ];
+  const turns: TaskTurn[] = [
+    {
+      num: 1,
+      at: '2026-12-07T08:00:00.000Z',
+      prompt: '修复边界条件',
+      reply: '已修复空值处理，所有测试均已通过。',
+      finishedAt: '2026-12-07T08:00:05.000Z',
+    },
+  ];
+
+  // Done task -> settled turn: main stream keeps only final conclusion; process steps include
+  // thought, intermediate narration, and tool step chronologically (without final conclusion).
+  const doneStream = buildTaskSessionStream({
+    task: makeTask('t-settle', { status: 'done', summary: '已修复空值处理，所有测试均已通过。' }),
+    turns,
+    steps,
+  });
+  assert.equal(doneStream.turns[0]!.isSettled, true);
+  const doneMain = selectMainStreamBlocks(doneStream.turns[0]!);
+  assert.deepEqual(
+    doneMain.blocks.map((b) => (b.kind === 'text' ? b.text : b.kind)),
+    ['已修复空值处理，所有测试均已通过。'],
+  );
+  assert.equal(doneMain.conclusionId, 'step-4');
+  assert.deepEqual(
+    filterProcessSteps(steps, doneStream).map((s) => s.id),
+    [1, 2, 3],
+  );
+  assert.equal(processStepPreview(steps[1]!), '我先读一下 src/parser.ts 看看问题出在哪里。');
+
+  // Waiting in pending-next -> settled turn: also hides intermediate narration.
+  const pendingNextStream = buildTaskSessionStream({
+    task: makeTask('t-settle', {
+      status: 'waiting',
+      closure: {
+        stage: 'pending-next',
+        reasonLabel: '未提交',
+        headline: '有未提交修改',
+        nextActions: [],
+        updatedAt: '2026-12-07T08:00:05.000Z',
+      },
+    }),
+    turns,
+    steps,
+  });
+  assert.equal(pendingNextStream.turns[0]!.isSettled, true);
+  assert.equal(selectMainStreamBlocks(pendingNextStream.turns[0]!).blocks.length, 1);
+
+  // Waiting mid-turn on an approval card (no closure, no finishedAt/reply) -> NOT settled.
+  const approvalStream = buildTaskSessionStream({
+    task: makeTask('t-settle', { status: 'waiting' }),
+    turns: [{ num: 1, at: '2026-12-07T08:00:00.000Z', prompt: '修复边界条件' }],
+    steps: steps.slice(0, 3),
+  });
+  assert.equal(approvalStream.turns[0]!.isSettled, false);
+  assert.deepEqual(
+    selectMainStreamBlocks(approvalStream.turns[0]!).blocks.map((b) =>
+      b.kind === 'text' ? b.text : b.kind,
+    ),
+    ['我先读一下 `src/parser.ts` 看看问题出在哪里。'],
+  );
+  assert.deepEqual(
+    filterProcessSteps(steps.slice(0, 3), approvalStream).map((s) => s.id),
+    [1, 2, 3],
+  );
+
+  // Stopped / failed turn -> NOT settled: preserves partial narration so findings aren't lost.
+  const stoppedStream = buildTaskSessionStream({
+    task: makeTask('t-settle', { status: 'stopped' }),
+    turns: [{ ...turns[0]!, stopped: true }],
+    steps,
+  });
+  assert.equal(stoppedStream.turns[0]!.isSettled, false);
+  assert.equal(selectMainStreamBlocks(stoppedStream.turns[0]!).blocks.length, 2);
+
+  const failedStream = buildTaskSessionStream({
+    task: makeTask('t-settle', { status: 'failed' }),
+    turns,
+    steps,
+  });
+  assert.equal(failedStream.turns[0]!.isSettled, false);
+  assert.equal(selectMainStreamBlocks(failedStream.turns[0]!).blocks.length, 2);
+
+  // Multi-turn: settled Turn 1 hides narration while active Turn 2 keeps live narration.
+  const multiSteps: TaskStep[] = [
+    ...steps,
+    {
+      id: 5,
+      taskId: 't-settle',
+      at: '2026-12-07T08:01:01.000Z',
+      kind: 'text',
+      title: '',
+      detail: '第二轮正在运行回归测试。',
+      status: 'done',
+      turn: 2,
+    },
+    {
+      id: 6,
+      taskId: 't-settle',
+      at: '2026-12-07T08:01:02.000Z',
+      kind: 'tool',
+      category: 'command',
+      title: '运行 · pnpm test',
+      status: 'running',
+      turn: 2,
+    },
+  ];
+  const multiStream = buildTaskSessionStream({
+    task: makeTask('t-settle', { status: 'running', turnCount: 2 }),
+    turns: [turns[0]!, { num: 2, at: '2026-12-07T08:01:00.000Z', prompt: '顺便跑一下回归测试' }],
+    steps: multiSteps,
+  });
+  assert.equal(multiStream.turns[0]!.isSettled, true);
+  assert.equal(multiStream.turns[1]!.isSettled, false);
+  assert.equal(selectMainStreamBlocks(multiStream.turns[0]!).blocks.length, 1);
+  assert.equal(selectMainStreamBlocks(multiStream.turns[1]!).blocks.length, 1);
+  assert.deepEqual(
+    filterProcessSteps(multiSteps, multiStream).map((s) => s.id),
+    [1, 2, 3, 5, 6],
+  );
 });
