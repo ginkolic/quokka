@@ -182,6 +182,7 @@ const MobileLiveReply = memo(function MobileLiveReply({
   livePrefixActivity,
   replyStartedAt,
   replying,
+  continuing = false,
   offline,
   visibleLiveTaskIds,
   tasks,
@@ -191,6 +192,8 @@ const MobileLiveReply = memo(function MobileLiveReply({
   livePrefixActivity: readonly ChatActivity[];
   replyStartedAt: number | undefined;
   replying: boolean;
+  /** True when directly continuing a trailing committed assistant entry. */
+  continuing?: boolean;
   offline: boolean;
   visibleLiveTaskIds: string[];
   tasks: Task[];
@@ -208,7 +211,7 @@ const MobileLiveReply = memo(function MobileLiveReply({
   const smoothDraft = useMobileSmoothStream(liveDraft.text, replying && !offline);
 
   return (
-    <View style={{ gap: theme.space['4'] }}>
+    <View style={[{ gap: theme.space['4'] }, continuing && { marginTop: -theme.space['4'] }]}>
       {Boolean(smoothDraft) ? (
         <View style={{ gap: theme.space['2'] }}>
           <Markdown reading streaming showCaret={!offline && !livePhase.hasRunningTool}>
@@ -1256,6 +1259,7 @@ const GroupedAssistantRow = memo(function GroupedAssistantRow({
   taskLinkIds,
   now,
   replying = false,
+  streaming = false,
   offline = false,
   settle,
   onReplyTarget,
@@ -1277,6 +1281,8 @@ const GroupedAssistantRow = memo(function GroupedAssistantRow({
   taskLinkIds?: string[] | undefined;
   now: number;
   replying?: boolean;
+  /** True when this trailing assistant entry is still streaming more turns in the live draft. */
+  streaming?: boolean;
   offline?: boolean;
   settle?: SettleGuard | undefined;
   onReplyTarget?: (target: ReplyTarget) => void;
@@ -1384,7 +1390,7 @@ const GroupedAssistantRow = memo(function GroupedAssistantRow({
         offline={offline}
         {...(onContinueTask ? { onContinueTask } : {})}
       />
-      {Boolean(entry.text.trim()) && (
+      {!streaming && Boolean(entry.text.trim()) && (
         <MessageActions
           tightTop
           {...(entry.text ? { text: entry.text } : {})}
@@ -2257,6 +2263,40 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
   }
 
   const lastUser = conversation.messages.findLast((m) => m.role === 'user');
+  const lastVisibleEntry = visibleEntries.at(-1);
+  const continuingAssistant = (() => {
+    if (
+      !conversation.replying ||
+      visibleOutgoing.length > 0 ||
+      lastVisibleEntry?.kind !== 'assistant'
+    ) {
+      return false;
+    }
+    if (
+      Boolean(lastVisibleEntry.text.trim()) ||
+      Boolean(lastVisibleEntry.error) ||
+      (lastVisibleEntry.attachments?.length ?? 0) > 0 ||
+      (taskCards.taskLinkIdsByEntryId.get(lastVisibleEntry.id)?.length ?? 0) > 0
+    ) {
+      return true;
+    }
+    const lastProposals: TaskProposal[] = [];
+    const seenIds = new Set<string>();
+    for (const mid of lastVisibleEntry.messageIds) {
+      for (const p of proposalsByMessageId.get(mid) ?? EMPTY_PROPOSALS) {
+        if (seenIds.has(p.approvalId)) continue;
+        seenIds.add(p.approvalId);
+        lastProposals.push(p);
+      }
+    }
+    return (
+      filterVisibleProposals(lastProposals, {
+        approvals: state.approvals,
+        settled: state.settled,
+        resultCardTaskIds: taskCards.resultCardTaskIds,
+      }).length > 0
+    );
+  })();
   const activeGroup =
     outlineBaseGroups.find((g) => g.entryId === activeEntryId) ??
     outlineBaseGroups[outlineBaseGroups.length - 1];
@@ -2609,6 +2649,9 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                             taskLinkIds={entryTaskLinkIds}
                             now={rowNow}
                             replying={rowReplying}
+                            streaming={
+                              continuingAssistant && absoluteIdx === visibleEntries.length - 1
+                            }
                             offline={rowOffline}
                             settle={settle}
                             onContinueTask={handleContinueTask}
@@ -2752,6 +2795,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                 livePrefixActivity={grouped.livePrefixActivity}
                 replyStartedAt={replyStartedAt}
                 replying={conversation.replying}
+                continuing={continuingAssistant}
                 offline={offline}
                 visibleLiveTaskIds={visibleLiveTaskIds}
                 tasks={state.tasks}
