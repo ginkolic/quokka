@@ -1639,6 +1639,7 @@ const LiveReplySection = memo(function LiveReplySection({
   livePrefixActivity,
   replyStartedAt,
   replying,
+  continuing = false,
   offline,
   visibleLiveTaskIds,
   tasks,
@@ -1652,6 +1653,8 @@ const LiveReplySection = memo(function LiveReplySection({
   livePrefixActivity: readonly ChatActivity[];
   replyStartedAt: number | undefined;
   replying: boolean;
+  /** True when directly continuing a trailing committed assistant entry in `<ol>`. */
+  continuing?: boolean;
   offline: boolean;
   visibleLiveTaskIds: string[];
   tasks: Task[];
@@ -1676,7 +1679,11 @@ const LiveReplySection = memo(function LiveReplySection({
   const hasVisibleText = Boolean(smoothDraft);
 
   return (
-    <div ref={liveReplyRef} data-answer="live" className="flex min-w-0 flex-col gap-4">
+    <div
+      ref={liveReplyRef}
+      data-answer="live"
+      className={'flex min-w-0 flex-col gap-4' + (continuing ? ' -mt-4' : '')}
+    >
       {hasVisibleText ? (
         <>
           <div aria-hidden className="flex min-w-0 flex-col gap-2">
@@ -3181,6 +3188,20 @@ const Conversation = memo(
     const latestApproval = cards[0] ?? settled[settled.length - 1];
     const showBackToCard = Boolean(latestApproval && !approvalInView);
     const hasConversationContent = messages.length > 0 || visibleOutgoing.length > 0;
+    const lastVisibleEntry = visibleEntries.at(-1);
+    const continuingAssistant =
+      replying &&
+      visibleOutgoing.length === 0 &&
+      lastVisibleEntry?.kind === 'assistant' &&
+      (Boolean(lastVisibleEntry.text.trim()) ||
+        Boolean(lastVisibleEntry.error) ||
+        (lastVisibleEntry.attachments?.length ?? 0) > 0 ||
+        (taskCards.taskLinkIdsByEntryId.get(lastVisibleEntry.id)?.length ?? 0) > 0 ||
+        filterVisibleProposals(proposalsByEntryId.get(lastVisibleEntry.id) ?? EMPTY_PROPOSALS, {
+          approvals: state.approvals,
+          settled: state.settled,
+          resultCardTaskIds: taskCards.resultCardTaskIds,
+        }).length > 0);
 
     return (
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -3273,7 +3294,7 @@ const Conversation = memo(
                 <div
                   ref={contentColRef}
                   className={
-                    'flex min-w-0 max-w-(--qk-reading-width) flex-1 flex-col gap-12 ' +
+                    'flex min-w-0 max-w-(--qk-reading-width) flex-1 flex-col gap-8 ' +
                     (hasConversationContent ? 'self-stretch justify-end' : '')
                   }
                 >
@@ -3337,7 +3358,7 @@ const Conversation = memo(
                                 taskLinkIds={entryTaskLinkIds}
                                 now={needsTasks ? now : 0}
                                 replying={needsLiveFlags ? replying : false}
-                                streaming={replying && idx === visibleEntries.length - 1}
+                                streaming={continuingAssistant && idx === visibleEntries.length - 1}
                                 offline={needsLiveFlags ? offline : false}
                                 settle={needsApprovals ? settle : undefined}
                                 highlighted={highlightedId === entryId}
@@ -3485,7 +3506,7 @@ const Conversation = memo(
                     visibleOutgoing.length === 0 &&
                     messages.at(-1)?.id === lastUser.id &&
                     !replying && (
-                      <p className="-mt-10 text-right text-caption text-text-muted">
+                      <p className="-mt-6 text-right text-caption text-text-muted">
                         {t('assistant.delivered')}
                       </p>
                     )}
@@ -3499,6 +3520,7 @@ const Conversation = memo(
                       livePrefixActivity={grouped.livePrefixActivity}
                       replyStartedAt={replyStartedAt}
                       replying={replying}
+                      continuing={continuingAssistant}
                       offline={offline}
                       visibleLiveTaskIds={visibleLiveTaskIds}
                       tasks={state.tasks}

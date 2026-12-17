@@ -180,6 +180,75 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
       0,
       'in-progress streaming assistant reply must not mount Copy/Reply prematurely',
     );
+    assert.match(
+      streamingHtml,
+      /data-answer="live" class="flex min-w-0 flex-col gap-4 -mt-4"/,
+      'continuing live reply after a committed assistant segment tightens gap-8 to 16px',
+    );
+
+    // Mid-reply thinking between tool turn and next draft text keeps tight 16px continuation gap.
+    const thinkingContinuationHtml = renderToStaticMarkup(
+      createElement(chatMod.ChatPage, {
+        state: makeState({
+          assistant: {
+            runtime: 'pi · claude-sonnet',
+            replying: true,
+            draft: '',
+            messages: messages.slice(0, 2),
+          },
+        }),
+      }),
+    );
+    assert.match(
+      thinkingContinuationHtml,
+      /data-answer="live" class="flex min-w-0 flex-col gap-4 -mt-4"/,
+      'thinking indicator directly after pre-tool assistant text must tighten gap-8 to 16px',
+    );
+    assert.doesNotMatch(
+      thinkingContinuationHtml,
+      /max-w-\(--qk-reading-width\) flex-1 flex-col gap-12/,
+      'outer conversation column uses gap-8 (32px) rather than gap-12 (48px)',
+    );
+
+    // Live reply right after a user message keeps the full 32px turn gap (no -mt-4).
+    const afterUserHtml = renderToStaticMarkup(
+      createElement(chatMod.ChatPage, {
+        state: makeState({
+          assistant: {
+            runtime: 'pi · claude-sonnet',
+            replying: true,
+            draft: '',
+            messages: [messages[0]!],
+          },
+        }),
+      }),
+    );
+    assert.match(
+      afterUserHtml,
+      /data-answer="live" class="flex min-w-0 flex-col gap-4"/,
+      'live reply right after a user message keeps the standard 32px turn gap',
+    );
+
+    // Delivered indicator right after a settled user message offsets gap-8 by -mt-6 (8px net).
+    const deliveredHtml = renderToStaticMarkup(
+      createElement(chatMod.ChatPage, {
+        state: makeState({
+          assistant: {
+            runtime: 'pi · claude-sonnet',
+            replying: false,
+            draft: '',
+            messages: [messages[0]!],
+          },
+        }),
+      }),
+    );
+    assert.match(
+      deliveredHtml,
+      new RegExp(
+        `class="-mt-6 text-right text-caption text-text-muted">${t('assistant.delivered')}`,
+      ),
+      'delivered indicator matches gap-8 with -mt-6 for an 8px offset',
+    );
   });
 
   test('Issue 2: task result cards keep only the latest result card per task in the main conversation', () => {
