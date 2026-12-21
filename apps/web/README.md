@@ -17,6 +17,8 @@ Sign in with the link `quokka web` prints (it works for ten minutes). With the V
   - **Settings** (`/settings/:section`): assistant, workers, projects, approvals; routines, plugins, skills, memory; general, devices, records. A routine's report is at `/routines/:id/runs/:runId`.
   - Old paths (`/assistant`, `/tasks`, `/routines`, `/settings/audit` and so on) still work.
 - Replies and the brief render as Markdown (`streamdown` with `@streamdown/cjk`, no raw HTML), loaded on first use.
+- Conversation and Needs you load first. Settings, tasks and routines load on their own (`src/lib/lazy-page.tsx`) and are fetched while the app is idle.
+- A build keeps only the Phosphor weights in use (`phosphor-weights.ts`). To show an icon in a weight other than `regular`, add it to the list there.
 - Components live in `src/components` until a second app needs them. Menus use Base UI; there are no shadcn components yet, since nothing here needs one.
 - `test/design-rules.test.ts` checks what DESIGN.md section 18 lists: no raw colors, no font families, no literal Chinese copy, Phosphor only, no shadows outside overlays, no gradients, and one count badge.
 - `pnpm test:screens` compares the key screens with `test/screens/baseline/`. The baselines come from GitHub's Ubuntu runner; [CONTRIBUTING.md](../../CONTRIBUTING.md) says how to update them.
