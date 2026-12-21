@@ -1105,10 +1105,17 @@ export class TaskStore {
     };
   }
 
-  steps(taskId: string): TaskStep[] {
-    const rows = this.ledger.db
-      .prepare('SELECT * FROM task_step WHERE task_id = ? ORDER BY id')
-      .all(taskId) as unknown as {
+  steps(taskId: string, options: { limit?: number; prose?: boolean } = {}): TaskStep[] {
+    const { limit = -1, prose = true } = options;
+    const rows = this.ledger
+      .stmt(
+        `SELECT * FROM (
+           SELECT * FROM task_step WHERE task_id = ?
+             ${prose ? '' : "AND kind NOT IN ('text', 'thought')"}
+           ORDER BY id DESC LIMIT ?
+         ) ORDER BY id`,
+      )
+      .all(taskId, limit) as unknown as {
       id: number;
       task_id: string;
       at: number;

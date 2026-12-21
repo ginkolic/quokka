@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Approval, ChatMessage, Event, NeedsYouItem, Settings } from '@quokka/protocol';
+import type { Approval, ChatMessage, Event, NeedsYouItem, Settings, Task } from '@quokka/protocol';
 import {
   redeemPairing,
   removeDevice,
@@ -18,10 +18,12 @@ import {
   decideApproval,
   EMPTY_DRAFT,
   markRoutineRunRead,
+  LIVE_STEPS_IDLE_KEEP,
   resumeTask,
   revokeAskRule,
   routineRun,
   routineRuns,
+  taskSteps,
   undoAuditEntry,
   watchNeedsYou,
   type DraftSnapshot,
@@ -785,4 +787,70 @@ test('watchNeedsYou negotiates draft=delta and isolates high-frequency drafts wh
   source!.send(said(6, chat(1, 'assistant', '第一段，第二段。')));
   assert.equal(drafts.at(-1)?.text, '');
   stop();
+});
+
+test('live steps stay for running tasks and the few updated last, and a resync drops them', async () => {
+  const task = (id: string, status: Task['status'], minute: number): Task => ({
+    id,
+    title: id,
+    goal: id,
+    runtime: 'codex',
+    status,
+    createdAt: '2026-11-20T10:00:00.000Z',
+    updatedAt: `2026-11-20T10:${String(minute).padStart(2, '0')}:00.000Z`,
+  });
+  let seq = 1;
+  const event = (data: Event['data']): Event => ({
+    seq: ++seq,
+    at: '2026-11-20T10:00:00.000Z',
+    data,
+  });
+  const step = (taskId: string, id: number): Event =>
+    event({
+      type: 'task.step',
+      step: {
+        id,
+        taskId,
+        at: '2026-11-20T10:00:00.000Z',
+        kind: 'tool',
+        title: 'read',
+        status: 'done',
+      },
+    });
+  const first = () => ({ status: 200, body: [], seq: 1 });
+  const h = harness([first, first]);
+  await tick();
+  const source = FakeSource.opened[0]!;
+  source.open();
+  source.send(event({ type: 'task.updated', task: task('busy', 'running', 0) }));
+  source.send(step('busy', 1));
+  const ended = Array.from({ length: LIVE_STEPS_IDLE_KEEP + 2 }, (_, i) => `t${i}`);
+  ended.forEach((id, i) => {
+    source.send(event({ type: 'task.updated', task: task(id, 'running', i + 1) }));
+    source.send(step(id, 10 + i));
+    source.send(event({ type: 'task.updated', task: task(id, 'done', i + 1) }));
+  });
+  // The task the last event was about stays on top of the ones kept.
+  assert.deepEqual(Object.keys(h.last().liveSteps!), ['busy', ...ended.slice(1)]);
+  // A late step of a task dropped before is still heard.
+  source.send(step('t0', 99));
+  assert.deepEqual(
+    h.last().liveSteps!['t0']!.map((s) => s.id),
+    [99],
+  );
+  source.reset();
+  await tick();
+  assert.equal(h.last().liveSteps, undefined);
+  h.stop();
+});
+
+test('taskSteps asks only for what it needs', async () => {
+  const asked: string[] = [];
+  const fetch = (async (url: string) => {
+    asked.push(url);
+    return new Response('[]', { status: 200 });
+  }) as typeof globalThis.fetch;
+  await taskSteps('t1', { fetch });
+  await createQuokkaClient({ fetch }).taskSteps('t1', { limit: 20, prose: false });
+  assert.deepEqual(asked, ['/api/tasks/t1/steps', '/api/tasks/t1/steps?limit=20&prose=false']);
 });

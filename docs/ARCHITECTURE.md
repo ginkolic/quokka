@@ -37,6 +37,7 @@ Each heading names the part of PRODUCT.md it belongs to.
 ## 3. Turns and sessions (PRODUCT 3.2)
 
 - **Streaming.** Text and reasoning arrive as ephemeral `task.draft` events, which are sent again after a reconnect. They are committed as interleaved `thought`, `text` and `tool` segments. Tool steps have the category `read`, `search`, `edit`, `command`, `web` or `mcp`.
+- **Reading the record.** `GET /tasks/{id}/steps` returns every step; `limit` keeps the newest that many and `prose=false` leaves out `text` and `thought`. Clients add live steps to what they read. They keep them for running tasks and the five others updated last, drop them all on a full resync, and read the record again when a task's live steps go away.
 - **Resuming.** `pi` resumes its task-scoped session file, Codex uses `thread/resume`, Claude Code `--resume`, and ACP runtimes `session/resume` when they advertise it, otherwise `session/load`. A saved session that cannot be resumed fails the turn; a fresh session is never started silently.
 - **Watchdog.** It reads the ledger and makes no model calls. Thresholds: 10 minutes without progress while running, 5 minutes while queued, 5 failed tool steps in the current turn, or 5 worker approval cards within 10 minutes outside the confirm floor while the worker runs in an autonomous mode. Tasks waiting on a card are skipped for stalls, and tasks in `pending-next` or `watching` for the card burst. The main assistant sees active alerts through `get_status` and `read_task`.
 - **Denied with nothing to say.** A turn that ends without text after a permission was denied, expired or blocked is recorded as `failed` with that reason, whatever stop reason the CLI returned.
@@ -98,3 +99,5 @@ Every worker sits behind one `WorkerRuntime` interface.
 ## 9. Devices and SSH (PRODUCT 6)
 
 The desktop app reaches a remote daemon through the system's `ssh` client, with the user's `~/.ssh/config` and `ssh-agent`, and stores no SSH keys or passwords. It checks that the daemon runs, gets a credential of its own with `quokka devices issue-ssh`, and forwards traffic through a loopback proxy, so the window keeps one origin when the tunnel reconnects.
+
+JSON answers and the web app's text files of 1 KB or more are sent with gzip when the client accepts it. Event streams never are, because compression would hold events back; images and archives are compressed already.

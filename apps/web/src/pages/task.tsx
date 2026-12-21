@@ -146,6 +146,7 @@ import { useSettledCards } from '../lib/settled-cards.ts';
 import { useShell } from '../lib/shell-context.ts';
 import { duration } from '../lib/time.ts';
 import { useNow } from '../lib/use-now.ts';
+import { useTimesDropped } from '../lib/use-times-dropped.ts';
 import { setAssistantPrefill } from './chat.tsx';
 
 const THINKING_LABELS = {
@@ -236,6 +237,7 @@ function useSteps(
   const id = task?.id;
   const status = task?.status;
   const turns = task?.turnCount ?? 0;
+  const dropped = useTimesDropped(live);
   useEffect(() => {
     if (!id || initial !== undefined) return;
     let current = true;
@@ -245,7 +247,7 @@ function useSteps(
     return () => {
       current = false;
     };
-  }, [id, status, turns, initial]);
+  }, [id, status, turns, initial, dropped]);
   return useMemo(() => mergeTaskSteps(fetched, live), [fetched, live]);
 }
 

@@ -236,6 +236,71 @@ test('the web app is served at /, with routes falling back to index.html and no 
   assert.equal((await fetch(running.url + '/', { method: 'POST' })).status, 404);
 });
 
+test('large answers and web files are compressed for clients that accept it, and streams never', async (t) => {
+  const web = join(tempDir(t), 'web');
+  mkdirSync(join(web, 'assets'), { recursive: true });
+  const script = 'console.log("quokka");\n'.repeat(500);
+  writeFileSync(join(web, 'index.html'), '<!doctype html><title>app</title>');
+  writeFileSync(join(web, 'assets', 'app-1234.js'), script);
+  writeFileSync(join(web, 'assets', 'font-1234.woff2'), Buffer.alloc(4096));
+  const { running, get } = await daemon(t, web);
+  const asset = (name: string, encoding: string) =>
+    fetch(`${running.url}/assets/${name}`, { headers: { 'accept-encoding': encoding } });
+
+  // Twice: the second answer comes from the kept compressed copy.
+  for (let i = 0; i < 2; i++) {
+    const packed = await asset('app-1234.js', 'gzip, br');
+    assert.equal(packed.headers.get('content-encoding'), 'gzip');
+    assert.equal(packed.headers.get('vary'), 'Accept-Encoding');
+    assert.ok(Number(packed.headers.get('content-length')) < script.length / 10);
+    assert.equal(await packed.text(), script);
+  }
+  for (const encoding of ['identity', 'gzip;q=0', 'br']) {
+    const plain = await asset('app-1234.js', encoding);
+    assert.equal(plain.headers.get('content-encoding'), null, encoding);
+    assert.equal(plain.headers.get('vary'), 'Accept-Encoding');
+    assert.equal(await plain.text(), script);
+  }
+  const font = await asset('font-1234.woff2', 'gzip');
+  assert.equal(font.headers.get('content-encoding'), null);
+
+  const small = await get('/needs-you', { 'accept-encoding': 'gzip' });
+  assert.equal(small.headers.get('content-encoding'), null);
+  running.ledger.needsYou.put({ ...review, why: '很长的原因。'.repeat(500) }, 1000);
+  const large = await get('/needs-you', { 'accept-encoding': 'gzip' });
+  assert.equal(large.headers.get('content-encoding'), 'gzip');
+  assert.equal(large.headers.get('event-seq'), '1');
+  assert.equal(((await large.json()) as NeedsYouItem[])[0]!.id, review.id);
+
+  const stream = await get('/events', { accept: 'text/event-stream', 'accept-encoding': 'gzip' });
+  assert.equal(stream.headers.get('content-encoding'), null);
+  assert.equal((await readEvents(stream, 1)).length, 1);
+});
+
+test('task steps can be limited to the newest, without what the agent wrote', async (t) => {
+  const { running, get } = await daemon(t);
+  const { tasks } = running.ledger;
+  const task = tasks.create({ title: 'T', goal: 'G', runtime: 'codex', repository: '' });
+  for (const [kind, title] of [
+    ['tool', 'a'],
+    ['tool', 'b'],
+    ['text', 'c'],
+    ['tool', 'd'],
+    ['thought', 'e'],
+  ] as const)
+    tasks.step(task.id, { kind, title, status: 'done' });
+  const titles = async (query: string) =>
+    ((await (await get(`/tasks/${task.id}/steps${query}`)).json()) as { title: string }[])
+      .map((step) => step.title)
+      .join('');
+  assert.equal(await titles(''), 'abcde');
+  assert.equal(await titles('?limit=2'), 'de');
+  assert.equal(await titles('?limit=2&prose=false'), 'bd');
+  assert.equal(await titles('?prose=false'), 'abd');
+  for (const bad of ['0', '-1', 'x', ''])
+    assert.equal((await get(`/tasks/${task.id}/steps?limit=${bad}`)).status, 400, bad);
+});
+
 test('without a built web app, / says how to build it', async (t) => {
   const { running } = await daemon(t);
   const page = await fetch(running.url + '/');

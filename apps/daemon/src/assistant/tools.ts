@@ -1309,7 +1309,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       parameters: taskParams,
       execute: async (_id, params) => {
         const found = task((params as { id: string }).id);
-        const steps = ledger.tasks.steps(found.id).slice(-15);
+        const steps = ledger.tasks.steps(found.id, { limit: 15 });
         const head = found.branch
           ? t('assistant.activity.taskDetailBranch', {
               status: t(`task.status.${found.status}`),

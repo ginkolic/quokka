@@ -2095,8 +2095,15 @@ interface Tasks {
   @get read(@path id: string): Task | Problem;
   @post create(@body task: NewTask): Task | Problem;
 
-  /** The task's record, oldest first. */
-  @get @route("/{id}/steps") steps(@path id: string): TaskStep[] | Problem;
+  /**
+   * The task's record, oldest first. `limit` keeps only the newest that many; `prose=false` leaves
+   * out what the agent wrote and thought, for a short list of what it did.
+   */
+  @get @route("/{id}/steps") steps(
+    @path id: string,
+    @query limit?: int32,
+    @query prose?: boolean,
+  ): TaskStep[] | Problem;
 
   /** The task's multi-turn conversation turns, oldest first. */
   @get @route("/{id}/turns") turns(@path id: string): TaskTurn[] | Problem;

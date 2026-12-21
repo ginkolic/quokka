@@ -82,8 +82,12 @@ export interface NeedsYouState {
   settled: Record<string, Approval>;
   /** Every task, newest first. */
   tasks: Task[];
-  /** Live step updates received via SSE, keyed by task id, so detail pages update incrementally. */
-  liveSteps?: Record<string, TaskStep[]>;
+  /**
+   * Live step updates received via SSE, keyed by task id, so detail pages update incrementally.
+   * Only added to what a page read itself: a task that is not running can lose its entry, and a
+   * full resync drops them all, so a page reads the steps again when its entry goes away.
+   */
+  liveSteps?: Record<string, TaskStep[]> | undefined;
   /** The conversation; undefined until it is read. */
   assistant: ConversationState | undefined;
   /** Routines, in the order they next run; undefined until they are read. */
@@ -372,6 +376,31 @@ export function applyLiveSteps(
   return { ...(liveSteps ?? {}), [step.taskId]: next };
 }
 
+/** How many tasks that are not running keep their live steps. */
+export const LIVE_STEPS_IDLE_KEEP = 5;
+
+/**
+ * Drop the live steps of tasks that stopped running, except the most recently updated few, so an app
+ * left open for days does not keep every step it ever heard of. `current` is the task the latest
+ * event was about; its steps always stay.
+ */
+export function pruneLiveSteps(
+  liveSteps: Record<string, TaskStep[]> | undefined,
+  tasks: readonly Task[],
+  current?: string,
+): Record<string, TaskStep[]> | undefined {
+  if (!liveSteps || Object.keys(liveSteps).length <= LIVE_STEPS_IDLE_KEEP) return liveSteps;
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const idle = Object.keys(liveSteps).filter((id) => {
+    const status = byId.get(id)?.status;
+    return id !== current && status !== 'running' && status !== 'queued';
+  });
+  if (idle.length <= LIVE_STEPS_IDLE_KEEP) return liveSteps;
+  const updated = (id: string) => Date.parse(byId.get(id)?.updatedAt ?? '') || 0;
+  const dropped = new Set(idle.sort((a, b) => updated(b) - updated(a)).slice(LIVE_STEPS_IDLE_KEEP));
+  return Object.fromEntries(Object.entries(liveSteps).filter(([id]) => !dropped.has(id)));
+}
+
 /** The tasks after one event: a known task is replaced where it is; a new one goes first. */
 export function applyTask(tasks: Task[], event: Event): Task[] {
   if (event.data.type !== 'task.updated') return tasks;
@@ -604,9 +633,24 @@ export const cancelQueuedInstruction = (id: string, queueId: string, options: Ca
     options,
   );
 
-/** A task's record, oldest first. */
-export const taskSteps = (id: string, options: CallOptions = {}) =>
-  call<TaskStep[]>(`/tasks/${encodeURIComponent(id)}/steps`, { method: 'GET' }, options);
+/**
+ * A task's record, oldest first. `limit` reads only the newest that many; `prose: false` leaves out
+ * what the agent wrote and thought.
+ */
+export const taskSteps = (
+  id: string,
+  { limit, prose, ...options }: CallOptions & { limit?: number; prose?: boolean } = {},
+) => {
+  const query = [
+    ...(limit === undefined ? [] : [`limit=${limit}`]),
+    ...(prose === false ? ['prose=false'] : []),
+  ].join('&');
+  return call<TaskStep[]>(
+    `/tasks/${encodeURIComponent(id)}/steps${query && `?${query}`}`,
+    { method: 'GET' },
+    options,
+  );
+};
 
 /** A task's multi-turn conversation turns, oldest first. */
 export const taskTurns = (id: string, options: CallOptions = {}) =>
@@ -1288,13 +1332,20 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
           clearTaskDrafts(event.data.task.id);
         }
       }
-      const nextLiveSteps = applyLiveSteps(state.liveSteps, event);
+      const tasks = applyTask(state.tasks, event);
+      let { liveSteps } = state;
+      if (event.data.type === 'task.step') {
+        liveSteps = applyLiveSteps(liveSteps, event);
+        liveSteps = pruneLiveSteps(liveSteps, tasks, event.data.step.taskId);
+      } else if (event.data.type === 'task.updated') {
+        liveSteps = pruneLiveSteps(liveSteps, tasks, event.data.task.id);
+      }
       set({
         items: applyEvent(state.items ?? [], event),
         approvals: applyApproval(state.approvals, event),
         settled: applySettled(state.settled, state.approvals, event),
-        tasks: applyTask(state.tasks, event),
-        ...(nextLiveSteps === undefined ? {} : { liveSteps: nextLiveSteps }),
+        tasks,
+        ...(liveSteps === state.liveSteps ? {} : { liveSteps }),
         assistant: applyChat(state.assistant, event),
         routines: applyRoutine(state.routines, event),
         connection: 'live',
@@ -1410,6 +1461,8 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     set({
       items,
       tasks,
+      // Steps missed while away are not replayed, so what was heard before may be out of date.
+      ...(state.liveSteps ? { liveSteps: undefined } : {}),
       approvals: Object.fromEntries(approvals.map((a) => [a.id, a])),
       assistant: {
         ...conversation,
@@ -1526,7 +1579,8 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
       promoteQueuedInstruction(id, queueId, opts(o)),
     cancelQueuedInstruction: (id: string, queueId: string, o?: CallOptions) =>
       cancelQueuedInstruction(id, queueId, opts(o)),
-    taskSteps: (id: string, o?: CallOptions) => taskSteps(id, opts(o)),
+    taskSteps: (id: string, o?: CallOptions & { limit?: number; prose?: boolean }) =>
+      taskSteps(id, opts(o)),
     taskTurns: (id: string, o?: CallOptions) => taskTurns(id, opts(o)),
     taskDiff: (id: string, o?: CallOptions) => taskDiff(id, opts(o)),
     taskFiles: (id: string, o?: CallOptions) => taskFiles(id, opts(o)),
