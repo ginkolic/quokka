@@ -305,6 +305,29 @@ describe('desktop rail, BackLink, and search overlay', () => {
       }).kind,
       'working',
     );
+    // Deduplicating the currently open task keeps the anchor calm while preserving rim activity.
+    const dedupOnly = resolveQuokkaAnchorState({
+      connection: 'live',
+      needsYouCount: 0,
+      tasks: [runningTask],
+      replying: false,
+      excludeTaskId: runningTask.id,
+    });
+    assert.equal(dedupOnly.kind, 'idle');
+    assert.equal(dedupOnly.workingTitle, undefined);
+    assert.equal(dedupOnly.anyWorking, true);
+
+    const otherTask = makeTask('t-other', { status: 'running', title: '修复测试' });
+    const dedupWithOther = resolveQuokkaAnchorState({
+      connection: 'live',
+      needsYouCount: 0,
+      tasks: [runningTask, otherTask],
+      replying: false,
+      excludeTaskId: runningTask.id,
+    });
+    assert.equal(dedupWithOther.kind, 'working');
+    assert.equal(dedupWithOther.workingTitle, '修复测试');
+    assert.equal(dedupWithOther.anyWorking, true);
     assert.equal(
       resolveQuokkaAnchorState({
         connection: 'live',
@@ -411,7 +434,39 @@ describe('desktop rail, BackLink, and search overlay', () => {
       }),
     );
     assert.match(taskBar, /href="\/chat"/);
-    assert.match(taskBar, new RegExp(`>${t('nav.chat')}<`));
+    assert.match(taskBar, new RegExp(`aria-label="${t('nav.backTo', { place: t('nav.chat') })}"`));
+    assert.match(taskBar, new RegExp(`title="${t('nav.backTo', { place: t('nav.chat') })}"`));
+    assert.doesNotMatch(taskBar, new RegExp(`>${t('nav.chat')}<`));
+    assert.match(taskBar, /border-transparent/);
+
+    // Scrolled full-page task merges title, hairline, and right action into the single 52px bar
+    // while keeping Living Quokka centered (deduplicated against activeTaskId) with rim activity.
+    const activeTask = makeTask('t1', { status: 'running', title: '排查状态流转' });
+    const scrolledTaskBar = renderToStaticMarkup(
+      createElement(hubMod.QuokkaTopBar, {
+        route: routeOf('/tasks/t1'),
+        state: { ...baseState, tasks: [activeTask] },
+        now: Date.parse('2026-12-01T10:05:00Z'),
+        activeTaskId: 't1',
+        topBar: {
+          scrolled: true,
+          title: createElement('span', { 'data-inline-title': '' }, activeTask.title),
+          right: createElement('button', { type: 'button', 'data-right-slot': '' }, 'diff'),
+        },
+        hubMode: 'closed',
+        onHubModeChange: () => {},
+        onOpenPhoneDesk: () => {},
+        needsYouBadge: null,
+      }),
+    );
+    assert.match(scrolledTaskBar, /border-line/);
+    assert.match(scrolledTaskBar, /qk-indeterminate-bar/);
+    assert.match(scrolledTaskBar, /data-inline-title=""/);
+    assert.match(scrolledTaskBar, /data-right-slot=""/);
+    // The open task's title appears once (in the inline left slot), never repeated in the anchor.
+    assert.equal(scrolledTaskBar.split('排查状态流转').length - 1, 1);
+    // Idle "Quokka" word collapses while the inline title is shown so the mark stays centered cleanly.
+    assert.doesNotMatch(scrolledTaskBar, new RegExp(`>${t('app.name')}<`));
 
     const deskHtml = renderToStaticMarkup(
       createElement(hubMod.PhoneLeftDesk, {

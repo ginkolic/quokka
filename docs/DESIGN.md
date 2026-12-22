@@ -41,7 +41,7 @@ The product is **Conversation-first** — removing permanent sidebar chrome, top
 - **No new settings by default.** Prefer a good automatic behavior. A new setting needs a reason in the PR: who needs it, and why a default can't serve them.
 - **A setting has one home.** Don't add a second place to change the same thing. Routines live in Settings → Routines (and remain reachable via search and 全部例行 in the Quokka hub and Left Desk).
 - **Routine results never enter the conversation.** A report is something to read when there is time, so it lives in the hub and the Left Desk (one row per routine, however often it ran) and is read beside the conversation. It is announced with a word on the resting anchor, never with a count, an accent color or a notification; only 就着它聊 brings it into the composer, and only sending brings it into the conversation.
-- **Tasks open in context.** A task opened from Conversation or the Quokka hub opens in the wide-screen right detail panel (or full page with `‹ 对话` back navigation), and secondary screens (`Task detail`, `Settings`, `Needs you`) show `‹ 对话` (plus `Esc` return on desktop).
+- **Tasks open in context.** A task opened from Conversation or the Quokka hub opens in the wide-screen right detail panel (or full page with back navigation), and secondary screens (`Task detail`, `Settings`, `Needs you`) show a quiet left-arrow back button (`←`, with destination tooltip and `Esc` return on desktop; phone settings subpages keep `‹ 设置`).
 
 ### Layout per surface (starting point)
 
@@ -53,8 +53,8 @@ No left sidebar. Conversation sits centered in the full viewport. The frameless 
 
 | State | Looks like |
 |---|---|
-| Idle | `BrandMark` and a quiet `Quokka` label, borderless |
-| Working | `QuokkaEatingMark`, one line on the live task or reply, and a quiet 2px activity line on the top rim (frozen under reduced motion) |
+| Idle | `BrandMark` and a quiet `Quokka` label, borderless (the label folds away when a scrolled secondary page places its title beside the back button, keeping the mark centered) |
+| Working | `QuokkaEatingMark`, one line on the live task or reply, and a quiet 2px activity line on the top rim (frozen under reduced motion). When the only running task is already open on screen—full page or in the right panel—the anchor omits its title so it is never repeated, while the 2px top rim stays active |
 | New report | The idle anchor with 有新报告 in place of its name, in the same quiet color. Only when nothing needs the user and nothing is running |
 | Needs you | `BrandMark` with the amber `NeedsYouCount` badge |
 | Disconnected, reconnecting, signed out | A subtle status mark and plain words |
@@ -69,12 +69,12 @@ No left sidebar. Conversation sits centered in the full viewport. The frameless 
   4. In progress: every running task, never cut short.
   5. 例行: each routine's latest conclusion. Unread ones come first and are never cut short, read ones fill up to four rows, a failure is red with its reason, and 全部例行 leads to Settings → Routines.
   6. Recent ended tasks: four at first, ten more with each press of 显示更早的.
-- **The right detail panel.** From 1280px, a task or report from the hub opens in a 420px panel beside Conversation. It holds one thing at a time. A report there steps through earlier runs with two arrows and has 就着它聊 at its foot instead of a composer, since the conversation's is right beside it.
+- **The right detail panel.** From 1280px, a task or report from the hub opens in a 420px panel beside Conversation. It holds one thing at a time and shares the same single-row 52px top bar height as the main stage (borderless at rest with only expand and close controls, revealing the status mark, truncated title and hairline once scrolled past the hero heading; never a second sticky bar). While the panel is open beside Conversation on desktop, Conversation's outline drawer opens from a quiet `ListBullets` icon in the top bar's right slot rather than adding a second bar beneath it. A report in the panel steps through earlier runs with two arrows and has 就着它聊 at its foot instead of a composer, since the conversation's is right beside it.
 - **The Settings gear** sits alone in the bottom-left margin, borderless and muted. It fades while the user types and moves out of the composer's way on narrow widths.
 
 **Full pages**
 
-- A task page is one column at reading width, with `‹ 对话` in the top bar and a compact header: the title, then one line of metadata (section 4). The artifact workbench (section 4) opens beside the stream.
+- A task page is one column at reading width, with a single-row 52px top bar (`←` on the left, Living Quokka centered, and the desktop artifact workbench toggle on the right when artifacts exist) and a compact header: the title, then one line of metadata (section 4). The artifact workbench (section 4) opens beside the stream.
 - Needs you is one column at reading width: what waits for approval first, then other items, then GitHub (five rows, the rest folded), then work in progress and recent results. Its heading has no count, since the anchor's badge has it.
 - Settings is a section list beside a pane at reading width, with the same way back. Lists in the pane are hairline rows without a card around them, with details behind one control. On a phone, each row of the settings list has its current value at the right.
 
@@ -158,7 +158,7 @@ Approval cards are the product's most important component. They follow one anato
 - **Queued instructions** are slightly muted user bubbles at the end of the stream, with "run now" and "cancel" as inline links. No dashed boxes, no mode toolbar.
 - **The composer** is fixed at the bottom, the same single box as in Conversation, without pickers for model or thinking.
 - **The header line stays short.** It has the status, the worker, the time, the steps and **详情**, which expands in place to the repository, the branch, a note on the worker's sandbox when that matters, the approval mode as `审批方式`, and token usage. It leaves out what is ordinary: that the workspace is writable, how the start was approved, counts of allowed steps, and that the workspace is kept. The workspace appears only when it was cleaned up or holds changes that exist nowhere else, and then on the line itself, not behind 详情.
-- **Live progress stays readable.** Never let streaming output push the reader's place around. Scrolling past the task title reveals a quiet sticky compact bar with status mark, truncated title, and (on desktop when artifacts exist) the quiet artifact workbench toggle—never a duplicate back link or stop button.
+- **Live progress stays readable.** Never let streaming output push the reader's place around. Scrolling past the task title folds its status mark and truncated title directly into the single 52px top bar (beside `←` on full pages, or in the right panel's header, clickable to return to the top) along with a bottom hairline—never stacking a second bar beneath the top bar, and never duplicating the back button or stop control. On desktop when artifacts exist, the quiet artifact workbench toggle lives in the top bar's right slot.
 - **Live means visible.** A task in progress shows its current step and the elapsed time of the active turn wherever it appears, with a thin progress bar when progress is known. A working task's mark is a ring; one that needs you has a filled needs-you dot. An ended task shows when it ended, and on its page how long it took.
 - **One card per task in the conversation.** The start card, the live card and the result card are the same card in turn, and it does not move. Its metadata line names the worker and the start time. Up to two earlier rounds keep one muted line each above the latest conclusion. There are no separate notices about a proposal being settled or a task being started.
 - **A result also shows where it arrived** when something was said since the card: one unframed line with the status mark, title, status word and time, and under it the card's conclusion (what the task waits for when it needs the person) in at most two lines, left out when there is none. It opens the task; actions stay on the card. Only a task's newest result has such a line. It is never shown for a task the person stopped, and it disappears while the task works again.

@@ -15,6 +15,9 @@ export interface QuokkaAnchorState {
   needsYouCount: number;
   runningCount: number;
   replying: boolean;
+  /** True when any task or assistant reply is active (keeps the 2px top-rim activity bar visible
+   *  even when the open task's title is omitted from the center anchor). */
+  anyWorking?: boolean;
   /** Short single-line summary when working (active task title, or undefined if replying). */
   workingTitle?: string;
 }
@@ -27,18 +30,24 @@ export function resolveQuokkaAnchorState(params: {
   replying: boolean;
   /** A routine report nobody has read yet: worth a word at rest, never a count. */
   newReport?: boolean;
+  /** Task already open on screen (full page or right panel), so the anchor does not echo its title. */
+  excludeTaskId?: string | undefined;
 }): QuokkaAnchorState {
-  const { connection, needsYouCount, tasks, replying, newReport } = params;
+  const { connection, needsYouCount, tasks, replying, newReport, excludeTaskId } = params;
   const activeTasks = tasks.filter((task) => !ended(task));
   const runningTasks = activeTasks.filter((task) => task.status !== 'waiting');
-  const runningCount = runningTasks.length;
-  const workingTitle = runningTasks[0]?.title;
+  const visibleRunning = excludeTaskId
+    ? runningTasks.filter((task) => task.id !== excludeTaskId)
+    : runningTasks;
+  const runningCount = visibleRunning.length;
+  const anyWorking = runningTasks.length > 0 || replying;
+  const workingTitle = visibleRunning[0]?.title;
 
   if (connection === 'signedOut') {
-    return { kind: 'signed-out', needsYouCount, runningCount, replying };
+    return { kind: 'signed-out', needsYouCount, runningCount, replying, anyWorking };
   }
   if (connection === 'reconnecting') {
-    return { kind: 'offline', needsYouCount, runningCount, replying };
+    return { kind: 'offline', needsYouCount, runningCount, replying, anyWorking };
   }
   if (needsYouCount > 0) {
     return {
@@ -46,6 +55,7 @@ export function resolveQuokkaAnchorState(params: {
       needsYouCount,
       runningCount,
       replying,
+      anyWorking,
       ...(workingTitle ? { workingTitle } : {}),
     };
   }
@@ -55,6 +65,7 @@ export function resolveQuokkaAnchorState(params: {
       needsYouCount: 0,
       runningCount,
       replying,
+      anyWorking: true,
       ...(workingTitle ? { workingTitle } : {}),
     };
   }
@@ -63,6 +74,7 @@ export function resolveQuokkaAnchorState(params: {
     needsYouCount: 0,
     runningCount: 0,
     replying: false,
+    anyWorking,
   };
 }
 

@@ -2417,6 +2417,7 @@ export const zhCN = {
   'task.p4.sourcesCollapsedHint': '查看 {count} 份参考资料',
   'task.p4.sourceOpenExternal': '打开外部链接 {ref}',
   'task.p4.sourcePreviewFile': '预览文件 {ref}',
+  'task.p4.scrollToTop': '回到顶部',
 
   // Phase 5: Routines and reports
   'routines.p5.nextSummary': '下一次是 {when} 的{title}',
