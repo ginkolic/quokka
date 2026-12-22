@@ -35,16 +35,27 @@ import {
   useRoute,
   type Place,
 } from './lib/router.ts';
+import { lazyPage } from './lib/lazy-page.tsx';
 import { ShellContext } from './lib/shell-context.ts';
 import { isSearchShortcut, isSettingsShortcut } from './lib/shell-nav.ts';
 import { useNeedsYouWithDraft } from './lib/use-needs-you.ts';
 import { useNow } from './lib/use-now.ts';
 import { ChatPage } from './pages/chat.tsx';
 import { ReportPage, ReportPanel } from './pages/report.tsx';
-import { RoutinesPage } from './pages/routines.tsx';
-import { SettingsPage } from './pages/settings.tsx';
-import { TaskPage } from './pages/task.tsx';
 import { TodayPage } from './pages/today.tsx';
+
+// Conversation and Today are the first screens; these load on their own.
+const RoutinesPage = lazyPage(() => import('./pages/routines.tsx').then((m) => m.RoutinesPage));
+const SettingsPage = lazyPage(() => import('./pages/settings.tsx').then((m) => m.SettingsPage));
+const TaskPage = lazyPage(() => import('./pages/task.tsx').then((m) => m.TaskPage));
+
+/** Fetch what the first screen did not need, so opening it later does not wait. */
+function preloadPages(): void {
+  preloadMarkdown();
+  TaskPage.preload();
+  SettingsPage.preload();
+  RoutinesPage.preload();
+}
 
 /** What the wide-screen detail panel shows; one thing at a time. */
 type DetailPanel =
@@ -253,14 +264,14 @@ export function App() {
     }
   }, [place, needsYou.connection]);
 
-  // Warm the Markdown/Streamdown chunk during idle time so the first switch to Chat doesn't stall.
+  // Warm the Markdown chunk and the other pages during idle time so opening them doesn't stall.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if ('requestIdleCallback' in window) {
-      const id = window.requestIdleCallback(() => preloadMarkdown(), { timeout: 2500 });
+      const id = window.requestIdleCallback(preloadPages, { timeout: 2500 });
       return () => window.cancelIdleCallback(id);
     }
-    const timer = setTimeout(preloadMarkdown, 1500);
+    const timer = setTimeout(preloadPages, 1500);
     return () => clearTimeout(timer);
   }, []);
 

@@ -3,12 +3,13 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
+import { phosphorWeights } from './phosphor-weights.ts';
 
 // QUOKKA_DEV_DAEMON points the dev proxy at another daemon (the screenshot tests use a free port).
 const daemon = process.env.QUOKKA_DEV_DAEMON ?? 'http://127.0.0.1:4747';
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [phosphorWeights(), react(), tailwindcss()],
   server: {
     proxy: {
       // changeOrigin: the daemon only answers requests addressed to itself.
