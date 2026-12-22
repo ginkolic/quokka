@@ -18,6 +18,7 @@ import type { NeedsYouState, RoutineWithReport } from '@quokka/client-core';
 import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
+  ArrowLeft,
   CaretLeft,
   CaretRight,
   ChatCircle,
@@ -62,7 +63,7 @@ import {
   type SearchGroupKind,
   type SearchItem,
 } from '../lib/search.ts';
-import { useShell } from '../lib/shell-context.ts';
+import { useShell, type TopBarSlot } from '../lib/shell-context.ts';
 import { resolveQuokkaAnchorState, shortcutLabel } from '../lib/shell-nav.ts';
 import { stripTrailingPeriod } from '../pages/report.tsx';
 import { relativeTime } from '../lib/time.ts';
@@ -664,6 +665,8 @@ export function QuokkaTopBar({
   now,
   titleBar,
   reserveWindowControls,
+  activeTaskId,
+  topBar,
   hubMode,
   onHubModeChange,
   onOpenPhoneDesk,
@@ -674,6 +677,10 @@ export function QuokkaTopBar({
   now: number;
   titleBar?: 'mac-inset' | 'win-overlay' | 'native' | undefined;
   reserveWindowControls?: boolean;
+  /** Task currently open on screen (full page or side panel), omitted from center anchor copy. */
+  activeTaskId?: string | undefined;
+  /** Page-contributed scroll hairline, inline scrolled title, and right-slot control. */
+  topBar?: TopBarSlot | undefined;
   hubMode: HubMode;
   onHubModeChange: (mode: HubMode) => void;
   onOpenPhoneDesk: () => void;
@@ -699,8 +706,9 @@ export function QuokkaTopBar({
         tasks: state.tasks,
         replying,
         newReport,
+        excludeTaskId: activeTaskId,
       }),
-    [state.connection, needsYouCount, state.tasks, replying, newReport],
+    [state.connection, needsYouCount, state.tasks, replying, newReport, activeTaskId],
   );
 
   const clearTimers = useCallback(() => {
@@ -835,10 +843,16 @@ export function QuokkaTopBar({
     backPlace !== 'today' &&
     typeof window !== 'undefined' &&
     window.location.pathname.replace(/\/+$/, '') !== PATHS.settings;
-  const backLinkClass =
+  const backTextLinkClass =
     '-ml-1 min-h-11 items-center gap-1 rounded-row px-2 text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary';
+  const backIconLinkClass =
+    '-ml-2 size-11 shrink-0 items-center justify-center rounded-row text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary';
   const isMacInset = titleBar === 'mac-inset';
   const frameless = Boolean(titleBar && titleBar !== 'native');
+  const hasInlineTitle = Boolean(topBar?.title);
+  const showRimActivity =
+    anchor.kind === 'working' ||
+    ((anchor.kind === 'idle' || anchor.kind === 'new-report') && Boolean(anchor.anyWorking));
   const workingSummary =
     anchor.workingTitle ??
     (anchor.runningCount > 1
@@ -866,11 +880,13 @@ export function QuokkaTopBar({
         <span className="max-w-52 truncate text-secondary font-medium text-text-primary tablet:max-w-72">
           {workingSummary}
         </span>
-      ) : (
+      ) : anchor.kind === 'new-report' ? (
         <span className="text-secondary font-medium text-text-secondary">
-          {t(anchor.kind === 'new-report' ? 'shell.hub.newReport' : 'app.name')}
+          {t('shell.hub.newReport')}
         </span>
-      )}
+      ) : !hasInlineTitle ? (
+        <span className="text-secondary font-medium text-text-secondary">{t('app.name')}</span>
+      ) : null}
       {anchor.kind === 'needs-you' && needsYouBadge}
     </>
   );
@@ -887,14 +903,15 @@ export function QuokkaTopBar({
 
       <header
         className={
-          'relative z-40 flex h-13 shrink-0 items-center bg-surface-page px-3 tablet:px-5 ' +
+          'relative z-40 flex h-13 shrink-0 items-center border-b bg-surface-page px-3 transition-colors tablet:px-5 ' +
+          (topBar?.scrolled ? 'border-line ' : 'border-transparent ') +
           (frameless ? 'qk-drag ' : '') +
           (isMacInset ? 'tablet:pl-20 ' : '') +
           (reserveWindowControls ? 'tablet:pr-36 ' : '')
         }
       >
         {/* Quiet 2px top-rim activity thread while Quokka or tasks are working (DESIGN 11). */}
-        {anchor.kind === 'working' && (
+        {showRimActivity && (
           <div
             aria-hidden
             className="pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden bg-surface-sunken"
@@ -912,8 +929,9 @@ export function QuokkaTopBar({
           />
         )}
 
-        {/* Left slot: unified back link on secondary screens; tablet-only Settings icon on Chat. */}
-        <div className="qk-no-drag flex min-w-0 flex-1 items-center justify-start gap-1">
+        {/* Left slot: pure back arrow + optional inline scrolled title on secondary screens;
+            phone settings subpages keep the Settings back label; tablet-only Settings icon on Chat. */}
+        <div className="qk-no-drag flex min-w-0 flex-1 items-center justify-start gap-1 pr-2">
           {isSecondary ? (
             <>
               {settingsSubpage && (
@@ -921,7 +939,7 @@ export function QuokkaTopBar({
                   href={PATHS.settings}
                   onClick={onLinkClick(PATHS.settings)}
                   aria-label={t('nav.backTo', { place: t('nav.settings') })}
-                  className={`${backLinkClass} inline-flex tablet:hidden`}
+                  className={`${backTextLinkClass} inline-flex tablet:hidden`}
                 >
                   <CaretLeft aria-hidden size={18} className="shrink-0" />
                   <span className="truncate">{t('nav.settings')}</span>
@@ -931,13 +949,17 @@ export function QuokkaTopBar({
                 href={PATHS[backPlace]}
                 onClick={onLinkClick(backPlace)}
                 aria-label={t('nav.backTo', { place: backLabel })}
+                title={t('nav.backTo', { place: backLabel })}
                 className={
-                  backLinkClass + (settingsSubpage ? ' hidden tablet:inline-flex' : ' inline-flex')
+                  backIconLinkClass +
+                  (settingsSubpage ? ' hidden tablet:inline-flex' : ' inline-flex')
                 }
               >
-                <CaretLeft aria-hidden size={18} className="shrink-0" />
-                <span className="truncate">{backLabel}</span>
+                <ArrowLeft aria-hidden size={18} className="shrink-0" />
               </a>
+              {topBar?.title && (
+                <div className="qk-enter flex min-w-0 flex-1 items-center">{topBar.title}</div>
+              )}
             </>
           ) : (
             <a
@@ -967,7 +989,8 @@ export function QuokkaTopBar({
             aria-label={anchorAriaLabel(state, anchor)}
             title={t('shell.hub.hoverHint')}
             className={
-              'inline-flex min-h-10 max-w-[calc(100vw-96px)] cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 transition-colors hover:bg-surface-sunken ' +
+              'inline-flex min-h-10 max-w-[calc(100vw-96px)] cursor-pointer items-center gap-2 rounded-full py-1.5 transition-colors hover:bg-surface-sunken ' +
+              (hasInlineTitle && anchor.kind === 'idle' ? 'px-2 ' : 'px-3 ') +
               (hubMode !== 'closed' ? 'bg-surface-sunken' : 'bg-transparent')
             }
           >
@@ -1048,8 +1071,10 @@ export function QuokkaTopBar({
           )}
         </div>
 
-        {/* Right slot: stays balanced & empty so Quokka remains visually centered. */}
-        <div className="flex min-w-0 flex-1 items-center justify-end" />
+        {/* Right slot: stays balanced with left slot so Quokka remains visually centered. */}
+        <div className="qk-no-drag flex min-w-0 flex-1 items-center justify-end gap-1 pl-2">
+          {topBar?.right}
+        </div>
       </header>
     </>
   );

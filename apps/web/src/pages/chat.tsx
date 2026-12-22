@@ -1761,7 +1761,7 @@ const Conversation = memo(
     draftStore?: DraftStore;
     active?: boolean;
   }) {
-    const { scrollRef, taskPanelOpen, panelTaskId } = useShell();
+    const { scrollRef, taskPanelOpen, panelTaskId, setTopBarSlot } = useShell();
     const now = useNow(30_000, active);
     const settle = useSettle();
     const [initialPrefill] = useState(takeAssistantPrefill);
@@ -1780,6 +1780,7 @@ const Conversation = memo(
     const [previewSrc, setPreviewSrc] = useState<string | undefined>();
     const markdownMedia = useMemo(() => ({ onPreviewImage: setPreviewSrc }), []);
     const [outlineOpen, setOutlineOpen] = useState(false);
+    const [scrolledFromTop, setScrolledFromTop] = useState(false);
     const [activeOutlineId, setActiveOutlineId] = useState('');
     const [desktopOutlineStart, setDesktopOutlineStart] = useState<number | undefined>(undefined);
     const [away, setAway] = useState(false);
@@ -1812,6 +1813,7 @@ const Conversation = memo(
     const approvalSectionRef = useRef<HTMLDivElement>(null);
     const offlineBannerRef = useRef<HTMLDivElement>(null);
     const outlineOpenerRef = useRef<HTMLButtonElement>(null);
+    const desktopOutlineOpenerRef = useRef<HTMLButtonElement>(null);
     const outlineCloseRef = useRef<HTMLButtonElement>(null);
     const entryEls = useRef(new Map<number, HTMLLIElement>());
     const quotedBlockEls = useRef(new Map<number, HTMLElement>());
@@ -2134,6 +2136,8 @@ const Conversation = memo(
       if (!box || !activeRef.current) return;
       const metrics = readMetrics(box);
       const { scrollTop, scrollHeight, clientHeight } = metrics;
+      const nextScrolled = scrollTop > 4;
+      setScrolledFromTop((prev) => (prev === nextScrolled ? prev : nextScrolled));
       const scrollState = scrollCtrlRef.current.onScroll(metrics);
       if (!scrollState.pinnedToBottom) {
         cancelSmoothFollow();
@@ -2332,6 +2336,8 @@ const Conversation = memo(
         if (settled.shouldScrollToBottom) {
           el.scrollTop = settled.targetTop;
         }
+        const nextScrolled = el.scrollTop > 4;
+        setScrolledFromTop((prev) => (prev === nextScrolled ? prev : nextScrolled));
         setAway((prev) => (prev === settled.away ? prev : settled.away));
       });
       return () => cancelAnimationFrame(raf);
@@ -3136,8 +3142,43 @@ const Conversation = memo(
 
     const closeOutline = useCallback(() => {
       setOutlineOpen(false);
-      requestAnimationFrame(() => outlineOpenerRef.current?.focus());
-    }, []);
+      requestAnimationFrame(() => {
+        const target = taskPanelOpen
+          ? (desktopOutlineOpenerRef.current ?? outlineOpenerRef.current)
+          : outlineOpenerRef.current;
+        target?.focus();
+      });
+    }, [taskPanelOpen]);
+
+    const hasOutline = outlineGroups.length > 0;
+    useEffect(() => {
+      if (!setTopBarSlot || !active) return;
+      const outlineTrigger =
+        taskPanelOpen && hasOutline ? (
+          <button
+            ref={desktopOutlineOpenerRef}
+            type="button"
+            data-outline-trigger=""
+            onClick={() => {
+              setToolbar(null);
+              setOutlineOpen(true);
+            }}
+            aria-expanded={outlineOpen}
+            aria-label={t('chat.outline.current', { title: nowTitle })}
+            title={t('chat.outline.current', { title: nowTitle })}
+            className="hidden size-11 cursor-pointer items-center justify-center rounded-row text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary desktop:inline-flex"
+          >
+            <ListBullets aria-hidden size={18} />
+          </button>
+        ) : undefined;
+      setTopBarSlot('chat', { scrolled: scrolledFromTop, right: outlineTrigger });
+    }, [active, scrolledFromTop, taskPanelOpen, hasOutline, outlineOpen, nowTitle, setTopBarSlot]);
+
+    useEffect(() => {
+      return () => {
+        setTopBarSlot?.('chat', undefined);
+      };
+    }, [setTopBarSlot]);
 
     useEffect(() => {
       if (outlineOpen) {
@@ -3208,16 +3249,12 @@ const Conversation = memo(
 
     return (
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Compact outline bar: below 1024px, or on desktop when the right task panel is open
-            so the user can jump topics in a drawer without closing the task panel or squeezing
-            chat into a 3-column layout. */}
+        {/* Compact outline bar on phone/tablet (<1024px); on desktop split view the outline
+            drawer opens from the quiet ListBullets icon in QuokkaTopBar's right slot (DESIGN 2). */}
         {outlineGroups.length > 0 && (
           <div
             data-outline-bar=""
-            className={
-              'flex min-h-11 shrink-0 items-center border-b border-line bg-surface-page px-4 tablet:px-6' +
-              (taskPanelOpen ? '' : ' desktop:hidden')
-            }
+            className="flex min-h-11 shrink-0 items-center border-b border-line bg-surface-page px-4 tablet:px-6 desktop:hidden"
           >
             <button
               ref={outlineOpenerRef}

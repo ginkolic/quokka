@@ -35,6 +35,7 @@ import {
   XCircle,
 } from '@phosphor-icons/react';
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -62,7 +63,7 @@ import {
   WorkingRing,
   type SegmentedOption,
 } from '../components/ui.tsx';
-import { useShell } from '../lib/shell-context.ts';
+import { useShell, type PanelHeaderState } from '../lib/shell-context.ts';
 import {
   backLinkTarget,
   navigateTo,
@@ -950,16 +951,65 @@ export function ReportPanel({
   state,
   from,
   onRunChange,
+  onPanelHeaderChange,
 }: {
   routineId: string;
   runId: string;
   state: NeedsYouState;
   from: Place;
   onRunChange: (runId: string) => void;
+  onPanelHeaderChange?: ((header: PanelHeaderState | undefined) => void) | undefined;
 }) {
   const now = useNow(30_000);
   const { askAbout } = useShell();
   const { routine, runs, activeRun, loadingBody } = useReport(routineId, runId, state, undefined);
+  const panelScrollRef = useRef<HTMLDivElement>(null);
+  const [scrolled, setScrolled] = useState(false);
+  const [stuck, setStuck] = useState(false);
+
+  useEffect(() => {
+    setScrolled(false);
+    setStuck(false);
+    panelScrollRef.current?.scrollTo({ top: 0 });
+  }, [routineId, runId]);
+
+  const scrollPanelToTop = useCallback(() => {
+    const el = panelScrollRef.current;
+    if (!el) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    el.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+  }, []);
+
+  const routineTitle = routine?.title;
+  useEffect(() => {
+    if (!onPanelHeaderChange) return;
+    if (!routineTitle) {
+      onPanelHeaderChange(undefined);
+      return;
+    }
+    const titleNode = stuck ? (
+      <button
+        type="button"
+        onClick={scrollPanelToTop}
+        aria-label={t('task.p4.scrollToTop')}
+        title={t('task.p4.scrollToTop')}
+        className="-ml-2 inline-flex min-h-11 min-w-0 max-w-full cursor-pointer items-center rounded-row px-2 text-left text-secondary font-semibold text-text-primary transition-colors hover:bg-surface-sunken"
+      >
+        <span className="min-w-0 truncate">{routineTitle}</span>
+      </button>
+    ) : undefined;
+    onPanelHeaderChange({ scrolled, title: titleNode });
+  }, [onPanelHeaderChange, routineTitle, scrolled, stuck, scrollPanelToTop]);
+
+  useEffect(() => {
+    if (!onPanelHeaderChange) return;
+    return () => {
+      onPanelHeaderChange(undefined);
+    };
+  }, [onPanelHeaderChange]);
+
   if (!routine)
     return state.routines === undefined ? (
       <SkeletonRows count={3} />
@@ -975,7 +1025,17 @@ export function ReportPanel({
     'flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-40 disabled:hover:bg-transparent';
   return (
     <>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4">
+      <div
+        ref={panelScrollRef}
+        onScroll={(event) => {
+          const top = event.currentTarget.scrollTop;
+          const nextScrolled = top > 4;
+          const nextStuck = top > 44;
+          setScrolled((prev) => (prev === nextScrolled ? prev : nextScrolled));
+          setStuck((prev) => (prev === nextStuck ? prev : nextStuck));
+        }}
+        className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4"
+      >
         {runs.length > 1 && (
           <div
             role="group"

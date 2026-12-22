@@ -3,8 +3,26 @@
 // only copy of something").
 import type { TaskDraftStore } from '@quokka/client-core';
 import type { ChatAbout } from '@quokka/protocol';
-import { createContext, useContext, type RefObject } from 'react';
+import { createContext, useContext, type ReactNode, type RefObject } from 'react';
 import { navigateTo, PATHS, routineReportPath, taskPath, type Place } from './router.ts';
+
+/** Dynamic state contributed by the active main page to the single 52px QuokkaTopBar (DESIGN 2, 4). */
+export interface TopBarSlot {
+  /** True once the page scrolls away from the top, showing the 1px hairline border. */
+  scrolled?: boolean;
+  /** Compact inline title shown beside the back button once scrolled past the hero heading. */
+  title?: ReactNode;
+  /** Optional right-side control (desktop artifact toggle on Task, outline button on split Chat). */
+  right?: ReactNode;
+}
+
+/** Dynamic state contributed by the wide-screen right detail panel to its single 52px header. */
+export interface PanelHeaderState {
+  scrolled?: boolean;
+  title?: ReactNode;
+}
+
+export type TopBarOwner = 'chat' | 'task';
 
 export interface ShellContextValue {
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -20,6 +38,8 @@ export interface ShellContextValue {
   openReport: (routineId: string, runId: string, from?: Place) => void;
   /** Put something into the Conversation composer to ask about; nothing is sent. */
   askAbout: (about: ChatAbout, from?: Place) => void;
+  /** Register page-owned slots for the single-row top bar (keyed so keep-alive Chat never clobbers Task). */
+  setTopBarSlot?: ((owner: TopBarOwner, slot: TopBarSlot | undefined) => void) | undefined;
 }
 
 export const ShellContext = createContext<ShellContextValue>({
@@ -32,6 +52,7 @@ export const ShellContext = createContext<ShellContextValue>({
   closeTaskPanel: () => {},
   openReport: (routineId, runId, from) => navigateTo(routineReportPath(routineId, runId), from),
   askAbout: (_about, from) => navigateTo(PATHS.chat, from),
+  setTopBarSlot: undefined,
 });
 
 export const useShell = () => useContext(ShellContext);

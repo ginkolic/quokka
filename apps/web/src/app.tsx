@@ -36,7 +36,12 @@ import {
   type Place,
 } from './lib/router.ts';
 import { lazyPage } from './lib/lazy-page.tsx';
-import { ShellContext } from './lib/shell-context.ts';
+import {
+  ShellContext,
+  type PanelHeaderState,
+  type TopBarOwner,
+  type TopBarSlot,
+} from './lib/shell-context.ts';
 import { isSearchShortcut, isSettingsShortcut } from './lib/shell-nav.ts';
 import { useNeedsYouWithDraft } from './lib/use-needs-you.ts';
 import { useNow } from './lib/use-now.ts';
@@ -116,7 +121,12 @@ export function App() {
   const [composerFocused, setComposerFocused] = useState(false);
   const [panel, setPanel] = useState<DetailPanel | undefined>();
   const panelTaskId = panel?.kind === 'task' ? panel.taskId : undefined;
+  const panelReportKey = panel?.kind === 'report' ? `${panel.routineId}:${panel.runId}` : undefined;
   const [panelFocusToken, setPanelFocusToken] = useState(0);
+  const [chatTopBar, setChatTopBar] = useState<TopBarSlot | undefined>();
+  const [taskTopBar, setTaskTopBar] = useState<TopBarSlot | undefined>();
+  const [pageScrolled, setPageScrolled] = useState(false);
+  const [panelHeader, setPanelHeader] = useState<PanelHeaderState | undefined>();
   const [chatMounted, setChatMounted] = useState(() => place === 'chat');
   const [shellNeedsYouAnnouncement, setShellNeedsYouAnnouncement] = useState('');
   const shellKnownIdsRef = useRef<ReadonlySet<string> | undefined>(undefined);
@@ -280,6 +290,19 @@ export function App() {
     if (place === 'settings') scrollRef.current?.scrollTo({ top: 0 });
   }, [place, route.settingsSection]);
 
+  useEffect(() => {
+    setPageScrolled(false);
+  }, [place, route.settingsSection, route.routineId, route.runId]);
+
+  useEffect(() => {
+    setPanelHeader(undefined);
+  }, [panel?.kind, panelTaskId, panelReportKey]);
+
+  const setTopBarSlot = useCallback((owner: TopBarOwner, slot: TopBarSlot | undefined) => {
+    if (owner === 'chat') setChatTopBar(slot);
+    else setTaskTopBar(slot);
+  }, []);
+
   const openTaskPanel = useCallback(
     (taskId: string, from?: Place, options?: { focusComposer?: boolean }) => {
       if (typeof window !== 'undefined' && window.matchMedia(WIDE_DETAIL_QUERY).matches) {
@@ -389,6 +412,7 @@ export function App() {
       closeTaskPanel,
       openReport,
       askAbout,
+      setTopBarSlot,
     }),
     [
       taskDraftStore,
@@ -399,8 +423,19 @@ export function App() {
       closeTaskPanel,
       openReport,
       askAbout,
+      setTopBarSlot,
     ],
   );
+
+  const activeTopBar: TopBarSlot | undefined =
+    place === 'chat'
+      ? chatTopBar
+      : route.taskId
+        ? taskTopBar
+        : pageScrolled
+          ? { scrolled: true }
+          : undefined;
+  const activeTaskId = route.taskId ?? (showPanel ? panelTaskId : undefined);
 
   const panelPath =
     panel?.kind === 'report'
@@ -479,6 +514,8 @@ export function App() {
               now={now}
               titleBar={titleBar}
               reserveWindowControls={isWinOverlay && !showPanel}
+              activeTaskId={activeTaskId}
+              topBar={activeTopBar}
               hubMode={hubMode}
               onHubModeChange={setHubMode}
               onOpenPhoneDesk={() => setPhoneDeskOpen(true)}
@@ -505,6 +542,10 @@ export function App() {
                 ) : (
                   <div
                     ref={scrollRef}
+                    onScroll={(event) => {
+                      const next = event.currentTarget.scrollTop > 4;
+                      setPageScrolled((prev) => (prev === next ? prev : next));
+                    }}
                     className={
                       'qk-gutter relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto ' +
                       (place === 'today' ? 'bg-surface-grouped tablet:bg-surface-page' : '')
@@ -542,16 +583,20 @@ export function App() {
             >
               <div
                 className={
-                  'z-10 flex min-h-13 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-page px-4 ' +
+                  'z-10 flex h-13 shrink-0 items-center justify-between gap-2 border-b bg-surface-page pr-2 pl-4 transition-colors ' +
+                  (panelHeader?.scrolled ? 'border-line ' : 'border-transparent ') +
                   (titleBar && titleBar !== 'native' ? 'qk-drag ' : '') +
                   (isWinOverlay ? 'pr-40' : '')
                 }
               >
-                {/* The page right below says the title. */}
-                <span className="min-w-0 truncate text-secondary font-medium text-text-secondary">
-                  {t(panel.kind === 'task' ? 'nav.tasks' : 'nav.routines')}
-                </span>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="qk-no-drag flex min-w-0 flex-1 items-center">
+                  {panelHeader?.title && (
+                    <div className="qk-enter flex min-w-0 flex-1 items-center">
+                      {panelHeader.title}
+                    </div>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
                   <a
                     href={panelPath}
                     onClick={onLinkClick(panelPath, place)}
@@ -559,7 +604,7 @@ export function App() {
                     title={t('detail.openFull')}
                     className="qk-no-drag flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
                   >
-                    <ArrowsOutSimple aria-hidden size={20} />
+                    <ArrowsOutSimple aria-hidden size={18} />
                   </a>
                   <button
                     type="button"
@@ -568,13 +613,18 @@ export function App() {
                     title={t('detail.close')}
                     className="qk-no-drag flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
                   >
-                    <X aria-hidden size={20} />
+                    <X aria-hidden size={18} />
                   </button>
                 </div>
               </div>
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                 {panel.kind === 'task' ? (
-                  <TaskPage id={panel.taskId} state={needsYou} embedded />
+                  <TaskPage
+                    id={panel.taskId}
+                    state={needsYou}
+                    embedded
+                    onPanelHeaderChange={setPanelHeader}
+                  />
                 ) : (
                   <ReportPanel
                     routineId={panel.routineId}
@@ -582,6 +632,7 @@ export function App() {
                     state={needsYou}
                     from={place}
                     onRunChange={(runId) => setPanel({ ...panel, runId })}
+                    onPanelHeaderChange={setPanelHeader}
                   />
                 )}
               </div>

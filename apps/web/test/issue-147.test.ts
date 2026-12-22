@@ -1021,8 +1021,9 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
       'compact outline bar stays desktop:hidden when inline column is shown',
     );
 
-    // 2. Task panel open: inline outline column collapses away (no 3-column squeeze), while the
-    //    compact top outline bar becomes visible on desktop so user can jump topics without closing the panel.
+    // 2. Task panel open: inline outline column collapses away (no 3-column squeeze), and the
+    //    compact outline bar stays desktop:hidden (no stacked second bar under QuokkaTopBar on
+    //    desktop; the desktop outline drawer opens from QuokkaTopBar's right slot instead).
     const openHtml = renderToStaticMarkup(
       createElement(
         shellCtxMod.ShellContext.Provider,
@@ -1037,16 +1038,16 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     );
     assert.ok(
       openHtml.includes('data-outline-bar=""'),
-      'compact outline trigger bar must stay reachable when task panel is open',
+      'compact outline bar remains available on phone/tablet widths',
     );
-    assert.doesNotMatch(
+    assert.match(
       openHtml,
       /data-outline-bar=""[^>]*desktop:hidden/,
-      'compact outline trigger bar must be visible on desktop while task panel is open',
+      'compact outline bar must stay hidden on desktop so it never stacks below QuokkaTopBar',
     );
     assert.ok(
       openHtml.includes('优化任务面板与目录栏布局'),
-      'compact outline bar displays current topic title',
+      'compact outline bar keeps current topic title for phone/tablet',
     );
   });
 

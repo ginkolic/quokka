@@ -109,7 +109,12 @@ import {
 } from '../components/task-detail-parts.tsx';
 import { AssignmentSection, HandoverRow, TaskLineup } from '../components/task-lineup.tsx';
 import { TaskNextCard } from '../components/task-next-card.tsx';
-import { ended, extractTaskResearchData, StatusWord } from '../components/task-parts.tsx';
+import {
+  ended,
+  extractTaskResearchData,
+  StatusMark,
+  StatusWord,
+} from '../components/task-parts.tsx';
 import { TaskSessionBlockItem, TaskTurnUserBubble } from '../components/task-session-blocks.tsx';
 import {
   Alert,
@@ -143,7 +148,7 @@ import {
   type PagePlace,
 } from '../lib/router.ts';
 import { useSettledCards } from '../lib/settled-cards.ts';
-import { useShell } from '../lib/shell-context.ts';
+import { useShell, type PanelHeaderState } from '../lib/shell-context.ts';
 import { duration } from '../lib/time.ts';
 import { useNow } from '../lib/use-now.ts';
 import { useTimesDropped } from '../lib/use-times-dropped.ts';
@@ -1082,6 +1087,8 @@ export interface TaskPageProps {
   wide?: boolean;
   /** Rendered inside the Living Quokka top bar shell (owns the single Back link on every width). */
   inShell?: boolean;
+  /** Reports scroll/title state to the wide-screen right panel's single 52px header (DESIGN 2, 4). */
+  onPanelHeaderChange?: ((header: PanelHeaderState | undefined) => void) | undefined;
   /** Optional explicit task draft store override (defaults to ShellContext.taskDraftStore). */
   taskDraftStore?: TaskDraftStore | undefined;
   /** Explicit origin override (defaults to current route origin). */
@@ -1101,6 +1108,7 @@ export function TaskPage({
   embedded = false,
   wide = false,
   inShell = false,
+  onPanelHeaderChange,
   taskDraftStore: taskDraftStoreProp,
   from: fromProp,
   initialSteps,
@@ -1109,7 +1117,7 @@ export function TaskPage({
   initialStartupAudit,
   settleNow,
 }: TaskPageProps) {
-  const { taskDraftStore: shellTaskDraftStore } = useShell();
+  const { taskDraftStore: shellTaskDraftStore, setTopBarSlot } = useShell();
   const taskDrafts = useTaskDrafts(id, taskDraftStoreProp ?? shellTaskDraftStore);
   const [workbench, setWorkbench] = useState<ArtifactWorkbenchState | null>(null);
   const [quotedLine, setQuotedLine] = useState<QuotedDiffLine | null>(null);
@@ -1133,6 +1141,7 @@ export function TaskPage({
   const headerSentinelRef = useRef<HTMLDivElement>(null);
   const [canSplit, setCanSplit] = useState(false);
   const [headerStuck, setHeaderStuck] = useState(false);
+  const [scrolledFromTop, setScrolledFromTop] = useState(false);
 
   // Measure container width so desktop split workbench activates cleanly at >=920px.
   useEffect(() => {
@@ -1255,6 +1264,7 @@ export function TaskPage({
     setRawLogOpen(false);
     setActionError(undefined);
     setHeaderStuck(false);
+    setScrolledFromTop(false);
   }, [id]);
 
   const toolSteps = useMemo(() => filterToolSteps(steps ?? []), [steps]);
@@ -1330,7 +1340,20 @@ export function TaskPage({
       answer.getBoundingClientRect().top - el.getBoundingClientRect().top > el.clientHeight / 2
     )
       answer.scrollIntoView({ block: 'start' });
+    setScrolledFromTop(el.scrollTop > 4);
   }, [task, detailsReady]);
+
+  const scrollStreamToTop = useCallback(() => {
+    if (workbench && (embedded || !canSplit)) {
+      setWorkbench(null);
+    }
+    const el = scrollRef.current;
+    if (!el) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    el.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+  }, [workbench, embedded, canSplit]);
 
   const scrollStreamToEnd = useCallback(() => {
     const el = scrollRef.current;
@@ -1340,6 +1363,158 @@ export function TaskPage({
       Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
     el.scrollTo({ top: el.scrollHeight, behavior: reduced ? 'auto' : 'smooth' });
   }, []);
+
+  const toggleDesktopArtifacts = useCallback(() => {
+    setWorkbench((prev) => {
+      if (prev) return null;
+      if (hasDiff) return { tab: 'diff', index: 0 };
+      if (hasFiles) return { tab: 'files', index: 0 };
+      if (hasSources) return { tab: 'sources', index: 0 };
+      return null;
+    });
+  }, [hasDiff, hasFiles, hasSources]);
+
+  const workbenchOpen = workbench !== null;
+  const diffFileCount = parsedDiff?.files.length ?? 0;
+  const diffAdded = parsedDiff?.added ?? 0;
+  const diffRemoved = parsedDiff?.removed ?? 0;
+  const outputFileCount = outputFiles.length;
+  const sourceCount = researchData?.sources?.length ?? 0;
+
+  // Quiet header artifact toggle pill: ONLY on desktop wide container (Phone top-right stays empty!).
+  const desktopArtifactToggle = useMemo(() => {
+    if (embedded || !canSplit || !hasArtifacts) return null;
+    return (
+      <button
+        type="button"
+        aria-expanded={workbenchOpen}
+        onClick={toggleDesktopArtifacts}
+        className={
+          'inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-button border px-2.5 text-caption font-medium transition-colors ' +
+          (workbenchOpen
+            ? 'border-accent/40 bg-accent-soft text-accent'
+            : 'border-line bg-surface-card text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+        }
+      >
+        <SidebarSimple aria-hidden size={15} />
+        {hasDiff ? (
+          <>
+            <span>
+              {diffFileCount > 0
+                ? t('task.artifact.headerDiffToggle', { count: diffFileCount })
+                : t('task.p4.changesTitle')}
+            </span>
+            <DiffCounts added={diffAdded} removed={diffRemoved} />
+          </>
+        ) : (
+          <span>
+            {hasFiles
+              ? t('task.artifact.headerFilesToggle', { count: outputFileCount })
+              : t('task.artifact.headerSourcesToggle', { count: sourceCount })}
+          </span>
+        )}
+      </button>
+    );
+  }, [
+    embedded,
+    canSplit,
+    hasArtifacts,
+    workbenchOpen,
+    toggleDesktopArtifacts,
+    hasDiff,
+    diffFileCount,
+    diffAdded,
+    diffRemoved,
+    hasFiles,
+    outputFileCount,
+    sourceCount,
+  ]);
+
+  const inPlaceWorkbenchActive = Boolean((embedded || !canSplit) && workbenchOpen);
+  const barScrolled = Boolean(task && (scrolledFromTop || headerStuck || inPlaceWorkbenchActive));
+  const showCompactTitle = Boolean(task && (headerStuck || inPlaceWorkbenchActive));
+  const taskTitle = task?.title;
+  const taskStatus = task?.status;
+
+  // Single-row 52px top bar integration (DESIGN 2, 4): full-page tasks merge scrolled title and
+  // desktop artifact toggle into QuokkaTopBar; embedded panel tasks merge into the panel header.
+  useEffect(() => {
+    if (!inShell || embedded || !setTopBarSlot) return;
+    if (!taskTitle || !taskStatus) {
+      setTopBarSlot('task', undefined);
+      return;
+    }
+    const titleNode = showCompactTitle ? (
+      <button
+        type="button"
+        onClick={scrollStreamToTop}
+        aria-label={t('task.p4.scrollToTop')}
+        title={t('task.p4.scrollToTop')}
+        className="inline-flex min-h-11 min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-row px-2 text-left text-secondary font-semibold text-text-primary transition-colors hover:bg-surface-sunken"
+      >
+        <StatusMark status={taskStatus} />
+        <span className="min-w-0 truncate">{taskTitle}</span>
+      </button>
+    ) : undefined;
+    setTopBarSlot('task', {
+      scrolled: barScrolled,
+      title: titleNode,
+      right: desktopArtifactToggle,
+    });
+  }, [
+    inShell,
+    embedded,
+    setTopBarSlot,
+    taskTitle,
+    taskStatus,
+    showCompactTitle,
+    barScrolled,
+    desktopArtifactToggle,
+    scrollStreamToTop,
+  ]);
+
+  useEffect(() => {
+    if (!inShell || embedded || !setTopBarSlot) return;
+    return () => {
+      setTopBarSlot('task', undefined);
+    };
+  }, [inShell, embedded, setTopBarSlot]);
+
+  useEffect(() => {
+    if (!embedded || !onPanelHeaderChange) return;
+    if (!taskTitle || !taskStatus) {
+      onPanelHeaderChange(undefined);
+      return;
+    }
+    const titleNode = showCompactTitle ? (
+      <button
+        type="button"
+        onClick={scrollStreamToTop}
+        aria-label={t('task.p4.scrollToTop')}
+        title={t('task.p4.scrollToTop')}
+        className="-ml-2 inline-flex min-h-11 min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-row px-2 text-left text-secondary font-semibold text-text-primary transition-colors hover:bg-surface-sunken"
+      >
+        <StatusMark status={taskStatus} />
+        <span className="min-w-0 truncate">{taskTitle}</span>
+      </button>
+    ) : undefined;
+    onPanelHeaderChange({ scrolled: barScrolled, title: titleNode });
+  }, [
+    embedded,
+    onPanelHeaderChange,
+    taskTitle,
+    taskStatus,
+    showCompactTitle,
+    barScrolled,
+    scrollStreamToTop,
+  ]);
+
+  useEffect(() => {
+    if (!embedded || !onPanelHeaderChange) return;
+    return () => {
+      onPanelHeaderChange(undefined);
+    };
+  }, [embedded, onPanelHeaderChange]);
 
   if (!embedded && state.connection === 'signedOut') {
     return (
@@ -1500,16 +1675,6 @@ export function TaskPage({
     />
   );
 
-  const toggleDesktopArtifacts = () => {
-    if (workbench) {
-      setWorkbench(null);
-      return;
-    }
-    if (hasDiff) setWorkbench({ tab: 'diff', index: 0 });
-    else if (hasFiles) setWorkbench({ tab: 'files', index: 0 });
-    else if (hasSources) setWorkbench({ tab: 'sources', index: 0 });
-  };
-
   const handleQuoteLine = (quote: QuotedDiffLine) => {
     setQuotedLine(quote);
     setComposerFocusToken((n) => n + 1);
@@ -1524,42 +1689,6 @@ export function TaskPage({
 
   const showDesktopSplit = Boolean(!embedded && canSplit && workbench);
   const showInPlaceWorkbench = Boolean((embedded || !canSplit) && workbench);
-
-  // Quiet header artifact toggle pill: ONLY on desktop wide container (Phone top-right stays empty!).
-  const desktopArtifactToggle =
-    !embedded && canSplit && hasArtifacts ? (
-      <button
-        type="button"
-        aria-expanded={Boolean(workbench)}
-        onClick={toggleDesktopArtifacts}
-        className={
-          'inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-button border px-2.5 text-caption font-medium transition-colors ' +
-          (workbench
-            ? 'border-accent/40 bg-accent-soft text-accent'
-            : 'border-line bg-surface-card text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
-        }
-      >
-        <SidebarSimple aria-hidden size={15} />
-        {hasDiff && parsedDiff ? (
-          <>
-            <span>
-              {parsedDiff.files.length > 0
-                ? t('task.artifact.headerDiffToggle', { count: parsedDiff.files.length })
-                : t('task.p4.changesTitle')}
-            </span>
-            <DiffCounts added={parsedDiff.added} removed={parsedDiff.removed} />
-          </>
-        ) : (
-          <span>
-            {hasFiles
-              ? t('task.artifact.headerFilesToggle', { count: outputFiles.length })
-              : t('task.artifact.headerSourcesToggle', {
-                  count: researchData?.sources?.length ?? 0,
-                })}
-          </span>
-        )}
-      </button>
-    ) : null;
 
   const composerElement = (
     <div
@@ -1694,9 +1823,13 @@ export function TaskPage({
           ) : (
             <div
               ref={scrollRef}
+              onScroll={(event) => {
+                const next = event.currentTarget.scrollTop > 4;
+                setScrolledFromTop((prev) => (prev === next ? prev : next));
+              }}
               className="qk-gutter qk-task-scroll relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
             >
-              {headerStuck && (
+              {!inShell && !embedded && headerStuck && (
                 <TaskStickyBar
                   task={task}
                   embedded={embedded}
