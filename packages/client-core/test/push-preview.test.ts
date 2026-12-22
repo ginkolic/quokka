@@ -48,7 +48,7 @@ test('anything not fully understood is left to show as it is', () => {
   assert.equal(parsePushPreview(`## acme/web\ngit push origin a\n\n${STAT}`), undefined);
   assert.equal(
     parsePushPreview(
-      `git push origin a\n\n${STAT.replace(' package.json ', ' ??? ').replace('|', '')}`,
+      `git push origin a\n\n${STAT.replace(' package.json     | 11', ' package.json 11')}`,
     ),
     undefined,
   );

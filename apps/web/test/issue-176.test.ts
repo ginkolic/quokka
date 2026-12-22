@@ -293,6 +293,37 @@ describe('Issue #176 rendered web UI verification', () => {
     assert.ok(!html.includes('data-min-turn'), 'must not inject artificial minHeight turn spacers');
   });
 
+  test('a running task card in the conversation says it is at work once, by its running time', () => {
+    const running = makeTask('t-live', { title: '对比向量库', status: 'running' });
+    const html = renderToStaticMarkup(
+      createElement(chatMod.ChatPage, {
+        state: makeState({
+          tasks: [running],
+          assistant: {
+            runtime: 'pi · claude-sonnet',
+            replying: false,
+            draft: '',
+            messages: [
+              {
+                id: 21,
+                at: '2026-12-04T14:05:00+08:00',
+                role: 'assistant',
+                text: '已开启任务',
+                taskIds: [running.id],
+              },
+            ],
+          },
+        }),
+      }),
+    );
+    const label = t('task.status.running');
+    const start = html.indexOf(`aria-label="${t('task.card.openAria', { title: '对比向量库' })}"`);
+    assert.ok(start >= 0);
+    const card = html.slice(start, html.indexOf('</a>', start));
+    assert.ok(card.includes(`<span class="sr-only">${label}</span>`));
+    assert.equal(card.split(label).length - 1, 1);
+  });
+
   test('Issue 2: Conversation TaskResultCard is compact with no inline file downloads', () => {
     const standaloneTask = makeTask('t-report', {
       title: '生成性能对比报告',

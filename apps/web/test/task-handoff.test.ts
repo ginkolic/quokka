@@ -484,7 +484,9 @@ describe('web TaskHandoffCard rendered markup', () => {
     assert.ok(startedHtml.includes('正在复现'));
     assert.ok(startedHtml.includes('codex'));
     assert.ok(startedHtml.includes(t('task.startedAt', { time: '08:13' })));
-    assert.ok(startedHtml.includes('进行中'));
+    // The running time says it is at work, so the status word is for screen readers only.
+    assert.ok(startedHtml.includes('<span class="sr-only">进行中</span>'));
+    assert.equal(startedHtml.split('进行中').length - 1, 1);
     assert.ok(startedHtml.includes('qk-working-ring'));
     assert.ok(startedHtml.includes('focus-visible:outline-accent'));
     assert.equal(startedHtml.includes('>查看<'), false, 'must not render redundant 查看 label');
