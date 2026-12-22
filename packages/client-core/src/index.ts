@@ -12,6 +12,8 @@ export {
   applyRoutine,
   applyEvent,
   applyLiveSteps,
+  pruneLiveSteps,
+  LIVE_STEPS_IDLE_KEEP,
   applyTask,
   actOnItem,
   batchNeedsYou,

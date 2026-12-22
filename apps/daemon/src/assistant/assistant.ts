@@ -746,7 +746,7 @@ export class MainAssistant {
     if (about.taskId) {
       const task = this.options.ledger.tasks.get(about.taskId);
       if (!task) throw new AssistantError(400, t('task.notFound'));
-      const steps = this.options.ledger.tasks.steps(task.id).slice(-8);
+      const steps = this.options.ledger.tasks.steps(task.id, { limit: 8 });
       const taskApprovals = this.options.gate.forTask(task.id, 6);
       return {
         about: { kind: 'task', id: task.id, title: task.title },

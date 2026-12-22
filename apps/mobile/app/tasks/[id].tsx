@@ -1513,6 +1513,13 @@ export default function TaskDetailScreen() {
   }, [id, cancelPendingScroll]);
 
   const liveSteps = state.liveSteps?.[id];
+  // Live steps go away after a resync and once a task has long ended; read the record again then.
+  const hasLiveSteps = liveSteps !== undefined;
+  const hadLiveStepsRef = useRef(hasLiveSteps);
+  useEffect(() => {
+    if (hadLiveStepsRef.current && !hasLiveSteps) loadDetails();
+    hadLiveStepsRef.current = hasLiveSteps;
+  }, [hasLiveSteps, loadDetails]);
   const steps = useMemo(() => mergeTaskSteps(fetchedSteps, liveSteps), [fetchedSteps, liveSteps]);
   const taskDrafts = useTaskDrafts(id);
   const cards = useMemo(

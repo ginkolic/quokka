@@ -1404,7 +1404,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The task's record, oldest first. */
+        /**
+         * @description The task's record, oldest first. `limit` keeps only the newest that many; `prose=false` leaves
+         *     out what the agent wrote and thought, for a short list of what it did.
+         */
         get: operations["Tasks_steps"];
         put?: never;
         post?: never;
@@ -9288,7 +9291,10 @@ export interface operations {
     };
     Tasks_steps: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                prose?: boolean;
+            };
             header?: never;
             path: {
                 id: string;

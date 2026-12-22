@@ -58,6 +58,7 @@ import { SkillError, type SkillControl } from '../skills/control.ts';
 import { MCP_GATEWAY_PATH, type QuokkaMcpGateway } from '../mcp/gateway.ts';
 import type { MemoryControl } from '../memory/control.ts';
 import { MemoryError } from '../memory/dream.ts';
+import { sendCompressible } from './compress.ts';
 import { DEFAULT_WEB_ROOT, serveWebFile } from './web-files.ts';
 import { serveMobileUpdates, type MobileUpdatesSync } from './mobile-updates.ts';
 import { cookie, hasSession, sessionCookie, validSignIn } from './web-session.ts';
@@ -1134,14 +1135,17 @@ function json(
   status = 200,
   headers: Record<string, string> = {},
 ): void {
-  res
-    .writeHead(status, {
+  sendCompressible(
+    res,
+    status,
+    {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       ...headers,
-    })
-    .end(JSON.stringify(body));
+    },
+    Buffer.from(JSON.stringify(body)),
+  );
 }
 
 /** The status is the response's own; the body carries only the message. */
@@ -1397,7 +1401,18 @@ function taskRoutes(
   const task = ledger.tasks.get(id);
   if (!task) return problem(res, 404, t('task.notFound'));
   if (req.method === 'GET' && !action) return json(res, publicTask(task));
-  if (req.method === 'GET' && action === '/steps') return json(res, ledger.tasks.steps(id));
+  if (req.method === 'GET' && action === '/steps') {
+    const text = query.get('limit');
+    const limit = text === null ? undefined : position(text);
+    if (text !== null && !limit) return problem(res, 400, t('api.badLimit'));
+    return json(
+      res,
+      ledger.tasks.steps(id, {
+        ...(limit === undefined ? {} : { limit }),
+        prose: query.get('prose') !== 'false',
+      }),
+    );
+  }
   if (req.method === 'GET' && action === '/turns') return json(res, ledger.tasks.turns(id));
   if (req.method === 'GET' && action === '/diff' && isMultiRepo(task)) {
     if (!task.workspace || !existsSync(task.workspace)) return json(res, { stat: '', patch: '' });

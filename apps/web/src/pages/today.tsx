@@ -132,6 +132,7 @@ import {
   TODAY_LAST_SEEN_KEY,
 } from '../lib/since-left-seen.ts';
 import { useNow } from '../lib/use-now.ts';
+import { useTimesDropped } from '../lib/use-times-dropped.ts';
 import { useRoutineReadMap } from './report.tsx';
 
 export {
@@ -503,6 +504,12 @@ function useAnnouncement(state: NeedsYouState): string {
   return message;
 }
 
+/**
+ * Enough of the newest steps for three rows: instructions and replies, which the timeline leaves
+ * out, are among them.
+ */
+const TIMELINE_STEPS_READ = 20;
+
 /** Fetch recent steps for currently running tasks so Today can show a 3-step mini timeline. */
 function useRunningTaskSteps(
   runningTasks: readonly Task[],
@@ -511,13 +518,14 @@ function useRunningTaskSteps(
 ): Record<string, TaskStep[]> {
   const [fetched, setFetched] = useState<Record<string, TaskStep[]>>({});
   const fetchKey = runningTasks.map((task) => `${task.id}:${task.turnCount ?? 1}`).join(',');
+  const dropped = useTimesDropped(liveSteps);
 
   useEffect(() => {
     if (connection !== 'live' || !fetchKey) return;
     let cancelled = false;
     const ids = fetchKey.split(',').map((entry) => entry.slice(0, entry.lastIndexOf(':')));
     for (const id of ids) {
-      void taskSteps(id).then((res) => {
+      void taskSteps(id, { limit: TIMELINE_STEPS_READ, prose: false }).then((res) => {
         if (cancelled || !res.ok) return;
         setFetched((prev) => ({ ...prev, [id]: res.value }));
       });
@@ -525,7 +533,7 @@ function useRunningTaskSteps(
     return () => {
       cancelled = true;
     };
-  }, [connection, fetchKey]);
+  }, [connection, fetchKey, dropped]);
 
   return useMemo(() => {
     const merged: Record<string, TaskStep[]> = {};

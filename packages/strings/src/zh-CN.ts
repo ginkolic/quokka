@@ -145,6 +145,7 @@ export const zhCN = {
   'api.unauthorized': '缺少接口令牌，或令牌不对',
   'api.notFound': '没有这个接口',
   'api.badAfter': 'after 必须是不小于 0 的整数',
+  'api.badLimit': 'limit 必须是大于 0 的整数',
   'api.badOrigin': '不接受其他网站发来的请求',
   'web.notBuilt': '网页还没构建。在 Quokka 目录运行 pnpm --filter @quokka/web build，然后刷新。',
   'api.portInUse': '端口 {port} 已被占用，请用 --port 换一个',

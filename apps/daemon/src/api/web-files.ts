@@ -4,7 +4,10 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { t } from '@quokka/strings';
+import { sendCompressible } from './compress.ts';
 
 export const DEFAULT_WEB_ROOT = fileURLToPath(new URL('../../../web/dist', import.meta.url));
 
@@ -69,12 +72,35 @@ export function serveWebFile(res: ServerResponse, root: string, pathname: string
     file = candidate;
   }
   const hashed = file !== index && pathname.startsWith('/assets/');
-  res.writeHead(200, {
+  const headers = {
     ...HEADERS,
     'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream',
     'Cache-Control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache',
-  });
-  res.end(readFileSync(file));
+  };
+  const bytes = readFileSync(file);
+  if (!COMPRESSIBLE.has(extname(file))) {
+    res.writeHead(200, headers).end(bytes);
+    return;
+  }
+  sendCompressible(res, 200, headers, bytes, (body) =>
+    hashed ? packedOnce(file, body) : gzipAsync(body),
+  );
+}
+
+const gzipAsync = promisify(gzip);
+/** Images and fonts are compressed already. */
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.svg', '.json', '.txt']);
+/** Compressed files under /assets/, whose names change with their content, kept while we run. */
+const packed = new Map<string, Promise<Buffer>>();
+
+function packedOnce(file: string, body: Buffer): Promise<Buffer> {
+  let found = packed.get(file);
+  if (!found) {
+    found = gzipAsync(body, { level: 9 });
+    packed.set(file, found);
+    found.catch(() => packed.delete(file));
+  }
+  return found;
 }
 
 function isFile(path: string): boolean {
