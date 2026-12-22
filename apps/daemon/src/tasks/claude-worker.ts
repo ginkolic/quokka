@@ -464,6 +464,7 @@ export async function runClaudeTurn(
   let lastText = '';
   let problem: string | undefined;
   let started = false;
+  let mainSessionId: string | undefined;
   let effectiveModel = turn.model;
 
   let finish!: (result: Json) => void;
@@ -498,6 +499,7 @@ export async function runClaudeTurn(
     if (started) return;
     started = true;
     const sessionId = asString(message['session_id']);
+    mainSessionId = sessionId;
     turn.onSessionState?.(resuming ? 'resumed' : 'fresh');
     if (sessionId) turn.onSessionId?.(sessionId);
     effectiveModel ??= asString(message['model']);
@@ -536,7 +538,7 @@ export async function runClaudeTurn(
     const body = asObject(message['message']) ?? {};
     const messageId = asString(body['id']) ?? randomUUID();
     const nested = Boolean(message['parent_tool_use_id']);
-    problem = asString(message['error']) ?? problem;
+    if (!nested) problem = asString(message['error']) ?? problem;
     for (const block of asObjects(body['content'])) {
       const index = blocksSeen.get(messageId) ?? 0;
       blocksSeen.set(messageId, index + 1);
@@ -694,8 +696,12 @@ export async function runClaudeTurn(
       else if (type === 'user') {
         for (const block of asObjects(asObject(message['message'])?.['content']))
           if (block['type'] === 'tool_result') onToolResult(block);
-      } else if (type === 'result') finish(message);
-      else if (type === 'control_request') {
+      } else if (type === 'result') {
+        if (message['parent_tool_use_id']) return;
+        const resultSessionId = asString(message['session_id']);
+        if (mainSessionId && resultSessionId && resultSessionId !== mainSessionId) return;
+        finish(message);
+      } else if (type === 'control_request') {
         const requestId = asString(message['request_id']);
         const request = asObject(message['request']);
         if (!requestId || !request) return;

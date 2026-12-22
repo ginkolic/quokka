@@ -63,12 +63,23 @@ const app = agent({ name: 'fake' })
   .onNotification('session/cancel', () => cancelled())
   .onRequest('session/prompt', async ({ params, client }) => {
     const sessionId = params.sessionId;
-    const update = (u: object) =>
-      client.notify('session/update', { sessionId, update: u as never });
+    const updateFor = (targetSessionId: string, u: object) =>
+      client.notify('session/update', { sessionId: targetSessionId, update: u as never });
+    const update = (u: object) => updateFor(sessionId, u);
     if (process.env.FAKE_AGENT_NARRATION) {
       await update({
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: process.env.FAKE_AGENT_NARRATION },
+      });
+    }
+    if (process.env.FAKE_AGENT_SUBAGENT) {
+      await update({
+        sessionUpdate: 'plan',
+        entries: [{ content: 'Main plan step', priority: 'medium', status: 'in_progress' }],
+      });
+      await update({
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'Main thought.' },
       });
     }
     const toolCall = {
@@ -96,6 +107,59 @@ const app = agent({ name: 'fake' })
       ]);
       if (outcome === 'cancelled') return { stopReason: 'cancelled' };
       allowed = outcome.outcome.outcome === 'selected' && outcome.outcome.optionId === 'allow';
+    }
+    if (process.env.FAKE_AGENT_SUBAGENT && allowed) {
+      const subId = 'sub-session-1';
+      await update({
+        sessionUpdate: 'subagent_update',
+        sessionId: subId,
+        title: 'Helper subagent',
+        state: { state: 'running' },
+      });
+      await updateFor(subId, {
+        sessionUpdate: 'plan',
+        entries: [{ content: 'Subagent internal plan', priority: 'medium', status: 'in_progress' }],
+      });
+      await updateFor(subId, {
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'Subagent hidden thought.' },
+      });
+      await updateFor(subId, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Subagent hidden reply.' },
+      });
+      // Reuse the same toolCallId ('call-1') inside the subagent session to verify non-colliding
+      // permission routing, step IDs, and settlement.
+      const subToolCall = {
+        toolCallId: 'call-1',
+        title: 'pnpm lint',
+        kind: 'execute' as const,
+        status: 'pending' as const,
+        rawInput: { CommandLine: 'pnpm lint' },
+      };
+      await updateFor(subId, { sessionUpdate: 'tool_call', ...subToolCall });
+      if (!skipPermissions) {
+        await client.request('session/request_permission', {
+          sessionId: subId,
+          toolCall: subToolCall,
+          options: [
+            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+          ],
+        });
+      }
+      await updateFor(subId, {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call-1',
+        status: 'completed',
+        content: [{ type: 'content', content: { type: 'text', text: 'lint ok' } }],
+      });
+      await updateFor(subId, {
+        sessionUpdate: 'usage_update',
+        used: 60,
+        size: 1000,
+        _meta: { usage: { inputTokens: 50, outputTokens: 10, totalTokens: 60 } },
+      });
     }
     if (!allowed) {
       await update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'failed' });

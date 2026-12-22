@@ -663,3 +663,31 @@ test('GET /api/settings includes detected external agents alongside wired runtim
     ['opencode', 'gemini'],
   );
 });
+
+test('runPiTurn ignores stray agent_settled, message, tool, and usage events emitted before prompt', async (t) => {
+  const dir = tempDir(t);
+  const ws = join(dir, 'ws');
+  mkdirSync(ws, { recursive: true });
+  const runtime = fakePiRuntime(join(dir, 'state'), {
+    prePromptNoise: true,
+    steps: [{ toolCallId: 'real-call', toolName: 'bash', input: { command: 'echo ok' } }],
+    reply: 'Real pi reply.',
+  });
+  const deltas: string[] = [];
+  const usages: number[] = [];
+  const h = turnIn(ws, () => true);
+  h.turn.onDelta = (d) => deltas.push(d.delta);
+  h.turn.onUsage = (u) => usages.push(u.total ?? 0);
+
+  const result = await runtime.run(h.turn);
+  assert.equal(result.stopReason, 'end_turn');
+  assert.equal(result.text, 'Real pi reply.');
+  assert.ok(!deltas.includes('stray startup delta'));
+  assert.ok(!h.steps.some((s) => s.id === 'startup-call'));
+  assert.ok(h.steps.some((s) => s.id === 'real-call' && s.status === 'done'));
+  assert.deepEqual(
+    h.steps.filter((s) => s.kind === 'text').map((s) => s.detail),
+    ['Real pi reply.'],
+  );
+  assert.deepEqual(usages, []);
+});

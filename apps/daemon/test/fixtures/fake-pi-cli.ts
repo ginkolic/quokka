@@ -31,6 +31,8 @@ interface FakeScenario {
   skipExtension?: boolean;
   /** Reject startup when `--session` is passed to test fallback to fresh session. */
   failResume?: boolean;
+  /** Emit stray agent_settled/message/tool events during startup before `prompt` arrives. */
+  prePromptNoise?: boolean;
   /** Write received prompt + images + resumed flag to this JSON file for assertions. */
   recordFile?: string;
 }
@@ -148,6 +150,28 @@ if (!scenario.skipExtension) {
 
 for (const fn of handlers.get('session_start') ?? []) {
   await fn({}, ctx);
+}
+
+if (scenario.prePromptNoise) {
+  emit({
+    type: 'tool_execution_start',
+    toolCallId: 'startup-call',
+    toolName: 'bash',
+    args: { command: 'echo startup' },
+  });
+  emit({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', delta: 'stray startup delta' },
+  });
+  const strayMsg = {
+    role: 'assistant',
+    content: [{ type: 'text', text: 'stray startup message' }],
+    stopReason: 'stop',
+    usage: { input: 99, output: 1, totalTokens: 100 },
+  };
+  emit({ type: 'message_end', message: strayMsg });
+  emit({ type: 'turn_end', message: strayMsg, toolResults: [] });
+  emit({ type: 'agent_settled', aborted: false });
 }
 
 let aborted = false;

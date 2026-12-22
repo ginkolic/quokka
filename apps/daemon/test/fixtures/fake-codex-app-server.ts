@@ -18,12 +18,42 @@ interface FakeAction {
   additionalPermissions?: Record<string, unknown>;
 }
 
+interface FakeSubagent {
+  threadId: string;
+  turnId: string;
+  /** Runs a subagent fileChange approval using the given itemId to verify non-colliding approval routing. */
+  fileChange?: { itemId: string; path: string; diff?: string };
+  /** Runs an autonomous sandbox command in the subagent thread. */
+  autonomousCommand?: { itemId: string; command: string };
+  plan?: { step: string; status: string }[];
+  thought?: string;
+  reply?: string;
+  /** Terminal status emitted on the subagent's `turn/completed` (defaults to `'completed'`). */
+  status?: 'completed' | 'failed' | 'interrupted';
+  errorMessage?: string;
+  /** Optional `thread/tokenUsage/updated` payload for the subagent thread. */
+  usage?: { inputTokens: number; cachedInputTokens?: number; outputTokens: number };
+  /** When true, leaves the subagent running (emits `turn/started` without `turn/completed`). */
+  keepRunning?: boolean;
+}
+
 interface FakeCodexScenario {
   models?: Record<string, unknown>[];
   config?: Record<string, unknown>;
   threadId?: string;
   failResume?: boolean;
   actions?: FakeAction[];
+  /** Actions run after subagents finish, proving the app-server stayed alive. */
+  postSubagentActions?: FakeAction[];
+  subagents?: FakeSubagent[];
+  /** Emit a stray `turn/completed` on the main thread with a different turnId mid-turn. */
+  strayMainTurnCompletedId?: string;
+  /** Main thread `turn/plan/updated` emitted after subagents. */
+  mainPlan?: { step: string; status: string }[];
+  /** Main thread reasoning text emitted before completion. */
+  mainThought?: string;
+  /** When true, emit interleaved main + duplicate main token usage updates around subagents. */
+  emitInterleavedUsage?: boolean;
   reply?: string;
   failTurnMessage?: string;
   hang?: boolean;
@@ -103,116 +133,331 @@ const defaultModels = scenario.models ?? [
   },
 ];
 
+async function runAction(threadId: string, turnId: string, act: FakeAction, fallbackId: string) {
+  const itemId = act.id ?? fallbackId;
+  if (act.kind === 'command') {
+    emit({
+      jsonrpc: '2.0',
+      method: 'item/started',
+      params: {
+        threadId,
+        turnId,
+        item: {
+          id: itemId,
+          type: 'commandExecution',
+          command: act.command ?? 'echo hi',
+          cwd: act.cwd ?? process.cwd(),
+          ...(act.commandActions ? { commandActions: act.commandActions } : {}),
+          status: 'inProgress',
+        },
+      },
+    });
+    let accepted = true;
+    if (!act.skipApproval) {
+      const res = await sendServerRequest('item/commandExecution/requestApproval', {
+        kind: 'command',
+        threadId,
+        turnId,
+        itemId,
+        startedAtMs: Date.now(),
+        environmentId: null,
+        command: act.command ?? 'echo hi',
+        cwd: act.cwd ?? process.cwd(),
+        ...(act.reason ? { reason: act.reason } : {}),
+        ...(act.networkApprovalContext
+          ? { networkApprovalContext: act.networkApprovalContext }
+          : {}),
+        ...(act.additionalPermissions ? { additionalPermissions: act.additionalPermissions } : {}),
+      });
+      (recorded['approvals'] as unknown[]).push({ kind: 'command', threadId, itemId, res });
+      saveRecord();
+      accepted = res['decision'] === 'accept';
+    }
+    emit({
+      jsonrpc: '2.0',
+      method: 'item/completed',
+      params: {
+        threadId,
+        turnId,
+        item: {
+          id: itemId,
+          type: 'commandExecution',
+          command: act.command ?? 'echo hi',
+          cwd: act.cwd ?? process.cwd(),
+          ...(act.commandActions ? { commandActions: act.commandActions } : {}),
+          status: accepted ? 'completed' : 'declined',
+          aggregatedOutput: accepted ? 'ok' : 'denied',
+        },
+      },
+    });
+  } else if (act.kind === 'fileChange') {
+    emit({
+      jsonrpc: '2.0',
+      method: 'item/started',
+      params: {
+        threadId,
+        turnId,
+        item: {
+          id: itemId,
+          type: 'fileChange',
+          changes: act.changes ?? [],
+          status: 'inProgress',
+        },
+      },
+    });
+    let accepted = true;
+    if (!act.skipApproval) {
+      const res = await sendServerRequest('item/fileChange/requestApproval', {
+        threadId,
+        turnId,
+        itemId,
+        startedAtMs: Date.now(),
+        reason: act.reason ?? null,
+        grantRoot: act.grantRoot ?? null,
+      });
+      (recorded['approvals'] as unknown[]).push({ kind: 'fileChange', threadId, itemId, res });
+      saveRecord();
+      accepted = res['decision'] === 'accept';
+    }
+    emit({
+      jsonrpc: '2.0',
+      method: 'item/completed',
+      params: {
+        threadId,
+        turnId,
+        item: {
+          id: itemId,
+          type: 'fileChange',
+          changes: act.changes ?? [],
+          status: accepted ? 'completed' : 'declined',
+        },
+      },
+    });
+  } else if (act.kind === 'permissions') {
+    const res = await sendServerRequest('item/permissions/requestApproval', {
+      threadId,
+      turnId,
+      itemId,
+      reason: act.reason ?? 'network access',
+      permissions: act.permissions ?? { network: { enabled: true } },
+    });
+    (recorded['approvals'] as unknown[]).push({ kind: 'permissions', threadId, itemId, res });
+    saveRecord();
+  }
+}
+
+async function runSubagent(sub: FakeSubagent) {
+  emit({
+    jsonrpc: '2.0',
+    method: 'turn/started',
+    params: { threadId: sub.threadId, turn: { id: sub.turnId } },
+  });
+  if (sub.plan) {
+    emit({
+      jsonrpc: '2.0',
+      method: 'turn/plan/updated',
+      params: { threadId: sub.threadId, turnId: sub.turnId, plan: sub.plan },
+    });
+  }
+  if (sub.thought) {
+    emit({
+      jsonrpc: '2.0',
+      method: 'item/reasoning/summaryTextDelta',
+      params: {
+        threadId: sub.threadId,
+        turnId: sub.turnId,
+        itemId: 'sub_reason',
+        delta: sub.thought,
+      },
+    });
+    emit({
+      jsonrpc: '2.0',
+      method: 'item/completed',
+      params: {
+        threadId: sub.threadId,
+        turnId: sub.turnId,
+        item: { id: 'sub_reason', type: 'reasoning', summary: [sub.thought] },
+      },
+    });
+  }
+  if (sub.fileChange) {
+    await runAction(
+      sub.threadId,
+      sub.turnId,
+      {
+        kind: 'fileChange',
+        id: sub.fileChange.itemId,
+        changes: [
+          {
+            path: sub.fileChange.path,
+            ...(sub.fileChange.diff ? { diff: sub.fileChange.diff } : {}),
+          },
+        ],
+      },
+      sub.fileChange.itemId,
+    );
+  }
+  if (sub.autonomousCommand) {
+    await runAction(
+      sub.threadId,
+      sub.turnId,
+      {
+        kind: 'command',
+        id: sub.autonomousCommand.itemId,
+        command: sub.autonomousCommand.command,
+        skipApproval: true,
+      },
+      sub.autonomousCommand.itemId,
+    );
+  }
+  if (sub.usage) {
+    emit({
+      jsonrpc: '2.0',
+      method: 'thread/tokenUsage/updated',
+      params: {
+        threadId: sub.threadId,
+        turnId: sub.turnId,
+        tokenUsage: {
+          total: sub.usage,
+          last: sub.usage,
+        },
+      },
+    });
+  }
+  if (sub.reply) {
+    emit({
+      jsonrpc: '2.0',
+      method: 'item/agentMessage/delta',
+      params: { threadId: sub.threadId, turnId: sub.turnId, itemId: 'msg_1', delta: sub.reply },
+    });
+    emit({
+      jsonrpc: '2.0',
+      method: 'item/completed',
+      params: {
+        threadId: sub.threadId,
+        turnId: sub.turnId,
+        item: { id: 'msg_1', type: 'agentMessage', text: sub.reply },
+      },
+    });
+  }
+  if (!sub.keepRunning) {
+    const status = sub.status ?? 'completed';
+    emit({
+      jsonrpc: '2.0',
+      method: 'turn/completed',
+      params: {
+        threadId: sub.threadId,
+        turn: {
+          id: sub.turnId,
+          status,
+          ...(sub.errorMessage ? { error: { message: sub.errorMessage } } : {}),
+        },
+      },
+    });
+  }
+}
+
 async function runTurn(threadId: string, turnId: string) {
   emit({ jsonrpc: '2.0', method: 'turn/started', params: { threadId, turn: { id: turnId } } });
 
   for (let i = 0; i < (scenario.actions ?? []).length; i++) {
     if (interrupted) break;
-    const act = scenario.actions![i]!;
-    const itemId = act.id ?? `item_${i + 1}`;
-    if (act.kind === 'command') {
-      emit({
-        jsonrpc: '2.0',
-        method: 'item/started',
-        params: {
-          item: {
-            id: itemId,
-            type: 'commandExecution',
-            command: act.command ?? 'echo hi',
-            cwd: act.cwd ?? process.cwd(),
-            ...(act.commandActions ? { commandActions: act.commandActions } : {}),
-            status: 'inProgress',
-          },
-        },
-      });
-      let accepted = true;
-      if (!act.skipApproval) {
-        const res = await sendServerRequest('item/commandExecution/requestApproval', {
-          kind: 'command',
-          threadId,
-          turnId,
-          itemId,
-          startedAtMs: Date.now(),
-          environmentId: null,
-          command: act.command ?? 'echo hi',
-          cwd: act.cwd ?? process.cwd(),
-          ...(act.reason ? { reason: act.reason } : {}),
-          ...(act.networkApprovalContext
-            ? { networkApprovalContext: act.networkApprovalContext }
-            : {}),
-          ...(act.additionalPermissions
-            ? { additionalPermissions: act.additionalPermissions }
-            : {}),
-        });
-        (recorded['approvals'] as unknown[]).push({ kind: 'command', itemId, res });
-        saveRecord();
-        accepted = res['decision'] === 'accept';
-      }
-      emit({
-        jsonrpc: '2.0',
-        method: 'item/completed',
-        params: {
-          item: {
-            id: itemId,
-            type: 'commandExecution',
-            command: act.command ?? 'echo hi',
-            cwd: act.cwd ?? process.cwd(),
-            ...(act.commandActions ? { commandActions: act.commandActions } : {}),
-            status: accepted ? 'completed' : 'declined',
-            aggregatedOutput: accepted ? 'ok' : 'denied',
-          },
-        },
-      });
-    } else if (act.kind === 'fileChange') {
-      emit({
-        jsonrpc: '2.0',
-        method: 'item/started',
-        params: {
-          item: {
-            id: itemId,
-            type: 'fileChange',
-            changes: act.changes ?? [],
-            status: 'inProgress',
-          },
-        },
-      });
-      let accepted = true;
-      if (!act.skipApproval) {
-        const res = await sendServerRequest('item/fileChange/requestApproval', {
-          threadId,
-          turnId,
-          itemId,
-          startedAtMs: Date.now(),
-          reason: act.reason ?? null,
-          grantRoot: act.grantRoot ?? null,
-        });
-        (recorded['approvals'] as unknown[]).push({ kind: 'fileChange', itemId, res });
-        saveRecord();
-        accepted = res['decision'] === 'accept';
-      }
-      emit({
-        jsonrpc: '2.0',
-        method: 'item/completed',
-        params: {
-          item: {
-            id: itemId,
-            type: 'fileChange',
-            changes: act.changes ?? [],
-            status: accepted ? 'completed' : 'declined',
-          },
-        },
-      });
-    } else if (act.kind === 'permissions') {
-      const res = await sendServerRequest('item/permissions/requestApproval', {
+    await runAction(threadId, turnId, scenario.actions![i]!, `item_${i + 1}`);
+  }
+
+  if (scenario.emitInterleavedUsage) {
+    emit({
+      jsonrpc: '2.0',
+      method: 'thread/tokenUsage/updated',
+      params: {
         threadId,
         turnId,
-        itemId,
-        reason: act.reason ?? 'network access',
-        permissions: act.permissions ?? { network: { enabled: true } },
-      });
-      (recorded['approvals'] as unknown[]).push({ kind: 'permissions', itemId, res });
-      saveRecord();
+        tokenUsage: {
+          total: { inputTokens: 100, cachedInputTokens: 20, outputTokens: 30 },
+          last: { inputTokens: 100, cachedInputTokens: 20, outputTokens: 30 },
+        },
+      },
+    });
+  }
+
+  for (const sub of scenario.subagents ?? []) {
+    if (interrupted) break;
+    await runSubagent(sub);
+  }
+
+  if (scenario.strayMainTurnCompletedId && !interrupted) {
+    emit({
+      jsonrpc: '2.0',
+      method: 'turn/completed',
+      params: {
+        threadId,
+        turn: { id: scenario.strayMainTurnCompletedId, status: 'completed' },
+      },
+    });
+  }
+
+  if (scenario.emitInterleavedUsage && !interrupted) {
+    // Re-emit identical main thread total after subagent usage to test per-thread dedup,
+    // then emit a second main call.
+    emit({
+      jsonrpc: '2.0',
+      method: 'thread/tokenUsage/updated',
+      params: {
+        threadId,
+        turnId,
+        tokenUsage: {
+          total: { inputTokens: 100, cachedInputTokens: 20, outputTokens: 30 },
+          last: { inputTokens: 100, cachedInputTokens: 20, outputTokens: 30 },
+        },
+      },
+    });
+    emit({
+      jsonrpc: '2.0',
+      method: 'thread/tokenUsage/updated',
+      params: {
+        threadId,
+        turnId,
+        tokenUsage: {
+          total: { inputTokens: 250, cachedInputTokens: 70, outputTokens: 80 },
+          last: { inputTokens: 150, cachedInputTokens: 50, outputTokens: 50 },
+        },
+      },
+    });
+  }
+
+  if (scenario.postSubagentActions && !interrupted) {
+    // Yield briefly so a buggy client that mistakenly closed stdin on subagent `turn/completed`
+    // would already have killed this server before post-subagent work runs.
+    await new Promise((r) => setTimeout(r, 40));
+    for (let i = 0; i < scenario.postSubagentActions.length; i++) {
+      if (interrupted) break;
+      await runAction(threadId, turnId, scenario.postSubagentActions[i]!, `post_item_${i + 1}`);
     }
+  }
+
+  if (scenario.mainPlan && !interrupted) {
+    emit({
+      jsonrpc: '2.0',
+      method: 'turn/plan/updated',
+      params: { threadId, turnId, plan: scenario.mainPlan },
+    });
+  }
+
+  if (scenario.mainThought && !interrupted) {
+    emit({
+      jsonrpc: '2.0',
+      method: 'item/reasoning/summaryTextDelta',
+      params: { threadId, turnId, itemId: 'main_reason', delta: scenario.mainThought },
+    });
+    emit({
+      jsonrpc: '2.0',
+      method: 'item/completed',
+      params: {
+        threadId,
+        turnId,
+        item: { id: 'main_reason', type: 'reasoning', summary: [scenario.mainThought] },
+      },
+    });
   }
 
   if (scenario.hang && !interrupted) {
@@ -256,7 +501,7 @@ async function runTurn(threadId: string, turnId: string) {
   emit({
     jsonrpc: '2.0',
     method: 'item/completed',
-    params: { item: { id: 'msg_1', type: 'agentMessage', text: reply } },
+    params: { threadId, turnId, item: { id: 'msg_1', type: 'agentMessage', text: reply } },
   });
   emit({
     jsonrpc: '2.0',
