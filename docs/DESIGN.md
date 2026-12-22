@@ -65,7 +65,7 @@ No left sidebar. Conversation sits centered in the full viewport. The frameless 
 - **Click or `Cmd/Ctrl+K`** unfolds the **hub** in place (about 520px, `shadow.overlay`), without tabs and without a Settings gear. It holds, in this order:
   1. Live search over tasks, chat, reports, routines and settings.
   2. The offline notice, only when disconnected.
-  3. Needs you.
+  3. Needs you. Approvals, questions, reviews and CI failures each keep a row; when more than two other GitHub notices wait, they share one row that opens Needs you. Rows are separated by hairlines and marked with the amber dot, never an amber fill.
   4. In progress: every running task, never cut short.
   5. 例行: each routine's latest conclusion. Unread ones come first and are never cut short, read ones fill up to four rows, a failure is red with its reason, and 全部例行 leads to Settings → Routines.
   6. Recent ended tasks: four at first, ten more with each press of 显示更早的.
@@ -74,8 +74,9 @@ No left sidebar. Conversation sits centered in the full viewport. The frameless 
 
 **Full pages**
 
-- A task page is one column at reading width, with `‹ 对话` in the top bar and a compact header: status, title, one line of metadata and, when there are artifacts, a quiet toggle. The artifact workbench (section 4) opens beside the stream.
-- Settings is a section list beside a pane at reading width, with the same way back.
+- A task page is one column at reading width, with `‹ 对话` in the top bar and a compact header: the title, then one line of metadata (section 4). The artifact workbench (section 4) opens beside the stream.
+- Needs you is one column at reading width: what waits for approval first, then other items, then GitHub (five rows, the rest folded), then work in progress and recent results. Its heading has no count, since the anchor's badge has it.
+- Settings is a section list beside a pane at reading width, with the same way back. Lists in the pane are hairline rows without a card around them, with details behind one control. On a phone, each row of the settings list has its current value at the right.
 
 #### Phone
 
@@ -102,7 +103,7 @@ Approval cards are the product's most important component. They follow one anato
 3. **Preview:** the exact content or change: the comment text, the diff summary, the command. Never replace confirm-floor content with a summary; long previews collapse cleanly by default with a one-tap expand toggle so the decision buttons stay in view while the complete exact text remains inspectable.
 4. **Why it asks:** one short reason: "Crosses the workspace boundary", "Sends on your behalf", "Doesn't match what you asked for".
 5. **Effect:** whether it can be undone, shown as a fixed mark and word, not color alone.
-6. **Who:** the task and runtime that asked, as a quiet line under the preview. On that task's own page, the runtime alone.
+6. **Who:** the task and runtime that asked and how long it has waited, as a quiet line under the preview. On that task's own page, the runtime alone.
 7. **Answers:** once / for this task / always / deny. Confirm-floor cards never offer "always". "Ask a question" sits apart from the answers.
 
 ### Layout of the answers
@@ -110,10 +111,10 @@ Approval cards are the product's most important component. They follow one anato
 - **Approve once** (primary, wider) and **Deny** sit side by side. On a phone, a card that also offers **Edit** gives the primary button its own row, with **Edit** and **Deny** side by side under it, since three labels do not fit one row without wrapping.
 - **For this task** and **Always** live behind a quiet "More ways to allow" disclosure; on phones, behind a "More" button.
 - **Ask a question** is a text link on the same line as the disclosure. Where they fit, both sit at the far end of the answers' row, apart from the answers; on a phone they take the row below.
-- The title uses the heading size in semibold. The effect (step 5) sits right under it as marks, not at the bottom of the card.
+- The title uses the heading size in semibold. The effect (step 5) sits right under it as marks, not at the bottom of the card. The card is a plain hairline card without a colored band, frame or fill; the marks carry the warning.
 - **Where** and **why** (steps 2 and 4) share one line above the preview, so the preview stands out. Their labels, and the preview's, are for screen readers only.
-- The preview uses the code face, except editable content, which is text written for people and uses the text face.
-- **Confirm-floor cards** carry a fixed mark: a lock icon and "<kind> · confirm every time" (公开发布 · 每次都要确认), outlined in the needs-you color. Their exact content is inspectable in full (collapsing cleanly with one-tap expand when long); their answers are confirm, edit and deny.
+- The preview uses the code face, except editable content, which is text written for people and uses the text face at reading size. What it replies to is a quiet quote above it. A push shows its command, its commits and every file it changes, counting only what the commits carry.
+- **Confirm-floor cards** carry a fixed mark: a lock icon and "<kind> · confirm every time" (公开发布 · 每次都要确认), outlined in the needs-you color. Their exact content is inspectable in full (collapsing cleanly with one-tap expand when long); their answers are confirm, edit and deny. The confirm button names the act: 确认发布, 确认发送, 确认付款, otherwise 确认并执行.
 
 ### States
 
@@ -137,7 +138,7 @@ Approval cards are the product's most important component. They follow one anato
 
 - **One status vocabulary everywhere:** Queued, Working, Needs you, Done, Failed, Stopped. No synonyms. Stopping a follow-up turn on an already completed task marks only that turn as stopped and keeps the task's overall status as Done so delivered work is never masked as Stopped.
 - **Active work comes first.** Wherever tasks are listed (the hub, the Left Desk, search), active tasks sit above ended ones, without adding count badges outside Needs you.
-- **A task row says each fact once:** the title with one short time beside it (how long it has run, or when it ended), then the current step or result, then one quiet line. The status word is left out only when a waiting task's step already says what it waits for; screen readers still hear it. How long an ended task took, and its turns, are on its page.
+- **A task row says each fact once:** the title with one short time beside it (how long it has run, or when it ended), then the current step or result, then one quiet line. The status word is left out only when a waiting task's step already says what it waits for, or when the running time beside it says the task is at work; screen readers still hear it. How long an ended task took, and its turns, are on its page.
 - **A task reads like a conversation.** Its turns form one stream, in order, whatever the status, with the same calm grammar as Conversation:
   - The first request and every follow-up are right-aligned user bubbles. The first has a quiet line above it with where it came from and when.
   - The worker's answer is plain prose without a bubble, streaming with the accent caret, with a quiet copy action once settled.
@@ -156,7 +157,7 @@ Approval cards are the product's most important component. They follow one anato
   A task in `watching` shows a quiet line about what it waits for instead, without amber.
 - **Queued instructions** are slightly muted user bubbles at the end of the stream, with "run now" and "cancel" as inline links. No dashed boxes, no mode toolbar.
 - **The composer** is fixed at the bottom, the same single box as in Conversation, without pickers for model or thinking.
-- **The header line stays short.** It names the worker (with a note on its sandbox when that matters), the approval mode as `审批方式`, and token usage, which expands in place. It leaves out what is ordinary: that the workspace is writable, how the start was approved, counts of allowed steps, and that the workspace is kept. The workspace appears only when it was cleaned up or holds changes that exist nowhere else.
+- **The header line stays short.** It has the status, the worker, the time, the steps and **详情**, which expands in place to the repository, the branch, a note on the worker's sandbox when that matters, the approval mode as `审批方式`, and token usage. It leaves out what is ordinary: that the workspace is writable, how the start was approved, counts of allowed steps, and that the workspace is kept. The workspace appears only when it was cleaned up or holds changes that exist nowhere else, and then on the line itself, not behind 详情.
 - **Live progress stays readable.** Never let streaming output push the reader's place around. Scrolling past the task title reveals a quiet sticky compact bar with status mark, truncated title, and (on desktop when artifacts exist) the quiet artifact workbench toggle—never a duplicate back link or stop button.
 - **Live means visible.** A task in progress shows its current step and the elapsed time of the active turn wherever it appears, with a thin progress bar when progress is known. A working task's mark is a ring; one that needs you has a filled needs-you dot. An ended task shows when it ended, and on its page how long it took.
 - **One card per task in the conversation.** The start card, the live card and the result card are the same card in turn, and it does not move. Its metadata line names the worker and the start time. Up to two earlier rounds keep one muted line each above the latest conclusion. There are no separate notices about a proposal being settled or a task being started.
@@ -165,8 +166,8 @@ Approval cards are the product's most important component. They follow one anato
 - **Before an assistant reply has text,** or while a tool runs, `QuokkaEatingMark` stands in for it (section 11).
 - **Sends feel instant.** The person's message appears at once with a quiet "delivered" mark; the assistant's reply streams in with a caret. No spinner for anything local.
 - **Stop lives with Send on web and desktop.** While a task runs or waits on an approval and the draft is empty, the round button on the right of the composer is a filled square (`■`, `text.primary` on `surface.card`) that stops at once, without a second step. Typing or attaching something turns it into Send (`↑`, which queues), with the interrupt verb beside it. A task in `pending-next` has nothing to stop. The phone app keeps Stop in the task page's top bar instead, where a second tap confirms it.
-- **Changes and outputs open without modals.** Changes, output files and read sources appear in the stream as quiet **inline artifact cards**, with the file count, the `diff.added` / `diff.removed` totals and chips that jump to a file or source.
-  - **Desktop:** a card, a chip or the header toggle opens a wide split workbench (about 54–56%) beside the stream, with file tabs. `+ 提问` on a hovered line quotes it into the composer.
+- **Changes and outputs open without modals.** Changes, output files and read sources appear in the stream as quiet **inline artifact cards**, with the file count, the `diff.added` / `diff.removed` totals and chips that jump to a file or source. While an approval waits below, the changes are one line, so the approval stands out.
+  - **Desktop:** a card, a chip or the sticky bar's toggle opens a wide split workbench (about 54–56%) beside the stream, with file tabs. `+ 提问` on a hovered line quotes it into the composer.
   - **The 420px panel and phones:** the same content opens in place (`‹ 返回进展`), and the composer stays live.
   - New Markdown files open as a preview, with `源码 | 预览` to switch. Diffs of prose files wrap instead of scrolling sideways.
   - Output files get their own card only when there is no diff to show them. For a task without a repository its last row has **打开文件夹** (only in the desktop app on the same computer) and **全部下载**. A file link in the worker's prose opens the same view.

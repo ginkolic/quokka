@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { ApprovalGate } from '../src/approvals/gate.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { acpRuntime } from '../src/tasks/acp-worker.ts';
-import { pushFingerprint, pushRefspec } from '../src/tasks/workspace.ts';
+import { pushFingerprint, pushRefspec, pushStat } from '../src/tasks/workspace.ts';
 import { tempDir } from './helpers.ts';
 
 const agentScript = fileURLToPath(new URL('./fixtures/fake-acp-agent.ts', import.meta.url));
@@ -196,6 +196,21 @@ test('a push config change after the card is raised voids the approval', async (
   const done = (await running.tasks.settled(task.id))!;
   assert.notEqual(done.pushState, 'pushed');
   assert.equal(git(origin, 'branch', '--list'), '', 'nothing was pushed');
+});
+
+test('the push card counts only what the commits carry', async (t) => {
+  const { repo } = repository(t);
+  const ws = worktree(t, repo);
+  const base = git(ws, 'rev-parse', 'HEAD');
+  writeFileSync(join(ws, 'done.txt'), 'one\ntwo\n');
+  git(ws, 'add', '.');
+  git(ws, 'commit', '-qm', 'add done');
+  const head = git(ws, 'rev-parse', 'HEAD');
+  writeFileSync(join(ws, 'README.md'), '# not committed\n');
+  const stat = await pushStat(ws, base, head);
+  assert.match(stat, /done\.txt/);
+  assert.match(stat, /1 file changed, 2 insertions/);
+  assert.doesNotMatch(stat, /README/, 'work that will not be pushed is not counted');
 });
 
 test('a configured push refspec is what the card shows and what runs', async (t) => {

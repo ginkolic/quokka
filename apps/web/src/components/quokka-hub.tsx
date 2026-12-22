@@ -4,6 +4,7 @@
 //   signed out; the single NeedsYouCount badge is passed from app.tsx so only one count badge
 //   exists in the entire web app.
 import {
+  approvalRuntimeLabel,
   dismissItem,
   ended,
   groupTasks,
@@ -40,6 +41,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
+import { floorKind } from './approval-card.tsx';
 import { BrandMark, QuokkaEatingMark } from './brand-mark.tsx';
 import { StatusMark } from './task-parts.tsx';
 import { Alert, Button, WorkingRing } from './ui.tsx';
@@ -117,7 +119,11 @@ function itemLabel(item: NeedsYouItem, approvals: Record<string, Approval>): str
 
 function itemSubline(item: NeedsYouItem, approvals: Record<string, Approval>): string {
   const approval = item.approvalId ? approvals[item.approvalId] : undefined;
-  if (approval) return approval.where || approval.why;
+  if (approval)
+    return t('task.p4.approvalMeta', {
+      effect: approval.confirmFloor ? floorKind(approval) : approvalRuntimeLabel(approval),
+      why: t(approval.reversible ? 'approval.reversible' : 'approval.irreversible'),
+    });
   return item.why || '';
 }
 
@@ -196,7 +202,7 @@ function HubNoticeRow({
   };
   return (
     <li className="flex flex-col gap-1">
-      <div className="flex min-h-11 items-center gap-2 rounded-row bg-status-needs-you-soft pr-2 transition-colors hover:bg-surface-sunken">
+      <div className="flex min-h-11 items-center gap-2 rounded-row pr-2 transition-colors hover:bg-surface-sunken">
         <button
           type="button"
           onClick={onOpen}
@@ -299,7 +305,15 @@ function HubOverviewBody({
   const [earlier, setEarlier] = useState(0);
   const maxEnded = compact ? 2 : 4 + earlier;
 
-  const shownNeeds = items.slice(0, maxNeedsYou);
+  // Approvals, questions, reviews and CI failures keep their own row; the other GitHub
+  // notifications share one, so they never push those out of the hub.
+  const grouped = items.filter(
+    (item) =>
+      item.source === 'github' && !item.approvalId && !item.taskId && item.action !== 'fix-ci',
+  );
+  const groupGithub = !compact && grouped.length > 2;
+  const single = groupGithub ? items.filter((item) => !grouped.includes(item)) : items;
+  const shownNeeds = single.slice(0, maxNeedsYou);
   // The full hub lists every running task: there is no separate task list to fall back on.
   const shownRunning = compact ? runningTasks.slice(0, 2) : runningTasks;
   // Every unread report has its row; read ones only fill up to the usual four.
@@ -347,10 +361,10 @@ function HubOverviewBody({
     <div className="flex flex-col gap-3">
       <HubOfflineNotice connection={state.connection} onNavigate={onClose} />
 
-      {shownNeeds.length > 0 && (
+      {items.length > 0 && (
         <section aria-label={t('shell.hub.needsYou')} className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-caption font-medium text-text-muted">
+            <span className="text-secondary font-semibold text-text-secondary">
               {t('shell.hub.needsYou')}
             </span>
             {showAllNeedsLink && (
@@ -360,14 +374,14 @@ function HubOverviewBody({
                   onClose();
                   onLinkClick('today', currentPlace)(event);
                 }}
-                className="inline-flex items-center gap-0.5 text-caption font-medium text-text-secondary transition-colors hover:text-text-primary"
+                className="-my-2 inline-flex min-h-11 items-center gap-0.5 text-secondary font-medium text-text-secondary transition-colors hover:text-text-primary"
               >
                 <span>{t('shell.hub.allNeedsYou')}</span>
                 <CaretRight aria-hidden size={12} />
               </a>
             )}
           </div>
-          <ul className="flex flex-col gap-1">
+          <ul className="flex flex-col divide-y divide-line">
             {shownNeeds.map((item) => {
               const title = itemLabel(item, state.approvals);
               const sub = itemSubline(item, state.approvals);
@@ -388,7 +402,7 @@ function HubOverviewBody({
                   <button
                     type="button"
                     onClick={() => openNeedsItem(item)}
-                    className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-row bg-status-needs-you-soft px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
+                    className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-row px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
                   >
                     <span
                       aria-hidden
@@ -402,14 +416,31 @@ function HubOverviewBody({
                         <span className="truncate text-caption text-text-secondary">{sub}</span>
                       )}
                     </span>
-                    <span className="inline-flex shrink-0 items-center gap-0.5 text-caption font-medium text-status-needs-you">
-                      <span>{t('shell.hub.decideNow')}</span>
-                      <CaretRight aria-hidden size={12} />
+                    <span className="shrink-0 text-caption text-text-muted tabular-nums">
+                      {relativeTime(item.createdAt, now)}
                     </span>
                   </button>
                 </li>
               );
             })}
+            {groupGithub && (
+              <li>
+                <a
+                  href={PATHS.today}
+                  onClick={(event) => {
+                    onClose();
+                    onLinkClick('today', currentPlace)(event);
+                  }}
+                  className="flex min-h-11 w-full items-center gap-3 rounded-row px-3 py-2 transition-colors hover:bg-surface-sunken"
+                >
+                  <span aria-hidden className="size-2 shrink-0 rounded-full bg-status-needs-you" />
+                  <span className="min-w-0 flex-1 truncate text-secondary font-semibold text-text-primary">
+                    {t('shell.hub.moreGithub', { count: grouped.length })}
+                  </span>
+                  <CaretRight aria-hidden size={14} className="shrink-0 text-text-muted" />
+                </a>
+              </li>
+            )}
           </ul>
         </section>
       )}
@@ -417,11 +448,11 @@ function HubOverviewBody({
       {shownRunning.length > 0 && (
         <section aria-label={t('shell.hub.inProgress')} className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-caption font-medium text-text-muted">
+            <span className="text-secondary font-semibold text-text-secondary">
               {t('shell.hub.inProgress')}
             </span>
           </div>
-          <ul className="flex flex-col gap-0.5">
+          <ul className="flex flex-col divide-y divide-line">
             {shownRunning.map((task) => {
               const step = taskLine(task) || t(`task.status.${task.status}`);
               const when = taskRowTime(task, now).short;
@@ -455,7 +486,9 @@ function HubOverviewBody({
       {shownReports.length > 0 && (
         <section aria-label={t('nav.routines')} className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-caption font-medium text-text-muted">{t('nav.routines')}</span>
+            <span className="text-secondary font-semibold text-text-secondary">
+              {t('nav.routines')}
+            </span>
             {!compact && (
               <a
                 href={PATHS.routines}
@@ -463,14 +496,14 @@ function HubOverviewBody({
                   onClose();
                   onLinkClick('routines', currentPlace)(event);
                 }}
-                className="inline-flex items-center gap-0.5 text-caption font-medium text-text-secondary transition-colors hover:text-text-primary"
+                className="-my-2 inline-flex min-h-11 items-center gap-0.5 text-secondary font-medium text-text-secondary transition-colors hover:text-text-primary"
               >
                 <span>{t('shell.hub.allRoutines')}</span>
                 <CaretRight aria-hidden size={12} />
               </a>
             )}
           </div>
-          <ul className="flex flex-col gap-0.5">
+          <ul className="flex flex-col divide-y divide-line">
             {shownReports.map((routine) => (
               <HubReportRow
                 key={routine.id}
@@ -491,14 +524,14 @@ function HubOverviewBody({
         (shownNeeds.length === 0 && shownRunning.length === 0 && shownReports.length === 0)) && (
         <section aria-label={t('shell.hub.recentEnded')} className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-caption font-medium text-text-muted">
+            <span className="text-secondary font-semibold text-text-secondary">
               {t('shell.hub.recentEnded')}
             </span>
           </div>
           {shownEnded.length === 0 ? (
             <p className="px-3 py-2 text-secondary text-text-muted">{t('shell.hub.emptyTasks')}</p>
           ) : (
-            <ul className="flex flex-col gap-0.5">
+            <ul className="flex flex-col divide-y divide-line">
               {shownEnded.map((task) => {
                 const line = taskLine(task) || t(`task.status.${task.status}`);
                 const when = relativeTime(task.updatedAt, now);

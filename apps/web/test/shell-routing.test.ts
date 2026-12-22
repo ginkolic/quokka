@@ -501,6 +501,51 @@ describe('desktop rail, BackLink, and search overlay', () => {
     assert.ok(desk.includes(t('shell.hub.allRoutines')));
   });
 
+  test('the hub keeps approvals and CI failures apart and groups the other GitHub notices', () => {
+    const at = '2026-12-01T10:00:00Z';
+    const notice = (id: string, extra = {}) => ({
+      id,
+      kind: 'event' as const,
+      title: `通知 ${id}`,
+      why: 'acme/web',
+      createdAt: at,
+      source: 'github',
+      ...extra,
+    });
+    const render = (items: ReturnType<typeof notice>[]) =>
+      renderToStaticMarkup(
+        createElement(hubMod.PhoneLeftDesk, {
+          open: true,
+          state: {
+            items,
+            approvals: {},
+            settled: {},
+            tasks: [],
+            assistant: undefined,
+            routines: [],
+            settings: undefined,
+            connection: 'live' as const,
+          },
+          now: Date.parse('2026-12-01T10:05:00Z'),
+          currentPlace: 'chat',
+          onClose: () => {},
+        }),
+      );
+    const many = render([
+      notice('a'),
+      notice('b'),
+      notice('c'),
+      notice('ci', { action: 'fix-ci' }),
+    ]);
+    assert.ok(many.includes('通知 ci'));
+    assert.ok(!many.includes('通知 a'));
+    assert.ok(many.includes(t('shell.hub.moreGithub', { count: 3 })));
+
+    const few = render([notice('a'), notice('b')]);
+    assert.ok(few.includes('通知 a') && few.includes('通知 b'));
+    assert.ok(!few.includes(t('shell.hub.moreGithub', { count: 2 })));
+  });
+
   test('the hub lists every running task, since there is no task list to fall back on', () => {
     const tasks = Array.from({ length: 7 }, (_, i) => makeTask(`t-${i}`, { title: `进行中 ${i}` }));
     const deskHtml = renderToStaticMarkup(

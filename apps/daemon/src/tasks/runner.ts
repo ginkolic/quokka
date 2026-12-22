@@ -107,7 +107,6 @@ import {
   collectNewWorkspaceImages,
   commitLog,
   commitsSince,
-  diffStat,
   ensureQuokkaGitExcluded,
   ensureWorkspaceBranch,
   extractWorkspaceMarkdownImagePaths,
@@ -125,6 +124,7 @@ import {
   pushBranch,
   pushFingerprint,
   pushRefspec,
+  pushStat,
   readStagedBriefReferences,
   readWorkspaceContextTaskIds,
   readWorkspaceSkillIds,
@@ -3615,8 +3615,8 @@ export class TaskRunner {
     }
     const refspec = await pushRefspec(workspace, branch);
     const head = await headCommit(workspace);
-    const log = await commitLog(workspace, baseCommit);
-    const stat = await diffStat(workspace, baseCommit);
+    const log = await commitLog(workspace, baseCommit, head);
+    const stat = await pushStat(workspace, baseCommit, head);
     const plain = refspec === `refs/heads/${branch}:refs/heads/${branch}`;
     const command = `git push origin ${plain ? branch : refspec}`;
     const preview = [command, log, stat].filter(Boolean).join('\n\n');
@@ -3795,8 +3795,8 @@ export class TaskRunner {
     const sections: string[] = [];
     for (const c of candidates) {
       const plain = c.refspec === `refs/heads/${c.branch}:refs/heads/${c.branch}`;
-      const log = await commitLog(c.path, c.repo.baseCommit!);
-      const stat = await diffStat(c.path, c.repo.baseCommit!);
+      const log = await commitLog(c.path, c.repo.baseCommit!, c.head);
+      const stat = await pushStat(c.path, c.repo.baseCommit!, c.head);
       sections.push(
         [`## ${c.repo.name}`, `git push origin ${plain ? c.branch : c.refspec}`, log, stat]
           .filter(Boolean)

@@ -194,7 +194,8 @@ describe('Phase 5: Routines and Reports', () => {
     assert.ok(beforeHtml.includes(t('nav.routines')));
     assert.ok(beforeHtml.includes(t('routines.p5.newIssue')));
     assert.ok(beforeHtml.includes('榜单没有新面孔，diagram-design 一天升了 5 位'));
-    assert.ok(beforeHtml.includes('和昨天比，6 个项目的名次变了'));
+    // One line per routine: the rest of the report is on its own page.
+    assert.ok(!beforeHtml.includes('和昨天比，6 个项目的名次变了'));
     // Failed routine displays reason and secondary "立即运行" button.
     assert.ok(beforeHtml.includes(t('routines.p5.failedPrefix', { reason: '网络连接中断' })));
     assert.ok(beforeHtml.includes(`>${t('routines.runNow')}<`));
