@@ -18,9 +18,12 @@ import {
   SessionResumeError,
   type WorkerAction,
   type WorkerStep,
+  type WorkerStreamDelta,
   type WorkerTurn,
+  type WorkerUsageSample,
   type WorkspaceAuditEntry,
 } from '../src/tasks/worker.ts';
+import type { RawPlanEntry } from '../src/tasks/research.ts';
 import { tempDir } from './helpers.ts';
 
 const fakeCodexScript = fileURLToPath(
@@ -671,4 +674,163 @@ test('daemon Auto mode audits Codex sandbox-autonomous commands and switching it
     rec2.requests.find((r) => r.method === 'turn/start')!.params['approvalPolicy'],
     'untrusted',
   );
+});
+
+test('runCodexTurn isolates subagent turn/completed, text, thoughts, plan, and usage while keeping app-server alive', async (t: TestContext) => {
+  const dir = tempDir(t);
+  const ws = join(dir, 'ws');
+  mkdirSync(ws, { recursive: true });
+  const recordFile = join(dir, 'record-subagent.json');
+
+  const deltas: WorkerStreamDelta[] = [];
+  const plans: (readonly RawPlanEntry[])[] = [];
+  const usages: WorkerUsageSample[] = [];
+  const workspaceAudits: WorkspaceAuditEntry[] = [];
+
+  const cfg = fakeCodexConfig({
+    recordFile,
+    reply: 'Main turn finished after subagents.',
+    mainThought: 'Main reasoning summary.',
+    mainPlan: [{ step: 'Main plan step', status: 'in_progress' }],
+    emitInterleavedUsage: true,
+    strayMainTurnCompletedId: 'turn_other',
+    actions: [
+      {
+        kind: 'fileChange',
+        id: 'item_1',
+        changes: [{ path: join(ws, 'src', 'main.ts'), diff: '+export const main = 1;' }],
+      },
+    ],
+    subagents: [
+      {
+        threadId: 'thr_sub_1',
+        turnId: 'turn_sub_1',
+        plan: [{ step: 'Subagent internal step', status: 'in_progress' }],
+        thought: 'Subagent hidden thought.',
+        // Reuse item_1 to confirm subagent item state does not collide with main thread item_1.
+        fileChange: {
+          itemId: 'item_1',
+          path: join(ws, 'src', 'sub.ts'),
+          diff: '+export const sub = 1;',
+        },
+        autonomousCommand: { itemId: 'sub_cmd_1', command: 'pnpm lint' },
+        usage: { inputTokens: 60, cachedInputTokens: 10, outputTokens: 20 },
+        reply: 'Subagent 1 finished.',
+        status: 'completed',
+      },
+      {
+        threadId: 'thr_sub_2',
+        // Even if a subagent reuses the same turnId ('turn_1') and fails, it must not terminate the main turn.
+        turnId: 'turn_1',
+        reply: 'Subagent 2 failed.',
+        status: 'failed',
+        errorMessage: 'subagent boom',
+      },
+    ],
+    postSubagentActions: [{ kind: 'command', id: 'post_cmd_1', command: 'pnpm test' }],
+  });
+
+  const h = makeTurn(ws, () => true, {
+    onDelta: (delta) => deltas.push(delta),
+    onPlan: (entries) => plans.push(entries),
+    onUsage: (sample) => usages.push(sample),
+    recordWorkspaceAudit: (entry) => workspaceAudits.push(entry),
+  });
+
+  const res = await runCodexTurn(cfg, h.turn);
+
+  // Main turn completed only after post-subagent work ran; subagent completed/failed events did not close app-server.
+  assert.equal(res.stopReason, 'end_turn');
+  assert.equal(res.text, 'Main turn finished after subagents.');
+
+  // Main action, subagent fileChange approval (with accurate diff), and post-subagent command all ran and settled cleanly.
+  assert.equal(h.asked.length, 3);
+  assert.equal(h.asked[0]!.tool, 'codex.file_change');
+  assert.match(h.asked[0]!.preview ?? '', /export const main = 1/);
+  assert.equal(h.asked[1]!.tool, 'codex.file_change');
+  assert.match(h.asked[1]!.preview ?? '', /export const sub = 1/);
+  assert.equal(h.asked[2]!.tool, 'codex.command');
+  assert.equal(h.asked[2]!.preview, 'pnpm test');
+  assert.deepEqual(h.settled, ['done', 'done', 'done']);
+
+  // Verify the fake app-server actually received approval for the post-subagent command (it was still alive).
+  const rec = JSON.parse(readFileSync(recordFile, 'utf8')) as {
+    approvals: { kind: string; threadId?: string; itemId: string; res: Record<string, unknown> }[];
+  };
+  assert.deepEqual(
+    rec.approvals.map((a) => [a.threadId, a.itemId, a.res['decision']]),
+    [
+      ['thr_test_1', 'item_1', 'accept'],
+      ['thr_sub_1', 'item_1', 'accept'],
+      ['thr_test_1', 'post_cmd_1', 'accept'],
+    ],
+  );
+
+  // Subagent text, thought, and plan must never leak into the main stream or steps.
+  assert.deepEqual(
+    deltas.filter((d) => d.kind === 'text').map((d) => d.delta),
+    ['Main turn finished after subagents.'],
+  );
+  assert.deepEqual(
+    deltas.filter((d) => d.kind === 'thought').map((d) => d.delta),
+    ['Main reasoning summary.'],
+  );
+  assert.deepEqual(
+    h.steps.filter((s) => s.kind === 'text').map((s) => s.detail),
+    ['Main turn finished after subagents.'],
+  );
+  assert.deepEqual(
+    h.steps.filter((s) => s.kind === 'thought').map((s) => s.detail),
+    ['Main reasoning summary.'],
+  );
+  assert.equal(plans.length, 1);
+  assert.equal(plans[0]![0]!.text, 'Main plan step');
+
+  // Subagent tool steps get thread-scoped IDs so they never overwrite main thread steps with the same itemId.
+  const toolIds = new Set(h.steps.filter((s) => s.kind === 'tool').map((s) => s.id));
+  assert.ok(toolIds.has('item_1'));
+  assert.ok(toolIds.has('thr_sub_1:item_1'));
+  assert.ok(toolIds.has('thr_sub_1:sub_cmd_1'));
+  assert.ok(toolIds.has('post_cmd_1'));
+
+  // Subagent sandbox-autonomous commands are still recorded in workspace audit.
+  assert.equal(workspaceAudits.length, 1);
+  assert.equal(workspaceAudits[0]!.scope, 'codex.command:pnpm lint');
+
+  // Per-thread usage deduplicates the repeated main snapshot after subagent usage and sums both threads cleanly.
+  assert.equal(usages.length, 1);
+  assert.equal(usages[0]!.input, 230);
+  assert.equal(usages[0]!.cacheRead, 80);
+  assert.equal(usages[0]!.output, 100);
+  assert.equal(usages[0]!.total, 410);
+  assert.equal(usages[0]!.calls, 3);
+});
+
+test('runCodexTurn sends turn/interrupt with main turnId even after a subagent emits turn/started', async (t: TestContext) => {
+  const dir = tempDir(t);
+  const ws = join(dir, 'ws');
+  mkdirSync(ws, { recursive: true });
+  const recordFile = join(dir, 'record-subagent-abort.json');
+
+  const controller = new AbortController();
+  const h = makeTurn(ws, () => true, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 150);
+
+  const res = await runCodexTurn(
+    fakeCodexConfig({
+      recordFile,
+      hang: true,
+      subagents: [{ threadId: 'thr_sub_active', turnId: 'turn_sub_99', keepRunning: true }],
+    }),
+    h.turn,
+  );
+  assert.equal(res.stopReason, 'cancelled');
+
+  const rec = JSON.parse(readFileSync(recordFile, 'utf8')) as {
+    requests: { method: string; params: Record<string, unknown> }[];
+  };
+  const interrupt = rec.requests.find((r) => r.method === 'turn/interrupt');
+  assert.ok(interrupt, 'expected turn/interrupt request');
+  assert.equal(interrupt.params['threadId'], 'thr_test_1');
+  assert.equal(interrupt.params['turnId'], 'turn_1');
 });

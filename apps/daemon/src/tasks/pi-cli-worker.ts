@@ -677,6 +677,7 @@ async function runPiSession(
       }
       return;
     }
+    if (!prompted) return;
     if (type === 'tool_execution_start') {
       const toolCallId = asString(record['toolCallId']);
       const toolName = asString(record['toolName']) ?? '';

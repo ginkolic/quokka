@@ -263,3 +263,25 @@ test('the model list leaves out the "default" alias and marks the model it stand
   );
   assert.match(claudeRuntime({ available: () => false }).unavailable!()!, /claude/);
 });
+
+test('subagent errors and stray subagent or foreign-session result events do not hijack the main turn', async (t) => {
+  const { run } = setup(t, {
+    reply: 'Main Claude answer.',
+    subagentError: 'rate_limit',
+    straySubagentResults: true,
+  });
+  assert.deepEqual(await run(), { stopReason: 'end_turn', text: 'Main Claude answer.' });
+
+  // A subagent's `rate_limit` error must not reclassify an unrelated main error as a rate limit.
+  const failed = setup(t, {
+    reply: 'generic failure',
+    subagentError: 'rate_limit',
+    result: { is_error: true, subtype: 'error_during_execution', errors: ['generic failure'] },
+  });
+  await assert.rejects(failed.run(), (err: unknown) => {
+    assert.ok(err instanceof Error);
+    assert.match(err.message, /generic failure/);
+    assert.equal(err.name, 'Error');
+    return true;
+  });
+});

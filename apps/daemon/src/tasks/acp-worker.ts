@@ -119,7 +119,7 @@ function isMethodNotFoundError(err: unknown): boolean {
 export interface TurnHooks {
   /** Whether the agent may go ahead. */
   permission(request: RequestPermissionRequest): Promise<boolean>;
-  update(update: SessionUpdate): void;
+  update(update: SessionUpdate, sessionId?: string): void;
 }
 
 export interface TurnResult {
@@ -447,6 +447,8 @@ export async function runAcpTurn(
   );
   let text = '';
   let lastText = '';
+  let activeSessionId: string | undefined;
+  let prompting = false;
   // While a session is being resumed, the agent replays its history as session updates (ACP
   // `session/load`). Those belong to earlier turns: they must not reach this turn's reply, steps,
   // plan, sources, audit records or usage. The flag stays up from the load request until this
@@ -473,26 +475,41 @@ export async function runAcpTurn(
       outcome: answerOption(params, await options.hooks.permission(params)),
     }))
     .onNotification('session/update', ({ params }) => {
-      if (replaying) return;
+      if (replaying || !prompting) return;
+      const updateSessionId =
+        typeof params.sessionId === 'string' && params.sessionId ? params.sessionId : undefined;
+      const isSubagent = Boolean(
+        updateSessionId && activeSessionId && updateSessionId !== activeSessionId,
+      );
       const update = params.update;
       const rawUpdate = update as unknown as Record<string, unknown>;
-      if (rawUpdate['sessionUpdate'] === 'usage_update' || rawUpdate['usage'] !== undefined) {
-        if (emitAcpUsage(rawUpdate['usage'] ?? rawUpdate)) {
+      const metaUsage =
+        rawUpdate['_meta'] && typeof rawUpdate['_meta'] === 'object'
+          ? (rawUpdate['_meta'] as Record<string, unknown>)['usage']
+          : undefined;
+      if (
+        rawUpdate['sessionUpdate'] === 'usage_update' ||
+        rawUpdate['usage'] !== undefined ||
+        metaUsage !== undefined
+      ) {
+        if (emitAcpUsage(rawUpdate['usage'] ?? metaUsage ?? rawUpdate) && !isSubagent) {
           emittedUsageFromUpdate = true;
         }
       }
-      if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
-        text += update.content.text;
-        const trimmed = text.trim();
-        if (trimmed) lastText = trimmed;
-      } else if (update.sessionUpdate === 'tool_call') {
-        // Keep intermediate narration before tool calls separate from the final reply segment so
-        // `result.text` matches codex and pi workers (last assistant message only).
-        const trimmed = text.trim();
-        if (trimmed) lastText = trimmed;
-        text = '';
+      if (!isSubagent) {
+        if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
+          text += update.content.text;
+          const trimmed = text.trim();
+          if (trimmed) lastText = trimmed;
+        } else if (update.sessionUpdate === 'tool_call') {
+          // Keep intermediate narration before tool calls separate from the final reply segment so
+          // `result.text` matches codex and pi workers (last assistant message only).
+          const trimmed = text.trim();
+          if (trimmed) lastText = trimmed;
+          text = '';
+        }
       }
-      options.hooks.update(update);
+      options.hooks.update(update, updateSessionId);
     });
 
   try {
@@ -625,6 +642,7 @@ export async function runAcpTurn(
             throw new SessionResumeError(err instanceof Error ? err.message : String(err));
           }
           const sid = options.sessionId;
+          activeSessionId = sid;
           options.onSessionState?.('resumed');
           options.onSessionId?.(sid);
           const loadModes = loadResult?.modes?.availableModes;
@@ -683,6 +701,7 @@ export async function runAcpTurn(
           options.signal.addEventListener('abort', cancel, { once: true });
           // Everything from here on answers this turn's prompt.
           replaying = false;
+          prompting = true;
           try {
             const response = (await ctx.request('session/prompt', {
               sessionId: sid,
@@ -709,6 +728,7 @@ export async function runAcpTurn(
           models?: { currentModelId?: string; availableModels?: { modelId?: string }[] };
         };
         const sid = created.sessionId;
+        activeSessionId = sid;
         options.onSessionState?.('fresh');
         options.onSessionId?.(sid);
         const modes = created.modes?.availableModes ?? [];
@@ -752,6 +772,7 @@ export async function runAcpTurn(
         };
         if (options.signal.aborted) cancel();
         options.signal.addEventListener('abort', cancel, { once: true });
+        prompting = true;
         try {
           const promptBlocks = buildAcpPromptBlocks(
             options.prompt,
@@ -843,6 +864,11 @@ export function acpRuntime(
         thoughtBuf: '',
         thoughtSeq: 0,
       };
+      let activeSessionId: string | undefined = turn.sessionId;
+      const scopeToolId = (sessionId: string | undefined, toolCallId: string): string =>
+        sessionId && activeSessionId && sessionId !== activeSessionId
+          ? `${sessionId}:${toolCallId}`
+          : toolCallId;
       const result = await runTurn(config, {
         cwd: turn.cwd,
         prompt: turn.prompt,
@@ -850,7 +876,10 @@ export function acpRuntime(
         ...(turn.images ? { images: turn.images } : {}),
         ...(turn.followUpImages ? { followUpImages: turn.followUpImages } : {}),
         ...(turn.sessionId ? { sessionId: turn.sessionId } : {}),
-        ...(turn.onSessionId ? { onSessionId: turn.onSessionId } : {}),
+        onSessionId: (sid) => {
+          activeSessionId = sid;
+          turn.onSessionId?.(sid);
+        },
         ...(turn.onSessionState ? { onSessionState: turn.onSessionState } : {}),
         ...(turn.model ? { model: turn.model } : {}),
         ...(turn.thinking ? { thinking: turn.thinking } : {}),
@@ -880,6 +909,11 @@ export function acpRuntime(
         signal: turn.signal,
         hooks: {
           permission: async (request) => {
+            const reqSessionId =
+              typeof request.sessionId === 'string' && request.sessionId
+                ? request.sessionId
+                : undefined;
+            const scopedId = scopeToolId(reqSessionId, request.toolCall.toolCallId);
             const {
               taskId: _,
               runtime: __,
@@ -893,18 +927,21 @@ export function acpRuntime(
             });
             const hasAllowOption = request.options.some((o) => o.kind === 'allow_once');
             if (autoApprovePermissions && action.tool !== 'acp.switch_mode' && hasAllowOption) {
-              autoApprovedIds.add(request.toolCall.toolCallId);
-              if (request.toolCall.kind)
-                kinds.set(request.toolCall.toolCallId, request.toolCall.kind);
-              rememberInput(inputs, request.toolCall.toolCallId, request.toolCall);
+              autoApprovedIds.add(scopedId);
+              if (request.toolCall.kind) kinds.set(scopedId, request.toolCall.kind);
+              rememberInput(inputs, scopedId, request.toolCall);
               return true;
             }
-            askedIds.add(request.toolCall.toolCallId);
+            askedIds.add(scopedId);
             const allowed = await turn.ask({ ...action, nativeApproval: true });
-            if (allowed) pending.set(request.toolCall.toolCallId, allowed);
+            if (allowed) pending.set(scopedId, allowed);
             return allowed !== undefined;
           },
-          update: (update) => record(turn, update, recordState),
+          update: (update, sessionId) =>
+            record(turn, update, recordState, {
+              ...(sessionId ? { sessionId } : {}),
+              isSubagent: Boolean(sessionId && activeSessionId && sessionId !== activeSessionId),
+            }),
         },
       });
       flushAcpStreams(turn, recordState);
@@ -1136,9 +1173,18 @@ function recordAutonomousAcpAudit(
 }
 
 /** The agent's progress, as steps in the task's record. */
-function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): void {
+function record(
+  turn: WorkerTurn,
+  update: SessionUpdate,
+  state: RecordState,
+  scope: { sessionId?: string; isSubagent?: boolean } = {},
+): void {
   const { pending, kinds, pendingSources } = state;
+  const isSubagent = scope.isSubagent === true;
+  const scopedToolId = (toolCallId: string) =>
+    isSubagent && scope.sessionId ? `${scope.sessionId}:${toolCallId}` : toolCallId;
   if (update.sessionUpdate === 'plan') {
+    if (isSubagent) return;
     const rawEntries = (update as { entries?: unknown }).entries;
     if (Array.isArray(rawEntries)) {
       const entries: RawPlanEntry[] = rawEntries.flatMap((item) => {
@@ -1157,6 +1203,7 @@ function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): vo
     return;
   }
   if (update.sessionUpdate === 'agent_thought_chunk' && update.content.type === 'text') {
+    if (isSubagent) return;
     const chunk = update.content.text;
     if (chunk) {
       state.thoughtBuf += chunk;
@@ -1169,6 +1216,7 @@ function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): vo
     return;
   }
   if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
+    if (isSubagent) return;
     const chunk = update.content.text;
     if (chunk) {
       flushAcpThought(turn, state);
@@ -1182,19 +1230,20 @@ function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): vo
     return;
   }
   if (update.sessionUpdate === 'tool_call') {
-    flushAcpStreams(turn, state);
-    kinds.set(update.toolCallId, update.kind);
-    rememberInput(state.inputs, update.toolCallId, update);
+    if (!isSubagent) flushAcpStreams(turn, state);
+    const id = scopedToolId(update.toolCallId);
+    kinds.set(id, update.kind);
+    rememberInput(state.inputs, id, update);
     const formattedTitle = formatAcpStepTitle(update.title, update.kind, update.rawInput);
     const category = acpCategory(update.kind, update.title, update.rawInput);
     const sources = extractAcpSources(update, update.kind, turn.cwd);
     if (update.status === 'completed') {
       if (sources.length > 0) turn.onSources?.(sources);
     } else if (update.status !== 'failed' && sources.length > 0) {
-      pendingSources.set(update.toolCallId, sources);
+      pendingSources.set(id, sources);
     }
     turn.step({
-      id: update.toolCallId,
+      id,
       kind: 'tool',
       ...(category ? { category } : {}),
       title: formattedTitle,
@@ -1207,34 +1256,35 @@ function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): vo
     if (update.status === 'completed' || update.status === 'failed') {
       recordAutonomousAcpAudit(
         turn,
-        update.toolCallId,
+        id,
         update.kind,
         update.status === 'completed' ? 'done' : 'failed',
         undefined,
         state,
       );
-      kinds.delete(update.toolCallId);
+      kinds.delete(id);
     }
   } else if (update.sessionUpdate === 'tool_call_update') {
-    const kind = update.kind ?? kinds.get(update.toolCallId);
-    if (update.kind != null) kinds.set(update.toolCallId, update.kind);
-    rememberInput(state.inputs, update.toolCallId, update);
+    const id = scopedToolId(update.toolCallId);
+    const kind = update.kind ?? kinds.get(id);
+    if (update.kind != null) kinds.set(id, update.kind);
+    rememberInput(state.inputs, id, update);
     const mergedSources = mergeObservedSources(
-      pendingSources.get(update.toolCallId),
+      pendingSources.get(id),
       extractAcpSources(update, kind ?? undefined, turn.cwd),
     );
     if (update.status !== 'completed' && update.status !== 'failed') {
-      if (mergedSources.length > 0) pendingSources.set(update.toolCallId, mergedSources);
+      if (mergedSources.length > 0) pendingSources.set(id, mergedSources);
       return;
     }
     if (update.status === 'completed' && mergedSources.length > 0) {
       turn.onSources?.(mergedSources);
     }
-    pendingSources.delete(update.toolCallId);
+    pendingSources.delete(id);
     const output = (update.content ?? []).flatMap((c) =>
       c.type === 'content' && c.content.type === 'text' ? [c.content.text] : [],
     );
-    const remembered = state.inputs.get(update.toolCallId);
+    const remembered = state.inputs.get(id);
     const title = update.title
       ? formatAcpStepTitle(update.title, kind, update.rawInput ?? remembered?.rawInput)
       : '';
@@ -1245,7 +1295,7 @@ function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): vo
       update.rawInput ?? remembered?.rawInput,
     );
     turn.step({
-      id: update.toolCallId,
+      id,
       kind: 'tool',
       ...(category ? { category } : {}),
       title,
@@ -1253,14 +1303,14 @@ function record(turn: WorkerTurn, update: SessionUpdate, state: RecordState): vo
       ...(detail ? { detail } : {}),
     });
     const settledStatus = update.status === 'completed' ? 'done' : 'failed';
-    const pendingAllowed = pending.get(update.toolCallId);
+    const pendingAllowed = pending.get(id);
     if (pendingAllowed) {
       pendingAllowed.settle(settledStatus);
-      pending.delete(update.toolCallId);
-      state.inputs.delete(update.toolCallId);
+      pending.delete(id);
+      state.inputs.delete(id);
     } else {
-      recordAutonomousAcpAudit(turn, update.toolCallId, kind, settledStatus, detail, state);
+      recordAutonomousAcpAudit(turn, id, kind, settledStatus, detail, state);
     }
-    kinds.delete(update.toolCallId);
+    kinds.delete(id);
   }
 }
