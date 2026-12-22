@@ -577,7 +577,7 @@ function TaskLink({ task, now }: { task: Task; now: number }) {
             {stepText}
           </span>
         )}
-        {taskLineSaysStatus(task) && (
+        {(taskLineSaysStatus(task) || task.status === 'running') && (
           <span className="sr-only">{t(`task.status.${task.status}`)}</span>
         )}
         <MetaLine
@@ -588,7 +588,10 @@ function TaskLink({ task, now }: { task: Task; now: number }) {
                 {startedLabel}
               </time>
             ),
-            !taskLineSaysStatus(task) && t(`task.status.${task.status}`),
+            // The running time beside it already says it is at work.
+            !taskLineSaysStatus(task) &&
+              task.status !== 'running' &&
+              t(`task.status.${task.status}`),
             taskRounds(task) > 1 && t('task.turnDivider', { num: taskRounds(task) }),
             buildTaskCardSummary(task).prLabel,
             <TaskTime key="time" task={task} now={now} />,

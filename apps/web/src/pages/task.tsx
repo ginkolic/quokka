@@ -473,13 +473,18 @@ function PhoneTaskApprovalCard({ approval }: { approval: Approval }) {
   return (
     <article
       aria-label={approval.what}
-      className="flex flex-col gap-4 rounded-card bg-status-needs-you-soft p-4"
+      className="flex flex-col gap-4 rounded-card bg-surface-card p-5"
     >
       <div className="flex min-w-0 flex-col gap-1.5">
         <h2 className="line-clamp-2 text-heading font-semibold [overflow-wrap:anywhere] text-text-primary">
           {approval.what}
         </h2>
-        <span className="inline-flex min-w-0 items-start gap-2 text-secondary text-text-secondary">
+        <span
+          className={
+            'inline-flex min-w-0 items-start gap-2 text-secondary ' +
+            (irreversible ? 'text-status-needs-you' : 'text-text-secondary')
+          }
+        >
           {irreversible ? (
             <LockSimple aria-hidden size={16} className="mt-1 shrink-0" />
           ) : (
@@ -1490,6 +1495,7 @@ export function TaskPage({
       outputFiles={outputFiles}
       activeWorkbench={workbench}
       compact={embedded || isPhone}
+      quiet={cards.length > 0}
       onOpen={openWorkbench}
     />
   );
@@ -1723,22 +1729,14 @@ export function TaskPage({
                     )}
 
                     <header className="flex flex-col gap-2">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-                          <Heading
-                            className={
-                              (embedded || wide ? 'text-title' : 'text-title tablet:text-display') +
-                              ' min-w-0 font-semibold break-words text-text-primary'
-                            }
-                          >
-                            {task.title}
-                          </Heading>
-                          <StatusWord status={task.status} verbose />
-                        </div>
-                        {desktopArtifactToggle && (
-                          <div className="shrink-0 pt-0.5">{desktopArtifactToggle}</div>
-                        )}
-                      </div>
+                      <Heading
+                        className={
+                          (embedded ? 'text-title' : 'text-title tablet:text-display') +
+                          ' min-w-0 font-semibold break-words text-text-primary'
+                        }
+                      >
+                        {task.title}
+                      </Heading>
 
                       <TaskHeaderMetaStrip
                         task={task}
@@ -1755,7 +1753,7 @@ export function TaskPage({
                         onOpenSteps={() => openWorkbench('steps', 0)}
                       />
                     </header>
-                    <div ref={headerSentinelRef} aria-hidden className="h-px w-full bg-line" />
+                    <div ref={headerSentinelRef} aria-hidden className="h-px w-full" />
                   </div>
 
                   {/* 2. Top Watchdog Alert */}

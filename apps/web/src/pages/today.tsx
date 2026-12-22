@@ -9,7 +9,9 @@
 //   after layout shifts across approve/deny, row clicks, and composer send.
 import { Menu } from '@base-ui/react/menu';
 import {
+  approvalAnswerLabel,
   approvalReplyToView,
+  parsePushPreview,
   batchNeedsYou,
   BRIEF_CONFIRM_ID,
   buildTaskCardSummary,
@@ -76,10 +78,11 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEve
 import {
   ApprovalCard,
   ApprovalPreviewContent,
+  DiffBar,
+  PushCommits,
   SettledCard,
   approvalAgeLabel,
   floorKind,
-  parsePreviewGitStat,
 } from '../components/approval-card.tsx';
 import { BrandMark } from '../components/brand-mark.tsx';
 import { CardQuestion } from '../components/card-question.tsx';
@@ -143,7 +146,7 @@ export {
   writeLocalFlag,
 };
 export type { TodayMode };
-export const COLLAPSED_ROWS_LIMIT = 3;
+export const GITHUB_ROWS_LIMIT = 5;
 /** "今天稍早" lines shown before the rest are asked for. */
 const EARLIER_LIMIT = 4;
 const EMPTY_PROJECTS: readonly Project[] = [];
@@ -577,7 +580,7 @@ function RunningTasksSection({
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
-      <h2 id={headingId} className="text-secondary font-semibold text-text-primary">
+      <h2 id={headingId} className="text-secondary font-semibold text-text-secondary">
         {t('today.inProgress')}
       </h2>
       <div className="flex flex-col gap-2">
@@ -1141,7 +1144,7 @@ function PhoneWebDecisionView({
   const canEdit = approval.editable && approval.confirmFloor;
   const runtimeLabel = approvalRuntimeLabel(approval);
   const age = approvalAgeLabel(approval.createdAt, now);
-  const gitStat = !approval.editable ? parsePreviewGitStat(approval.preview) : undefined;
+  const push = !approval.editable ? parsePushPreview(approval.preview) : undefined;
   const replyTo = approvalReplyToView(approval);
 
   const answer = async (choice: ApprovalAnswer) => {
@@ -1339,54 +1342,33 @@ function PhoneWebDecisionView({
                 : t('today.approvalCardFromBare', { runtime: runtimeLabel })}
             </span>
           </>
-        ) : gitStat ? (
+        ) : push ? (
           <section className="flex flex-col gap-4 rounded-card bg-surface-card p-5">
             <div className="flex items-baseline gap-2">
               <h2 className="flex-1 text-secondary font-medium text-text-secondary">
-                {t('today.filesChanged', { count: gitStat.files.length })}
+                {t('today.filesChanged', { count: push.files.length })}
               </h2>
               <span className="font-mono text-secondary tabular-nums">
-                <span className="text-diff-added">+{gitStat.totalAdded}</span>{' '}
-                <span className="text-diff-removed">−{gitStat.totalRemoved}</span>
+                <span className="text-diff-added">+{push.totalAdded}</span>{' '}
+                <span className="text-diff-removed">−{push.totalRemoved}</span>
               </span>
             </div>
-            {gitStat.files.map((file) => {
-              const slash = file.path.lastIndexOf('/');
-              const folder = slash >= 0 ? file.path.slice(0, slash + 1) : '';
-              const name = slash >= 0 ? file.path.slice(slash + 1) : file.path;
+            {push.files.map((file) => {
+              const { folder, name } = file;
               return (
                 <div key={file.path} className="flex items-center gap-3">
                   <span className="flex min-w-0 flex-1 flex-col font-mono [overflow-wrap:anywhere]">
                     <span className="text-secondary text-text-primary">{name}</span>
                     {folder && <span className="text-caption text-text-secondary">{folder}</span>}
                   </span>
-                  <span
-                    role="img"
-                    aria-label={t('today.diffBarAria', {
-                      added: file.added,
-                      removed: file.removed,
-                    })}
-                    className="flex h-2 w-18 shrink-0 justify-end gap-1"
-                  >
-                    {file.addPx > 0 && (
-                      <span
-                        style={{ width: `${file.addPx}px` }}
-                        className="rounded-full bg-diff-added"
-                      />
-                    )}
-                    {file.removePx > 0 && (
-                      <span
-                        style={{ width: `${file.removePx}px` }}
-                        className="rounded-full bg-diff-removed"
-                      />
-                    )}
-                  </span>
+                  <DiffBar file={file} />
                 </div>
               );
             })}
             <code className="rounded-card bg-surface-sunken px-4 py-3 font-mono text-secondary [overflow-wrap:anywhere]">
-              {gitStat.command}
+              {push.command}
             </code>
+            <PushCommits commits={push.commits} />
           </section>
         ) : (
           <>
@@ -1472,7 +1454,7 @@ function PhoneWebDecisionView({
               className="inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-full bg-accent text-heading font-semibold text-accent-on transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {sending === 'once' && <WorkingRing size="sm" tone="current" />}
-              {sending === 'once' ? t('approval.submitting') : t('approval.confirm')}
+              {sending === 'once' ? t('approval.submitting') : approvalAnswerLabel(approval)}
             </button>
             <button
               type="button"
@@ -1513,11 +1495,7 @@ function PhoneWebDecisionView({
               className="inline-flex min-h-14 flex-2 items-center justify-center gap-2 rounded-full bg-accent text-heading font-semibold text-accent-on transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {sending === 'once' && <WorkingRing size="sm" tone="current" />}
-              {sending === 'once'
-                ? t('approval.submitting')
-                : approval.confirmFloor
-                  ? t('approval.confirm')
-                  : t('approval.approveOnce')}
+              {sending === 'once' ? t('approval.submitting') : approvalAnswerLabel(approval)}
             </button>
           </div>
         )}
@@ -1940,7 +1918,6 @@ export function TodayPage({
     () => waitingApprovals.filter((a) => a.id !== expandedApproval?.id),
     [expandedApproval?.id, waitingApprovals],
   );
-  const totalCollapsedCount = collapsedApprovals.length + eventItems.length;
 
   const { active: activeTasks } = useMemo(() => groupTasks(state.tasks), [state.tasks]);
   const runningTasks = useMemo(
@@ -2035,16 +2012,9 @@ export function TodayPage({
 
   if (mode === 'signed-out') return <SignedOut />;
 
-  // Break cleanly out of App's 720px reading-width wrapper so Today desktop uses its full 1136px
-  // two-column grid. On phone (<640px), keep width auto (self-stretch, no w-full/self-center) so
+  // One reading-width column. On phone (<640px), keep width auto (self-stretch, no w-full) so
   // negative -mx-4 bleeds surface.grouped cleanly to both screen edges without side strips (#119).
-  const hasRightColumn =
-    runningTasks.length > 0 || watchingTasks.length > 0 || earlierToday.length > 0;
-  const wideShellClass = taskPanelOpen
-    ? 'self-stretch tablet:w-full'
-    : hasRightColumn
-      ? 'self-stretch tablet:self-center tablet:w-[min(1136px,calc(100vw-104px))] tablet:px-6 desktop:px-10'
-      : 'self-stretch tablet:self-center tablet:w-[min(760px,calc(100vw-104px))] tablet:px-6';
+  const wideShellClass = 'self-stretch';
   const phoneGroupedClass =
     'bg-surface-grouped -mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] px-4 pt-4 pb-12 tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:pt-0 tablet:pb-0';
 
@@ -2113,17 +2083,33 @@ export function TodayPage({
       ? undefined
       : state.tasks.find((task) => task.id === approval.taskId);
 
-  const visibleCollapsed = showAllRows
-    ? {
-        approvals: collapsedApprovals,
-        events: eventItems,
-      }
-    : {
-        approvals: collapsedApprovals.slice(0, COLLAPSED_ROWS_LIMIT),
-        events: eventItems.slice(0, Math.max(0, COLLAPSED_ROWS_LIMIT - collapsedApprovals.length)),
-      };
-  const hiddenCount =
-    totalCollapsedCount - (visibleCollapsed.approvals.length + visibleCollapsed.events.length);
+  // Approvals and anything else waiting on a decision are never folded; GitHub notices are.
+  const githubItems = eventItems.filter((item) => item.source === 'github');
+  const otherItems = eventItems.filter((item) => item.source !== 'github');
+  const canFoldGithub = githubItems.length > GITHUB_ROWS_LIMIT;
+  const visibleGithub = showAllRows ? githubItems : githubItems.slice(0, GITHUB_ROWS_LIMIT);
+  const cleanable = eventItems.filter((i) => !i.approvalId && Boolean(i.source)).length >= 2;
+  const cleanupMenu = cleanable && (
+    <EventCleanupMenu
+      items={eventItems}
+      offline={offline}
+      settle={settle}
+      onBatchDone={handleBatchDone}
+      onError={setCleanupError}
+    />
+  );
+  const eventRow = (item: NeedsYouItem) => (
+    <NeedsYouRow
+      key={item.id}
+      item={item}
+      now={now}
+      task={item.taskId ? state.tasks.find((tk) => tk.id === item.taskId) : undefined}
+      brief={item.id === BRIEF_CONFIRM_ID ? unconfirmedBrief : undefined}
+      canAsk={canAsk}
+      offline={offline}
+      settle={settle}
+    />
+  );
 
   const activePhoneDecision = phoneDecisionId
     ? waitingApprovals.find((a) => a.id === phoneDecisionId)
@@ -2145,7 +2131,9 @@ export function TodayPage({
 
       {/* Desktop / Tablet header (640px+) */}
       <header className="hidden flex-wrap items-baseline justify-between gap-x-4 gap-y-1 tablet:flex">
-        <h1 className="text-display font-semibold text-text-primary">{headline}</h1>
+        <h1 className="text-display font-semibold text-text-primary">
+          {quiet ? headline : t('nav.today')}
+        </h1>
         <span className="text-secondary text-text-muted">{dateLabel}</span>
       </header>
 
@@ -2178,49 +2166,6 @@ export function TodayPage({
         </div>
       )}
 
-      {/* Desktop / Tablet no-model card (NoModel.jpg); phone shows a compact row below Needs you. */}
-      {noModel && (
-        <section
-          aria-labelledby="today-no-model"
-          className={`${cardClass} hidden flex-col gap-4 p-6 tablet:flex`}
-        >
-          <div className="flex flex-col gap-1">
-            <h2 id="today-no-model" className="text-title font-semibold text-text-primary">
-              {t('today.noModelTitle')}
-            </h2>
-            <p className="text-body text-text-secondary">
-              {workersLabel
-                ? t('today.noModelBodyWorkers', { workers: workersLabel })
-                : t('today.noModelBody')}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={`${settingsPath('assistant')}?auth=key`}
-              onClick={onLinkClick(`${settingsPath('assistant')}?auth=key`, 'today')}
-              className={buttonClass('primary', 'px-5')}
-            >
-              {t('today.noModelApiKey')}
-            </a>
-            <a
-              href={`${settingsPath('assistant')}?auth=gateway`}
-              onClick={onLinkClick(`${settingsPath('assistant')}?auth=gateway`, 'today')}
-              className={buttonClass('secondary')}
-            >
-              {t('today.noModelLocal')}
-            </a>
-            <a
-              href={`${settingsPath('assistant')}?auth=subscription`}
-              onClick={onLinkClick(`${settingsPath('assistant')}?auth=subscription`, 'today')}
-              className={buttonClass('link', 'px-3')}
-            >
-              {t('today.noModelSub')}
-            </a>
-          </div>
-          <span className="text-secondary text-text-secondary">{t('today.noModelSubNote')}</span>
-        </section>
-      )}
-
       {/* ==================== PHONE-WIDTH WEB BODY (<640px) ==================== */}
       <div className="flex flex-col gap-7 tablet:hidden">
         {quiet ? (
@@ -2244,10 +2189,7 @@ export function TodayPage({
           </section>
         ) : (
           <section aria-labelledby="phone-needs-heading" className="flex flex-col gap-3">
-            <h2
-              id="phone-needs-heading"
-              className="px-1 text-heading font-semibold text-text-primary"
-            >
+            <h2 id="phone-needs-heading" className="sr-only">
               {headline}
             </h2>
 
@@ -2269,7 +2211,7 @@ export function TodayPage({
                 return (
                   <article
                     aria-label={phoneHeroApproval.what}
-                    className="flex flex-col gap-4 rounded-card bg-status-needs-you-soft p-5"
+                    className="flex flex-col gap-4 rounded-card bg-surface-card p-5"
                   >
                     <div className="flex items-center gap-2 text-secondary">
                       <span
@@ -2440,119 +2382,109 @@ export function TodayPage({
       </div>
 
       {/* ==================== DESKTOP / TABLET BODY (640px+) ==================== */}
-      <div className="hidden flex-1 flex-wrap items-start gap-x-14 gap-y-10 tablet:flex">
-        {/* Main column */}
-        <div className="flex min-w-0 flex-[999_1_480px] flex-col gap-8">
+      <div className="hidden flex-1 flex-col tablet:flex">
+        <div className="flex min-w-0 flex-col gap-10">
           {!quiet && (
-            <section aria-label={t('needsYou.list')} className="flex flex-col gap-3">
-              {settled.length > 0 && (
-                <ul className="flex flex-col gap-3">
-                  {settled.map((approval) => (
-                    <SettledCard key={approval.id} approval={approval} />
-                  ))}
-                </ul>
-              )}
-
-              {expandedApproval && (
-                <ul data-approval-id={expandedApproval.id} className="flex flex-col">
-                  <ApprovalCard
-                    approval={expandedApproval}
-                    taskTitle={
-                      expandedApproval.taskId === 'assistant'
-                        ? t('assistant.cardFrom')
-                        : taskOfApproval(expandedApproval)?.title
-                    }
-                    workerSummary={
-                      expandedApproval.confirmFloor
-                        ? undefined
-                        : taskOfApproval(expandedApproval)?.summary
-                          ? taskLine(taskOfApproval(expandedApproval)!)
-                          : undefined
-                    }
-                    conversation={state.assistant}
-                    offline={offline}
-                    settle={settle}
-                    now={now}
-                    onDecided={handleDecided}
-                  />
-                </ul>
-              )}
-
-              {totalCollapsedCount > 0 && (
-                <div className={`${cardClass} overflow-hidden`}>
-                  {showAllRows && totalCollapsedCount > COLLAPSED_ROWS_LIMIT && (
-                    <div className="flex min-h-11 items-center justify-between gap-2 border-b border-line pr-3 pl-6">
-                      <button
-                        type="button"
-                        aria-expanded={showAllRows}
-                        onClick={() => setShowAllRows(false)}
-                        className="inline-flex min-h-11 cursor-pointer items-center text-secondary text-text-secondary transition-colors hover:text-text-primary"
-                      >
-                        {t('today.collapseItems')}
-                      </button>
-                      <EventCleanupMenu
-                        items={eventItems}
-                        offline={offline}
-                        settle={settle}
-                        onBatchDone={handleBatchDone}
-                        onError={setCleanupError}
-                      />
-                    </div>
+            <section aria-label={t('needsYou.list')} className="flex flex-col gap-10">
+              {(settled.length > 0 || waitingApprovals.length > 0) && (
+                <section aria-labelledby="today-approvals" className="flex flex-col gap-3">
+                  <h2
+                    id="today-approvals"
+                    className="text-secondary font-semibold text-text-secondary"
+                  >
+                    {t('today.waitingApproval')}
+                  </h2>
+                  {settled.length > 0 && (
+                    <ul className="flex flex-col gap-3">
+                      {settled.map((approval) => (
+                        <SettledCard key={approval.id} approval={approval} />
+                      ))}
+                    </ul>
                   )}
-                  <ul className="divide-y divide-line">
-                    {visibleCollapsed.approvals.map((approval) => (
-                      <CollapsedApprovalRow
-                        key={approval.id}
-                        approval={approval}
-                        now={now}
-                        settle={settle}
-                        onOpen={() => setFocusedApprovalId(approval.id)}
-                      />
-                    ))}
-                    {visibleCollapsed.events.map((item) => (
-                      <NeedsYouRow
-                        key={item.id}
-                        item={item}
-                        now={now}
-                        task={
-                          item.taskId ? state.tasks.find((tk) => tk.id === item.taskId) : undefined
+
+                  {expandedApproval && (
+                    <ul data-approval-id={expandedApproval.id} className="flex flex-col">
+                      <ApprovalCard
+                        approval={expandedApproval}
+                        taskTitle={
+                          expandedApproval.taskId === 'assistant'
+                            ? t('assistant.cardFrom')
+                            : taskOfApproval(expandedApproval)?.title
                         }
-                        brief={item.id === BRIEF_CONFIRM_ID ? unconfirmedBrief : undefined}
-                        canAsk={canAsk}
+                        workerSummary={
+                          expandedApproval.confirmFloor
+                            ? undefined
+                            : taskOfApproval(expandedApproval)?.summary
+                              ? taskLine(taskOfApproval(expandedApproval)!)
+                              : undefined
+                        }
+                        conversation={state.assistant}
                         offline={offline}
                         settle={settle}
+                        now={now}
+                        onDecided={handleDecided}
                       />
-                    ))}
-                  </ul>
-                  {(totalCollapsedCount > COLLAPSED_ROWS_LIMIT ||
-                    eventItems.filter((i) => !i.approvalId && Boolean(i.source)).length >= 2) && (
-                    <div className="flex min-h-12 items-center justify-between gap-2 border-t border-line pr-3 pl-11">
-                      {totalCollapsedCount > COLLAPSED_ROWS_LIMIT ? (
-                        <button
-                          type="button"
-                          aria-expanded={showAllRows}
-                          onClick={() => setShowAllRows((prev) => !prev)}
-                          className="flex min-h-12 flex-1 cursor-pointer items-center text-left text-secondary text-text-secondary transition-colors hover:text-text-primary"
-                        >
-                          {showAllRows
-                            ? t('today.collapseItems')
-                            : t('today.moreItems', { count: hiddenCount })}
-                        </button>
-                      ) : (
-                        <span className="flex-1" />
-                      )}
-                      {!showAllRows && (
-                        <EventCleanupMenu
-                          items={eventItems}
-                          offline={offline}
-                          settle={settle}
-                          onBatchDone={handleBatchDone}
-                          onError={setCleanupError}
-                        />
-                      )}
-                    </div>
+                    </ul>
                   )}
-                </div>
+
+                  {collapsedApprovals.length > 0 && (
+                    <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
+                      {collapsedApprovals.map((approval) => (
+                        <CollapsedApprovalRow
+                          key={approval.id}
+                          approval={approval}
+                          now={now}
+                          settle={settle}
+                          onOpen={() => setFocusedApprovalId(approval.id)}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              )}
+
+              {otherItems.length > 0 && (
+                <section aria-labelledby="today-other" className="flex flex-col gap-1">
+                  <div className="flex min-h-11 items-center justify-between gap-2">
+                    <h2
+                      id="today-other"
+                      className="text-secondary font-semibold text-text-secondary"
+                    >
+                      {t('today.otherItems')}
+                    </h2>
+                    {githubItems.length === 0 && cleanupMenu}
+                  </div>
+                  <ul className="divide-y divide-line">{otherItems.map(eventRow)}</ul>
+                </section>
+              )}
+
+              {githubItems.length > 0 && (
+                <section aria-labelledby="today-github" className="flex flex-col gap-1">
+                  <div className="flex min-h-11 items-center justify-between gap-2">
+                    <h2
+                      id="today-github"
+                      className="text-secondary font-semibold text-text-secondary"
+                    >
+                      {t('today.fromGithub')}
+                    </h2>
+                    {cleanupMenu}
+                  </div>
+                  <ul className="divide-y divide-line">{visibleGithub.map(eventRow)}</ul>
+                  {canFoldGithub && (
+                    <button
+                      type="button"
+                      aria-expanded={showAllRows}
+                      onClick={() => setShowAllRows((prev) => !prev)}
+                      className="inline-flex min-h-11 cursor-pointer items-center self-start text-secondary text-text-secondary transition-colors hover:text-text-primary"
+                    >
+                      {showAllRows
+                        ? t('today.collapseItems')
+                        : t('today.moreItems', {
+                            count: githubItems.length - visibleGithub.length,
+                          })}
+                    </button>
+                  )}
+                </section>
               )}
               <Alert message={cleanupError} />
               {undoDismiss && (
@@ -2587,15 +2519,98 @@ export function TodayPage({
             </div>
           )}
 
-          {/* Below 1024px (tablet 768px): In progress stacks right under Needs you (Main768.jpg). */}
-          <div className="desktop:hidden">
-            <RunningTasksSection
-              tasks={runningTasks}
-              stepsByTask={stepsByTask}
-              now={now}
-              headingId="today-active-stacked"
-            />
-          </div>
+          {/* Desktop / Tablet no-model card (NoModel.jpg); phone shows a compact row below Needs you. */}
+          {noModel && (
+            <section
+              aria-labelledby="today-no-model"
+              className={`${cardClass} hidden flex-col gap-4 p-6 tablet:flex`}
+            >
+              <div className="flex flex-col gap-1">
+                <h2 id="today-no-model" className="text-title font-semibold text-text-primary">
+                  {t('today.noModelTitle')}
+                </h2>
+                <p className="text-body text-text-secondary">
+                  {workersLabel
+                    ? t('today.noModelBodyWorkers', { workers: workersLabel })
+                    : t('today.noModelBody')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href={`${settingsPath('assistant')}?auth=key`}
+                  onClick={onLinkClick(`${settingsPath('assistant')}?auth=key`, 'today')}
+                  className={buttonClass('primary', 'px-5')}
+                >
+                  {t('today.noModelApiKey')}
+                </a>
+                <a
+                  href={`${settingsPath('assistant')}?auth=gateway`}
+                  onClick={onLinkClick(`${settingsPath('assistant')}?auth=gateway`, 'today')}
+                  className={buttonClass('secondary')}
+                >
+                  {t('today.noModelLocal')}
+                </a>
+                <a
+                  href={`${settingsPath('assistant')}?auth=subscription`}
+                  onClick={onLinkClick(`${settingsPath('assistant')}?auth=subscription`, 'today')}
+                  className={buttonClass('link', 'px-3')}
+                >
+                  {t('today.noModelSub')}
+                </a>
+              </div>
+              <span className="text-secondary text-text-secondary">
+                {t('today.noModelSubNote')}
+              </span>
+            </section>
+          )}
+
+          <RunningTasksSection
+            tasks={runningTasks}
+            stepsByTask={stepsByTask}
+            now={now}
+            headingId="today-active"
+          />
+
+          {watchingTasks.length > 0 && (
+            <section aria-labelledby="today-watching" className="flex flex-col gap-3">
+              <h2 id="today-watching" className="text-secondary font-semibold text-text-secondary">
+                {t('today.watchingSectionTitle')}
+              </h2>
+              <ul className="flex flex-col gap-3">
+                {watchingTasks.map((task) => {
+                  const watch = task.closure?.watch;
+                  return (
+                    <li key={task.id} className="min-w-0">
+                      <a
+                        href={taskPath(task.id)}
+                        onClick={onLinkClick(taskPath(task.id), 'today')}
+                        className="group flex flex-col gap-0.5 rounded-row py-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-body font-semibold text-text-primary group-hover:underline">
+                            {task.title}
+                          </span>
+                          <span className="shrink-0 text-caption text-accent">
+                            {t(
+                              watch?.kind === 'event-source'
+                                ? 'task.closure.watchingEventSource'
+                                : 'task.closure.watchingRoutine',
+                            )}
+                          </span>
+                        </div>
+                        {watch && (
+                          <span className="line-clamp-2 text-caption text-text-muted">
+                            {watch.summary}
+                            {watch.detail ? ` · ${watch.detail}` : ''}
+                          </span>
+                        )}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
 
           {quiet ? (
             <TodayResultsSection entries={todayResults} />
@@ -2607,95 +2622,28 @@ export function TodayPage({
               onRerun={handleRerun}
             />
           )}
+          <EarlierTodaySection entries={earlierToday} />
         </div>
-
-        {/* Right column (side-by-side at >=1024px when non-empty, stacked below on tablet) */}
-        {hasRightColumn && (
-          <aside
-            aria-label={t('today.rightAsideLabel')}
-            className="flex min-w-0 flex-[1_1_264px] flex-col gap-8"
-          >
-            <div className="hidden desktop:block">
-              <RunningTasksSection
-                tasks={runningTasks}
-                stepsByTask={stepsByTask}
-                now={now}
-                headingId="today-active-side"
-              />
-            </div>
-
-            {watchingTasks.length > 0 && (
-              <section aria-labelledby="today-watching-side" className="flex flex-col gap-3">
-                <h2
-                  id="today-watching-side"
-                  className="text-secondary font-semibold text-text-secondary"
-                >
-                  {t('today.watchingSectionTitle')}
-                </h2>
-                <ul className="flex flex-col gap-3">
-                  {watchingTasks.map((task) => {
-                    const watch = task.closure?.watch;
-                    return (
-                      <li key={task.id} className="min-w-0">
-                        <a
-                          href={taskPath(task.id)}
-                          onClick={onLinkClick(taskPath(task.id), 'today')}
-                          className="group flex flex-col gap-0.5 rounded-row py-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-                        >
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="truncate text-body font-semibold text-text-primary group-hover:underline">
-                              {task.title}
-                            </span>
-                            <span className="shrink-0 text-caption text-accent">
-                              {t(
-                                watch?.kind === 'event-source'
-                                  ? 'task.closure.watchingEventSource'
-                                  : 'task.closure.watchingRoutine',
-                              )}
-                            </span>
-                          </div>
-                          {watch && (
-                            <span className="line-clamp-2 text-caption text-text-muted">
-                              {watch.summary}
-                              {watch.detail ? ` · ${watch.detail}` : ''}
-                            </span>
-                          )}
-                        </a>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            )}
-
-            <EarlierTodaySection entries={earlierToday} />
-          </aside>
-        )}
       </div>
 
-      {/* Sticky composer at bottom of Today (desktop & tablet; aligned with main column). */}
+      {/* Sticky composer at bottom of Today (desktop & tablet). */}
       <div className="sticky bottom-0 z-10 mt-8 hidden bg-surface-page pt-2 pb-4 tablet:block">
-        <div className="flex flex-wrap gap-x-14">
-          <div className="flex min-w-0 flex-[999_1_480px] flex-col gap-2">
-            <Alert message={chatError} />
-            <Composer
-              offline={offline}
-              disabled={offline || noModel}
-              sending={sendingChat}
-              vision={state.assistant?.vision}
-              placeholder={composerPlaceholder}
-              projects={state.settings?.projects ?? EMPTY_PROJECTS}
-              cachedRepos={state.settings?.cachedRepos ?? EMPTY_CACHED_REPOS}
-              skills={skills}
-              onEnsureSkills={ensureSkills}
-              onSend={handleComposerSend}
-              onError={setChatError}
-              settle={settle}
-            />
-          </div>
-          {hasRightColumn && (
-            <span aria-hidden className="hidden min-w-0 flex-[1_1_264px] desktop:block" />
-          )}
+        <div className="flex min-w-0 flex-col gap-2">
+          <Alert message={chatError} />
+          <Composer
+            offline={offline}
+            disabled={offline || noModel}
+            sending={sendingChat}
+            vision={state.assistant?.vision}
+            placeholder={composerPlaceholder}
+            projects={state.settings?.projects ?? EMPTY_PROJECTS}
+            cachedRepos={state.settings?.cachedRepos ?? EMPTY_CACHED_REPOS}
+            skills={skills}
+            onEnsureSkills={ensureSkills}
+            onSend={handleComposerSend}
+            onError={setChatError}
+            settle={settle}
+          />
         </div>
       </div>
 

@@ -244,7 +244,9 @@ export function TaskHandoffCard({
           <span className="truncate text-secondary text-text-secondary" title={stepText}>
             {stepText}
           </span>
-          {!showStatus && <span className="sr-only">{statusLabel}</span>}
+          {(!showStatus || task?.status === 'running') && (
+            <span className="sr-only">{statusLabel}</span>
+          )}
           <MetaLine
             items={[
               <TaskLineup key="lineup" task={task ?? startedLineup(proposal)} />,
@@ -253,7 +255,8 @@ export function TaskHandoffCard({
                   {startedLabel}
                 </time>
               ),
-              showStatus && statusLabel,
+              // The running time beside it already says it is at work.
+              showStatus && task?.status !== 'running' && statusLabel,
               turnCount > 1 && t('task.turnDivider', { num: turnCount }),
               prLabel,
               task && <TaskTime key="time" task={task} now={effectiveNow} />,

@@ -3478,3 +3478,93 @@ export function parsePushRepos(preview: string) {
   }
   return repos.length > 1 ? repos : [];
 }
+
+export interface PushPreviewFile {
+  path: string;
+  /** The folder part of `path` with its trailing slash, or empty. */
+  folder: string;
+  name: string;
+  added: number;
+  removed: number;
+  /** Bar lengths in pixels, proportional to the most changed file. */
+  addPx: number;
+  removePx: number;
+}
+
+export interface PushPreview {
+  command: string;
+  /** The commits that would be pushed, newest first, one line each. */
+  commits: string[];
+  totalAdded: number;
+  totalRemoved: number;
+  files: PushPreviewFile[];
+}
+
+/**
+ * Parse the preview of a push of one repository, as the daemon writes it: the exact command, the
+ * commits, then `git diff --stat`, separated by blank lines. Anything it does not fully understand
+ * gives undefined, so the card shows the exact text instead of leaving something out.
+ */
+export function parsePushPreview(preview: string): PushPreview | undefined {
+  const blocks = preview
+    .trim()
+    .split(/\r?\n[ \t]*\r?\n/)
+    .map((block) =>
+      block
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+    )
+    .filter((block) => block.length > 0);
+  const [head, ...rest] = blocks;
+  const stat = rest.pop();
+  if (!head || head.length !== 1 || !head[0]!.startsWith('git push ') || !stat || rest.length > 1)
+    return undefined;
+  const summary = stat
+    .at(-1)!
+    .match(/^\d+ files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?$/);
+  if (!summary) return undefined;
+  const rows: { path: string; total: number; plus: number; minus: number }[] = [];
+  for (const line of stat.slice(0, -1)) {
+    // A binary file has sizes, or nothing, where a text file has its count and bar.
+    const row = line.match(/^(.+?)\s*\|\s*(?:(\d+)\s*([+-]*)|Bin(?: .*)?)$/);
+    if (!row) return undefined;
+    const bar = row[3] ?? '';
+    const plus = bar.split('+').length - 1;
+    rows.push({ path: row[1]!, total: Number(row[2] ?? 0), plus, minus: bar.length - plus });
+  }
+  if (rows.length === 0) return undefined;
+  const most = Math.max(1, ...rows.map((row) => row.total));
+  return {
+    command: head[0]!,
+    commits: rest[0] ?? [],
+    totalAdded: Number(summary[1] ?? 0),
+    totalRemoved: Number(summary[2] ?? 0),
+    files: rows.map(({ path, total, plus, minus }) => {
+      const marks = plus + minus;
+      const added = marks > 0 ? Math.round((total * plus) / marks) : total;
+      const removed = total - added;
+      const bar = Math.max(12, Math.round((total / most) * 68));
+      const addPx = added > 0 ? Math.max(6, Math.round((added / total) * bar)) : 0;
+      const slash = path.lastIndexOf('/') + 1;
+      return {
+        path,
+        folder: path.slice(0, slash),
+        name: path.slice(slash),
+        added,
+        removed,
+        addPx,
+        removePx: removed > 0 ? Math.max(6, bar - addPx) : 0,
+      };
+    }),
+  };
+}
+
+/** The main answer of a card, naming what a confirm-floor one does (DESIGN 3). */
+export function approvalAnswerLabel(approval: Approval): string {
+  if (!approval.confirmFloor) return t('approval.approveOnce');
+  if (approval.effect === 'sends-as-user') return t('approval.confirm.sendsAsUser');
+  if (approval.effect === 'public') return t('approval.confirm.public');
+  if (approval.effect === 'money') return t('approval.confirm.money');
+  return t('approval.confirm');
+}

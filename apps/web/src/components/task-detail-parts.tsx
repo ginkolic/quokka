@@ -47,7 +47,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { onLinkClick, PATHS, type PagePlace } from '../lib/router.ts';
 import { splitReport } from '../lib/task-report.ts';
 import { RichText } from './rich-text.tsx';
-import { StatusMark } from './task-parts.tsx';
+import { StatusMark, StatusWord } from './task-parts.tsx';
 import {
   Alert,
   backdropClass,
@@ -1106,9 +1106,12 @@ export function TaskHeaderMetaStrip({
 }) {
   const [expandedDetail, setExpandedDetail] = useState<'usage' | 'limit' | 'audit' | null>(null);
   const [branchCopied, setBranchCopied] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsId = useId();
 
   useEffect(() => {
     setExpandedDetail(null);
+    setDetailsOpen(false);
     setBranchCopied(false);
   }, [task.id]);
 
@@ -1184,13 +1187,59 @@ export function TaskHeaderMetaStrip({
     });
   };
 
-  const hasInteractiveMeta = Boolean(
-    usage || toolSteps.length > 0 || (startupAudit && auditSummary) || workspaceText,
-  );
+  const hasInteractiveMeta = Boolean(usage || (startupAudit && auditSummary) || workspaceText);
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-caption text-text-secondary">
+      {/* At a glance: how it stands, who does it, for how long, and what it did. */}
+      <div className="flex flex-wrap items-center gap-x-2.5 text-secondary text-text-secondary tablet:gap-x-4">
+        <StatusWord status={task.status} verbose />
+        <span className="min-w-0 [overflow-wrap:anywhere]">{lineup ?? runtimeLabel}</span>
+        <span className="tabular-nums">{headerTime}</span>
+        {toolSteps.length > 0 && (
+          <button
+            type="button"
+            aria-label={stepsOpenAria}
+            onClick={onOpenSteps}
+            className={
+              'inline-flex min-h-11 cursor-pointer items-center gap-1 tabular-nums transition-colors ' +
+              // A step that failed on the way to a finished task is a detail, not its outcome.
+              (failedSteps > 0 && task.status === 'failed'
+                ? 'text-status-failed'
+                : 'text-text-secondary hover:text-text-primary')
+            }
+          >
+            <span>{t('task.session.stepsLabel')}</span>
+            <span>{stepsValueLabel}</span>
+            <CaretRight aria-hidden size={12} className="shrink-0 text-text-muted" />
+          </button>
+        )}
+        <button
+          type="button"
+          aria-expanded={detailsOpen}
+          aria-controls={detailsId}
+          onClick={() => setDetailsOpen((open) => !open)}
+          className="inline-flex min-h-11 cursor-pointer items-center gap-1 transition-colors hover:text-text-primary"
+        >
+          {t('task.p4.details')}
+          <CaretDown
+            aria-hidden
+            size={14}
+            className={
+              'text-text-muted transition-transform motion-reduce:transition-none ' +
+              (detailsOpen ? 'rotate-180' : '')
+            }
+          />
+        </button>
+        {/* Only set when it was cleaned up or holds work that exists nowhere else. */}
+        {workspaceText && <span className="[overflow-wrap:anywhere]">{workspaceText}</span>}
+      </div>
+
+      <div
+        id={detailsId}
+        hidden={!detailsOpen}
+        className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-caption text-text-secondary [&[hidden]]:hidden"
+      >
         {/* Group 1: Calm factual context (repo · branch · worker · time) */}
         <MetaLine
           className="text-caption text-text-secondary"
@@ -1263,11 +1312,7 @@ export function TaskHeaderMetaStrip({
                 <Info aria-hidden size={13} className="shrink-0 text-text-muted" />
                 <span className="sr-only">{t('task.p4.mandateNoteToggle')}</span>
               </button>
-            ) : (
-              <span className="font-mono text-text-secondary">{lineup ?? runtimeLabel}</span>
-            ),
-
-            <span className="text-text-muted tabular-nums">{headerTime}</span>,
+            ) : null,
 
             sessionText && <span className="text-text-muted">{sessionText}</span>,
 
@@ -1334,25 +1379,6 @@ export function TaskHeaderMetaStrip({
                 </span>
               ))}
 
-            {toolSteps.length > 0 && (
-              <button
-                type="button"
-                aria-label={stepsOpenAria}
-                onClick={onOpenSteps}
-                className={
-                  '-mx-1 inline-flex cursor-pointer items-center gap-1 rounded-mark px-1 py-0.5 font-medium tabular-nums transition-colors hover:bg-surface-sunken pointer-coarse:min-h-11 ' +
-                  // A step that failed on the way to a finished task is a detail, not its outcome.
-                  (failedSteps > 0 && task.status === 'failed'
-                    ? 'text-status-failed'
-                    : 'text-text-secondary hover:text-text-primary')
-                }
-              >
-                <span>{t('task.session.stepsLabel')}</span>
-                <span>{stepsValueLabel}</span>
-                <CaretRight aria-hidden size={12} className="shrink-0 text-text-muted" />
-              </button>
-            )}
-
             {startupAudit &&
               auditSummary &&
               (auditReason ? (
@@ -1385,19 +1411,12 @@ export function TaskHeaderMetaStrip({
                   <span className="font-medium text-text-primary">{auditSummary}</span>
                 </span>
               ))}
-
-            {workspaceText && (
-              <span className="inline-flex items-center gap-1">
-                <span className="text-text-muted">{t('task.p4.workspaceLabel')}</span>
-                <span className="text-text-primary">{workspaceText}</span>
-              </span>
-            )}
           </div>
         )}
       </div>
 
       {/* Inline expandable detail strip (zero popovers, zero modals) */}
-      {expandedDetail === 'usage' && usage?.reported && (
+      {detailsOpen && expandedDetail === 'usage' && usage?.reported && (
         <div className="rounded-row border border-line bg-surface-sunken px-3 py-2 font-mono text-caption tabular-nums text-text-secondary">
           <p>{usageDetailLine}</p>
           <p className="mt-0.5 text-text-muted">{usageCallsLine}</p>
@@ -1409,13 +1428,13 @@ export function TaskHeaderMetaStrip({
         </div>
       )}
 
-      {expandedDetail === 'limit' && limitNote && (
+      {detailsOpen && expandedDetail === 'limit' && limitNote && (
         <p className="rounded-row border border-line bg-surface-sunken px-3 py-2 text-caption [overflow-wrap:anywhere] text-text-secondary">
           {limitNote}
         </p>
       )}
 
-      {expandedDetail === 'audit' && auditReason && (
+      {detailsOpen && expandedDetail === 'audit' && auditReason && (
         <div className="flex flex-col gap-0.5 rounded-row border border-line bg-surface-sunken px-3 py-2 text-caption text-text-secondary">
           {auditMode && <p className="font-medium text-text-primary">{auditReason.short}</p>}
           <p className="[overflow-wrap:anywhere]">{auditReason.detail}</p>

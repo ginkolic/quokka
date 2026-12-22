@@ -350,7 +350,7 @@ export function CollapsedApprovalRow({
         type="button"
         onClick={handleClick}
         aria-label={t('today.viewItemLabel', { title: approval.what, effect })}
-        className="flex min-h-17 w-full cursor-pointer items-center gap-3 py-3 pr-3 pl-6 text-left transition-colors hover:bg-surface-sunken focus-visible:-outline-offset-2"
+        className="flex min-h-17 w-full cursor-pointer items-center gap-3 py-3 pr-3 pl-5 text-left transition-colors hover:bg-surface-sunken focus-visible:-outline-offset-2"
       >
         <span aria-hidden className="size-2 shrink-0 rounded-full bg-status-needs-you" />
         <span className="flex min-w-0 flex-1 flex-col">
@@ -429,12 +429,9 @@ export function NeedsYouRow({
         className={
           compact
             ? 'flex min-h-20 items-center gap-3 py-3 pr-4 pl-5'
-            : 'flex min-h-17 flex-wrap items-center gap-x-3 gap-y-2 py-3 pr-4 pl-6'
+            : 'flex min-h-17 flex-wrap items-center gap-x-3 gap-y-2 py-3'
         }
       >
-        {!compact && (
-          <span aria-hidden className="size-2 shrink-0 rounded-full bg-status-needs-you" />
-        )}
         <div
           className={
             compact ? 'flex min-w-0 flex-1 flex-col' : 'flex min-w-0 basis-48 flex-1 flex-col'
@@ -471,12 +468,9 @@ export function NeedsYouRow({
       className={
         compact
           ? 'flex min-h-20 items-center gap-3 py-3 pr-4 pl-5'
-          : 'flex min-h-17 flex-wrap items-center gap-x-3 gap-y-2 py-3 pr-3 pl-6'
+          : 'flex min-h-17 flex-wrap items-center gap-x-3 gap-y-2 py-3'
       }
     >
-      {!compact && (
-        <span aria-hidden className="size-2 shrink-0 rounded-full bg-status-needs-you" />
-      )}
       <div
         className={
           compact ? 'flex min-w-0 flex-1 flex-col' : 'flex min-w-0 basis-48 flex-1 flex-col'
