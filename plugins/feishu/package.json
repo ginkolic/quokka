@@ -10,7 +10,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@larksuiteoapi/node-sdk": "1.77.0",
+    "@larksuiteoapi/node-sdk": "1.78.0",
     "@quokka/plugin-sdk": "workspace:*",
     "@quokka/protocol": "workspace:*",
     "@quokka/strings": "workspace:*"
