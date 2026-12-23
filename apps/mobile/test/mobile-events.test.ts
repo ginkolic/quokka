@@ -279,3 +279,36 @@ test('detectMobileEvent announces background approvals and task completions whil
     undefined,
   );
 });
+
+test('mobile sheet search indexes Settings sections and home wires Android BackHandler + stack routes', () => {
+  const generalMatches = filterMobileSheetSearch({
+    tasks: [],
+    routines: [],
+    messages: [],
+    query: '深色',
+  });
+  assert.equal(generalMatches[0]?.kind, 'settings');
+  assert.equal(generalMatches[0]?.targetId, '/settings/general');
+
+  const usageMatches = filterMobileSheetSearch({
+    tasks: [],
+    routines: [],
+    messages: [],
+    query: 'token',
+  });
+  assert.equal(usageMatches[0]?.kind, 'settings');
+  assert.equal(usageMatches[0]?.targetId, '/settings/usage');
+
+  const indexSource = readFileSync(
+    fileURLToPath(new URL('../app/(tabs)/index.tsx', import.meta.url)),
+    'utf8',
+  );
+  assert.match(indexSource, /BackHandler\.addEventListener\('hardwareBackPress'/);
+
+  const layoutSource = readFileSync(
+    fileURLToPath(new URL('../app/_layout.tsx', import.meta.url)),
+    'utf8',
+  );
+  assert.match(layoutSource, /name="decision\/\[id\]"/);
+  assert.match(layoutSource, /name="settings\/general"/);
+});

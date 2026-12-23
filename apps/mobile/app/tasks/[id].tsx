@@ -1597,7 +1597,7 @@ export default function TaskDetailScreen() {
       return;
     }
     if (from === 'chat' || from === 'assistant') {
-      router.replace('/chat');
+      router.replace('/');
       return;
     }
     if (from === 'routines') {
@@ -1617,12 +1617,15 @@ export default function TaskDetailScreen() {
       if (!task) return;
       const nextId = cycleThreadTarget(task.id, state.tasks, delta);
       if (nextId === null) {
-        router.navigate('/chat');
+        router.navigate('/');
       } else if (nextId !== task.id) {
-        router.replace({ pathname: '/tasks/[id]', params: { id: nextId, from: 'chat' } });
+        router.replace({
+          pathname: '/tasks/[id]',
+          params: { id: nextId, from: from ?? 'chat' },
+        });
       }
     },
-    [task, state.tasks, router],
+    [task, state.tasks, router, from],
   );
 
   const showAsk = canAskAssistant(state.assistant);
@@ -2053,7 +2056,7 @@ export default function TaskDetailScreen() {
                 {task.origin?.kind === 'assistant' && (
                   <Pressable
                     accessibilityRole="link"
-                    onPress={() => router.push('/chat')}
+                    onPress={() => router.navigate('/')}
                     style={[
                       styles.inlineRow,
                       {
@@ -2486,7 +2489,7 @@ export default function TaskDetailScreen() {
                                     }),
                                     { kind: 'task', id: task.id, title: task.title },
                                   );
-                                  router.push('/chat');
+                                  router.navigate('/');
                                 })}
                               >
                                 {t('task.p4.tryOtherWorker', { runtime: otherWorker })}

@@ -32,7 +32,7 @@ import {
   type RefObject,
 } from 'react';
 import { formatAttachmentSize } from '../lib/image.ts';
-import { navigate, PATHS, PLACE_LABEL_KEYS, type PagePlace } from '../lib/router.ts';
+import { navigateBack, PATHS, PLACE_LABEL_KEYS, type PagePlace } from '../lib/router.ts';
 import { RichText } from './rich-text.tsx';
 import {
   buttonClass,
@@ -501,10 +501,8 @@ export function BackLink({ from, hasHistory = false, onBack, className }: BackLi
         event.preventDefault();
         if (onBack) {
           onBack();
-        } else if (hasHistory) {
-          window.history.back();
         } else {
-          navigate(from);
+          navigateBack(from);
         }
       }}
       className={

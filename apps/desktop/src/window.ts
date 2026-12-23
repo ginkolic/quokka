@@ -7,6 +7,8 @@ import { app, BrowserWindow, nativeTheme, screen, shell } from 'electron';
 import { t } from '@quokka/strings';
 import { theme } from '@quokka/tokens';
 import { isAllowedOrigin, isSafeExternalUrl } from './daemon-manager.ts';
+import { isStartupOrSessionUrl, navigateHistory, navigateWindow } from './navigation.ts';
+export { isStartupOrSessionUrl, navigateHistory, navigateWindow };
 import { titleBarKindOf } from './daemon-protocol.ts';
 import type { DesktopIcons } from './icons.ts';
 import {
@@ -262,6 +264,40 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     }
   });
 
+  // Native desktop back/forward navigation: macOS 3-finger swipe, Windows/Linux mouse side buttons,
+  // and Alt+Left/Right fallback when the menu bar is auto-hidden.
+  win.on('swipe', (_event, direction) => {
+    if (direction === 'left') navigateHistory(win, 'back');
+    else if (direction === 'right') navigateHistory(win, 'forward');
+  });
+  win.on('app-command', (_event, cmd) => {
+    if (cmd === 'browser-backward') navigateHistory(win, 'back');
+    else if (cmd === 'browser-forward') navigateHistory(win, 'forward');
+  });
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.shift || input.isAutoRepeat) return;
+    const isMac = process.platform === 'darwin';
+    if (isMac && input.meta && !input.control && !input.alt) {
+      if (input.key === '[') {
+        event.preventDefault();
+        navigateHistory(win, 'back');
+      } else if (input.key === ']') {
+        event.preventDefault();
+        navigateHistory(win, 'forward');
+      }
+      return;
+    }
+    if (!isMac && input.alt && !input.control && !input.meta) {
+      if (input.key === 'ArrowLeft') {
+        event.preventDefault();
+        navigateHistory(win, 'back');
+      } else if (input.key === 'ArrowRight') {
+        event.preventDefault();
+        navigateHistory(win, 'forward');
+      }
+    }
+  });
+
   if (options.show !== false) {
     const showIfHidden = () => {
       clearTimeout(showFallbackTimer);
@@ -342,22 +378,4 @@ export function revealMainWindow(win: BrowserWindow): void {
   } else {
     win.focus();
   }
-}
-
-/** Smoothly navigate the SPA inside the window without reloading the whole page. */
-export function navigateWindow(win: BrowserWindow, path: string): void {
-  if (win.isDestroyed()) return;
-  const currentUrl = win.webContents.getURL();
-  if (!currentUrl || currentUrl === 'about:blank' || currentUrl.includes('/api/session')) {
-    const onLoad = () => {
-      if (win.isDestroyed()) return;
-      const nextUrl = win.webContents.getURL();
-      if (!nextUrl || nextUrl.includes('/api/session')) return;
-      win.webContents.off('did-finish-load', onLoad);
-      win.webContents.send('desktop:navigate', path);
-    };
-    win.webContents.on('did-finish-load', onLoad);
-    return;
-  }
-  win.webContents.send('desktop:navigate', path);
 }

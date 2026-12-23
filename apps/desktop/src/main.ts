@@ -88,6 +88,7 @@ import {
 } from './updater.ts';
 import {
   createMainWindow,
+  navigateHistory,
   navigateWindow,
   revealMainWindow,
   setWindowOverlayScrim,
@@ -230,6 +231,21 @@ function installApplicationMenu(): void {
     {
       label: t('desktop.menu.view'),
       submenu: [
+        {
+          label: t('desktop.menu.back'),
+          accelerator: isMac ? 'Command+[' : 'Alt+Left',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) navigateHistory(mainWindow, 'back');
+          },
+        },
+        {
+          label: t('desktop.menu.forward'),
+          accelerator: isMac ? 'Command+]' : 'Alt+Right',
+          click: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) navigateHistory(mainWindow, 'forward');
+          },
+        },
+        { type: 'separator' },
         { label: t('desktop.menu.reload'), role: 'reload' },
         ...(app.isPackaged
           ? []

@@ -38,7 +38,8 @@ import {
   Switch,
   WorkingRing,
 } from '../components/ui.tsx';
-import { onLinkClick, settingsPath, taskPath } from '../lib/router.ts';
+import { requestChatJump } from '@quokka/client-core';
+import { onLinkClick, openedFrom, settingsPath, taskPath } from '../lib/router.ts';
 import { dayAndTime } from '../lib/time.ts';
 
 type ApiResult = { ok: true } | { ok: false; status: number; message?: string };
@@ -79,7 +80,13 @@ function SourceRefChip({ source }: { source: MemorySourceRef }) {
   return (
     <a
       href={href}
-      onClick={onLinkClick(href, 'settings')}
+      onClick={(event) => {
+        if (source.kind === 'chat') {
+          const msgId = Number(source.id);
+          if (Number.isInteger(msgId) && msgId > 0) requestChatJump(msgId);
+        }
+        onLinkClick(href, source.kind === 'approval' ? openedFrom() : 'settings')(event);
+      }}
       className="inline-flex min-h-11 items-center rounded-mark bg-surface-sunken px-3 font-mono text-caption text-accent hover:underline"
     >
       {label}

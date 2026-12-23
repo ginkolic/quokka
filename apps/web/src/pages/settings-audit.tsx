@@ -45,7 +45,14 @@ import {
   type SegmentedOption,
   OutsideWorkspaceTag,
 } from '../components/ui.tsx';
-import { onLinkClick, settingsPath, taskPath } from '../lib/router.ts';
+import {
+  navigateTo,
+  onLinkClick,
+  openedFrom,
+  PATHS,
+  settingsPath,
+  taskPath,
+} from '../lib/router.ts';
 import { useShell } from '../lib/shell-context.ts';
 import { dayAndTime } from '../lib/time.ts';
 import { useNow } from '../lib/use-now.ts';
@@ -470,7 +477,7 @@ function AuditStepRow({
           {shouldShowWorkerApproval(entry) && (
             <a
               href={settingsPath('workers')}
-              onClick={onLinkClick(settingsPath('workers'), 'settings')}
+              onClick={onLinkClick(settingsPath('workers'), openedFrom())}
               aria-label={t('audit.action.changeWorkerApprovalLabel', { runtime: actor })}
               className={buttonClass('ghost', 'px-3')}
             >
@@ -639,39 +646,43 @@ function AuditGroupCard({
           </div>
         )}
 
-        {waitingApprovals.map((approval) => (
-          <a
-            key={approval.id}
-            href={group.taskId ? taskPath(group.taskId) : '/today'}
-            onClick={(event) => {
-              if (
-                event.button !== 0 ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey
-              )
-                return;
-              event.preventDefault();
-              if (group.taskId) openTaskPanel(group.taskId, 'settings');
-            }}
-            className="mt-1 flex min-h-14 items-center gap-3 border-t border-line py-2 text-text-primary transition-colors hover:opacity-80"
-          >
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="font-medium [overflow-wrap:anywhere]">
-                {t('settings.audit.askedPrefix', { what: approval.what })}
+        {waitingApprovals.map((approval) => {
+          const approvalHref = `${PATHS.today}?approval=${encodeURIComponent(approval.id)}`;
+          return (
+            <a
+              key={approval.id}
+              href={group.taskId ? taskPath(group.taskId) : approvalHref}
+              onClick={(event) => {
+                if (
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                )
+                  return;
+                event.preventDefault();
+                if (group.taskId) openTaskPanel(group.taskId, 'settings');
+                else navigateTo(approvalHref, 'settings');
+              }}
+              className="mt-1 flex min-h-14 items-center gap-3 border-t border-line py-2 text-text-primary transition-colors hover:opacity-80"
+            >
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="font-medium [overflow-wrap:anywhere]">
+                  {t('settings.audit.askedPrefix', { what: approval.what })}
+                </span>
+                <span className="text-secondary [overflow-wrap:anywhere] text-status-needs-you">
+                  {approval.why
+                    ? `${approval.why} · ${t('settings.audit.waitingDecision')}`
+                    : t('settings.audit.waitingDecision')}
+                </span>
               </span>
-              <span className="text-secondary [overflow-wrap:anywhere] text-status-needs-you">
-                {approval.why
-                  ? `${approval.why} · ${t('settings.audit.waitingDecision')}`
-                  : t('settings.audit.waitingDecision')}
+              <span className="shrink-0 text-secondary font-medium text-accent">
+                {t('settings.audit.viewAndDecide')}
               </span>
-            </span>
-            <span className="shrink-0 text-secondary font-medium text-accent">
-              {t('settings.audit.viewAndDecide')}
-            </span>
-          </a>
-        ))}
+            </a>
+          );
+        })}
       </div>
     </section>
   );

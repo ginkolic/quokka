@@ -284,7 +284,7 @@ export default function NeedsYouScreen() {
           <>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t('needsYou.backToday')}
+              accessibilityLabel={t('nav.backTo', { place: t('nav.chat') })}
               onPress={handleBack}
               style={({ pressed }) => [
                 styles.backBtn,

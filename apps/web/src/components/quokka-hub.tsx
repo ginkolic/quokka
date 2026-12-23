@@ -19,7 +19,6 @@ import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
   ArrowLeft,
-  CaretLeft,
   CaretRight,
   ChatCircle,
   FileText,
@@ -46,12 +45,16 @@ import { floorKind } from './approval-card.tsx';
 import { BrandMark, QuokkaEatingMark } from './brand-mark.tsx';
 import { StatusMark } from './task-parts.tsx';
 import { Alert, Button, WorkingRing } from './ui.tsx';
+import { preloadRoute } from '../lib/page-loaders.ts';
 import {
   backLinkTarget,
   navigateTo,
+  onBackLinkClick,
   onLinkClick,
+  openedFrom,
   PATHS,
   PLACE_LABEL_KEYS,
+  routineReportPath,
   settingsPath,
   taskPath,
   type Place,
@@ -130,9 +133,11 @@ function itemSubline(item: NeedsYouItem, approvals: Record<string, Approval>): s
 
 function HubOfflineNotice({
   connection,
+  currentPlace,
   onNavigate,
 }: {
   connection: NeedsYouState['connection'];
+  currentPlace: Place;
   onNavigate: () => void;
 }) {
   if (connection === 'live' || connection === 'connecting') return null;
@@ -159,9 +164,14 @@ function HubOfflineNotice({
       </div>
       <Button
         variant="secondary"
+        onPointerEnter={() => preloadRoute(settingsPath('devices'))}
+        onFocus={() => preloadRoute(settingsPath('devices'))}
         onClick={() => {
           onNavigate();
-          navigateTo(settingsPath('devices'), 'chat');
+          navigateTo(
+            settingsPath('devices'),
+            currentPlace === 'settings' ? openedFrom() : currentPlace,
+          );
         }}
         className="min-h-9 shrink-0 px-3"
       >
@@ -247,6 +257,8 @@ function HubReportRow({
     <li>
       <button
         type="button"
+        onPointerEnter={() => preloadRoute(routineReportPath(routine.id, report.runId))}
+        onFocus={() => preloadRoute(routineReportPath(routine.id, report.runId))}
         onClick={onOpen}
         className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-row px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
       >
@@ -360,7 +372,11 @@ function HubOverviewBody({
 
   return (
     <div className="flex flex-col gap-3">
-      <HubOfflineNotice connection={state.connection} onNavigate={onClose} />
+      <HubOfflineNotice
+        connection={state.connection}
+        currentPlace={currentPlace}
+        onNavigate={onClose}
+      />
 
       {items.length > 0 && (
         <section aria-label={t('shell.hub.needsYou')} className="flex flex-col gap-1">
@@ -461,6 +477,8 @@ function HubOverviewBody({
                 <li key={task.id}>
                   <button
                     type="button"
+                    onPointerEnter={() => preloadRoute(taskPath(task.id))}
+                    onFocus={() => preloadRoute(taskPath(task.id))}
                     onClick={() => openTask(task)}
                     className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-row px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
                   >
@@ -493,6 +511,8 @@ function HubOverviewBody({
             {!compact && (
               <a
                 href={PATHS.routines}
+                onPointerEnter={() => preloadRoute(PATHS.routines)}
+                onFocus={() => preloadRoute(PATHS.routines)}
                 onClick={(event) => {
                   onClose();
                   onLinkClick('routines', currentPlace)(event);
@@ -937,17 +957,19 @@ export function QuokkaTopBar({
               {settingsSubpage && (
                 <a
                   href={PATHS.settings}
-                  onClick={onLinkClick(PATHS.settings)}
+                  onClick={onBackLinkClick(PATHS.settings, {
+                    matchPrevPath: (prev) => prev.replace(/\/+$/, '') === PATHS.settings,
+                  })}
                   aria-label={t('nav.backTo', { place: t('nav.settings') })}
                   className={`${backTextLinkClass} inline-flex tablet:hidden`}
                 >
-                  <CaretLeft aria-hidden size={18} className="shrink-0" />
+                  <ArrowLeft aria-hidden size={18} className="shrink-0" />
                   <span className="truncate">{t('nav.settings')}</span>
                 </a>
               )}
               <a
                 href={PATHS[backPlace]}
-                onClick={onLinkClick(backPlace)}
+                onClick={onBackLinkClick(backPlace)}
                 aria-label={t('nav.backTo', { place: backLabel })}
                 title={t('nav.backTo', { place: backLabel })}
                 className={
@@ -964,6 +986,8 @@ export function QuokkaTopBar({
           ) : (
             <a
               href={PATHS.settings}
+              onPointerEnter={() => preloadRoute(PATHS.settings)}
+              onFocus={() => preloadRoute(PATHS.settings)}
               onClick={onLinkClick('settings', 'chat')}
               aria-label={t('nav.settings')}
               title={t('nav.settingsTitle', { keys: shortcutLabel(',') })}
@@ -1098,6 +1122,8 @@ export function BottomLeftSettingsButton({
   return (
     <a
       href={PATHS.settings}
+      onPointerEnter={() => preloadRoute(PATHS.settings)}
+      onFocus={() => preloadRoute(PATHS.settings)}
       onClick={onLinkClick('settings', from)}
       aria-label={t('nav.settingsShortcut', { keys: shortcutLabel(',') })}
       title={t('nav.settingsTitle', { keys: shortcutLabel(',') })}
@@ -1243,6 +1269,8 @@ export function PhoneLeftDesk({
       <div className="shrink-0 border-t border-line px-3 pt-2 pb-[calc(env(safe-area-inset-bottom)+10px)]">
         <a
           href={PATHS.settings}
+          onPointerEnter={() => preloadRoute(PATHS.settings)}
+          onFocus={() => preloadRoute(PATHS.settings)}
           onClick={(event) => {
             onClose();
             onLinkClick('settings', currentPlace)(event);

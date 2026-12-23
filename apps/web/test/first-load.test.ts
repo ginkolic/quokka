@@ -59,10 +59,12 @@ test('every icon weight the source asks for is kept in the build', () => {
     assert.ok(EXTRA_WEIGHTS[icon!]?.includes('duotone'), `add ${icon} duotone to EXTRA_WEIGHTS`);
 });
 
-test('the shell loads Settings, tasks and routines on their own', () => {
+test('the shell loads Settings, tasks, routines, and reports on their own', () => {
   const app = readFileSync(join(web, 'src/app.tsx'), 'utf8');
-  for (const page of ['settings', 'task', 'routines'])
+  for (const page of ['settings', 'task', 'routines', 'report'])
     assert.doesNotMatch(app, new RegExp(`^import .*pages/${page}\\.tsx`, 'm'));
+  const settings = readFileSync(join(web, 'src/pages/settings.tsx'), 'utf8');
+  assert.doesNotMatch(settings, /^import .*\.\/routines\.tsx/m);
 });
 
 test('a page shows a skeleton until its code arrives, then itself, and a failed load can be retried', async () => {

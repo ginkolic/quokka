@@ -22,7 +22,7 @@ export interface PanelHeaderState {
   title?: ReactNode;
 }
 
-export type TopBarOwner = 'chat' | 'task';
+export type TopBarOwner = 'chat' | 'task' | 'report';
 
 export interface ShellContextValue {
   scrollRef: RefObject<HTMLDivElement | null>;

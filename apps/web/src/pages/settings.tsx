@@ -108,7 +108,9 @@ import {
   normalizePlace,
   normalizeSettingsSection,
   onLinkClick,
+  onReplaceLinkClick,
   openedFrom,
+  replaceTo,
   SETTINGS_GROUPS,
   settingsPath,
   type Place,
@@ -131,7 +133,7 @@ import { MemorySection } from './settings-memory.tsx';
 import { ProjectsSection } from './settings-repos.tsx';
 import { SkillsSection } from './settings-skills.tsx';
 import { UsageSection } from './settings-usage.tsx';
-import { RoutinesPage } from './routines.tsx';
+import { RoutinesPage } from '../lib/page-loaders.ts';
 
 type Result = { ok: true } | { ok: false; status: number; message?: string };
 const problem = (result: Result) =>
@@ -3370,7 +3372,16 @@ function RecordsSection({
           aria-label={t('settings.records.tabLabel')}
           value={tab}
           options={options}
-          onChange={setTab}
+          onChange={(next) => {
+            setTab(next);
+            if (typeof window !== 'undefined') {
+              const params = new URLSearchParams(window.location.search);
+              if (next === 'usage') params.set('tab', 'usage');
+              else params.delete('tab');
+              const qs = params.toString();
+              replaceTo(`/settings/records${qs ? `?${qs}` : ''}`);
+            }
+          }}
         />
       </div>
       {tab === 'audit' ? (
@@ -3454,7 +3465,7 @@ function SectionNav({ active, onSelect }: { active: SettingsSection; onSelect: (
                   href={path}
                   onClick={(event) => {
                     onSelect();
-                    onLinkClick(path)(event);
+                    onReplaceLinkClick(path)(event);
                   }}
                   aria-current={isActive ? 'page' : undefined}
                   className="flex min-h-11 shrink-0 items-center gap-3 rounded-row px-3 text-secondary font-medium whitespace-nowrap text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary aria-[current=page]:bg-surface-sunken aria-[current=page]:text-text-primary"
@@ -3564,7 +3575,7 @@ function PhoneSettingsList({
                     </>
                   }
                   href={path}
-                  onClick={onLinkClick(path)}
+                  onClick={onLinkClick(path, openedFrom())}
                 />
               );
             })}

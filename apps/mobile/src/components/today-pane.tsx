@@ -414,7 +414,9 @@ export function TodayPane({
             {noModel && (
               <Pressable
                 accessibilityRole="link"
-                onPress={() => router.push('/settings/assistant')}
+                onPress={() =>
+                  router.push({ pathname: '/settings/assistant', params: { from: 'today' } })
+                }
                 style={[
                   styles.inlineRow,
                   {
@@ -879,7 +881,9 @@ export function TodayPane({
             {noModel && (
               <Pressable
                 accessibilityRole="link"
-                onPress={() => router.push('/settings/assistant')}
+                onPress={() =>
+                  router.push({ pathname: '/settings/assistant', params: { from: 'today' } })
+                }
                 style={[
                   styles.inlineRow,
                   {
@@ -1152,7 +1156,7 @@ export function TodayPane({
                             const atMs = Date.parse(entry.at);
                             if (entry.kind === 'chat') {
                               markMobileChatSeen(atMs);
-                              router.push('/chat');
+                              router.navigate('/');
                             } else {
                               markMobileRoutinesSeen(atMs);
                               router.push('/routines');

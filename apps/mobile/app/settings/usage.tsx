@@ -926,7 +926,12 @@ export default function UsageSettingsScreen() {
                         <Pressable
                           key={task.taskId}
                           accessibilityRole="button"
-                          onPress={() => router.push(`/tasks/${encodeURIComponent(task.taskId)}`)}
+                          onPress={() =>
+                            router.push({
+                              pathname: '/tasks/[id]',
+                              params: { id: task.taskId, from: 'settings' },
+                            })
+                          }
                           style={({ pressed }) => [
                             {
                               minHeight: theme.size.touch,

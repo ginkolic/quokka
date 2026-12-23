@@ -138,6 +138,7 @@ import {
   normalizeImageMime,
   prepareAttachmentForUpload,
 } from '../lib/image.ts';
+import { useDismissLayer } from '../lib/back-stack.ts';
 import {
   backLinkTarget,
   navigateTo,
@@ -500,7 +501,7 @@ function PhoneTaskApprovalCard({ approval }: { approval: Approval }) {
       </div>
       <a
         href={href}
-        onClick={onLinkClick(href)}
+        onClick={onLinkClick(href, openedFrom() ?? 'chat')}
         className="flex min-h-12 items-center justify-center rounded-full bg-accent text-body font-semibold text-accent-on transition-opacity hover:opacity-90"
       >
         {t('task.p4.reviewAndDecide')}
@@ -1173,18 +1174,13 @@ export function TaskPage({
     return () => io.disconnect();
   }, [id, hasTask, workbench !== null]);
 
-  // Close the zero-modal artifact workbench on Escape before the app shell navigates back.
-  useEffect(() => {
-    if (!workbench || typeof window === 'undefined') return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      setWorkbench(null);
-    };
-    window.addEventListener('keydown', onKeyDown, { capture: true });
-    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [workbench]);
+  // Register the zero-modal artifact workbench in the global LIFO dismiss stack (topmost wins on
+  // Escape without hijacking dialogs/Hub; phone in-place workbench also responds to OS swipe-back).
+  useDismissLayer(
+    workbench !== null,
+    useCallback(() => setWorkbench(null), []),
+    { historyKey: !embedded && !canSplit ? 'task-workbench' : undefined },
+  );
 
   const effectiveRoute = routeOf(`/tasks/${encodeURIComponent(id)}`, fromProp ?? browserFrom);
   const isPhone = useIsPhone();
@@ -1344,15 +1340,23 @@ export function TaskPage({
   }, [task, detailsReady]);
 
   const scrollStreamToTop = useCallback(() => {
-    if (workbench && (embedded || !canSplit)) {
+    const closingInPlace = Boolean(workbench && (embedded || !canSplit));
+    if (closingInPlace) {
       setWorkbench(null);
     }
-    const el = scrollRef.current;
-    if (!el) return;
-    const reduced =
-      typeof window !== 'undefined' &&
-      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-    el.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+    const scrollNow = () => {
+      const el = scrollRef.current;
+      if (!el) return;
+      const reduced =
+        typeof window !== 'undefined' &&
+        Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+      el.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+    };
+    if (closingInPlace && typeof requestAnimationFrame !== 'undefined') {
+      requestAnimationFrame(scrollNow);
+    } else {
+      scrollNow();
+    }
   }, [workbench, embedded, canSplit]);
 
   const scrollStreamToEnd = useCallback(() => {
@@ -1796,9 +1800,9 @@ export function TaskPage({
           (embedded ? 'bg-surface-page' : 'bg-surface-grouped tablet:bg-surface-page')
         }
       >
-        {/* PRIMARY PANE: Stream (or In-Place Artifact Sub-view on Panel/Phone) + Live Composer */}
+        {/* PRIMARY PANE: Stream (kept mounted while in-place workbench is open so scroll position survives) + Live Composer */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {showInPlaceWorkbench && workbench ? (
+          {showInPlaceWorkbench && workbench && (
             <TaskArtifactWorkbench
               task={task}
               mode={embedded ? 'panel-in-place' : 'phone-in-place'}
@@ -1820,415 +1824,413 @@ export function TaskPage({
               onClose={() => setWorkbench(null)}
               onQuoteLine={handleQuoteLine}
             />
-          ) : (
-            <div
-              ref={scrollRef}
-              onScroll={(event) => {
-                const next = event.currentTarget.scrollTop > 4;
-                setScrolledFromTop((prev) => (prev === next ? prev : next));
-              }}
-              className="qk-gutter qk-task-scroll relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
-            >
-              {!inShell && !embedded && headerStuck && (
-                <TaskStickyBar
-                  task={task}
-                  embedded={embedded}
-                  hideBack={hideLocalBack}
-                  effectiveBack={effectiveBack}
-                  hasHistory={hasHistory}
-                  trailing={desktopArtifactToggle}
-                />
-              )}
-
-              <div
-                className={
-                  'mx-auto w-full ' +
-                  (embedded
-                    ? 'px-4 pt-3 pb-6'
-                    : 'max-w-(--qk-reading-width) px-4 pt-3 pb-6 tablet:px-8 tablet:pt-6 tablet:pb-8')
-                }
-              >
-                <article className="flex min-w-0 flex-col gap-4 tablet:gap-6">
-                  {!embedded && state.connection === 'reconnecting' && (
-                    <OfflineBanner message={t('tasks.offline')} />
-                  )}
-
-                  {/* 1. Calm Uncluttered Header (NO Stop button, NO duplicate phone Back link!) */}
-                  <div className="flex flex-col gap-2.5">
-                    {!hideLocalBack && effectiveBack && (
-                      <div className="flex items-center">
-                        <BackLink from={effectiveBack} hasHistory={hasHistory} />
-                      </div>
-                    )}
-
-                    <header className="flex flex-col gap-2">
-                      <Heading
-                        className={
-                          (embedded ? 'text-title' : 'text-title tablet:text-display') +
-                          ' min-w-0 font-semibold break-words text-text-primary'
-                        }
-                      >
-                        {task.title}
-                      </Heading>
-
-                      <TaskHeaderMetaStrip
-                        task={task}
-                        {...(taskLineup(task) ? { lineup: <TaskLineup task={task} /> } : {})}
-                        runtimeLabel={runtimeLabel}
-                        headerTime={headerTime}
-                        over={over}
-                        hasChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
-                        hasFiles={Boolean(files && files.length > 0)}
-                        startupAudit={startupAudit}
-                        toolSteps={processSteps}
-                        effectiveBack={effectiveBack}
-                        originChatMsg={originChatMsg}
-                        onOpenSteps={() => openWorkbench('steps', 0)}
-                      />
-                    </header>
-                    <div ref={headerSentinelRef} aria-hidden className="h-px w-full" />
-                  </div>
-
-                  {/* 2. Top Watchdog Alert */}
-                  {watchdogAlert && <TaskWatchdogBanner alert={watchdogAlert} />}
-
-                  {/* 3. Unified Single-Session Chronological Stream */}
-                  <div className="flex min-w-0 flex-col gap-5 tablet:gap-6">
-                    {assignmentGroups(task, activeSessionStream.turns, now).map(
-                      (group, groupIdx) => {
-                        // Under the part rather than in it, so they stay in view when it folds.
-                        const cardsFollowPart =
-                          cardsTurn !== undefined && group.turns.at(-1)?.turn.num === cardsTurn;
-                        return (
-                          // Which parts are over is known once the turns are read, so a page opens with them folded.
-                          <Fragment key={`${turns ? 'read' : 'reading'}-${group.key}`}>
-                            {/* What the person asked for stays in view when the part below it folds. */}
-                            {group.part && group.turns[0]?.isFirst && (
-                              <TaskTurnUserBubble
-                                task={task}
-                                turn={group.turns[0].turn}
-                                isFirst
-                                embedded={embedded}
-                                onPreviewImage={setPreviewSrc}
-                              />
-                            )}
-                            <AssignmentSection
-                              group={group}
-                              divided={groupIdx > 0}
-                              scrollRef={scrollRef}
-                            >
-                              {group.turns.map((entry, position) => {
-                                const startsPart = group.part !== undefined && position === 0;
-                                const { turn, isFirst, isInFlight } = entry;
-                                const { blocks: visibleBlocks, conclusionId } =
-                                  selectMainStreamBlocks(entry);
-                                const hasStreamingText = visibleBlocks.some(
-                                  (b) => b.kind === 'text' && b.streaming,
-                                );
-                                const livePhase = isInFlight
-                                  ? resolveTaskLivePhase({
-                                      task,
-                                      steps,
-                                      drafts: taskDrafts,
-                                      turn: turn.num,
-                                    })
-                                  : undefined;
-                                const showLiveIndicator = Boolean(
-                                  isInFlight &&
-                                  livePhase &&
-                                  (!hasStreamingText || livePhase.hasRunningTool),
-                                );
-                                const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
-                                const startedMs = Date.parse(turnStartedAt);
-                                const liveDelayMs = Number.isFinite(startedMs)
-                                  ? Math.max(0, 2500 - Math.max(0, now - startedMs))
-                                  : 2500;
-
-                                return (
-                                  <Fragment key={turn.num}>
-                                    <div
-                                      className={
-                                        'flex min-w-0 flex-col gap-3.5 ' +
-                                        (!isFirst && !startsPart ? 'border-t border-line pt-5' : '')
-                                      }
-                                    >
-                                      {!(startsPart && isFirst) &&
-                                        !isAssignmentPrompt(task, turn) && (
-                                          <TaskTurnUserBubble
-                                            task={task}
-                                            turn={turn}
-                                            isFirst={isFirst}
-                                            embedded={embedded}
-                                            onPreviewImage={setPreviewSrc}
-                                          />
-                                        )}
-
-                                      {turn.stopped && (
-                                        <p className="text-caption text-text-muted">
-                                          {task.status === 'done'
-                                            ? t('task.turn.stoppedPriorKept')
-                                            : t('task.turn.stoppedBadge')}
-                                        </p>
-                                      )}
-
-                                      {turn.sessionFresh && !startsPart && (
-                                        <p className="text-caption text-text-muted">
-                                          {t('task.turnSessionFreshNotice')}
-                                        </p>
-                                      )}
-
-                                      {visibleBlocks.map((block) => {
-                                        const isConclusion =
-                                          block.kind === 'text' &&
-                                          !block.streaming &&
-                                          block.id === conclusionId;
-                                        return (
-                                          <div
-                                            key={block.id}
-                                            className="min-w-0 empty:hidden"
-                                            {...(isConclusion
-                                              ? { 'data-turn-answer': turn.num }
-                                              : {})}
-                                          >
-                                            <TaskSessionBlockItem
-                                              block={block}
-                                              isTurnConclusion={isConclusion}
-                                              compact={embedded}
-                                              onStreamAdvance={
-                                                block.kind === 'text' && block.streaming
-                                                  ? handleStreamAdvance
-                                                  : undefined
-                                              }
-                                            />
-                                          </div>
-                                        );
-                                      })}
-
-                                      {turn.outputImages && turn.outputImages.length > 0 && (
-                                        <AttachmentGallery
-                                          align="start"
-                                          ariaLabel={t('task.outputImages')}
-                                          attachments={turn.outputImages.map((img) => ({
-                                            id: img.path,
-                                            kind: 'image' as const,
-                                            url: taskImageUrl(task.id, img.path),
-                                            filename: img.path.split('/').pop() ?? img.path,
-                                            bytes: img.bytes,
-                                            width: img.width,
-                                            height: img.height,
-                                          }))}
-                                          onPreview={setPreviewSrc}
-                                        />
-                                      )}
-
-                                      {showLiveIndicator && livePhase && (
-                                        <ConversationLiveIndicator
-                                          phase={livePhase}
-                                          step={taskLine(task)}
-                                          since={turnStartedAt}
-                                          delayMs={liveDelayMs}
-                                        />
-                                      )}
-
-                                      {!isInFlight &&
-                                        turn.usage?.reported &&
-                                        turn.usage.total > 0 && (
-                                          <p className="text-caption text-text-muted tabular-nums">
-                                            {t('task.usage.turnTokens', {
-                                              tokens: formatTokens(turn.usage.total),
-                                            })}
-                                          </p>
-                                        )}
-                                    </div>
-                                    {!cardsFollowPart && turn.num === cardsTurn && resultCards}
-                                  </Fragment>
-                                );
-                              })}
-                            </AssignmentSection>
-                            {cardsFollowPart && resultCards}
-                          </Fragment>
-                        );
-                      },
-                    )}
-                  </div>
-
-                  {steps === undefined && turns === undefined && state.connection === 'live' && (
-                    <p
-                      role="status"
-                      className="inline-flex items-center gap-2 text-caption text-text-muted"
-                    >
-                      <WorkingRing size="xs" tone="muted" />
-                      {t('task.loadingDetails')}
-                    </p>
-                  )}
-
-                  {showStoppedResearchFindings && researchData && (
-                    <ResearchFindingsCard data={researchData} />
-                  )}
-
-                  {/* 4. Scheme A Inline Artifact Cards (Workspace Diff & Read Sources) */}
-                  {cardsTurn === undefined && resultCards}
-
-                  {/* Queued follow-up bubbles */}
-                  {((task.queued && task.queued.length > 0) || optimisticQueued.length > 0) && (
-                    <section aria-label={t('task.queuedLabel')} className="flex flex-col gap-3">
-                      {(task.queued ?? []).map((item) => (
-                        <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
-                          {item.attachments && item.attachments.length > 0 && (
-                            <AttachmentGallery
-                              align="end"
-                              attachments={item.attachments.map((att) => ({
-                                id: att.id,
-                                kind: isImageChatAttachment(att) ? 'image' : 'file',
-                                url: attachmentUrl(att.id),
-                                ...(att.filename ? { filename: att.filename } : {}),
-                                bytes: att.bytes,
-                                width: att.width,
-                                height: att.height,
-                              }))}
-                              onPreview={setPreviewSrc}
-                            />
-                          )}
-                          {item.text.trim() && (
-                            <div
-                              className={
-                                'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-85 ' +
-                                (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
-                              }
-                            >
-                              <CollapsibleText
-                                text={item.text}
-                                maxChars={200}
-                                maxLines={4}
-                                clampClass="line-clamp-4"
-                                textClassName="whitespace-pre-wrap"
-                                buttonClassName="-ml-3 -mb-1 px-3"
-                              />
-                            </div>
-                          )}
-                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5 pr-1 text-caption text-text-muted">
-                            <span>{t('task.queuedLabel')}</span>
-                            {!worksTogether(task) && (
-                              <>
-                                <span aria-hidden>·</span>
-                                <button
-                                  type="button"
-                                  disabled={actionBusy !== undefined || offline}
-                                  onClick={actionSettle.guard(
-                                    () =>
-                                      void runAction(`promote:${item.id}`, () =>
-                                        promoteQueuedInstruction(task.id, item.id),
-                                      ),
-                                    { moves: true },
-                                  )}
-                                  className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-status-needs-you transition-colors hover:bg-surface-sunken disabled:opacity-50"
-                                >
-                                  {t('task.queuedRunNow')}
-                                </button>
-                              </>
-                            )}
-                            <span aria-hidden>·</span>
-                            <button
-                              type="button"
-                              disabled={actionBusy !== undefined || offline}
-                              onClick={actionSettle.guard(
-                                () =>
-                                  void runAction(`cancel:${item.id}`, () =>
-                                    cancelQueuedInstruction(task.id, item.id),
-                                  ),
-                                { moves: true },
-                              )}
-                              className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-50"
-                            >
-                              {t('task.queuedCancel')}
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                      {optimisticQueued.map((item) => (
-                        <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
-                          {item.attachments && item.attachments.length > 0 && (
-                            <AttachmentGallery
-                              align="end"
-                              attachments={item.attachments.map((att) => ({
-                                id: att.id,
-                                kind: isImageChatAttachment(att) ? 'image' : 'file',
-                                url: attachmentUrl(att.id),
-                                ...(att.filename ? { filename: att.filename } : {}),
-                                bytes: att.bytes,
-                                width: att.width,
-                                height: att.height,
-                              }))}
-                              onPreview={setPreviewSrc}
-                            />
-                          )}
-                          {item.text.trim() && (
-                            <div
-                              className={
-                                'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-80 ' +
-                                (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
-                              }
-                            >
-                              <p className="whitespace-pre-wrap text-text-primary">{item.text}</p>
-                            </div>
-                          )}
-                          <span className="pr-1 text-caption text-text-muted">
-                            {t('task.queuedLabel')}
-                          </span>
-                        </div>
-                      ))}
-                    </section>
-                  )}
-
-                  {/* 5. Bottom-Anchored Action & Closure Zone (directly above composer, DESIGN 4) */}
-                  <TaskPendingCards
-                    cards={cards}
-                    taskTitle={task.title}
-                    conversation={state.assistant}
-                  />
-
-                  <TaskSettledCards state={state} taskId={task.id} />
-
-                  <TaskNextCard task={task} offline={offline} settle={actionSettle} />
-
-                  <TaskRecoveryCard
-                    task={task}
-                    hasFileChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
-                    toolStepCount={toolSteps.length}
-                    failedDetail={failedStep?.detail}
-                    otherWorker={otherWorker}
-                    showAsk={showAsk}
-                    offline={offline}
-                    rawLogOpen={rawLogOpen}
-                    onToggleRawLog={() => setRawLogOpen((v) => !v)}
-                    canCleanWorkspace={canCleanWorkspace}
-                    isStandaloneDirty={isStandaloneDirty}
-                    confirmClean={confirmClean}
-                    cleanError={cleanError}
-                    actionBusy={actionBusy}
-                    actionSettle={actionSettle}
-                    cleanSettle={cleanSettle}
-                    onRetry={() =>
-                      void runAction('retry', () =>
-                        instructTask(
-                          task.id,
-                          undefined,
-                          task.sessionResumeFailed ? { freshSession: true } : undefined,
-                        ),
-                      )
-                    }
-                    onTryOtherWorker={handleTryOtherWorker}
-                    onResume={() => void runAction('resume', () => resumeTask(task.id))}
-                    onAskClean={() => setConfirmClean(true)}
-                    onCancelClean={handleCleanCancel}
-                    onConfirmClean={handleCleanConfirm}
-                  />
-
-                  <Alert message={actionError} />
-                </article>
-              </div>
-            </div>
           )}
+          <div
+            ref={scrollRef}
+            aria-hidden={showInPlaceWorkbench || undefined}
+            inert={showInPlaceWorkbench || undefined}
+            onScroll={(event) => {
+              const next = event.currentTarget.scrollTop > 4;
+              setScrolledFromTop((prev) => (prev === next ? prev : next));
+            }}
+            className={
+              showInPlaceWorkbench
+                ? 'hidden'
+                : 'qk-gutter qk-task-scroll relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto'
+            }
+          >
+            {!inShell && !embedded && headerStuck && (
+              <TaskStickyBar
+                task={task}
+                embedded={embedded}
+                hideBack={hideLocalBack}
+                effectiveBack={effectiveBack}
+                hasHistory={hasHistory}
+                trailing={desktopArtifactToggle}
+              />
+            )}
+
+            <div
+              className={
+                'mx-auto w-full ' +
+                (embedded
+                  ? 'px-4 pt-3 pb-6'
+                  : 'max-w-(--qk-reading-width) px-4 pt-3 pb-6 tablet:px-8 tablet:pt-6 tablet:pb-8')
+              }
+            >
+              <article className="flex min-w-0 flex-col gap-4 tablet:gap-6">
+                {!embedded && state.connection === 'reconnecting' && (
+                  <OfflineBanner message={t('tasks.offline')} />
+                )}
+
+                {/* 1. Calm Uncluttered Header (NO Stop button, NO duplicate phone Back link!) */}
+                <div className="flex flex-col gap-2.5">
+                  {!hideLocalBack && effectiveBack && (
+                    <div className="flex items-center">
+                      <BackLink from={effectiveBack} hasHistory={hasHistory} />
+                    </div>
+                  )}
+
+                  <header className="flex flex-col gap-2">
+                    <Heading
+                      className={
+                        (embedded ? 'text-title' : 'text-title tablet:text-display') +
+                        ' min-w-0 font-semibold break-words text-text-primary'
+                      }
+                    >
+                      {task.title}
+                    </Heading>
+
+                    <TaskHeaderMetaStrip
+                      task={task}
+                      {...(taskLineup(task) ? { lineup: <TaskLineup task={task} /> } : {})}
+                      runtimeLabel={runtimeLabel}
+                      headerTime={headerTime}
+                      over={over}
+                      hasChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
+                      hasFiles={Boolean(files && files.length > 0)}
+                      startupAudit={startupAudit}
+                      toolSteps={processSteps}
+                      effectiveBack={effectiveBack}
+                      originChatMsg={originChatMsg}
+                      onOpenSteps={() => openWorkbench('steps', 0)}
+                    />
+                  </header>
+                  <div ref={headerSentinelRef} aria-hidden className="h-px w-full" />
+                </div>
+
+                {/* 2. Top Watchdog Alert */}
+                {watchdogAlert && <TaskWatchdogBanner alert={watchdogAlert} />}
+
+                {/* 3. Unified Single-Session Chronological Stream */}
+                <div className="flex min-w-0 flex-col gap-5 tablet:gap-6">
+                  {assignmentGroups(task, activeSessionStream.turns, now).map((group, groupIdx) => {
+                    // Under the part rather than in it, so they stay in view when it folds.
+                    const cardsFollowPart =
+                      cardsTurn !== undefined && group.turns.at(-1)?.turn.num === cardsTurn;
+                    return (
+                      // Which parts are over is known once the turns are read, so a page opens with them folded.
+                      <Fragment key={`${turns ? 'read' : 'reading'}-${group.key}`}>
+                        {/* What the person asked for stays in view when the part below it folds. */}
+                        {group.part && group.turns[0]?.isFirst && (
+                          <TaskTurnUserBubble
+                            task={task}
+                            turn={group.turns[0].turn}
+                            isFirst
+                            embedded={embedded}
+                            onPreviewImage={setPreviewSrc}
+                          />
+                        )}
+                        <AssignmentSection
+                          group={group}
+                          divided={groupIdx > 0}
+                          scrollRef={scrollRef}
+                        >
+                          {group.turns.map((entry, position) => {
+                            const startsPart = group.part !== undefined && position === 0;
+                            const { turn, isFirst, isInFlight } = entry;
+                            const { blocks: visibleBlocks, conclusionId } =
+                              selectMainStreamBlocks(entry);
+                            const hasStreamingText = visibleBlocks.some(
+                              (b) => b.kind === 'text' && b.streaming,
+                            );
+                            const livePhase = isInFlight
+                              ? resolveTaskLivePhase({
+                                  task,
+                                  steps,
+                                  drafts: taskDrafts,
+                                  turn: turn.num,
+                                })
+                              : undefined;
+                            const showLiveIndicator = Boolean(
+                              isInFlight &&
+                              livePhase &&
+                              (!hasStreamingText || livePhase.hasRunningTool),
+                            );
+                            const turnStartedAt = task.startedAt ?? turn.at ?? task.createdAt;
+                            const startedMs = Date.parse(turnStartedAt);
+                            const liveDelayMs = Number.isFinite(startedMs)
+                              ? Math.max(0, 2500 - Math.max(0, now - startedMs))
+                              : 2500;
+
+                            return (
+                              <Fragment key={turn.num}>
+                                <div
+                                  className={
+                                    'flex min-w-0 flex-col gap-3.5 ' +
+                                    (!isFirst && !startsPart ? 'border-t border-line pt-5' : '')
+                                  }
+                                >
+                                  {!(startsPart && isFirst) && !isAssignmentPrompt(task, turn) && (
+                                    <TaskTurnUserBubble
+                                      task={task}
+                                      turn={turn}
+                                      isFirst={isFirst}
+                                      embedded={embedded}
+                                      onPreviewImage={setPreviewSrc}
+                                    />
+                                  )}
+
+                                  {turn.stopped && (
+                                    <p className="text-caption text-text-muted">
+                                      {task.status === 'done'
+                                        ? t('task.turn.stoppedPriorKept')
+                                        : t('task.turn.stoppedBadge')}
+                                    </p>
+                                  )}
+
+                                  {turn.sessionFresh && !startsPart && (
+                                    <p className="text-caption text-text-muted">
+                                      {t('task.turnSessionFreshNotice')}
+                                    </p>
+                                  )}
+
+                                  {visibleBlocks.map((block) => {
+                                    const isConclusion =
+                                      block.kind === 'text' &&
+                                      !block.streaming &&
+                                      block.id === conclusionId;
+                                    return (
+                                      <div
+                                        key={block.id}
+                                        className="min-w-0 empty:hidden"
+                                        {...(isConclusion ? { 'data-turn-answer': turn.num } : {})}
+                                      >
+                                        <TaskSessionBlockItem
+                                          block={block}
+                                          isTurnConclusion={isConclusion}
+                                          compact={embedded}
+                                          onStreamAdvance={
+                                            block.kind === 'text' && block.streaming
+                                              ? handleStreamAdvance
+                                              : undefined
+                                          }
+                                        />
+                                      </div>
+                                    );
+                                  })}
+
+                                  {turn.outputImages && turn.outputImages.length > 0 && (
+                                    <AttachmentGallery
+                                      align="start"
+                                      ariaLabel={t('task.outputImages')}
+                                      attachments={turn.outputImages.map((img) => ({
+                                        id: img.path,
+                                        kind: 'image' as const,
+                                        url: taskImageUrl(task.id, img.path),
+                                        filename: img.path.split('/').pop() ?? img.path,
+                                        bytes: img.bytes,
+                                        width: img.width,
+                                        height: img.height,
+                                      }))}
+                                      onPreview={setPreviewSrc}
+                                    />
+                                  )}
+
+                                  {showLiveIndicator && livePhase && (
+                                    <ConversationLiveIndicator
+                                      phase={livePhase}
+                                      step={taskLine(task)}
+                                      since={turnStartedAt}
+                                      delayMs={liveDelayMs}
+                                    />
+                                  )}
+
+                                  {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
+                                    <p className="text-caption text-text-muted tabular-nums">
+                                      {t('task.usage.turnTokens', {
+                                        tokens: formatTokens(turn.usage.total),
+                                      })}
+                                    </p>
+                                  )}
+                                </div>
+                                {!cardsFollowPart && turn.num === cardsTurn && resultCards}
+                              </Fragment>
+                            );
+                          })}
+                        </AssignmentSection>
+                        {cardsFollowPart && resultCards}
+                      </Fragment>
+                    );
+                  })}
+                </div>
+
+                {steps === undefined && turns === undefined && state.connection === 'live' && (
+                  <p
+                    role="status"
+                    className="inline-flex items-center gap-2 text-caption text-text-muted"
+                  >
+                    <WorkingRing size="xs" tone="muted" />
+                    {t('task.loadingDetails')}
+                  </p>
+                )}
+
+                {showStoppedResearchFindings && researchData && (
+                  <ResearchFindingsCard data={researchData} />
+                )}
+
+                {/* 4. Scheme A Inline Artifact Cards (Workspace Diff & Read Sources) */}
+                {cardsTurn === undefined && resultCards}
+
+                {/* Queued follow-up bubbles */}
+                {((task.queued && task.queued.length > 0) || optimisticQueued.length > 0) && (
+                  <section aria-label={t('task.queuedLabel')} className="flex flex-col gap-3">
+                    {(task.queued ?? []).map((item) => (
+                      <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
+                        {item.attachments && item.attachments.length > 0 && (
+                          <AttachmentGallery
+                            align="end"
+                            attachments={item.attachments.map((att) => ({
+                              id: att.id,
+                              kind: isImageChatAttachment(att) ? 'image' : 'file',
+                              url: attachmentUrl(att.id),
+                              ...(att.filename ? { filename: att.filename } : {}),
+                              bytes: att.bytes,
+                              width: att.width,
+                              height: att.height,
+                            }))}
+                            onPreview={setPreviewSrc}
+                          />
+                        )}
+                        {item.text.trim() && (
+                          <div
+                            className={
+                              'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-85 ' +
+                              (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
+                            }
+                          >
+                            <CollapsibleText
+                              text={item.text}
+                              maxChars={200}
+                              maxLines={4}
+                              clampClass="line-clamp-4"
+                              textClassName="whitespace-pre-wrap"
+                              buttonClassName="-ml-3 -mb-1 px-3"
+                            />
+                          </div>
+                        )}
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5 pr-1 text-caption text-text-muted">
+                          <span>{t('task.queuedLabel')}</span>
+                          {!worksTogether(task) && (
+                            <>
+                              <span aria-hidden>·</span>
+                              <button
+                                type="button"
+                                disabled={actionBusy !== undefined || offline}
+                                onClick={actionSettle.guard(
+                                  () =>
+                                    void runAction(`promote:${item.id}`, () =>
+                                      promoteQueuedInstruction(task.id, item.id),
+                                    ),
+                                  { moves: true },
+                                )}
+                                className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-status-needs-you transition-colors hover:bg-surface-sunken disabled:opacity-50"
+                              >
+                                {t('task.queuedRunNow')}
+                              </button>
+                            </>
+                          )}
+                          <span aria-hidden>·</span>
+                          <button
+                            type="button"
+                            disabled={actionBusy !== undefined || offline}
+                            onClick={actionSettle.guard(
+                              () =>
+                                void runAction(`cancel:${item.id}`, () =>
+                                  cancelQueuedInstruction(task.id, item.id),
+                                ),
+                              { moves: true },
+                            )}
+                            className="min-h-8 cursor-pointer rounded-mark px-2 font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-50"
+                          >
+                            {t('task.queuedCancel')}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {optimisticQueued.map((item) => (
+                      <div key={item.id} className="flex min-w-0 flex-col items-end gap-1">
+                        {item.attachments && item.attachments.length > 0 && (
+                          <AttachmentGallery
+                            align="end"
+                            attachments={item.attachments.map((att) => ({
+                              id: att.id,
+                              kind: isImageChatAttachment(att) ? 'image' : 'file',
+                              url: attachmentUrl(att.id),
+                              ...(att.filename ? { filename: att.filename } : {}),
+                              bytes: att.bytes,
+                              width: att.width,
+                              height: att.height,
+                            }))}
+                            onPreview={setPreviewSrc}
+                          />
+                        )}
+                        {item.text.trim() && (
+                          <div
+                            className={
+                              'min-w-0 rounded-sheet bg-accent-soft px-4 py-2 opacity-80 ' +
+                              (embedded ? 'max-w-[92%]' : 'max-w-[85%]')
+                            }
+                          >
+                            <p className="whitespace-pre-wrap text-text-primary">{item.text}</p>
+                          </div>
+                        )}
+                        <span className="pr-1 text-caption text-text-muted">
+                          {t('task.queuedLabel')}
+                        </span>
+                      </div>
+                    ))}
+                  </section>
+                )}
+
+                {/* 5. Bottom-Anchored Action & Closure Zone (directly above composer, DESIGN 4) */}
+                <TaskPendingCards
+                  cards={cards}
+                  taskTitle={task.title}
+                  conversation={state.assistant}
+                />
+
+                <TaskSettledCards state={state} taskId={task.id} />
+
+                <TaskNextCard task={task} offline={offline} settle={actionSettle} />
+
+                <TaskRecoveryCard
+                  task={task}
+                  hasFileChanges={Boolean(parsedDiff && parsedDiff.files.length > 0)}
+                  toolStepCount={toolSteps.length}
+                  failedDetail={failedStep?.detail}
+                  otherWorker={otherWorker}
+                  showAsk={showAsk}
+                  offline={offline}
+                  rawLogOpen={rawLogOpen}
+                  onToggleRawLog={() => setRawLogOpen((v) => !v)}
+                  canCleanWorkspace={canCleanWorkspace}
+                  isStandaloneDirty={isStandaloneDirty}
+                  confirmClean={confirmClean}
+                  cleanError={cleanError}
+                  actionBusy={actionBusy}
+                  actionSettle={actionSettle}
+                  cleanSettle={cleanSettle}
+                  onRetry={() =>
+                    void runAction('retry', () =>
+                      instructTask(
+                        task.id,
+                        undefined,
+                        task.sessionResumeFailed ? { freshSession: true } : undefined,
+                      ),
+                    )
+                  }
+                  onTryOtherWorker={handleTryOtherWorker}
+                  onResume={() => void runAction('resume', () => resumeTask(task.id))}
+                  onAskClean={() => setConfirmClean(true)}
+                  onCancelClean={handleCleanCancel}
+                  onConfirmClean={handleCleanConfirm}
+                />
+
+                <Alert message={actionError} />
+              </article>
+            </div>
+          </div>
 
           {/* Fixed Bottom Composer Dock */}
           {composerElement}

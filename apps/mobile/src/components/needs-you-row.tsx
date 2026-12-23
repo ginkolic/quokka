@@ -223,7 +223,7 @@ export function NeedsYouRow({
         t(isReplyPromptItem(item) ? 'needsYou.promptDraftReply' : 'needsYou.promptHandle'),
       { kind: 'item', id: item.id, title: item.title },
     );
-    router.push('/chat');
+    router.navigate('/');
   };
 
   const runAction = async (
@@ -304,7 +304,7 @@ export function NeedsYouRow({
     setMenuOpen(false);
     if (!item.url) return;
     if (item.url.startsWith('/assistant') || item.url.startsWith('/chat')) {
-      router.push('/chat');
+      router.navigate('/');
     } else if (item.url.startsWith('/today') || item.url.startsWith('/needs-you')) {
       requestHomePage('today');
       router.navigate('/');

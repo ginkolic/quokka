@@ -634,10 +634,11 @@ function AboutLine({
       router.push({ pathname: '/tasks/[id]', params: { id: about.id, from: 'chat' } });
       return;
     }
-    router.push({
-      pathname: '/needs-you',
-      ...(about.kind === 'approval' ? { params: { approval: about.id } } : {}),
-    });
+    if (about.kind === 'approval') {
+      router.push({ pathname: '/decision/[id]', params: { id: about.id } });
+      return;
+    }
+    router.push('/needs-you');
   };
   const line = (
     <Pressable
@@ -2222,7 +2223,12 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
             >
               {t('assistant.notSetBody')}
             </Text>
-            <Button variant="primary" onPress={() => router.push('/settings/assistant')}>
+            <Button
+              variant="primary"
+              onPress={() =>
+                router.push({ pathname: '/settings/assistant', params: { from: 'chat' } })
+              }
+            >
               <Text
                 style={[
                   textStyle(theme, 'secondary', 'medium'),
@@ -2980,7 +2986,9 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                 {conversation.runtime === undefined && conversation.messages.length > 0 && (
                   <Pressable
                     accessibilityRole="link"
-                    onPress={() => router.push('/settings/assistant')}
+                    onPress={() =>
+                      router.push({ pathname: '/settings/assistant', params: { from: 'chat' } })
+                    }
                     style={[
                       styles.inlineRow,
                       {

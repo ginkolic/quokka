@@ -2,7 +2,7 @@
 // subscription sign-in via browser, or OpenAI-compatible gateway (PRODUCT 4).
 import type { ModelChoice, SavedModel, Settings, ThinkingLevel } from '@quokka/protocol';
 import { t, type StringKey } from '@quokka/strings';
-import { Stack } from 'expo-router';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { ArrowsClockwise, CheckCircle, Warning } from 'phosphor-react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -52,6 +52,16 @@ const DEFAULT_GATEWAY_THINKING: ThinkingLevel[] = ['off', 'minimal', 'low', 'med
 export default function AssistantSettingsScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const params = useLocalSearchParams<{ from?: string | string[] }>();
+  const fromParam = Array.isArray(params.from) ? params.from[0] : params.from;
+  const backTitle =
+    fromParam === 'chat'
+      ? t('nav.chat')
+      : fromParam === 'today'
+        ? t('nav.today')
+        : fromParam === 'routines'
+          ? t('nav.routines')
+          : t('nav.settings');
   const { client, state } = useQuokka();
   const setup = state.settings?.assistant;
 
@@ -221,7 +231,7 @@ export default function AssistantSettingsScreen() {
         options={{
           headerShown: true,
           title: '',
-          headerBackTitle: t('nav.settings'),
+          headerBackTitle: backTitle,
           headerStyle: { backgroundColor: theme.color['surface.grouped'] },
           headerTintColor: theme.color['text.primary'],
           headerShadowVisible: false,
