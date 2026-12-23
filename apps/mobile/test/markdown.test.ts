@@ -2,13 +2,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   computeOrderedMarkerWidth,
+  computeScrollTrackMetrics,
   computeTableColumnWidths,
   extractH2Titles,
+  formatOutlineTitle,
   inlineText,
   isSameMarkdownBlockRender,
   lexMarkdown,
   safeHref,
   splitParagraphSegments,
+  splitTextWithLinks,
   type Tokens,
 } from '../src/lib/markdown-ast.ts';
 
@@ -219,4 +222,115 @@ test('splitParagraphSegments separates inline text runs from standalone image to
   );
   const imgs = segments.filter((s) => s.kind === 'image').map((s) => s.token.href);
   assert.deepEqual(imgs, ['https://example.com/a.png', 'charts/b.png']);
+});
+
+test('computeTableColumnWidths fits 3-column mobile summary tables cleanly while overflowing 4-column tables', () => {
+  const [threeCol] = lexMarkdown(
+    [
+      '| 组件 | 作用 | 关键点 |',
+      '| --- | --- | --- |',
+      '| 事件收件箱 | 接住 webhook、用户消息、定时任务等所有触发 | 把“接收”和“处理”拆开：先落盘再后台拉取。崩溃也不丢消息，同时只跑一个，消息可合并 |',
+      '| 定时器 | 让 Agent 到点自己醒 | 分两类：一次性提醒和周期性计划，到点自动唤醒 Agent |',
+    ].join('\n'),
+  ) as [Tokens.Table];
+  const fitWidths = computeTableColumnWidths(threeCol, {
+    containerWidth: 328,
+    fontSize: 14,
+    cellHorizontalPadding: 12,
+    flushOuterEdges: true,
+  });
+  assert.equal(fitWidths.length, 3);
+  assert.equal(
+    fitWidths.reduce((a, b) => a + b, 0),
+    328,
+    '3-column summary table should fit within 328px phone content width without horizontal clipping',
+  );
+  // First column preserves natural width for 5 CJK chars without wrapping.
+  assert.ok(fitWidths[0]! >= 72 && fitWidths[0]! <= 84, `unexpected col0 width ${fitWidths[0]}`);
+  // Prose columns stay readable (>= 100px each).
+  assert.ok(fitWidths[1]! >= 100, `unexpected col1 width ${fitWidths[1]}`);
+  assert.ok(fitWidths[2]! >= 110, `unexpected col2 width ${fitWidths[2]}`);
+
+  const [fourCol] = lexMarkdown(
+    [
+      '| 组件 | 作用 | 关键点 | 成本 |',
+      '| --- | --- | --- | --- |',
+      '| 事件收件箱 | 接住 webhook、用户消息等所有触发 | 接收与处理拆开：先落盘再拉取，崩溃不丢消息 | 极低 |',
+    ].join('\n'),
+  ) as [Tokens.Table];
+  const wideWidths = computeTableColumnWidths(fourCol, {
+    containerWidth: 328,
+    fontSize: 14,
+    cellHorizontalPadding: 12,
+    flushOuterEdges: true,
+  });
+  assert.equal(wideWidths.length, 4);
+  assert.ok(
+    wideWidths.reduce((a, b) => a + b, 0) > 328,
+    '4-column wide table should overflow cleanly for horizontal scrolling',
+  );
+});
+
+test('computeScrollTrackMetrics maps scroll offset to clamped thumb and offset ratios', () => {
+  assert.deepEqual(computeScrollTrackMetrics(0, 320, 320), { thumbRatio: 1, offsetRatio: 0 });
+  const start = computeScrollTrackMetrics(0, 500, 250);
+  assert.equal(start.thumbRatio, 0.5);
+  assert.equal(start.offsetRatio, 0);
+  const end = computeScrollTrackMetrics(250, 500, 250);
+  assert.equal(end.thumbRatio, 0.5);
+  assert.equal(end.offsetRatio, 0.5);
+  // Very wide tables clamp thumb to >= 18% for visibility.
+  const tiny = computeScrollTrackMetrics(5000, 10_000, 300);
+  assert.equal(tiny.thumbRatio, 0.18);
+  assert.ok(tiny.offsetRatio > 0 && tiny.offsetRatio < 0.82);
+});
+
+test('splitTextWithLinks extracts safe HTTP(S) URLs and trims surrounding punctuation', () => {
+  assert.deepEqual(splitTextWithLinks('普通消息没有链接'), [
+    { kind: 'text', text: '普通消息没有链接' },
+  ]);
+  assert.deepEqual(
+    splitTextWithLinks('看这篇（https://mp.weixin.qq.com/s/3tlThXChTVhmriC3_-S7MA），总结一下。'),
+    [
+      { kind: 'text', text: '看这篇（' },
+      {
+        kind: 'link',
+        text: 'https://mp.weixin.qq.com/s/3tlThXChTVhmriC3_-S7MA',
+        href: 'https://mp.weixin.qq.com/s/3tlThXChTVhmriC3_-S7MA',
+      },
+      { kind: 'text', text: '），总结一下。' },
+    ],
+  );
+  assert.deepEqual(splitTextWithLinks('Wiki (https://en.wikipedia.org/wiki/Agent_(AI)).'), [
+    { kind: 'text', text: 'Wiki (' },
+    {
+      kind: 'link',
+      text: 'https://en.wikipedia.org/wiki/Agent_(AI)',
+      href: 'https://en.wikipedia.org/wiki/Agent_(AI)',
+    },
+    { kind: 'text', text: ').' },
+  ]);
+  assert.deepEqual(splitTextWithLinks('不要点 javascript:alert(1)'), [
+    { kind: 'text', text: '不要点 javascript:alert(1)' },
+  ]);
+});
+
+test('formatOutlineTitle cleans bare URLs using first H2 heading or hostname', () => {
+  assert.equal(
+    formatOutlineTitle(
+      'https://mp.weixin.qq.com/s/3tlThXChTVhmriC3_-S7MA',
+      ['五个基础组件', '实现细节'],
+      '消息',
+    ),
+    '五个基础组件 · mp.weixin.qq.com',
+  );
+  assert.equal(
+    formatOutlineTitle('https://www.anthropic.com/research/always-on', [], '消息'),
+    'anthropic.com',
+  );
+  assert.equal(
+    formatOutlineTitle('帮我总结一下这篇', ['五个基础组件'], '消息'),
+    '帮我总结一下这篇',
+  );
+  assert.equal(formatOutlineTitle('   ', [], '消息'), '消息');
 });
