@@ -27,6 +27,8 @@ export interface KeptChanges {
   files: number;
   /** Where they are, relative to the task's workspace. */
   path: string;
+  /** Workspace-relative file paths modified or created in the copy. */
+  touchedFiles: string[];
   /** New places of the files it wrote, for a workspace that is not a repository. */
   moved: Map<string, string>;
 }
@@ -132,7 +134,11 @@ export async function keepChanges(
       copy.baseTree,
       tree,
     ]);
-    kept = { files: names.split('\n').filter(Boolean).length, path, moved: new Map() };
+    const fileList = names
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    kept = { files: fileList.length, path, touchedFiles: fileList, moved: new Map() };
   } else {
     const changed = filesIn(copy.path).filter(
       (rel) => !sameFile(join(copy.path, rel), join(workspace.path, rel)),
@@ -141,13 +147,16 @@ export async function keepChanges(
     let folder = runtime;
     for (let n = 2; existsSync(join(workspace.path, folder)); n++) folder = `${runtime}-${n}`;
     const moved = new Map<string, string>();
+    const touchedFiles: string[] = [];
     for (const rel of changed) {
       const to = join(workspace.path, folder, rel);
       mkdirSync(dirname(to), { recursive: true });
       cpSync(join(copy.path, rel), to);
-      moved.set(rel.replaceAll(sep, '/'), `${folder}/${rel.replaceAll(sep, '/')}`);
+      const norm = rel.replaceAll(sep, '/');
+      touchedFiles.push(norm);
+      moved.set(norm, `${folder}/${norm}`);
     }
-    kept = { files: changed.length, path: `${folder}/`, moved };
+    kept = { files: changed.length, path: `${folder}/`, touchedFiles, moved };
   }
   mkdirSync(join(workspace.path, CONTEXT), { recursive: true });
   writeFileSync(
@@ -196,7 +205,11 @@ function folderPattern(folder: string): string {
  * An agent's words with the files named where they are once its copy is gone: relative to the task's
  * workspace, and in the agent's own folder for those kept there.
  */
-export function leaveCopy(text: string, copy: string, kept: KeptChanges | undefined): string {
+export function leaveCopy(
+  text: string,
+  copy: string,
+  kept: Pick<KeptChanges, 'path' | 'moved'> | undefined,
+): string {
   const moved = kept?.moved ?? new Map<string, string>();
   const linked = text.replace(/\]\((?:\.\/)?([^)\s]+)/g, (match, path: string) => {
     const to = moved.get(path);

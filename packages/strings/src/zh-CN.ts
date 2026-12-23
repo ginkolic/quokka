@@ -308,6 +308,7 @@ export const zhCN = {
   'task.unknownRuntime': '没有这个 runtime：{runtime}',
   'handoff.assignment.together': '和上一个同时',
   'handoff.assignment.pause': '做完先给你看',
+  'handoff.assignment.copy': '独立副本',
   'task.lineup.done': '{runtime}，{title}，已完成',
   'task.lineup.current': '{runtime}，{title}，当前',
   'task.lineup.pending': '{runtime}，{title}，还没开始',
@@ -327,6 +328,11 @@ export const zhCN = {
   'task.assignment.changeWhileRunning': '任务还在进行，停下来后再换 agent',
   'task.assignment.togetherNeedsCopy':
     '几个 agent 同时做，要各用一份工作区副本；直接改本地文件夹或跨多个仓库的任务还不支持，请让它们依次做',
+  'task.assignment.copyNeedsCopy':
+    '在独立副本里做需要可复制的工作区；直接改本地文件夹或跨多个仓库的任务还不支持',
+  'task.assignment.badFocusPath': '关注路径必须在任务工作区内',
+  'task.assignment.focusNote': '关注：{paths}',
+  'task.assignment.constraintNote': '约束：{constraints}',
   'task.assignment.togetherFirst': '新加的第一个 agent 只能接在现在的后面，不能和正在做的一起开始',
   'task.together.working': '{runtimes} 同时进行中',
   'task.together.done': '{runtimes} 都做完了',

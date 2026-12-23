@@ -80,6 +80,29 @@ export const ASSIGNMENTS_MAX = 5;
 /** A part is named in a few words, so a lineup stays readable. */
 export const ASSIGNMENT_TITLE_MAX = 24;
 export const ASSIGNMENT_INSTRUCTION_MAX = 600;
+export const ASSIGNMENT_FOCUS_PATHS_MAX = 8;
+export const ASSIGNMENT_FOCUS_PATH_MAX = 200;
+export const ASSIGNMENT_CONSTRAINTS_MAX = 4;
+export const ASSIGNMENT_CONSTRAINT_MAX = 120;
+
+export interface CommitFactRecord {
+  assignmentIdx: number;
+  slug: string;
+  runtime: string;
+  model?: string;
+  isolation: 'shared' | 'copy';
+  factsJson: string;
+  patchPath?: string;
+  outputDir?: string;
+  touchedFiles: string[];
+  createdAt: number;
+}
+
+export interface InstructionRecord {
+  text: string;
+  turn?: number;
+  handover: boolean;
+}
 
 interface AssignmentRow {
   task_id: string;
@@ -93,17 +116,62 @@ interface AssignmentRow {
   together: number;
   /** Only kept for parts that run at the same time as others. */
   finished: number;
+  isolation?: string | null;
+  meta_json?: string | null;
 }
 
-const toAssignment = (row: AssignmentRow): TaskAssignment => ({
-  title: row.title,
-  instruction: row.instruction,
-  runtime: row.runtime,
-  ...(row.model === null ? {} : { model: row.model }),
-  ...(row.thinking === null ? {} : { thinking: row.thinking }),
-  ...(row.pause_after ? { pauseAfter: true } : {}),
-  ...(row.together ? { together: true } : {}),
-});
+function parseAssignmentMeta(raw: string | null | undefined): {
+  focusPaths?: string[];
+  constraints?: string[];
+} {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const strList = (value: unknown) =>
+      Array.isArray(value)
+        ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        : [];
+    const focusPaths = strList(parsed['focusPaths']);
+    const constraints = strList(parsed['constraints']);
+    return {
+      ...(focusPaths.length > 0 ? { focusPaths } : {}),
+      ...(constraints.length > 0 ? { constraints } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function encodeAssignmentMeta(
+  part: Pick<TaskAssignment, 'focusPaths' | 'constraints'>,
+): string | null {
+  const focusPaths = (part.focusPaths ?? []).map((p) => p.trim()).filter(Boolean);
+  const constraints = (part.constraints ?? []).map((c) => c.trim()).filter(Boolean);
+  if (focusPaths.length === 0 && constraints.length === 0) return null;
+  return JSON.stringify({
+    ...(focusPaths.length > 0 ? { focusPaths } : {}),
+    ...(constraints.length > 0 ? { constraints } : {}),
+  });
+}
+
+const toAssignment = (row: AssignmentRow): TaskAssignment => {
+  const meta = parseAssignmentMeta(row.meta_json);
+  const isolation =
+    row.isolation === 'copy' || row.isolation === 'shared' ? row.isolation : undefined;
+  return {
+    title: row.title,
+    instruction: row.instruction,
+    runtime: row.runtime,
+    ...(row.model === null ? {} : { model: row.model }),
+    ...(row.thinking === null ? {} : { thinking: row.thinking }),
+    ...(row.pause_after ? { pauseAfter: true } : {}),
+    ...(row.together ? { together: true } : {}),
+    ...(isolation ? { isolation } : {}),
+    ...(meta.focusPaths ? { focusPaths: meta.focusPaths } : {}),
+    ...(meta.constraints ? { constraints: meta.constraints } : {}),
+  };
+};
 
 const toStored = (row: AssignmentRow): StoredAssignment => ({
   ...toAssignment(row),
@@ -634,8 +702,8 @@ export class TaskStore {
       this.ledger.db
         .prepare(
           `INSERT INTO task_assignment
-             (task_id, idx, title, instruction, runtime, model, thinking, pause_after, together)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (task_id, idx, title, instruction, runtime, model, thinking, pause_after, together, isolation, meta_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -647,6 +715,8 @@ export class TaskStore {
           part.thinking ?? null,
           part.pauseAfter ? 1 : 0,
           part.together ? 1 : 0,
+          part.isolation ?? null,
+          encodeAssignmentMeta(part),
         );
     });
   }
@@ -1448,15 +1518,99 @@ export class TaskStore {
     });
   }
 
+  /** Persist daemon-observed commit facts for one finished assignment (replaces on retry). */
+  saveCommitFact(taskId: string, fact: CommitFactRecord): void {
+    this.ledger.db
+      .prepare(
+        `INSERT INTO task_commit_fact
+           (task_id, assignment_idx, slug, runtime, model, isolation, facts_json, patch_path, output_dir, touched_files_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(task_id, assignment_idx) DO UPDATE SET
+           slug = excluded.slug,
+           runtime = excluded.runtime,
+           model = excluded.model,
+           isolation = excluded.isolation,
+           facts_json = excluded.facts_json,
+           patch_path = excluded.patch_path,
+           output_dir = excluded.output_dir,
+           touched_files_json = excluded.touched_files_json,
+           created_at = excluded.created_at`,
+      )
+      .run(
+        taskId,
+        fact.assignmentIdx,
+        fact.slug,
+        fact.runtime,
+        fact.model ?? null,
+        fact.isolation,
+        fact.factsJson,
+        fact.patchPath ?? null,
+        fact.outputDir ?? null,
+        fact.touchedFiles.length > 0 ? JSON.stringify(fact.touchedFiles) : null,
+        fact.createdAt,
+      );
+  }
+
+  /** All daemon-observed commit facts recorded for this task, ordered by assignment index. */
+  commitFacts(taskId: string): CommitFactRecord[] {
+    const rows = this.ledger.db
+      .prepare('SELECT * FROM task_commit_fact WHERE task_id = ? ORDER BY assignment_idx')
+      .all(taskId) as unknown as {
+      assignment_idx: number;
+      slug: string;
+      runtime: string;
+      model: string | null;
+      isolation: string;
+      facts_json: string;
+      patch_path: string | null;
+      output_dir: string | null;
+      touched_files_json: string | null;
+      created_at: number;
+    }[];
+    return rows.map((row) => ({
+      assignmentIdx: row.assignment_idx,
+      slug: row.slug,
+      runtime: row.runtime,
+      ...(row.model ? { model: row.model } : {}),
+      isolation: row.isolation === 'copy' ? 'copy' : 'shared',
+      factsJson: row.facts_json,
+      ...(row.patch_path ? { patchPath: row.patch_path } : {}),
+      ...(row.output_dir ? { outputDir: row.output_dir } : {}),
+      touchedFiles: parseJsonArray<string>(row.touched_files_json) ?? [],
+      createdAt: row.created_at,
+    }));
+  }
+
+  /** What the user told the task after it started, oldest first, distinguishing handover notes. */
+  instructionRecords(taskId: string): InstructionRecord[] {
+    const rows = this.ledger.db
+      .prepare(
+        `SELECT external_id, detail, turn FROM task_step
+         WHERE task_id = ?
+           AND (external_id LIKE 'instruction:%' OR external_id LIKE 'handover:%')
+         ORDER BY id`,
+      )
+      .all(taskId) as unknown as {
+      external_id: string | null;
+      detail: string | null;
+      turn: number | null;
+    }[];
+    return rows.flatMap((row) =>
+      row.detail
+        ? [
+            {
+              text: row.detail,
+              ...(row.turn !== null ? { turn: row.turn } : {}),
+              handover: Boolean(row.external_id?.startsWith('handover:')),
+            },
+          ]
+        : [],
+    );
+  }
+
   /** What the user told the task after it started, oldest first: the instructions in its record. */
   instructions(taskId: string): string[] {
-    return (
-      this.ledger.db
-        .prepare(
-          "SELECT detail FROM task_step WHERE task_id = ? AND external_id LIKE 'instruction:%' ORDER BY id",
-        )
-        .all(taskId) as unknown as { detail: string | null }[]
-    ).flatMap((row) => (row.detail ? [row.detail] : []));
+    return this.instructionRecords(taskId).map((record) => record.text);
   }
 
   /** Tasks that still have a workspace, oldest first. */

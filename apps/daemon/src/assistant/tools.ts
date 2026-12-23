@@ -22,6 +22,7 @@ import type { RepoTasks } from '../tasks/repo-tasks.ts';
 import { resolveRepoSet, type RepoChoice } from '../tasks/repo-set.ts';
 import { listCachedRepos } from '../tasks/repos.ts';
 import { INSTRUCTION_MAX, type PushSettlement, type TaskRunner } from '../tasks/runner.ts';
+import { validateConstraints, validateFocusPaths } from '../tasks/context-fs.ts';
 import {
   assignmentAt,
   ASSIGNMENTS_MAX,
@@ -482,10 +483,17 @@ interface AssignmentInput {
   thinking?: string;
   pauseAfter?: boolean;
   together?: boolean;
+  isolation?: 'shared' | 'copy';
+  focusPaths?: string[];
+  constraints?: string[];
 }
 
 /** The parts the model proposes, each checked against the workers that can run now. */
-function readAssignments(deps: ToolDeps, parts: readonly AssignmentInput[]): TaskAssignment[] {
+function readAssignments(
+  deps: ToolDeps,
+  parts: readonly AssignmentInput[],
+  workspacePath?: string,
+): TaskAssignment[] {
   const runtimes = parts.length > 0 ? deps.tasks.runtimes() : [];
   return parts.map((part, idx) => {
     const name = part.runtime.trim();
@@ -500,6 +508,10 @@ function readAssignments(deps: ToolDeps, parts: readonly AssignmentInput[]): Tas
     const saved = readWorkerConfig(deps.ledger, name);
     const model = part.model?.trim() || saved.model;
     const thinking = part.thinking?.trim() || saved.thinking;
+    const focusPaths = validateFocusPaths(part.focusPaths, workspacePath);
+    const constraints = validateConstraints(part.constraints);
+    const isolation =
+      part.isolation === 'copy' || part.isolation === 'shared' ? part.isolation : undefined;
     return {
       title,
       instruction,
@@ -508,6 +520,9 @@ function readAssignments(deps: ToolDeps, parts: readonly AssignmentInput[]): Tas
       ...(thinking ? { thinking } : {}),
       ...(part.pauseAfter ? { pauseAfter: true } : {}),
       ...(part.together && idx > 0 ? { together: true } : {}),
+      ...(isolation ? { isolation } : {}),
+      ...(focusPaths.length > 0 ? { focusPaths } : {}),
+      ...(constraints.length > 0 ? { constraints } : {}),
     };
   });
 }
@@ -790,6 +805,22 @@ const assignmentParams = obj({
     bool({
       description:
         'True only when the user asked to see this part’s result before the next worker starts ("先给我看", "我确认后再…").',
+    }),
+  ),
+  isolation: opt(
+    StringEnum(['shared', 'copy'], {
+      description:
+        'Optional: set "copy" to run this worker in an isolated snapshot copy of the workspace even when alone (e.g. a read-only review that must not mutate the main workspace).',
+    }),
+  ),
+  focusPaths: opt(
+    arr(str(), {
+      description: 'Optional workspace-relative paths this worker should focus on.',
+    }),
+  ),
+  constraints: opt(
+    arr(str(), {
+      description: 'Optional explicit constraints or non-goals for this worker.',
     }),
   ),
 });
@@ -1669,6 +1700,11 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           (multi !== undefined || resolvedMount?.mode === 'read-write')
         )
           throw new Error(t('task.assignment.togetherNeedsCopy'));
+        if (
+          lineup.some((part) => !part.together && part.isolation === 'copy') &&
+          (multi !== undefined || resolvedMount?.mode === 'read-write')
+        )
+          throw new Error(t('task.assignment.copyNeedsCopy'));
         const allImages =
           taskAttachments.length > 0 && taskAttachments.every((a) => isImageAttachment(a));
         const imageNote =
@@ -2048,10 +2084,15 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const p = params as { id: string; assignments: AssignmentInput[]; pauseBefore?: boolean };
         const found = task(p.id.trim());
         if (p.assignments.length === 0) throw new Error(t('task.badInput'));
-        const added = readAssignments(deps, p.assignments);
+        const added = readAssignments(deps, p.assignments, found.workspace);
         if (p.assignments[0]!.together) throw new Error(t('task.assignment.togetherFirst'));
         if (added.some((part) => part.together) && (found.repos || tasks.worksInPlace(found)))
           throw new Error(t('task.assignment.togetherNeedsCopy'));
+        if (
+          added.some((part) => !part.together && part.isolation === 'copy') &&
+          (found.repos || tasks.worksInPlace(found))
+        )
+          throw new Error(t('task.assignment.copyNeedsCopy'));
         const before = found.assignments ?? [{ runtime: found.runtime }];
         if (before.length + added.length > ASSIGNMENTS_MAX)
           throw new Error(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));

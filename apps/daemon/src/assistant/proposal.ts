@@ -433,10 +433,20 @@ export function formatAssignments(parts: readonly TaskAssignment[]): string[] {
     const worker = [part.runtime, part.model, part.thinking].filter(Boolean).join(' · ');
     const notes = [
       ...(part.together ? [t('handoff.assignment.together')] : []),
+      ...(!part.together && part.isolation === 'copy' ? [t('handoff.assignment.copy')] : []),
       ...(part.pauseAfter ? [t('handoff.assignment.pause')] : []),
     ];
     const note = notes.length > 0 ? `（${notes.join('，')}）` : '';
-    return `${idx + 1}. ${worker}：${part.title}${note}。${part.instruction}`;
+    const extras = [
+      ...(part.focusPaths && part.focusPaths.length > 0
+        ? [t('task.assignment.focusNote', { paths: part.focusPaths.join(', ') })]
+        : []),
+      ...(part.constraints && part.constraints.length > 0
+        ? [t('task.assignment.constraintNote', { constraints: part.constraints.join('；') })]
+        : []),
+    ];
+    const suffix = extras.length > 0 ? ` ${extras.join(' ')}` : '';
+    return `${idx + 1}. ${worker}：${part.title}${note}。${part.instruction}${suffix}`;
   });
 }
 
