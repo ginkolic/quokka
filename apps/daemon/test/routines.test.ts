@@ -637,7 +637,6 @@ test('a routine check in full access mode fails closed on instruct_task and atta
   const existing = running.tasks.start({
     title: '已有任务',
     goal: '初步检查',
-    runtime: 'pi',
   });
   await running.tasks.settled(existing.id);
 
