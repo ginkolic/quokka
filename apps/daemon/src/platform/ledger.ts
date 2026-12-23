@@ -40,7 +40,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 51;
+export const LEDGER_SCHEMA = 52;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1259,6 +1259,11 @@ const MIGRATIONS: Record<number, MigrationStep> = {
     `);
     addColumnIfMissing(db, 'task_assignment', 'isolation', 'TEXT');
     addColumnIfMissing(db, 'task_assignment', 'meta_json', 'TEXT');
+  },
+  52: (db) => {
+    // Explicit provenance for approvals raised by isolated routine checks (vs main conversation).
+    addColumnIfMissing(db, 'approval', 'routine_id', 'TEXT');
+    addColumnIfMissing(db, 'approval', 'routine_title', 'TEXT');
   },
 };
 

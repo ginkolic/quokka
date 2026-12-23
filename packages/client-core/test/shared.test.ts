@@ -18,6 +18,7 @@ import {
   applyLiveSteps,
   approvalPreviewMeta,
   approvalReplyToView,
+  approvalSourceLabel,
   auditPage,
   buildTaskCardSummary,
   canContinueTaskResult,
@@ -27,6 +28,7 @@ import {
   classifyTaskFilePreview,
   cleanStepTitle,
   clockTime,
+  collectOrphanProposals,
   compactStepTitle,
   concisePreview,
   createQuokkaClient,
@@ -40,6 +42,7 @@ import {
   effectiveSinceLeftCutoff,
   ended,
   entryAt,
+  filterVisibleProposals,
   formatActivityDuration,
   formatTaskStartedAt,
   groupConversation,
@@ -47,6 +50,7 @@ import {
   groupTasks,
   hasExpandableRoutineContent,
   isAfterSinceLeftCutoff,
+  isConversationApproval,
   isGithubRepo,
   isGithubThread,
   isRoutineAlreadyRead,
@@ -70,6 +74,7 @@ import {
   resolveTaskResultCards,
   routinePreview,
   safeSourceExternalUrl,
+  selectOutsideConversationNeedsYouItem,
   selectRunningTaskTimeline,
   selectTaskPlanWindow,
   selectTaskProgressWindow,
@@ -2911,4 +2916,283 @@ test('an approval the main assistant raised names 助手, not the engine it runs
 test('only a GitHub item calls its task a fix; a stalled task is just opened', () => {
   assert.equal(viewTaskLabel({ source: 'github' }), t('needsYou.viewFix'));
   assert.equal(viewTaskLabel({ source: 'watchdog' }), t('needsYou.viewTask'));
+});
+
+test('routine internal task proposals are never treated as conversation orphans and anchor completed results at their notice', () => {
+  const at = '2026-12-23T08:00:00.000Z';
+  const routineTask: Task = {
+    id: 'task-routine-1',
+    title: '巡检自动修复 CI',
+    goal: '修复 CI 失败',
+    status: 'done',
+    runtime: 'codex',
+    summary: '已修复构建脚本并验证通过。',
+    createdAt: at,
+    updatedAt: '2026-12-23T08:05:00.000Z',
+  };
+  const waitingProposal: TaskProposal = {
+    approvalId: 'apr-routine-1',
+    title: routineTask.title,
+    runtime: 'codex',
+    where: 'acme/web',
+    summary: '修复 CI 失败',
+    goal: '修复 CI 失败',
+    willAsk: ['推送分支'],
+    state: 'waiting',
+    reasonCode: 'proposal_unwatched',
+  };
+  const startedProposal: TaskProposal = {
+    ...waitingProposal,
+    state: 'started',
+    taskId: routineTask.id,
+    settledAt: '2026-12-23T08:01:00.000Z',
+  };
+  const waitingRoutineApproval: Approval = {
+    id: waitingProposal.approvalId,
+    taskId: 'assistant',
+    runtime: 'pi',
+    effect: 'local-write',
+    what: `开始任务「${routineTask.title}」`,
+    where: 'acme/web',
+    preview: routineTask.goal,
+    why: '无人值守时发起的任务需要你确认',
+    reasonCode: 'proposal_unwatched',
+    reversible: true,
+    confirmFloor: false,
+    answers: ['once', 'revise', 'deny'],
+    state: 'waiting',
+    createdAt: at,
+    expiresAt: '2026-12-23T08:15:00.000Z',
+    proposal: waitingProposal,
+  };
+  const settledRoutineApproval: Approval = {
+    ...waitingRoutineApproval,
+    state: 'approved',
+    answer: 'once',
+    decidedBy: 'user',
+    decidedAt: '2026-12-23T08:01:00.000Z',
+    proposal: startedProposal,
+  };
+  const expiredRoutineApproval: Approval = {
+    ...waitingRoutineApproval,
+    id: 'apr-routine-expired',
+    state: 'expired',
+    proposal: { ...waitingProposal, approvalId: 'apr-routine-expired', state: 'expired' },
+  };
+  const { proposal: _omittedProposal, ...withoutProposal } = waitingRoutineApproval;
+  const routineNonProposalApproval: Approval = {
+    ...withoutProposal,
+    id: 'apr-routine-comment',
+    what: '发表评论',
+    reasonCode: 'confirm_floor_public',
+    confirmFloor: true,
+    answers: ['once', 'deny'],
+  };
+  const { expiresAt: _omittedExpires, ...withoutExpires } = waitingRoutineApproval;
+  const watchedMainApproval: Approval = {
+    ...withoutExpires,
+    id: 'apr-main-1',
+    reasonCode: 'ask_mode',
+    proposal: { ...waitingProposal, approvalId: 'apr-main-1', reasonCode: 'ask_mode' },
+  };
+
+  // Unwatched / routine approvals do not belong to the main conversation; watched ones do.
+  assert.equal(isConversationApproval(waitingRoutineApproval), false);
+  assert.equal(isConversationApproval(settledRoutineApproval), false);
+  assert.equal(isConversationApproval(expiredRoutineApproval), false);
+  assert.equal(isConversationApproval(routineNonProposalApproval), false);
+  assert.equal(isConversationApproval(watchedMainApproval), true);
+
+  // Main conversation messages never contain the routine's internal message/proposal; only the
+  // task's completion notice and subsequent user/assistant chat turns appear.
+  const messages: ChatMessage[] = [
+    {
+      id: 10,
+      at: '2026-12-23T08:05:00.000Z',
+      role: 'notice',
+      text: `任务「${routineTask.title}」已完成：已修复构建脚本并验证通过。`,
+      taskIds: [routineTask.id],
+    },
+    { id: 11, at: '2026-12-23T08:06:00.000Z', role: 'user', text: '后面聊点别的' },
+    { id: 12, at: '2026-12-23T08:06:05.000Z', role: 'assistant', text: '好的，说吧。' },
+  ];
+  const renderedIds = new Set(messages.map((m) => m.id));
+
+  // Neither waiting, started, nor expired routine proposals appear as orphan proposals at the tail.
+  assert.deepEqual(
+    collectOrphanProposals(
+      messages,
+      { [waitingRoutineApproval.id]: waitingRoutineApproval },
+      {
+        [settledRoutineApproval.id]: settledRoutineApproval,
+        [expiredRoutineApproval.id]: expiredRoutineApproval,
+      },
+      renderedIds,
+    ),
+    [],
+  );
+
+  // Completed task stays anchored in-place on its completion notice (msg 10), not omitted or moved to tail.
+  const grouped = groupConversation(messages, false);
+  const resolved = resolveConversationTaskCards({
+    entries: grouped.entries,
+    messages,
+    tasks: [routineTask],
+    approvals: {},
+    settled: { [settledRoutineApproval.id]: settledRoutineApproval },
+  });
+  assert.equal(resolved.cardsByMessageId.get(10)?.task.id, routineTask.id);
+  assert.equal(resolved.resultCardTaskIds.has(routineTask.id), true);
+  assert.equal(resolved.omittedMessageIds.has(10), false);
+
+  // Even for an unattached settled proposal without expiresAt/proposal_unwatched, completion notice
+  // still anchors the result card in chronological order and filterVisibleProposals hides the orphan.
+  const unattachedLegacySettled: Approval = {
+    ...watchedMainApproval,
+    id: 'apr-unattached-legacy',
+    state: 'approved',
+    answer: 'once',
+    proposal: {
+      ...startedProposal,
+      approvalId: 'apr-unattached-legacy',
+      reasonCode: 'ask_mode',
+    },
+  };
+  const legacyResolved = resolveConversationTaskCards({
+    entries: grouped.entries,
+    messages,
+    tasks: [routineTask],
+    approvals: {},
+    settled: { [unattachedLegacySettled.id]: unattachedLegacySettled },
+  });
+  assert.equal(legacyResolved.cardsByMessageId.get(10)?.task.id, routineTask.id);
+  assert.equal(legacyResolved.resultCardTaskIds.has(routineTask.id), true);
+  assert.equal(legacyResolved.omittedMessageIds.has(10), false);
+  const orphans = collectOrphanProposals(
+    messages,
+    {},
+    { [unattachedLegacySettled.id]: unattachedLegacySettled },
+    renderedIds,
+  );
+  assert.deepEqual(
+    filterVisibleProposals(orphans, {
+      settled: { [unattachedLegacySettled.id]: unattachedLegacySettled },
+      resultCardTaskIds: legacyResolved.resultCardTaskIds,
+    }),
+    [],
+  );
+
+  // Explicit `routineId` marks an approval as non-conversation even without expiresAt/proposal_unwatched.
+  const explicitRoutineApproval: Approval = {
+    ...watchedMainApproval,
+    id: 'apr-routine-explicit',
+    routineId: 'rt-daily',
+    routineTitle: '每日巡检',
+    proposal: { ...waitingProposal, approvalId: 'apr-routine-explicit', reasonCode: 'ask_mode' },
+  };
+  assert.equal(isConversationApproval(explicitRoutineApproval), false);
+  assert.equal(
+    approvalSourceLabel(explicitRoutineApproval),
+    t('approval.fromRoutine', { title: '每日巡检' }),
+  );
+  assert.equal(approvalSourceLabel(waitingRoutineApproval), t('approval.fromRoutineBare'));
+  assert.equal(approvalSourceLabel(watchedMainApproval), t('assistant.cardFrom'));
+
+  // Long conversation reconnect (`recent(200)` truncation): a settled main-chat proposal older
+  // than the oldest visible message never resurrects as an orphan, while a waiting one stays visible.
+  const oldSettledProposal: Approval = {
+    ...watchedMainApproval,
+    id: 'apr-old-skipped',
+    createdAt: '2026-12-23T07:00:00.000Z',
+    state: 'denied',
+    answer: 'deny',
+    proposal: {
+      ...waitingProposal,
+      approvalId: 'apr-old-skipped',
+      state: 'skipped',
+      reasonCode: 'ask_mode',
+    },
+  };
+  const oldStillWaitingProposal: Approval = {
+    ...watchedMainApproval,
+    id: 'apr-old-waiting',
+    createdAt: '2026-12-23T07:00:00.000Z',
+    state: 'waiting',
+    proposal: {
+      ...waitingProposal,
+      approvalId: 'apr-old-waiting',
+      state: 'waiting',
+      reasonCode: 'ask_mode',
+    },
+  };
+  assert.deepEqual(
+    collectOrphanProposals(
+      messages,
+      { [oldStillWaitingProposal.id]: oldStillWaitingProposal },
+      { [oldSettledProposal.id]: oldSettledProposal },
+      renderedIds,
+    ).map((p) => p.approvalId),
+    ['apr-old-waiting'],
+  );
+
+  // Turn 2 continuation on a notice-anchored task: `cardAnchoredTaskIds` still includes the task
+  // while active so `filterVisibleProposals` suppresses any duplicate orphan live card at the tail.
+  const runningTurn2Task: Task = {
+    ...routineTask,
+    status: 'running',
+    turnCount: 2,
+    updatedAt: '2026-12-23T08:07:00.000Z',
+  };
+  const turn2Resolved = resolveConversationTaskCards({
+    entries: grouped.entries,
+    messages,
+    tasks: [runningTurn2Task],
+    approvals: {},
+    settled: { [unattachedLegacySettled.id]: unattachedLegacySettled },
+  });
+  assert.equal(turn2Resolved.cardsByMessageId.get(10)?.task.id, runningTurn2Task.id);
+  assert.equal(turn2Resolved.resultCardTaskIds.has(runningTurn2Task.id), false);
+  assert.equal(turn2Resolved.cardAnchoredTaskIds.has(runningTurn2Task.id), true);
+  assert.deepEqual(
+    filterVisibleProposals(orphans, {
+      settled: { [unattachedLegacySettled.id]: unattachedLegacySettled },
+      resultCardTaskIds: turn2Resolved.resultCardTaskIds,
+      anchoredTaskIds: turn2Resolved.cardAnchoredTaskIds,
+    }),
+    [],
+  );
+
+  // Outside-conversation Needs you dock selector skips inline main-chat proposals and picks
+  // routine/worker approvals or event items waiting outside Conversation.
+  const mainProposalItem: NeedsYouItem = {
+    id: `approval:${watchedMainApproval.id}`,
+    kind: 'approval',
+    title: watchedMainApproval.what,
+    why: watchedMainApproval.why,
+    approvalId: watchedMainApproval.id,
+    taskId: 'assistant',
+    createdAt: at,
+  };
+  const routineApprovalItem: NeedsYouItem = {
+    id: `approval:${explicitRoutineApproval.id}`,
+    kind: 'approval',
+    title: explicitRoutineApproval.what,
+    why: explicitRoutineApproval.why,
+    approvalId: explicitRoutineApproval.id,
+    taskId: 'assistant',
+    createdAt: at,
+  };
+  assert.equal(
+    selectOutsideConversationNeedsYouItem([mainProposalItem], {
+      [watchedMainApproval.id]: watchedMainApproval,
+    }),
+    undefined,
+  );
+  assert.equal(
+    selectOutsideConversationNeedsYouItem([mainProposalItem, routineApprovalItem], {
+      [watchedMainApproval.id]: watchedMainApproval,
+      [explicitRoutineApproval.id]: explicitRoutineApproval,
+    })?.id,
+    routineApprovalItem.id,
+  );
 });

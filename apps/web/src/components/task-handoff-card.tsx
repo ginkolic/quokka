@@ -59,6 +59,7 @@ export interface TaskHandoffCardProps {
   settled?: Readonly<Record<string, Approval>> | undefined;
   tasks: readonly Task[];
   resultCardTaskIds?: ReadonlySet<string> | undefined;
+  anchoredTaskIds?: ReadonlySet<string> | undefined;
   now?: number | undefined;
   replying: boolean;
   offline: boolean;
@@ -72,6 +73,7 @@ export function TaskHandoffCard({
   settled,
   tasks,
   resultCardTaskIds,
+  anchoredTaskIds,
   now,
   replying,
   offline,
@@ -202,6 +204,10 @@ export function TaskHandoffCard({
         if (settle.settling()) return;
         openTaskPanel(targetId, 'chat');
       };
+
+    // If this task is already anchored in-place on a notice card (ended or active follow-up),
+    // yield silently so the task never renders a second card at the conversation tail.
+    if (task && anchoredTaskIds?.has(task.id)) return null;
 
     // Once the task has ended, yield silently when a separate notice-anchored TaskResultCard
     // already represents it, or swap in-place to TaskResultCard so the task stays at one stable
@@ -737,6 +743,7 @@ export function TaskHandoffList({
   settled,
   tasks,
   resultCardTaskIds,
+  anchoredTaskIds,
   now,
   replying,
   offline,
@@ -748,13 +755,19 @@ export function TaskHandoffList({
   settled?: Readonly<Record<string, Approval>> | undefined;
   tasks: readonly Task[];
   resultCardTaskIds?: ReadonlySet<string> | undefined;
+  anchoredTaskIds?: ReadonlySet<string> | undefined;
   now?: number | undefined;
   replying: boolean;
   offline: boolean;
   settle?: SettleGuard | undefined;
   onContinueTask?: ((task: Task) => void) | undefined;
 }) {
-  const visible = filterVisibleProposals(proposals, { approvals, settled, resultCardTaskIds });
+  const visible = filterVisibleProposals(proposals, {
+    approvals,
+    settled,
+    resultCardTaskIds,
+    anchoredTaskIds,
+  });
   if (visible.length === 0) return null;
   return (
     <div className="flex flex-col gap-3">
@@ -766,6 +779,7 @@ export function TaskHandoffList({
           settled={settled}
           tasks={tasks}
           resultCardTaskIds={resultCardTaskIds}
+          anchoredTaskIds={anchoredTaskIds}
           now={now}
           replying={replying}
           offline={offline}

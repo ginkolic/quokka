@@ -11,6 +11,7 @@ import { Menu } from '@base-ui/react/menu';
 import {
   approvalAnswerLabel,
   approvalReplyToView,
+  approvalSourceLabel,
   parsePushPreview,
   batchNeedsYou,
   BRIEF_CONFIRM_ID,
@@ -2282,7 +2283,7 @@ export function TodayPage({
                         {heroTask?.title ??
                           (phoneHeroApproval.confirmFloor
                             ? t('approval.floorMark', { kind: floorKind(phoneHeroApproval) })
-                            : t('assistant.cardFrom'))}
+                            : approvalSourceLabel(phoneHeroApproval))}
                       </span>
                       {age && <span className="shrink-0 text-text-secondary">{age}</span>}
                     </div>
@@ -2468,7 +2469,7 @@ export function TodayPage({
                         approval={expandedApproval}
                         taskTitle={
                           expandedApproval.taskId === 'assistant'
-                            ? t('assistant.cardFrom')
+                            ? approvalSourceLabel(expandedApproval)
                             : taskOfApproval(expandedApproval)?.title
                         }
                         workerSummary={
@@ -2750,7 +2751,7 @@ export function TodayPage({
           approval={activePhoneDecision}
           taskTitle={
             activePhoneDecision.taskId === 'assistant'
-              ? t('assistant.cardFrom')
+              ? approvalSourceLabel(activePhoneDecision)
               : taskOfApproval(activePhoneDecision)?.title
           }
           workerSummary={

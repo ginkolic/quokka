@@ -98,7 +98,12 @@ import {
   type MobileImageSource,
 } from '../lib/images.ts';
 import { extractH2Titles, formatOutlineTitle } from '../lib/markdown-ast.ts';
-import { collectOrphanProposals, filterVisibleProposals } from '../lib/task-handoff.ts';
+import {
+  collectOrphanProposals,
+  filterVisibleProposals,
+  isConversationApproval,
+  selectOutsideConversationNeedsYouItem,
+} from '../lib/task-handoff.ts';
 import { useMobileSmoothStream } from '../lib/use-smooth-stream.ts';
 import { useAssistantDraft, useNow, useQuokka, useSettledCards } from '../state/quokka.tsx';
 import { markMobileChatSeen } from '../state/since-left-seen.ts';
@@ -1501,10 +1506,10 @@ export function AssistantPane({
   const prevFontSizeRef = useRef(theme.fontSize);
 
   const cards = useMemo(
-    () => Object.values(state.approvals).filter((a) => a.taskId === 'assistant' && !a.proposal),
+    () => Object.values(state.approvals).filter((a) => isConversationApproval(a) && !a.proposal),
     [state.approvals],
   );
-  const settled = useSettledCards(state, (a) => a.taskId === 'assistant' && !a.proposal);
+  const settled = useSettledCards(state, (a) => isConversationApproval(a) && !a.proposal);
   cardBelowRef.current = cards.length > 0 || settled.length > 0;
   const markdownMedia = useMemo(() => ({ onPreviewImage: setPreviewSrc }), []);
 
@@ -2843,6 +2848,7 @@ export function AssistantPane({
                 settled={state.settled}
                 tasks={state.tasks}
                 resultCardTaskIds={taskCards.resultCardTaskIds}
+                anchoredTaskIds={taskCards.cardAnchoredTaskIds}
                 now={now}
                 replying={conversation.replying}
                 offline={offline}
@@ -3044,10 +3050,13 @@ export function AssistantPane({
 
                 {/* One-handed Needs-you strip above composer when items wait outside view. */}
                 {!approvalOutOfView &&
-                  (state.items?.length ?? 0) > 0 &&
                   cards.length === 0 &&
                   (() => {
-                    const topItem = state.items![0]!;
+                    const topItem = selectOutsideConversationNeedsYouItem(
+                      state.items,
+                      state.approvals,
+                    );
+                    if (!topItem) return null;
                     const topApproval = topItem.approvalId
                       ? state.approvals[topItem.approvalId]
                       : undefined;
@@ -3061,7 +3070,7 @@ export function AssistantPane({
                               pathname: '/decision/[id]',
                               params: { id: topApproval.id },
                             });
-                          } else if (topItem.taskId) {
+                          } else if (topItem.taskId && topItem.taskId !== 'assistant') {
                             router.push({
                               pathname: '/tasks/[id]',
                               params: { id: topItem.taskId, from: 'chat' },

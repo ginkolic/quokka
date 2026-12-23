@@ -1,5 +1,12 @@
 // Pure mobile navigation & background event logic (testable in Node without RN runtime).
-import { ended, groupTasks, routinePreview, taskLine, type Connection } from '@quokka/client-core';
+import {
+  ended,
+  groupTasks,
+  isConversationApproval,
+  routinePreview,
+  taskLine,
+  type Connection,
+} from '@quokka/client-core';
 import type { Approval, ChatMessage, Routine, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 
@@ -378,7 +385,7 @@ export function detectMobileEvent(
     const watchingNeedsYou =
       !view.activeTaskId && (view.screen === 'needs-you' || view.screen === 'today');
     const watchingSameTask =
-      (approval.taskId === 'assistant' && !view.activeTaskId && view.screen === 'chat') ||
+      (isConversationApproval(approval) && !view.activeTaskId && view.screen === 'chat') ||
       (view.activeTaskId !== undefined && view.activeTaskId === approval.taskId);
     if (watchingNeedsYou || watchingSameTask) continue;
     return {

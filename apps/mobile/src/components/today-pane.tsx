@@ -23,6 +23,7 @@ import {
   taskLine,
   type SinceLeftSeenState,
   approvalRuntimeLabel,
+  approvalSourceLabel,
 } from '@quokka/client-core';
 import type { Approval, NeedsYouItem, Routine } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -707,7 +708,7 @@ export function TodayPane({
                             {heroTask?.title ??
                               (heroApproval.confirmFloor
                                 ? t('approval.floorMark', { kind: floorKind(heroApproval) })
-                                : t('assistant.cardFrom'))}
+                                : approvalSourceLabel(heroApproval))}
                           </Text>
                           {age !== '' && (
                             <Text

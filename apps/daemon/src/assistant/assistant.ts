@@ -1230,6 +1230,7 @@ export class MainAssistant {
       replySignal: replyAbort.signal,
       onToolProgress: (toolCallId, label) => updateToolProgress?.(toolCallId, label),
       watched,
+      ...(mode.routine ? { routine: { id: mode.routine.id, title: mode.routine.title } } : {}),
       intent,
       ...(mode.revisingProposal ? { revisingProposal: true } : {}),
       ...(mode.triggerMessageId !== undefined ? { triggerMessageId: mode.triggerMessageId } : {}),
@@ -1412,6 +1413,7 @@ export class MainAssistant {
     };
     let kept = false;
     const returned = new Set<string>();
+    let pendingProposalIds: string[] = [];
     let last: ReplyOutcome = { ok: false, text: '' };
     // A turn is kept whole once its tools have run: the assistant's message, linking the tasks its
     // tools started, then the tool results, which only the model sees.
@@ -1431,9 +1433,15 @@ export class MainAssistant {
       const taskIds = results.flatMap(
         (r) => (r as { details?: ToolResultDetails }).details?.taskIds ?? [],
       );
-      const proposalIds = results.flatMap(
-        (r) => (r as { details?: ToolResultDetails }).details?.proposalIds ?? [],
-      );
+      const proposalIds = [
+        ...new Set([
+          ...pendingProposalIds,
+          ...results.flatMap(
+            (r) => (r as { details?: ToolResultDetails }).details?.proposalIds ?? [],
+          ),
+        ]),
+      ];
+      pendingProposalIds = [];
       const attachmentIds = [
         ...new Set(
           results.flatMap(
@@ -1536,13 +1544,18 @@ export class MainAssistant {
         const durationMs = started === undefined ? undefined : Math.max(0, Date.now() - started);
         if (durationMs !== undefined) durations.set(event.toolCallId, durationMs);
         const recorded = liveArgs.get(event.toolCallId);
+        const resultDetails = (event.result as { details?: ToolResultDetails } | undefined)
+          ?.details;
+        for (const proposalId of resultDetails?.proposalIds ?? []) {
+          if (!pendingProposalIds.includes(proposalId)) pendingProposalIds.push(proposalId);
+        }
         const finished = buildActivity(
           recorded?.name ?? event.toolName,
           recorded?.args ?? {},
           {
             isError: event.isError,
             content: (event.result as { content?: unknown } | undefined)?.content,
-            details: (event.result as { details?: ToolResultDetails } | undefined)?.details,
+            details: resultDetails,
           },
           durationMs,
         );
@@ -1570,17 +1583,34 @@ export class MainAssistant {
     try {
       await agent.continue();
       clearDraft();
-      if (kept) return last;
+      if (kept) {
+        if (pendingProposalIds.length > 0) {
+          const unbound = pendingProposalIds;
+          pendingProposalIds = [];
+          ledger.chat.append({
+            role: 'assistant',
+            body: { role: 'assistant', content: [], stopReason: 'aborted' },
+            text: '',
+            contextScope,
+            ...(silentChat ? { internal: true } : {}),
+            proposalIds: unbound,
+          });
+        }
+        return last;
+      }
       throw new Error('the reply ended without a message');
     } catch (err) {
       clearDraft();
       console.error(err);
+      const unbound = pendingProposalIds;
+      pendingProposalIds = [];
       ledger.chat.append({
         role: 'assistant',
         body: { role: 'assistant', content: [], stopReason: 'error' },
         text: '',
         contextScope,
         ...(silentChat ? { internal: true } : {}),
+        ...(unbound.length > 0 ? { proposalIds: unbound } : {}),
         error: t('assistant.error.failed'),
       });
       return { ok: false, text: '' };
