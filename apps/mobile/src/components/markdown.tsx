@@ -424,12 +424,20 @@ function MarkdownTable({
   if (colCount === 0) return null;
 
   return (
-    <View onLayout={handleLayout} style={{ width: '100%', minWidth: 0 }}>
+    <View
+      onLayout={handleLayout}
+      style={
+        bleed > 0
+          ? { width: '100%', minWidth: 0 }
+          : { width: '100%', minWidth: 0, overflow: 'hidden' }
+      }
+    >
       <View
-        style={{
-          marginHorizontal: bleed > 0 ? -bleed : 0,
-          overflow: 'hidden',
-        }}
+        style={
+          bleed > 0
+            ? { marginHorizontal: -bleed, overflow: 'hidden' }
+            : { width: '100%', minWidth: 0 }
+        }
       >
         <GestureDetector gesture={nativeScrollGesture}>
           <ScrollView
