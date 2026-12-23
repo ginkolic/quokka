@@ -544,7 +544,7 @@ export function CardQuestionBlock({
           <Pressable
             accessibilityRole="link"
             onPress={() => {
-              router.push('/chat');
+              router.navigate('/');
             }}
             style={{
               minHeight: theme.size.touch,

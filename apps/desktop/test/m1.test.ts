@@ -7,6 +7,12 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { findDeepLinkArg, parseDeepLink } from '../src/deep-link.ts';
+import {
+  isStartupOrSessionUrl,
+  navigateHistory,
+  navigateWindow,
+  type NavigableWindowLike,
+} from '../src/navigation.ts';
 import { NotificationTracker, type DesktopNotificationPayload } from '../src/notifications.ts';
 import {
   clampWindowState,
@@ -27,11 +33,22 @@ test('parseDeepLink maps quokka:// URLs to SPA routes and rejects unsafe targets
   assert.equal(parseDeepLink('quokka://tasks'), '/tasks');
   assert.equal(parseDeepLink('quokka://assistant'), '/assistant');
   assert.equal(parseDeepLink('quokka://routines'), '/routines');
+  assert.equal(
+    parseDeepLink('quokka://routines/brief-daily/runs/run-9'),
+    '/routines/brief-daily/runs/run-9',
+  );
   assert.equal(parseDeepLink('quokka://settings'), '/settings');
+  assert.equal(parseDeepLink('quokka://settings/devices'), '/settings/devices');
+  assert.equal(
+    parseDeepLink('quokka://settings/records?tab=usage&range=today'),
+    '/settings/records?tab=usage&range=today',
+  );
 
-  // Rejects bad schemes, unknown hosts, and path traversal.
+  // Rejects bad schemes, unknown hosts, invalid sections, and path traversal.
   assert.equal(parseDeepLink('https://example.com/needs-you'), undefined);
   assert.equal(parseDeepLink('quokka://unknown'), undefined);
+  assert.equal(parseDeepLink('quokka://settings/nonexistent'), undefined);
+  assert.equal(parseDeepLink('quokka://routines/r1/bad/run1'), undefined);
   assert.equal(parseDeepLink('quokka://tasks/../../etc/passwd'), undefined);
   assert.equal(parseDeepLink('quokka://approval/bad%20id'), undefined);
 
@@ -185,4 +202,73 @@ test('window state clamps off-screen bounds and round-trips through disk', (t) =
   // Windows minimized sentinel rectangle must not overwrite saved window-state.json.
   assert.equal(isPersistableBounds({ x: -32000, y: -32000, width: 160, height: 28 }), false);
   assert.equal(isPersistableBounds({ x: 100, y: 80, width: 1280, height: 820 }), true);
+});
+
+test('navigateWindow defers and coalesces routes during data: splash and navigateHistory blocks splash/session back-steps', () => {
+  assert.equal(isStartupOrSessionUrl(''), true);
+  assert.equal(isStartupOrSessionUrl('about:blank'), true);
+  assert.equal(isStartupOrSessionUrl('data:text/html;charset=utf-8,splash'), true);
+  assert.equal(isStartupOrSessionUrl('http://127.0.0.1:41999/api/session?token=x'), true);
+  assert.equal(isStartupOrSessionUrl('http://127.0.0.1:41999/chat'), false);
+
+  const sent: string[] = [];
+  const loadListeners = new Set<() => void>();
+  const historyUrls = [
+    'data:text/html;charset=utf-8,splash',
+    'http://127.0.0.1:41999/api/session?token=x',
+    'http://127.0.0.1:41999/chat',
+    'http://127.0.0.1:41999/tasks/t1',
+  ];
+  let activeIndex = 0;
+
+  const mockWin: NavigableWindowLike = {
+    isDestroyed: () => false,
+    webContents: {
+      getURL: () => historyUrls[activeIndex] ?? '',
+      send: (channel, path) => {
+        if (channel === 'desktop:navigate' && typeof path === 'string') sent.push(path);
+      },
+      on: (_event, fn) => loadListeners.add(fn),
+      off: (_event, fn) => loadListeners.delete(fn),
+      navigationHistory: {
+        canGoBack: () => activeIndex > 0,
+        canGoForward: () => activeIndex < historyUrls.length - 1,
+        getActiveIndex: () => activeIndex,
+        getEntryAtIndex: (i) => (historyUrls[i] ? { url: historyUrls[i]! } : undefined),
+        goBack: () => {
+          activeIndex = Math.max(0, activeIndex - 1);
+        },
+        goForward: () => {
+          activeIndex = Math.min(historyUrls.length - 1, activeIndex + 1);
+        },
+      },
+    },
+  };
+
+  // Two deep links arrive during startup splash -> coalesced into one listener and latest path.
+  navigateWindow(mockWin, '/today');
+  navigateWindow(mockWin, '/tasks/t1');
+  assert.deepEqual(sent, []);
+  assert.equal(loadListeners.size, 1);
+
+  // /api/session finishes -> still deferred.
+  activeIndex = 1;
+  for (const fn of [...loadListeners]) fn();
+  assert.deepEqual(sent, []);
+
+  // Real SPA page loads -> delivers latest coalesced target and detaches listener.
+  activeIndex = 2;
+  for (const fn of [...loadListeners]) fn();
+  assert.deepEqual(sent, ['/tasks/t1']);
+  assert.equal(loadListeners.size, 0);
+
+  // Back from /chat refuses to step into /api/session or data: splash.
+  assert.equal(navigateHistory(mockWin, 'back'), false);
+  assert.equal(activeIndex, 2);
+
+  // Forward to /tasks/t1 works, then Back to /chat works.
+  assert.equal(navigateHistory(mockWin, 'forward'), true);
+  assert.equal(activeIndex, 3);
+  assert.equal(navigateHistory(mockWin, 'back'), true);
+  assert.equal(activeIndex, 2);
 });

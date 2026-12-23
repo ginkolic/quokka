@@ -2303,13 +2303,19 @@ const Conversation = memo(
           setAbout(nextPrefill.about);
           setInstructTarget(undefined);
           setFill(undefined);
-          prefillSeqRef.current += 1;
-          setPrefillValue({
-            seq: prefillSeqRef.current,
-            text: nextPrefill.text,
-            ...(nextPrefill.refs ? { refs: nextPrefill.refs } : { refs: {} }),
-            ...(nextPrefill.attachments ? { attachments: nextPrefill.attachments } : {}),
-          });
+          if (
+            nextPrefill.text !== undefined ||
+            nextPrefill.refs !== undefined ||
+            nextPrefill.attachments !== undefined
+          ) {
+            prefillSeqRef.current += 1;
+            setPrefillValue({
+              seq: prefillSeqRef.current,
+              text: nextPrefill.text ?? '',
+              ...(nextPrefill.refs ? { refs: nextPrefill.refs } : { refs: {} }),
+              ...(nextPrefill.attachments ? { attachments: nextPrefill.attachments } : {}),
+            });
+          }
           setFocusSignal((n) => n + 1);
         }
         // Reset window floor on tab switch so returning to Conversation always restores to the tail.
@@ -3753,8 +3759,11 @@ const Conversation = memo(
                         <button
                           type="button"
                           onClick={() => {
-                            if (topApproval?.taskId && topApproval.taskId !== 'assistant') {
-                              navigateTo(taskPath(topApproval.taskId), 'chat');
+                            if (topApproval) {
+                              navigateTo(
+                                `${PATHS.today}?approval=${encodeURIComponent(topApproval.id)}`,
+                                'chat',
+                              );
                             } else if (topItem.taskId) {
                               navigateTo(taskPath(topItem.taskId), 'chat');
                             } else {

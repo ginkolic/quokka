@@ -28,7 +28,7 @@ import {
   XCircle,
 } from '@phosphor-icons/react';
 import { useEffect, useId, useState } from 'react';
-import { taskPath } from '../lib/router.ts';
+import { placeOf, taskPath } from '../lib/router.ts';
 import { removeSettledCard } from '../lib/settled-cards.ts';
 import { useShell } from '../lib/shell-context.ts';
 import { relativeTime } from '../lib/time.ts';
@@ -568,7 +568,9 @@ export function ApprovalCard({
                       )
                         return;
                       event.preventDefault();
-                      openTaskPanel(approval.taskId, 'today');
+                      const origin =
+                        typeof window !== 'undefined' ? placeOf(window.location.pathname) : 'today';
+                      openTaskPanel(approval.taskId, origin);
                     }}
                     className={`text-accent hover:underline ${touchAreaClass}`}
                   >

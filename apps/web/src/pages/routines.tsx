@@ -58,6 +58,7 @@ import {
   type PagePlace,
 } from '../lib/router.ts';
 import { desktopBridge, isLocalDesktopDaemon } from '../lib/desktop.ts';
+import { useShell } from '../lib/shell-context.ts';
 import { markRoutinesSeen } from '../lib/since-left-seen.ts';
 import { dayAndTime, relativeTime } from '../lib/time.ts';
 import { useNow } from '../lib/use-now.ts';
@@ -318,6 +319,7 @@ function ActiveRoutineBlock({
     };
   }, []);
 
+  const { openReport } = useShell();
   const isRunning = Boolean(routine.running) || running;
   const failed = routine.lastStatus === 'failed';
   const missed = routine.lastStatus === 'missed';
@@ -328,10 +330,15 @@ function ActiveRoutineBlock({
   const quiet = !failed && !missed && isQuietRoutineResult(routine.lastResult);
   const hasReport = Boolean(routine.lastRunAt && routine.lastResult?.trim() && !failed && !missed);
   const hasDetail = Boolean(detailPreview);
-  const reportHref = routineReportPath(
-    routine.id,
-    routine.lastRunId ?? routine.lastRunAt ?? 'latest',
-  );
+  const reportRunId = routine.lastRunId ?? routine.lastRunAt ?? 'latest';
+  const reportHref = routineReportPath(routine.id, reportRunId);
+  const handleReportLinkClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return;
+    event.preventDefault();
+    if (routine.lastRunAt) markRoutineRead(routine.id, routine.lastRunAt);
+    openReport(routine.id, reportRunId, 'routines');
+  };
   const instructionText =
     routine.text?.trim() || (routine.kind === 'brief' ? t('routines.p5.briefAutoInstruction') : '');
 
@@ -472,10 +479,7 @@ function ActiveRoutineBlock({
           <div className="flex min-h-18 items-center gap-1 pr-2">
             <a
               href={reportHref}
-              onClick={(event) => {
-                if (routine.lastRunAt) markRoutineRead(routine.id, routine.lastRunAt);
-                onLinkClick(reportHref, 'routines')(event);
-              }}
+              onClick={handleReportLinkClick}
               className="flex min-h-18 min-w-0 flex-1 items-center gap-2 py-3 pr-2 pl-5 text-text-primary transition-colors hover:bg-surface-sunken"
             >
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -539,10 +543,7 @@ function ActiveRoutineBlock({
           <a
             href={reportHref}
             title={headline}
-            onClick={(event) => {
-              if (routine.lastRunAt) markRoutineRead(routine.id, routine.lastRunAt);
-              onLinkClick(reportHref, 'routines')(event);
-            }}
+            onClick={handleReportLinkClick}
             className="group flex min-h-11 min-w-0 flex-1 flex-col justify-center"
           >
             {desktopTitle}
@@ -709,7 +710,7 @@ function ActiveRoutineBlock({
             {routine.lastRunAt && (
               <a
                 href={reportHref}
-                onClick={onLinkClick(reportHref, 'routines')}
+                onClick={handleReportLinkClick}
                 className="inline-flex min-h-11 items-center rounded-button px-3 text-secondary font-medium text-accent transition-colors hover:bg-surface-card"
               >
                 {t('routines.p5.viewHistory')}

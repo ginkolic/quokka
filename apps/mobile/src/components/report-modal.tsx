@@ -176,6 +176,7 @@ export function PhoneReportModal({
   now,
   onClose,
   onOpenSettings,
+  onNavigateAway,
 }: {
   routine: Routine;
   /** The run to show; the newest one without it. */
@@ -183,6 +184,7 @@ export function PhoneReportModal({
   now: number;
   onClose: () => void;
   onOpenSettings?: () => void;
+  onNavigateAway?: () => void;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -329,7 +331,8 @@ export function PhoneReportModal({
     if (!trimmed || !client || sending || offline) return;
     if (!canChat) {
       onClose();
-      router.push('/settings/assistant');
+      onNavigateAway?.();
+      router.push({ pathname: '/settings/assistant', params: { from: 'routines' } });
       return;
     }
     setSending(true);

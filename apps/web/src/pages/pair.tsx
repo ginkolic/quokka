@@ -97,8 +97,8 @@ export function PairPage() {
           setError(result.status === 0 ? t('pair.offline') : result.message);
         } else if (result.value.status === 'allowed') {
           saveClaim(undefined);
-          // Its cookie is set; the app starts over with it.
-          window.location.replace('/today');
+          // Its cookie is set; the app starts over at Conversation home (DESIGN 2).
+          window.location.replace('/');
           return;
         } else if (result.value.status !== 'waiting') {
           saveClaim(undefined);

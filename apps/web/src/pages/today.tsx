@@ -123,8 +123,19 @@ import {
   WorkingRing,
   type SettleGuard,
 } from '../components/ui.tsx';
+import { useDismissLayer } from '../lib/back-stack.ts';
 import { formatPoliteAnnouncement, nextNeedsYouAnnouncement } from '../lib/live-announce.ts';
-import { PATHS, navigateTo, onLinkClick, settingsPath, taskPath } from '../lib/router.ts';
+import {
+  canGoBackInApp,
+  currentHistoryState,
+  navigateTo,
+  onLinkClick,
+  openedFrom,
+  PATHS,
+  routeOf,
+  settingsPath,
+  taskPath,
+} from '../lib/router.ts';
 import { useSettledCards } from '../lib/settled-cards.ts';
 import { useShell } from '../lib/shell-context.ts';
 import {
@@ -763,6 +774,7 @@ function SinceLeftSection({
   rerunning: Record<string, boolean>;
   onRerun: (routine: Routine) => void;
 }) {
+  const { openReport } = useShell();
   if (entries.length === 0) return null;
 
   return (
@@ -811,6 +823,7 @@ function SinceLeftSection({
 
           const targetHref = entry.href ?? PATHS.routines;
           const handleEntryClick = onLinkClick(targetHref, 'today');
+          const reportRoute = routeOf(targetHref);
           return (
             <a
               key={entry.id}
@@ -819,6 +832,19 @@ function SinceLeftSection({
                 const atMs = Date.parse(entry.at);
                 if (entry.kind === 'chat') markChatSeen(atMs);
                 else markRoutinesSeen(atMs);
+                if (
+                  reportRoute.routineId &&
+                  reportRoute.runId &&
+                  event.button === 0 &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.shiftKey &&
+                  !event.altKey
+                ) {
+                  event.preventDefault();
+                  openReport(reportRoute.routineId, reportRoute.runId, 'today');
+                  return;
+                }
                 handleEntryClick(event);
               }}
               className="flex flex-col gap-1 px-6 py-4 text-text-primary transition-colors hover:bg-surface-sunken"
@@ -1889,14 +1915,17 @@ export function TodayPage({
     prevExpandedIdRef.current = transition.expandedId;
   }, [focusedApprovalId, loaded, settle, waitingApprovalIds]);
 
-  // Sync ?approval=<id> deep links (from phone Task page or notifications) and arm the 500ms settle
-  // guard so newly revealed decision actions cannot be misclicked under the pointer (§4.4.2).
+  // Sync ?approval=<id> deep links (from phone Task page, notifications, or OS swipe-back) and arm
+  // the 500ms settle guard so newly revealed decision actions cannot be misclicked under the pointer (§4.4.2).
   useEffect(() => {
     if (initialApprovalParam) settle.moved();
     if (typeof window === 'undefined') return;
     const onPopState = () => {
       const targetId = approvalParamFromSearch(window.location.search);
-      if (!targetId) return;
+      if (!targetId) {
+        setPhoneDecisionId(undefined);
+        return;
+      }
       settle.moved();
       setFocusedApprovalId(targetId);
       setPhoneDecisionId(targetId);
@@ -1947,6 +1976,16 @@ export function TodayPage({
   const canAsk = !noModel && state.assistant?.runtime !== undefined;
   const workersLabel = formatWorkerNames(state);
 
+  const openPhoneDecision = useCallback((id: string) => {
+    setPhoneDecisionId(id);
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('approval') === id) return;
+    params.set('approval', id);
+    const nextUrl = `${window.location.pathname}?${params.toString()}${window.location.hash}`;
+    navigateTo(nextUrl, openedFrom());
+  }, []);
+
   const handleDecided = useCallback(() => {
     // §4.4.1: Nothing opens by itself after a decision.
     settle.moved();
@@ -1958,8 +1997,29 @@ export function TodayPage({
   const handleClosePhoneDecision = useCallback(() => {
     settle.moved();
     setPhoneDecisionId(undefined);
+    if (typeof window !== 'undefined') {
+      const prevPath = currentHistoryState().prevPath;
+      const cameFromTodayWithoutApproval =
+        canGoBackInApp() &&
+        prevPath !== undefined &&
+        prevPath.startsWith(PATHS.today) &&
+        !approvalParamFromSearch(
+          prevPath.includes('?') ? prevPath.slice(prevPath.indexOf('?')) : '',
+        );
+      if (cameFromTodayWithoutApproval) {
+        window.history.back();
+        return;
+      }
+    }
     clearApprovalQueryParam();
   }, [settle]);
+
+  useDismissLayer(
+    phoneNeedsOpen,
+    useCallback(() => setPhoneNeedsOpen(false), []),
+    { historyKey: 'phone-needs' },
+  );
+  useDismissLayer(Boolean(phoneDecisionId), handleClosePhoneDecision);
 
   const handleRerun = useCallback((routine: Routine) => {
     setRerunning((prev) => ({ ...prev, [routine.id]: true }));
@@ -2238,7 +2298,7 @@ export function TodayPage({
                     </div>
                     <button
                       type="button"
-                      onClick={settle.guard(() => setPhoneDecisionId(phoneHeroApproval.id), {
+                      onClick={settle.guard(() => openPhoneDecision(phoneHeroApproval.id), {
                         moves: true,
                       })}
                       className="min-h-13 w-full rounded-full bg-accent text-heading font-semibold text-accent-on transition-opacity hover:opacity-90"
@@ -2256,7 +2316,7 @@ export function TodayPage({
                   <button
                     key={approval.id}
                     type="button"
-                    onClick={settle.guard(() => setPhoneDecisionId(approval.id), { moves: true })}
+                    onClick={settle.guard(() => openPhoneDecision(approval.id), { moves: true })}
                     className="flex min-h-18 w-full items-center gap-3 py-3 pr-4 pl-5 text-left"
                   >
                     <span className="flex min-w-0 flex-1 flex-col">
@@ -2678,7 +2738,7 @@ export function TodayPage({
           onClose={() => setPhoneNeedsOpen(false)}
           onOpenApproval={(id) => {
             setPhoneNeedsOpen(false);
-            setPhoneDecisionId(id);
+            openPhoneDecision(id);
           }}
           onBatchDone={handleBatchDone}
         />

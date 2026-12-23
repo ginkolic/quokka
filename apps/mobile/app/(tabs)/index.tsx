@@ -8,7 +8,14 @@ import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import {
+  BackHandler,
+  Keyboard,
+  Pressable,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   interpolate,
@@ -79,6 +86,16 @@ export default function MobileHomeScreen() {
   const closeDesk = useCallback(() => {
     animateTo(false);
   }, [animateTo]);
+
+  // Android hardware back closes the open Left Desk instead of exiting the app.
+  useEffect(() => {
+    if (!deskOpen) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      closeDesk();
+      return true;
+    });
+    return () => sub.remove();
+  }, [deskOpen, closeDesk]);
 
   const pan = useMemo(() => {
     const syncState = (nextOpen: boolean) => {

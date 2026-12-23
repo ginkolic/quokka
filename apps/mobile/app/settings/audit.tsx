@@ -382,7 +382,10 @@ function AuditGroupCard({
           disabled={!group.taskId}
           onPress={() => {
             if (group.taskId)
-              router.push({ pathname: '/tasks/[id]', params: { id: group.taskId } });
+              router.push({
+                pathname: '/tasks/[id]',
+                params: { id: group.taskId, from: 'settings' },
+              });
           }}
           style={styles.flex1}
         >
@@ -505,7 +508,12 @@ function AuditGroupCard({
             accessibilityRole="button"
             onPress={() => {
               if (group.taskId) {
-                router.push({ pathname: '/tasks/[id]', params: { id: group.taskId } });
+                router.push({
+                  pathname: '/tasks/[id]',
+                  params: { id: group.taskId, from: 'settings' },
+                });
+              } else {
+                router.push({ pathname: '/decision/[id]', params: { id: approval.id } });
               }
             }}
             style={[

@@ -38,6 +38,7 @@ function RootNavigator() {
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="assistant" />
         <Stack.Screen name="pair" />
+        <Stack.Screen name="decision/[id]" />
         <Stack.Screen name="tasks/[id]" />
         <Stack.Screen name="settings/assistant" />
         <Stack.Screen name="settings/workers" />
@@ -48,6 +49,7 @@ function RootNavigator() {
         <Stack.Screen name="settings/approvals" />
         <Stack.Screen name="settings/audit" />
         <Stack.Screen name="settings/usage" />
+        <Stack.Screen name="settings/general" />
         <Stack.Screen name="settings/devices" />
         <Stack.Screen name="settings/appearance" />
         <Stack.Screen name="settings/cleanup" />

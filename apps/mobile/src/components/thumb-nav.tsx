@@ -492,7 +492,8 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
     } else if (item.kind === 'report' && item.targetId) {
       setReading({ routineId: item.targetId });
     } else if (item.kind === 'settings') {
-      pushAndClose(() => router.push('/settings'));
+      const target = item.targetId?.startsWith('/settings') ? item.targetId : '/settings';
+      pushAndClose(() => router.push(target as '/settings'));
     } else {
       pushAndClose(() => router.push('/routines'));
     }
@@ -941,6 +942,7 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
           {...(reading.runId ? { runId: reading.runId } : {})}
           now={now}
           onClose={() => setReading(undefined)}
+          onNavigateAway={onClose}
         />
       )}
     </View>

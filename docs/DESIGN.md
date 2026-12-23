@@ -41,7 +41,7 @@ The product is **Conversation-first** — removing permanent sidebar chrome, top
 - **No new settings by default.** Prefer a good automatic behavior. A new setting needs a reason in the PR: who needs it, and why a default can't serve them.
 - **A setting has one home.** Don't add a second place to change the same thing. Routines live in Settings → Routines (and remain reachable via search and 全部例行 in the Quokka hub and Left Desk).
 - **Routine results never enter the conversation.** A report is something to read when there is time, so it lives in the hub and the Left Desk (one row per routine, however often it ran) and is read beside the conversation. It is announced with a word on the resting anchor, never with a count, an accent color or a notification; only 就着它聊 brings it into the composer, and only sending brings it into the conversation.
-- **Tasks open in context.** A task opened from Conversation or the Quokka hub opens in the wide-screen right detail panel (or full page with back navigation), and secondary screens (`Task detail`, `Settings`, `Needs you`) show a quiet left-arrow back button (`←`, with destination tooltip and `Esc` return on desktop; phone settings subpages keep `‹ 设置`).
+- **Tasks open in context.** A task opened from Conversation or the Quokka hub opens in the wide-screen right detail panel (or full page with back navigation), and secondary screens (`Task detail`, `Report`, `Settings`, `Needs you`) show a quiet left-arrow back button (`←`, with destination tooltip and `Esc` return on desktop; phone settings subpages keep `← 设置`).
 
 ### Layout per surface (starting point)
 
