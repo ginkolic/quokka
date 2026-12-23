@@ -8,7 +8,9 @@ import {
   approvalAnswerLabel,
   approvalReplyToView,
   approvalRuntimeLabel,
+  approvalSourceLabel,
   canAskAssistant,
+  isConversationApproval,
   parsePushPreview,
   taskLine,
 } from '@quokka/client-core';
@@ -252,7 +254,11 @@ export default function DecisionScreen() {
                 { color: theme.color['text.secondary'] },
               ]}
             >
-              {task ? `${task.title} · ${runtimeLabel}` : runtimeLabel}
+              {task
+                ? `${task.title} · ${runtimeLabel}`
+                : approval.taskId === 'assistant' && !isConversationApproval(approval)
+                  ? `${approvalSourceLabel(approval)} · ${runtimeLabel}`
+                  : runtimeLabel}
             </Text>
           )}
 

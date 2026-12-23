@@ -118,6 +118,12 @@ export interface Operation {
    * and Decision screens. Never passed to the approval model or concatenated into model prompts.
    */
   replyTo?: ApprovalReplyTo;
+  /**
+   * When raised during an isolated routine check rather than the visible main conversation: the
+   * routine's id and title.
+   */
+  routineId?: string;
+  routineTitle?: string;
 }
 
 export interface RequestOptions {
@@ -218,6 +224,9 @@ interface Row {
   approval_mode?: string | null;
   /** 1 when this card only offers `once` and `deny` (e.g. external worker native approval). */
   once_only?: number | null;
+  /** Originating routine id/title when raised by an isolated routine check. */
+  routine_id?: string | null;
+  routine_title?: string | null;
 }
 
 const FEEDBACK_MAX = 2000;
@@ -292,11 +301,12 @@ function toApproval(row: Row, proposal?: TaskProposal): Approval {
     effect: row.effect,
     reversible: row.reversible === 1,
     confirmFloor: floor,
-    answers: proposal
-      ? ['once', 'revise', 'deny']
-      : floor || onceOnly
-        ? ['once', 'deny']
-        : ['once', 'task', 'always', 'deny'],
+    answers:
+      proposal && !row.routine_id
+        ? ['once', 'revise', 'deny']
+        : floor || onceOnly || proposal
+          ? ['once', 'deny']
+          : ['once', 'task', 'always', 'deny'],
     state: row.state,
     createdAt: iso(row.created_at),
     ...(row.expires_at === null ? {} : { expiresAt: iso(row.expires_at) }),
@@ -307,6 +317,8 @@ function toApproval(row: Row, proposal?: TaskProposal): Approval {
     ...(row.edited_content === null ? {} : { edited: true }),
     ...(proposal ? { proposal } : {}),
     ...(replyTo ? { replyTo } : {}),
+    ...(row.routine_id ? { routineId: row.routine_id } : {}),
+    ...(row.routine_title ? { routineTitle: row.routine_title } : {}),
   };
 }
 
@@ -822,8 +834,8 @@ export class ApprovalGate {
         .prepare(
           `INSERT INTO approval (id, task_id, runtime, actor, tool, effect, what, target, preview,
              why, reversible, confirm_floor, scope, state, created_at, expires_at, edit_max,
-             reply_to, reason_code, approval_mode, once_only)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?)`,
+             reply_to, reason_code, approval_mode, once_only, routine_id, routine_title)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -846,6 +858,8 @@ export class ApprovalGate {
           reasonCode,
           approvalMode,
           onceOnly ? 1 : 0,
+          op.routineId ?? null,
+          op.routineTitle ?? null,
         );
       const row = this.row(id)!;
       if (op.proposal) {
@@ -1062,7 +1076,8 @@ export class ApprovalGate {
     if (row.state !== 'waiting') throw new ApprovalError(409, t('approval.settled'));
     const hasProposal = this.proposalRow(id) !== undefined;
     if (answer === 'revise') {
-      if (!hasProposal) throw new ApprovalError(400, t('taskProposal.reviseOnlyProposal'));
+      if (!hasProposal || row.routine_id)
+        throw new ApprovalError(400, t('taskProposal.reviseOnlyProposal'));
       if (content !== undefined || chosenRepos !== undefined)
         throw new ApprovalError(400, t('approval.notEditable'));
       const feedback = rawFeedback?.trim() ?? '';

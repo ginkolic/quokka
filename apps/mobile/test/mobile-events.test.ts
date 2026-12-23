@@ -238,6 +238,18 @@ test('detectMobileEvent announces background approvals and task completions whil
     undefined,
   );
 
+  // Unwatched routine approval while user is in Chat -> NOT shown inline in chat, so emits event
+  const routineApproval: Approval = {
+    ...makeApproval('a-routine', 'assistant', '开始任务「巡检修复」'),
+    expiresAt: '2026-11-29T10:15:00Z',
+    reasonCode: 'proposal_unwatched',
+  };
+  const evRoutine = detectMobileEvent({}, { 'a-routine': routineApproval }, [running], [running], {
+    screen: 'chat',
+  });
+  assert.equal(evRoutine?.kind, 'needs-you');
+  assert.equal(evRoutine?.targetId, 'a-routine');
+
   // Assistant approval while user is on Routines/Settings -> emits event
   const evAssistantOther = detectMobileEvent({}, { a2: assistantApproval }, [running], [running], {
     screen: 'other',

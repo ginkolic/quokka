@@ -1106,3 +1106,36 @@ test('agents that work at the same time are named so on the card, and refused wh
   assert.match(told, /新加的第一个 agent 只能接在现在的后面/);
   assert.equal(running.gate.list().length, 0);
 });
+
+test('a proposal raised before a turn errors or aborts still binds onto a visible assistant message', async (t) => {
+  const { running, script, say, api, idle } = await setup(t);
+  running.gate.setMode('ask');
+  script(
+    fauxAssistantMessage(
+      [
+        fauxToolCall('start_task', {
+          title: '中途异常的提案',
+          goal: '先提提案，随后本轮异常中断',
+        }),
+        fauxToolCall('list_tasks', {}),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    // Second model step throws, forcing the turn's catch path if turn_end hasn't fired, or error recovery.
+    () => {
+      throw new Error('simulated upstream disconnect');
+    },
+  );
+
+  await say('帮我开个任务');
+  await idle();
+
+  const [card] = running.gate.list();
+  assert.ok(card, 'proposal card was raised before the failure');
+  const view = (await (await api('/assistant')).json()) as AssistantState;
+  const boundMsg = view.messages.find((m) => m.proposals?.some((p) => p.approvalId === card.id));
+  assert.ok(
+    boundMsg,
+    'raised proposal must bind onto a visible ChatMessage instead of remaining NULL',
+  );
+});

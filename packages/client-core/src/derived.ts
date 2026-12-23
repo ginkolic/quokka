@@ -28,6 +28,7 @@ import {
 import { t } from '@quokka/strings';
 import type { ConversationState, NeedsYouState } from './needs-you.ts';
 import { listeningRuntime, openTurnNums, taskRounds } from './lineup.ts';
+import { isConversationApproval } from './task-handoff.ts';
 import { clockTime, duration, relativeTime } from './time.ts';
 
 /** The item that asks to confirm the brief's time, as the daemon names it. */
@@ -2633,6 +2634,8 @@ export interface ConversationTaskCards {
   finishedLinesByMessageId: Map<number, Task>;
   /** Ended task ids currently represented by a notice-anchored Task Result Card. */
   resultCardTaskIds: ReadonlySet<string>;
+  /** All task ids anchored to a notice card in `cardsByMessageId` (ended or active follow-up). */
+  cardAnchoredTaskIds: ReadonlySet<string>;
   /**
    * Notice message ids to omit from rendering and the outline:
    * - duplicate, superseded, or origin-anchored task-ended notices (including across follow-up
@@ -2705,43 +2708,55 @@ export function resolveConversationTaskCards(input: {
   const finishedLinesByMessageId = new Map<number, Task>();
   const omittedMessageIds = new Set<number>();
 
-  // 1. Collect all live-resolved task proposals rendered in the conversation (attached + orphan).
-  const startedProposalTaskIds = new Set<string>();
+  // 1. Collect all live-resolved task proposals rendered in the conversation:
+  //    - `attachedStartedProposalTaskIds`: proposals bound to a visible message in `messages`
+  //      (they have a stable chronological timeline slot in `entries`).
+  //    - `orphanStartedProposalTaskIds`: live main-conversation proposals in `approvals`/`settled`
+  //      not yet attached to a visible message (e.g. mid-stream). Non-conversation approvals (such
+  //      as unwatched routine checks whose messages are internal) are excluded so they never
+  //      suppress a completed task's notice card or pin a result card to the conversation tail.
+  const attachedStartedProposalTaskIds = new Set<string>();
+  const orphanStartedProposalTaskIds = new Set<string>();
   const skippedProposalTitles = new Set<string>();
   const seenProposalIds = new Set<string>();
 
-  const recordProposal = (persisted: TaskProposal) => {
+  const recordProposal = (persisted: TaskProposal, attached: boolean) => {
     if (seenProposalIds.has(persisted.approvalId)) return;
     seenProposalIds.add(persisted.approvalId);
     const live = mergeProposalSnapshot(persisted, approvals, settled);
     if (live.state === 'started' && live.taskId) {
-      startedProposalTaskIds.add(live.taskId);
+      if (attached) attachedStartedProposalTaskIds.add(live.taskId);
+      else orphanStartedProposalTaskIds.add(live.taskId);
     } else if (live.state === 'skipped' && live.title.trim()) {
       skippedProposalTitles.add(live.title.trim());
     }
   };
 
   for (const msg of messages) {
-    for (const proposal of msg.proposals ?? []) recordProposal(proposal);
+    for (const proposal of msg.proposals ?? []) recordProposal(proposal, true);
   }
   if (settled) {
     for (const approval of Object.values(settled)) {
-      if (approval.taskId === 'assistant' && approval.proposal) recordProposal(approval.proposal);
+      if (isConversationApproval(approval) && approval.proposal) {
+        recordProposal(approval.proposal, false);
+      }
     }
   }
   if (approvals) {
     for (const approval of Object.values(approvals)) {
-      if (approval.taskId === 'assistant' && approval.proposal) recordProposal(approval.proposal);
+      if (isConversationApproval(approval) && approval.proposal) {
+        recordProposal(approval.proposal, false);
+      }
     }
   }
 
-  // 2. Find the earliest direct assistant entry anchor for tasks started without a proposal.
+  // 2. Find the earliest direct assistant entry anchor for tasks started without an attached proposal.
   const assistantAnchorEntryIdByTask = new Map<string, number>();
   for (const entry of entries) {
     if (entry.kind === 'assistant') {
       for (const tid of entry.taskIds) {
         if (
-          !startedProposalTaskIds.has(tid) &&
+          !attachedStartedProposalTaskIds.has(tid) &&
           tasksById.has(tid) &&
           !assistantAnchorEntryIdByTask.has(tid)
         ) {
@@ -2754,7 +2769,7 @@ export function resolveConversationTaskCards(input: {
     if (msg.role === 'assistant' && msg.taskIds?.length) {
       for (const tid of msg.taskIds) {
         if (
-          !startedProposalTaskIds.has(tid) &&
+          !attachedStartedProposalTaskIds.has(tid) &&
           tasksById.has(tid) &&
           !assistantAnchorEntryIdByTask.has(tid)
         ) {
@@ -2812,9 +2827,11 @@ export function resolveConversationTaskCards(input: {
     }
     if (uniqueByMsg.length === 0) continue;
 
-    // Tasks anchored in-place on their originating proposal or assistant entry omit all separate
-    // turn-ended notices so the single card updates in-place with zero position jumping.
-    if (startedProposalTaskIds.has(taskId) || assistantAnchorEntryIdByTask.has(taskId)) {
+    // Tasks anchored in-place on their originating visible proposal or assistant entry omit all
+    // separate turn-ended notices so the single card updates in-place with zero position jumping.
+    // Unattached proposals (no visible message in `messages`) never suppress completion notices so
+    // the result card stays anchored in chronological order instead of floating at the tail.
+    if (attachedStartedProposalTaskIds.has(taskId) || assistantAnchorEntryIdByTask.has(taskId)) {
       const line = finishedLineNotice(uniqueByMsg, anchorIndexByTask.get(taskId), entries);
       if (line) finishedLinesByMessageId.set(line.id, uniqueByMsg[0]!.task);
       for (const item of uniqueByMsg) {
@@ -2846,8 +2863,12 @@ export function resolveConversationTaskCards(input: {
   }
 
   // 4. Omit redundant proposal-settlement and task-continuation notices.
+  const hasProposalCard = (tid: string): boolean =>
+    attachedStartedProposalTaskIds.has(tid) ||
+    (orphanStartedProposalTaskIds.has(tid) && !cardAnchoredTaskIds.has(tid));
   const anchoredTaskIds = new Set<string>([
-    ...startedProposalTaskIds,
+    ...attachedStartedProposalTaskIds,
+    ...orphanStartedProposalTaskIds,
     ...assistantAnchorEntryIdByTask.keys(),
     ...cardAnchoredTaskIds,
   ]);
@@ -2865,7 +2886,7 @@ export function resolveConversationTaskCards(input: {
 
     if (msg.taskIds?.length === 1) {
       const tid = msg.taskIds[0]!;
-      if (startedProposalTaskIds.has(tid) && isTaskStartedNoticeText(msg.text)) {
+      if (hasProposalCard(tid) && isTaskStartedNoticeText(msg.text)) {
         omittedMessageIds.add(msg.id);
         continue;
       }
@@ -2921,7 +2942,7 @@ export function resolveConversationTaskCards(input: {
     linkCandidates.push({ entryId: msg.id, taskIds: rawIds, isWatchdog });
     for (const tid of rawIds) {
       if (assistantAnchorEntryIdByTask.has(tid)) continue;
-      if (cardAnchoredTaskIds.has(tid) || startedProposalTaskIds.has(tid)) {
+      if (cardAnchoredTaskIds.has(tid) || hasProposalCard(tid)) {
         if (isWatchdog) {
           const task = tasksById.get(tid);
           if (!task || !ended(task)) fallbackEntryIdForTask.set(tid, msg.id);
@@ -2940,7 +2961,7 @@ export function resolveConversationTaskCards(input: {
       if (assistantAnchorEntryIdByTask.has(tid)) {
         return assistantAnchorEntryIdByTask.get(tid) === candidate.entryId;
       }
-      if (cardAnchoredTaskIds.has(tid) || startedProposalTaskIds.has(tid)) {
+      if (cardAnchoredTaskIds.has(tid) || hasProposalCard(tid)) {
         if (!candidate.isWatchdog) return false;
         const task = tasksById.get(tid);
         if (task && ended(task)) return false;
@@ -2954,15 +2975,14 @@ export function resolveConversationTaskCards(input: {
   const filterLiveTaskIds = (taskIds: readonly string[]): string[] =>
     dedupe([...taskIds]).filter(
       (tid) =>
-        !resultCardTaskIds.has(tid) &&
-        !cardAnchoredTaskIds.has(tid) &&
-        !startedProposalTaskIds.has(tid),
+        !resultCardTaskIds.has(tid) && !cardAnchoredTaskIds.has(tid) && !hasProposalCard(tid),
     );
 
   return {
     cardsByMessageId,
     finishedLinesByMessageId,
     resultCardTaskIds,
+    cardAnchoredTaskIds,
     omittedMessageIds,
     taskLinkIdsByEntryId,
     filterLiveTaskIds,

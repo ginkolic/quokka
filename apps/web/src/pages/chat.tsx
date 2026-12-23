@@ -159,6 +159,8 @@ import {
   collectOrphanProposals,
   collectProposalsForMessageIds,
   filterVisibleProposals,
+  isConversationApproval,
+  selectOutsideConversationNeedsYouItem,
 } from '../lib/task-handoff.ts';
 import { isImageChatAttachment } from '../lib/image.ts';
 import { formatPoliteAnnouncement } from '../lib/live-announce.ts';
@@ -1988,10 +1990,10 @@ const Conversation = memo(
       [messages, state.approvals, state.settled, entryIdByMessageId],
     );
     const cards = useMemo(
-      () => Object.values(state.approvals).filter((a) => a.taskId === 'assistant' && !a.proposal),
+      () => Object.values(state.approvals).filter((a) => isConversationApproval(a) && !a.proposal),
       [state.approvals],
     );
-    const settled = useSettledCards(state, (a) => a.taskId === 'assistant' && !a.proposal);
+    const settled = useSettledCards(state, (a) => isConversationApproval(a) && !a.proposal);
 
     // Share the scroll container with ShellContext when active.
     const bindScroller = useCallback(
@@ -3583,6 +3585,7 @@ const Conversation = memo(
                       settled={state.settled}
                       tasks={state.tasks}
                       resultCardTaskIds={taskCards.resultCardTaskIds}
+                      anchoredTaskIds={taskCards.cardAnchoredTaskIds}
                       now={now}
                       replying={replying}
                       offline={offline}
@@ -3747,10 +3750,13 @@ const Conversation = memo(
 
                   {/* Phone one-handed Needs-you strip above composer when items wait outside view. */}
                   {!showBackToCard &&
-                    (state.items?.length ?? 0) > 0 &&
                     cards.length === 0 &&
                     (() => {
-                      const topItem = state.items![0]!;
+                      const topItem = selectOutsideConversationNeedsYouItem(
+                        state.items,
+                        state.approvals,
+                      );
+                      if (!topItem) return null;
                       const topApproval = topItem.approvalId
                         ? state.approvals[topItem.approvalId]
                         : undefined;
@@ -3764,7 +3770,7 @@ const Conversation = memo(
                                 `${PATHS.today}?approval=${encodeURIComponent(topApproval.id)}`,
                                 'chat',
                               );
-                            } else if (topItem.taskId) {
+                            } else if (topItem.taskId && topItem.taskId !== 'assistant') {
                               navigateTo(taskPath(topItem.taskId), 'chat');
                             } else {
                               navigateTo(PATHS.today, 'chat');

@@ -752,6 +752,12 @@ model Approval {
   proposal?: TaskProposal;
   /** The external comment or message this approval replies to, when applicable. */
   replyTo?: ApprovalReplyTo;
+  /**
+   * When raised during an isolated routine check rather than the visible main conversation: the
+   * routine's id and title. Absent for main-conversation and worker-task approvals.
+   */
+  routineId?: string;
+  routineTitle?: string;
 }
 
 model ApprovalDecision {

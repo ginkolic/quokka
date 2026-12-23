@@ -1520,6 +1520,12 @@ export interface components {
             proposal?: components["schemas"]["TaskProposal"];
             /** @description The external comment or message this approval replies to, when applicable. */
             replyTo?: components["schemas"]["ApprovalReplyTo"];
+            /**
+             * @description When raised during an isolated routine check rather than the visible main conversation: the
+             *     routine's id and title. Absent for main-conversation and worker-task approvals.
+             */
+            routineId?: string;
+            routineTitle?: string;
         };
         /** @enum {string} */
         ApprovalAnswer: "once" | "task" | "always" | "deny" | "revise";

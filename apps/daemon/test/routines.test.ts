@@ -10,7 +10,7 @@ import {
   fauxToolCall,
   type FauxResponseStep,
 } from '@earendil-works/pi-ai';
-import type { Routine } from '@quokka/protocol';
+import type { Approval, Routine } from '@quokka/protocol';
 import { parseQuietCheckReply } from '../src/assistant/assistant.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { Ledger } from '../src/platform/ledger.ts';
@@ -372,13 +372,13 @@ test('scheduler waits for its startup settle delay before the first tick', async
 });
 
 /** A daemon with an assistant on pi's faux provider and routines checked often. */
-async function setup(t: TestContext) {
+async function setup(t: TestContext, gateExpireMs = 200) {
   const faux = fauxProvider({ provider: 'faux' });
   const models = createModels();
   models.setProvider(faux.provider);
   const running = await startDaemon({
     stateDir: join(tempDir(t), 'state'),
-    gate: { expireMs: 200 },
+    gate: { expireMs: gateExpireMs },
     routineIntervalMs: 50,
     routineFirstMs: 0,
     assistantRuntime: async () => ({
@@ -541,6 +541,137 @@ test('a check runs with nobody watching: a card it raises expires, and its repor
   assert.equal(ran.lastStatus, 'done');
   assert.equal(ran.lastResult, '已请求开任务，等确认。');
   assert.equal(running.assistant.view().messages.length, 0, 'nothing in the conversation');
+});
+
+test('a task started from a routine proposal stays unwatched on settled approvals and emits a visible completion notice', async (t) => {
+  const { running, call, script, until } = await setup(t, 60_000);
+  const settledEvents: Approval[] = [];
+  const stopEvents = running.ledger.events.subscribe((event) => {
+    if (event.data.type === 'approval.updated' && event.data.approval.state !== 'waiting') {
+      settledEvents.push(event.data.approval);
+    }
+  });
+  t.after(stopEvents);
+
+  script(
+    fauxAssistantMessage(
+      [fauxToolCall('start_task', { title: '例行巡检任务', goal: '整理今日变更' })],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage([fauxText('已提出巡检任务，等待确认。')]),
+  );
+  const routine = running.ledger.routines.create({
+    title: '巡检',
+    kind: 'check',
+    schedule: { type: 'every', minutes: 60 },
+    text: '检查并整理变更',
+  });
+  const outcome = await running.assistant.runRoutine(routine);
+  assert.ok(outcome !== 'busy');
+  assert.equal(outcome.status, 'done');
+
+  // The routine turn is internal, so its proposal never appears on any visible chat message.
+  assert.equal(running.assistant.view().messages.length, 0);
+  const [waitingCard] = running.gate.list();
+  assert.ok(waitingCard);
+  assert.ok(waitingCard.expiresAt, 'routine proposal approval is unwatched and carries expiresAt');
+  assert.equal(waitingCard.routineId, routine.id);
+  assert.equal(waitingCard.routineTitle, routine.title);
+  assert.deepEqual(waitingCard.answers, ['once', 'deny']);
+  assert.equal(waitingCard.reasonCode, 'proposal_unwatched');
+  assert.equal(waitingCard.proposal?.reasonCode, 'proposal_unwatched');
+
+  // Routine proposals are not main-conversation handoff cards and cannot be revised into chat.
+  const badRevise = await call('POST', `/approvals/${waitingCard.id}/decision`, {
+    answer: 'revise',
+    feedback: '改一下',
+  });
+  assert.equal(badRevise.status, 400);
+
+  // Approving the routine proposal preserves provenance and creates a routine-originated task.
+  const decideRes = await call('POST', `/approvals/${waitingCard.id}/decision`, {
+    answer: 'once',
+  });
+  assert.equal(decideRes.status, 200);
+  const started = (await decideRes.json()) as Approval;
+  assert.equal(started.state, 'approved');
+  assert.equal(started.expiresAt, waitingCard.expiresAt);
+  assert.equal(started.routineId, routine.id);
+  assert.equal(started.routineTitle, routine.title);
+  assert.equal(started.reasonCode, 'proposal_unwatched');
+  assert.equal(started.proposal?.state, 'started');
+  assert.equal(started.proposal?.reasonCode, 'proposal_unwatched');
+  assert.ok(started.proposal?.taskId);
+
+  const taskId = started.proposal!.taskId!;
+  const settledTask = await running.tasks.settled(taskId);
+  assert.equal(settledTask?.origin?.kind, 'routine');
+  assert.match(settledTask?.origin?.label ?? '', /巡检/);
+
+  const startedEvent = settledEvents.find(
+    (a) => a.id === waitingCard.id && a.proposal?.state === 'started',
+  );
+  assert.ok(startedEvent);
+  assert.equal(startedEvent.expiresAt, waitingCard.expiresAt);
+  assert.equal(startedEvent.routineId, routine.id);
+  assert.equal(startedEvent.routineTitle, routine.title);
+  assert.equal(startedEvent.reasonCode, 'proposal_unwatched');
+
+  // Visible conversation receives only the task completion notice (no visible proposal message).
+  const notice = await until(() =>
+    running.assistant
+      .view()
+      .messages.find((m) => m.role === 'notice' && m.taskIds?.includes(taskId)),
+  );
+  assert.match(notice.text, /任务「例行巡检任务」已完成/);
+  assert.equal(
+    running.assistant.view().messages.some((m) => (m.proposals?.length ?? 0) > 0),
+    false,
+  );
+});
+
+test('a routine check in full access mode fails closed on instruct_task and attaches routine provenance', async (t) => {
+  const { running, script } = await setup(t, 60_000);
+  running.gate.setMode('full');
+
+  const existing = running.tasks.start({
+    title: '已有任务',
+    goal: '初步检查',
+  });
+  await running.tasks.settled(existing.id);
+
+  script(
+    fauxAssistantMessage(
+      [
+        fauxToolCall('instruct_task', {
+          id: existing.id,
+          instruction: '再顺手改一下配置',
+        }),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage([fauxText('已提出继续任务的确认卡。')]),
+  );
+  const routine = running.ledger.routines.create({
+    title: '夜间巡检',
+    kind: 'check',
+    schedule: { type: 'every', minutes: 60 },
+    text: '检查并推进已有任务',
+  });
+  const outcome = await running.assistant.runRoutine(routine);
+  assert.ok(outcome !== 'busy');
+  assert.equal(outcome.status, 'done');
+
+  // Even in full access mode, unwatched routine writes must wait on a card instead of running silently.
+  const [card] = running.gate.list();
+  assert.ok(card, 'instruct_task from an unwatched routine raises a waiting card');
+  assert.equal(card.routineId, routine.id);
+  assert.equal(card.routineTitle, routine.title);
+  assert.equal(card.reasonCode, 'proposal_unwatched');
+  assert.ok(card.expiresAt);
+  assert.equal(running.ledger.tasks.get(existing.id)?.turnCount, 1);
+
+  running.gate.decide(card.id, 'deny');
 });
 
 test('a check runs beside the conversation, which never shows it or waits for it', async (t) => {

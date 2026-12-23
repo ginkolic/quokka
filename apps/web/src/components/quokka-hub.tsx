@@ -9,6 +9,7 @@ import {
   ended,
   groupTasks,
   hasNewReport,
+  isConversationApproval,
   isNoticeItem,
   routineReports,
   taskLine,
@@ -347,18 +348,18 @@ function HubOverviewBody({
     onClose();
     const approval = item.approvalId ? state.approvals[item.approvalId] : undefined;
     if (approval) {
-      if (approval.taskId === 'assistant') {
+      if (isConversationApproval(approval)) {
         navigateTo(PATHS.chat, currentPlace);
         return;
       }
-      if (approval.taskId) {
+      if (approval.taskId && approval.taskId !== 'assistant') {
         openTaskPanel(approval.taskId, currentPlace);
         return;
       }
       navigateTo(`${PATHS.today}?approval=${encodeURIComponent(approval.id)}`, currentPlace);
       return;
     }
-    if (item.taskId) {
+    if (item.taskId && item.taskId !== 'assistant') {
       openTaskPanel(item.taskId, currentPlace);
       return;
     }

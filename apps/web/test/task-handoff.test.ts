@@ -178,6 +178,39 @@ describe('web task handoff logic and outcomes', () => {
       collectOrphanProposals([msg1], approvals, {}, new Set()).map((p) => p.approvalId),
       ['apr-handoff-1', 'apr-orphan'],
     );
+
+    // Unwatched routine proposals (whose messages are internal and never in main chat) are never
+    // treated as main-conversation orphan proposals, whether waiting or settled.
+    const routineWaiting = makeProposal({
+      approvalId: 'apr-routine-waiting',
+      reasonCode: 'proposal_unwatched',
+    });
+    const routineStarted = makeProposal({
+      approvalId: 'apr-routine-started',
+      state: 'started',
+      taskId: 'task-routine',
+      reasonCode: 'proposal_unwatched',
+    });
+    assert.deepEqual(
+      collectOrphanProposals(
+        [msg1],
+        {
+          ...approvals,
+          [routineWaiting.approvalId]: makeApproval(routineWaiting, {
+            reasonCode: 'proposal_unwatched',
+            expiresAt: '2026-12-01T00:26:00Z',
+          }),
+        },
+        {
+          [routineStarted.approvalId]: makeApproval(routineStarted, {
+            reasonCode: 'proposal_unwatched',
+            expiresAt: '2026-12-01T00:26:00Z',
+          }),
+        },
+        renderedIds,
+      ).map((p) => p.approvalId),
+      ['apr-orphan'],
+    );
   });
 
   test('handles all three outcomes: 开始, 改一下 (with replying guard + 409), and 先不用', async () => {

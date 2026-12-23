@@ -2,7 +2,7 @@
 // Runs directly in the Electron main process so items that need a decision still notify the user
 // even when the main window is hidden in the system tray (DESIGN 1.1, 1.2, 2; README §4.4 #7, §5.9).
 // Notifications only inform and open the app at the target item — never offer approve or deny.
-import { isReminderItem } from '@quokka/client-core';
+import { isConversationApproval, isReminderItem } from '@quokka/client-core';
 import type { Approval, Event, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 
@@ -221,7 +221,9 @@ export class NotificationTracker {
       kind: 'approval',
       title,
       body: formatDecisionNotificationBody(approval.why || item.why, approval),
-      route: `/today?approval=${encodeURIComponent(approval.id)}`,
+      route: isConversationApproval(approval)
+        ? '/chat'
+        : `/today?approval=${encodeURIComponent(approval.id)}`,
       actions: [{ kind: 'open', label: t('notify.actionOpen') }],
       approvalId: approval.id,
     });

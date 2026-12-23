@@ -562,8 +562,10 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
     ...(workspaceState ? { workspaceState } : {}),
   };
 
-  // Anti-noise guard: unattended routine runs stay silent and self-settled.
-  if (!input.watched || input.origin?.kind === 'routine') {
+  // Anti-noise guard: unattended runs (`watched: false`) stay silent and self-settled, whereas
+  // tasks explicitly approved and started by the user (`watched: true`, including from a routine
+  // proposal) evaluate closure normally.
+  if (!input.watched) {
     return { closure: null, pendingNext: false, ...gitMeta };
   }
 

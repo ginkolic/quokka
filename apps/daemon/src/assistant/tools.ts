@@ -109,6 +109,8 @@ export interface ToolDeps {
   onToolProgress?: (toolCallId: string, label: string) => void;
   /** Someone is in the conversation; false for a routine, whose cards expire unanswered. */
   watched: boolean;
+  /** Originating routine when tools run inside an isolated routine check. */
+  routine?: { id: string; title: string };
   /** True when this turn was triggered by pressing "改一下" on an earlier task proposal. */
   revisingProposal?: boolean;
   /** Main-conversation user message id that triggered this reply (for lossless `recentTurns` slicing). */
@@ -584,12 +586,20 @@ async function gated(
 ): Promise<AgentToolResult<unknown>> {
   let markAsked!: (id: string) => void;
   const asked = new Promise<string>((resolve) => (markAsked = resolve));
+  // Unwatched assistant writes (e.g. scheduled check routines calling start_task, instruct_task,
+  // assign_task, etc.) always fail closed onto an expiring approval card instead of running
+  // silently in Auto or Full access mode.
+  const unwatchedWrite = !deps.watched && op.effect !== 'read-only';
   const full: Operation = {
     ...op,
     taskId: ASSISTANT_TASK_ID,
     runtime: ASSISTANT_RUNTIME,
     actor: 'assistant',
     intent: deps.intent,
+    ...(deps.routine ? { routineId: deps.routine.id, routineTitle: deps.routine.title } : {}),
+    ...(unwatchedWrite
+      ? { alwaysAsk: true, ...(op.reasonCode ? {} : { reasonCode: 'proposal_unwatched' }) }
+      : {}),
   };
   const outcome = deps.gate.request(full, {
     watched: deps.watched,
@@ -1890,7 +1900,12 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                   }
                 : {}),
             };
-            const origin = { kind: 'assistant' as const, label: t('task.originAssistant') };
+            const origin = deps.routine
+              ? {
+                  kind: 'routine' as const,
+                  label: t('task.originRoutine', { title: deps.routine.title }),
+                }
+              : { kind: 'assistant' as const, label: t('task.originAssistant') };
             const extra = {
               intent: proposalIntent(finalProposal),
               ...(requestedModel ? { model: requestedModel } : {}),
@@ -3124,6 +3139,7 @@ function pluginTool(deps: ToolDeps, plugin: string, tool: PluginTool): AgentTool
           taskId: ASSISTANT_TASK_ID,
           runtime: ASSISTANT_RUNTIME,
           actor: 'assistant',
+          ...(deps.routine ? { routineId: deps.routine.id, routineTitle: deps.routine.title } : {}),
         },
         { watched: deps.watched, signal: deps.signal },
       );
