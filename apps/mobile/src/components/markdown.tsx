@@ -18,14 +18,16 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import {
   Image,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
   type ImageLoadEvent,
   type LayoutChangeEvent,
   type TextStyle,
 } from 'react-native';
-import { ScrollView } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   cancelAnimation,
   Easing,
@@ -39,6 +41,7 @@ import { copyToClipboard } from '../lib/clipboard.ts';
 import { remoteAttachmentSource, type MobileImageSource } from '../lib/images.ts';
 import {
   computeOrderedMarkerWidth,
+  computeScrollTrackMetrics,
   computeTableColumnWidths,
   inlineText,
   isSameMarkdownBlockRender,
@@ -48,6 +51,7 @@ import {
   type Token,
   type Tokens,
 } from '../lib/markdown-ast.ts';
+import { useMobileNavOptional } from '../state/mobile-nav.tsx';
 import { useQuokka } from '../state/quokka.tsx';
 import {
   monoStyle,
@@ -189,6 +193,9 @@ function MarkdownCodeBlock({
   const [expanded, setExpanded] = useState(false);
   const [containerWidth, setContainerWidth] = useState(0);
   const [contentWidth, setContentWidth] = useState(0);
+  const [scrolledRight, setScrolledRight] = useState(false);
+  const nav = useMobileNavOptional();
+  const deskPanRef = nav?.deskPanRef;
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   useEffect(() => {
@@ -227,6 +234,11 @@ function MarkdownCodeBlock({
   const folded = foldable && !expanded;
   const displayedCode = folded ? lines.slice(0, CODE_FOLD_LINES).join('\n') : code.text;
   const overflows = containerWidth > 0 && contentWidth > containerWidth + 1;
+  const nativeScrollGesture = useMemo(() => {
+    const g = Gesture.Native().enabled(overflows).disallowInterruption(true);
+    if (overflows && scrolledRight && deskPanRef) g.blocksExternalGesture(deskPanRef);
+    return g;
+  }, [overflows, scrolledRight, deskPanRef]);
 
   return (
     <View
@@ -289,28 +301,34 @@ function MarkdownCodeBlock({
           </Text>
         </Pressable>
       </View>
-      <ScrollView
-        horizontal
-        nestedScrollEnabled
-        enabled={overflows}
-        scrollEnabled={overflows}
-        showsHorizontalScrollIndicator={overflows}
-        bounces={false}
-        onLayout={handleLayout}
-        onContentSizeChange={handleContentSizeChange}
-        contentContainerStyle={{
-          paddingHorizontal: theme.space['4'],
-          paddingTop: theme.space['1'],
-          paddingBottom: theme.space['4'],
-        }}
-      >
-        <Text
-          selectable
-          style={[monoStyle(theme, 'secondary'), { color: theme.color['text.primary'] }]}
+      <GestureDetector gesture={nativeScrollGesture}>
+        <ScrollView
+          horizontal
+          nestedScrollEnabled
+          scrollEnabled={overflows}
+          showsHorizontalScrollIndicator={overflows}
+          bounces={false}
+          scrollEventThrottle={16}
+          onScroll={(ev) => {
+            const next = ev.nativeEvent.contentOffset.x > 2;
+            setScrolledRight((prev) => (prev === next ? prev : next));
+          }}
+          onLayout={handleLayout}
+          onContentSizeChange={handleContentSizeChange}
+          contentContainerStyle={{
+            paddingHorizontal: theme.space['4'],
+            paddingTop: theme.space['1'],
+            paddingBottom: theme.space['4'],
+          }}
         >
-          {displayedCode}
-        </Text>
-      </ScrollView>
+          <Text
+            selectable
+            style={[monoStyle(theme, 'secondary'), { color: theme.color['text.primary'] }]}
+          >
+            {displayedCode}
+          </Text>
+        </ScrollView>
+      </GestureDetector>
       {foldable && (
         <Pressable
           accessibilityRole="button"
@@ -342,8 +360,21 @@ function MarkdownCodeBlock({
   );
 }
 
-function MarkdownTable({ table, theme }: { table: Tokens.Table; theme: MobileTheme }) {
+function MarkdownTable({
+  table,
+  theme,
+  bleedHorizontal = 0,
+}: {
+  table: Tokens.Table;
+  theme: MobileTheme;
+  bleedHorizontal?: number;
+}) {
+  const { fontScale } = useWindowDimensions();
+  const nav = useMobileNavOptional();
+  const deskPanRef = nav?.deskPanRef;
   const [containerWidth, setContainerWidth] = useState(0);
+  const [headerHeight, setHeaderHeight] = useState(0);
+  const [scrollX, setScrollX] = useState(0);
 
   const handleLayout = useCallback((ev: LayoutChangeEvent) => {
     const next = ev.nativeEvent.layout.width;
@@ -352,107 +383,175 @@ function MarkdownTable({ table, theme }: { table: Tokens.Table; theme: MobileThe
     }
   }, []);
 
+  const handleHeaderLayout = useCallback((ev: LayoutChangeEvent) => {
+    const next = ev.nativeEvent.layout.height;
+    if (Number.isFinite(next) && next > 0) {
+      setHeaderHeight((prev) => (Math.abs(prev - next) >= 1 ? next : prev));
+    }
+  }, []);
+
+  const clampedScale = Math.max(1, Math.min(1.6, Number.isFinite(fontScale) ? fontScale : 1));
   const innerWidth = containerWidth > 2 ? containerWidth - 2 : 0;
   const colWidths = useMemo(
     () =>
       computeTableColumnWidths(table, {
         containerWidth: innerWidth,
-        fontSize: theme.text.body.size,
-        cellHorizontalPadding: theme.space['3'] * 2,
+        fontSize: theme.text.body.size * clampedScale,
+        cellHorizontalPadding: theme.space['3'],
+        flushOuterEdges: true,
       }),
-    [table, innerWidth, theme.text.body.size, theme.space],
+    [table, innerWidth, theme.text.body.size, clampedScale, theme.space],
   );
 
   const colCount = colWidths.length;
-  if (colCount === 0) return null;
-
   const totalWidth = colWidths.reduce((sum, w) => sum + w, 0);
   const overflows = innerWidth > 0 && totalWidth > innerWidth + 1;
+  const bleed = overflows ? bleedHorizontal : 0;
+  const viewportWidth = innerWidth + bleed * 2;
+  const contentWidth = totalWidth + bleed * 2;
+  const scrolledRight = scrollX > 2;
+  const track = useMemo(
+    () => computeScrollTrackMetrics(scrollX, contentWidth, viewportWidth),
+    [scrollX, contentWidth, viewportWidth],
+  );
+
+  const nativeScrollGesture = useMemo(() => {
+    const g = Gesture.Native().enabled(overflows).disallowInterruption(true);
+    if (overflows && scrolledRight && deskPanRef) g.blocksExternalGesture(deskPanRef);
+    return g;
+  }, [overflows, scrolledRight, deskPanRef]);
+
+  if (colCount === 0) return null;
 
   return (
-    <View onLayout={handleLayout} style={{ width: '100%', minWidth: 0, overflow: 'hidden' }}>
-      <ScrollView
-        horizontal
-        nestedScrollEnabled
-        enabled={overflows}
-        scrollEnabled={overflows}
-        showsHorizontalScrollIndicator={overflows}
-        bounces={false}
+    <View onLayout={handleLayout} style={{ width: '100%', minWidth: 0 }}>
+      <View
+        style={{
+          marginHorizontal: bleed > 0 ? -bleed : 0,
+          overflow: 'hidden',
+        }}
       >
-        <View>
-          <View
-            style={[
-              styles.tableRow,
-              {
-                borderBottomWidth: StyleSheet.hairlineWidth,
-                borderBottomColor: theme.color.line,
-              },
-            ]}
+        <GestureDetector gesture={nativeScrollGesture}>
+          <ScrollView
+            horizontal
+            nestedScrollEnabled
+            scrollEnabled={overflows}
+            showsHorizontalScrollIndicator={false}
+            bounces={false}
+            scrollEventThrottle={16}
+            onScroll={(ev) => {
+              const x = Math.max(0, ev.nativeEvent.contentOffset.x);
+              setScrollX((prev) => (Math.abs(prev - x) >= 1 ? x : prev));
+            }}
+            contentContainerStyle={bleed > 0 ? { paddingHorizontal: bleed } : undefined}
           >
-            {Array.from({ length: colCount }, (_, ci) => {
-              const cell = table.header[ci];
-              const align = table.align[ci] ?? 'left';
-              return (
-                <View
-                  key={ci}
-                  style={{
-                    width: colWidths[ci],
-                    paddingHorizontal: theme.space['3'],
-                    paddingVertical: theme.space['3'],
-                  }}
-                >
-                  <Text
-                    selectable
-                    style={[
-                      textStyle(theme, 'body', 'semibold'),
-                      { color: theme.color['text.primary'], textAlign: align },
-                    ]}
-                  >
-                    {cell ? renderInline(cell.tokens, theme, `th-${ci}`) : null}
-                  </Text>
-                </View>
-              );
-            })}
-          </View>
-          {table.rows.map((row, ri) => (
-            <View
-              key={ri}
-              style={[
-                styles.tableRow,
-                {
-                  borderBottomWidth: StyleSheet.hairlineWidth,
-                  borderBottomColor: theme.color.line,
-                },
-              ]}
-            >
-              {Array.from({ length: colCount }, (_, ci) => {
-                const cell = row[ci];
-                const align = table.align[ci] ?? 'left';
-                return (
-                  <View
-                    key={ci}
-                    style={{
-                      width: colWidths[ci],
-                      paddingHorizontal: theme.space['3'],
-                      paddingVertical: theme.space['3'],
-                    }}
-                  >
-                    <Text
-                      selectable
-                      style={[
-                        textStyle(theme, 'body', 'regular'),
-                        { color: theme.color['text.primary'], textAlign: align },
-                      ]}
+            <View>
+              <View
+                onLayout={handleHeaderLayout}
+                style={[
+                  styles.tableRow,
+                  {
+                    borderBottomWidth: overflows ? 0 : StyleSheet.hairlineWidth,
+                    borderBottomColor: theme.color.line,
+                  },
+                ]}
+              >
+                {Array.from({ length: colCount }, (_, ci) => {
+                  const cell = table.header[ci];
+                  const align = table.align[ci] ?? 'left';
+                  return (
+                    <View
+                      key={ci}
+                      style={{
+                        width: colWidths[ci],
+                        paddingLeft: ci === 0 ? 0 : theme.space['3'],
+                        paddingVertical: theme.space['3'],
+                      }}
                     >
-                      {cell ? renderInline(cell.tokens, theme, `td-${ri}-${ci}`) : null}
-                    </Text>
-                  </View>
-                );
-              })}
+                      <Text
+                        selectable
+                        style={[
+                          textStyle(theme, 'body', 'semibold'),
+                          { color: theme.color['text.primary'], textAlign: align },
+                        ]}
+                      >
+                        {cell ? renderInline(cell.tokens, theme, `th-${ci}`) : null}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </View>
+              {table.rows.map((row, ri) => (
+                <View
+                  key={ri}
+                  style={[
+                    styles.tableRow,
+                    {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: theme.color.line,
+                    },
+                  ]}
+                >
+                  {Array.from({ length: colCount }, (_, ci) => {
+                    const cell = row[ci];
+                    const align = table.align[ci] ?? 'left';
+                    return (
+                      <View
+                        key={ci}
+                        style={{
+                          width: colWidths[ci],
+                          paddingLeft: ci === 0 ? 0 : theme.space['3'],
+                          paddingVertical: theme.space['3'],
+                        }}
+                      >
+                        <Text
+                          selectable
+                          style={[
+                            textStyle(theme, 'body', 'regular'),
+                            { color: theme.color['text.primary'], textAlign: align },
+                          ]}
+                        >
+                          {cell ? renderInline(cell.tokens, theme, `td-${ri}-${ci}`) : null}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              ))}
             </View>
-          ))}
-        </View>
-      </ScrollView>
+          </ScrollView>
+        </GestureDetector>
+
+        {/* Quiet 2px header-integrated scroll progress track so wide tables signal horizontal scroll above the fold (DESIGN 5, 8). */}
+        {overflows && headerHeight > 0 && (
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              left: bleed,
+              right: bleed,
+              top: headerHeight - 1,
+              height: 2,
+              borderRadius: theme.radius.full,
+              backgroundColor: theme.color['surface.sunken'],
+              overflow: 'hidden',
+            }}
+          >
+            <View
+              style={{
+                position: 'absolute',
+                top: 0,
+                bottom: 0,
+                left: `${track.offsetRatio * 100}%`,
+                width: `${track.thumbRatio * 100}%`,
+                borderRadius: theme.radius.full,
+                backgroundColor: theme.color['text.muted'],
+                opacity: 0.45,
+              }}
+            />
+          </View>
+        )}
+      </View>
     </View>
   );
 }
@@ -815,6 +914,7 @@ const MarkdownBlock = memo(
     hasNext,
     tone = 'primary',
     onLongPressBlock,
+    bleedHorizontal = 0,
     taskId,
     base,
     authToken,
@@ -831,6 +931,7 @@ const MarkdownBlock = memo(
     hasNext: boolean;
     tone?: 'primary' | 'secondary';
     onLongPressBlock?: (text: string) => void;
+    bleedHorizontal?: number;
     taskId?: string | undefined;
     base: string;
     authToken?: string | undefined;
@@ -1010,7 +1111,13 @@ const MarkdownBlock = memo(
           />
         );
       case 'table':
-        return <MarkdownTable table={token as Tokens.Table} theme={theme} />;
+        return (
+          <MarkdownTable
+            table={token as Tokens.Table}
+            theme={theme}
+            bleedHorizontal={bleedHorizontal}
+          />
+        );
       case 'hr':
         return (
           <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.color.line }} />
@@ -1032,6 +1139,7 @@ const MarkdownBlock = memo(
     prev.surface === next.surface &&
     prev.streaming === next.streaming &&
     prev.showInlineCaret === next.showInlineCaret &&
+    prev.bleedHorizontal === next.bleedHorizontal &&
     prev.onLongPressBlock === next.onLongPressBlock &&
     prev.taskId === next.taskId &&
     prev.base === next.base &&
@@ -1121,6 +1229,7 @@ export function Markdown({
               showInlineCaret={streaming && showCaret && isLast && lastSupportsInlineCaret}
               isFirst={idx === 0}
               hasNext={!isLast}
+              bleedHorizontal={reading && !compact ? theme.space['4'] : 0}
               taskId={taskId}
               base={base}
               authToken={authToken}

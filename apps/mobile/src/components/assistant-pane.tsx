@@ -97,7 +97,7 @@ import {
   remoteAttachmentSource,
   type MobileImageSource,
 } from '../lib/images.ts';
-import { extractH2Titles } from '../lib/markdown-ast.ts';
+import { extractH2Titles, formatOutlineTitle } from '../lib/markdown-ast.ts';
 import { collectOrphanProposals, filterVisibleProposals } from '../lib/task-handoff.ts';
 import { useMobileSmoothStream } from '../lib/use-smooth-stream.ts';
 import { useAssistantDraft, useNow, useQuokka, useSettledCards } from '../state/quokka.tsx';
@@ -155,6 +155,7 @@ interface Outgoing {
 interface MobileOutlineBaseGroup {
   entryId: number;
   title: string;
+  isUserMessage?: boolean;
   at: string;
   assistantTexts: string[];
 }
@@ -255,6 +256,7 @@ function buildMobileOutlineBase(
       groups.push({
         entryId: entry.message.id,
         title,
+        isUserMessage: true,
         at,
         assistantTexts: [],
       });
@@ -302,7 +304,8 @@ function materializeMobileOutline(
 ): MobileOutlineGroup[] {
   const groups: MobileOutlineGroup[] = [];
   let lastDay = '';
-  for (const base of baseGroups) {
+  for (let i = 0; i < baseGroups.length; i++) {
+    const base = baseGroups[i]!;
     const dk = dayKey(base.at);
     const dayLabel = dk !== lastDay ? dayHeading(base.at, now) : undefined;
     lastDay = dk;
@@ -310,16 +313,18 @@ function materializeMobileOutline(
     for (const text of base.assistantTexts) {
       sections.push(...extractH2Titles(text));
     }
+    if (liveDraft && i === baseGroups.length - 1) {
+      sections.push(...extractH2Titles(liveDraft));
+    }
+    const title = base.isUserMessage
+      ? formatOutlineTitle(base.title, sections, base.title)
+      : base.title;
     groups.push({
       entryId: base.entryId,
-      title: base.title,
+      title,
       ...(dayLabel ? { day: dayLabel } : {}),
       sections,
     });
-  }
-  if (liveDraft) {
-    const current = groups.at(-1);
-    if (current) current.sections.push(...extractH2Titles(liveDraft));
   }
   return groups;
 }
@@ -1044,6 +1049,7 @@ const MessageRow = memo(function MessageRow({
               maxLines={8}
               maxChars={500}
               selectable
+              linkify
               style={[
                 textStyle(theme, 'reading', 'regular'),
                 { color: theme.color['text.primary'] },
@@ -1402,7 +1408,15 @@ const GroupedAssistantRow = memo(function GroupedAssistantRow({
   );
 });
 
-export function AssistantPane({ standalone = false }: { standalone?: boolean } = {}) {
+export function AssistantPane({
+  standalone = false,
+  onOutlineAvailableChange,
+  openOutlineSignal = 0,
+}: {
+  standalone?: boolean;
+  onOutlineAvailableChange?: (available: boolean) => void;
+  openOutlineSignal?: number;
+} = {}) {
   const theme = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -1694,6 +1708,17 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
     () => buildMobileOutlineBase(visibleEntries, taskCards.cardsByMessageId),
     [visibleEntries, taskCards.cardsByMessageId],
   );
+
+  const hasOutline = outlineBaseGroups.length > 0;
+  useEffect(() => {
+    onOutlineAvailableChange?.(hasOutline);
+  }, [hasOutline, onOutlineAvailableChange]);
+
+  useEffect(() => {
+    if (openOutlineSignal > 0 && hasOutline) {
+      setOutlineOpen(true);
+    }
+  }, [openOutlineSignal, hasOutline]);
 
   const outlineGroups = useMemo(
     () =>
@@ -2320,7 +2345,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
             backgroundColor: theme.color['surface.page'],
           }}
         >
-          {outlineBaseGroups.length > 0 && (
+          {!standalone && outlineBaseGroups.length > 0 && (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t('chat.outline.current', {
@@ -2410,7 +2435,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
             keyboardDismissMode={KEYBOARD_DISMISS_MODE}
             contentContainerStyle={{
               paddingHorizontal: theme.space['4'],
-              paddingTop: theme.space['6'],
+              paddingTop: standalone ? theme.space['4'] : theme.space['6'],
               paddingBottom: theme.space['8'],
               gap: theme.space['8'],
               flexGrow: 1,
@@ -2760,6 +2785,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
                           text={o.text}
                           maxLines={8}
                           maxChars={500}
+                          linkify
                           style={[
                             textStyle(theme, 'reading', 'regular'),
                             { color: theme.color['text.primary'] },
@@ -2936,26 +2962,28 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
               </View>
             </View>
           )}
-        </View>
-
-        {/* Bottom dock: Needs-you dock, back-to-card bar, queued bubbles, floating scroll-to-bottom + composer */}
-        <View
-          style={{
-            paddingHorizontal: theme.space['3'],
-            paddingTop: theme.space['1'],
-            paddingBottom: keyboardVisible ? theme.space['2'] : bottomBarPadding(insets.bottom),
-            gap: theme.space['1'],
-            backgroundColor: theme.color['surface.page'],
-          }}
-        >
           <ScrollToBottomButton
-            visible={showScrollBtn}
+            visible={showScrollBtn && !passagePick}
             onPress={() =>
               applyScrollDirective(
                 scrollCtrlRef.current.onJumpToBottom(Date.now(), conversation.replying),
               )
             }
           />
+        </View>
+
+        {/* Bottom dock: Needs-you dock, back-to-card bar, queued bubbles + composer */}
+        <View
+          style={{
+            paddingHorizontal: theme.space['3'],
+            paddingTop: theme.space['2'],
+            paddingBottom: keyboardVisible ? theme.space['2'] : bottomBarPadding(insets.bottom),
+            gap: theme.space['1'],
+            backgroundColor: theme.color['surface.page'],
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: showScrollBtn ? theme.color.line : 'transparent',
+          }}
+        >
           <AssistantComposer
             client={client}
             state={state}
@@ -2965,7 +2993,7 @@ export function AssistantPane({ standalone = false }: { standalone?: boolean } =
             replying={isReplying}
             stopRequested={stopRequested}
             vision={conversation.vision}
-            surface="sunken"
+            surface="card"
             about={about}
             onAboutChange={setAbout}
             instructTarget={instructTarget}

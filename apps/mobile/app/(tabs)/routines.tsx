@@ -56,7 +56,6 @@ import {
   KEYBOARD_DISMISS_MODE,
   LiveElapsed,
   OfflineBanner,
-  ScrollToBottomButton,
   SegmentedControl,
   shouldAnimateScroll,
   SkeletonRows,

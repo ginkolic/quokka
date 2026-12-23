@@ -5,6 +5,7 @@ import {
   clampSheetOffset,
   clampZoomScale,
   clampZoomTranslation,
+  leftDeskPanOffsets,
   PAGER_ACTIVATE_X,
   PAGER_FAIL_OPPOSITE_X,
   PAGER_FAIL_Y,
@@ -21,6 +22,16 @@ test('pager axis-gating thresholds keep activation cone narrow and intentional',
   assert.ok(PAGER_ACTIVATE_X >= 32);
   assert.ok(PAGER_FAIL_Y > 0 && PAGER_FAIL_Y < PAGER_ACTIVATE_X / 2);
   assert.ok(PAGER_FAIL_OPPOSITE_X > 0 && PAGER_FAIL_OPPOSITE_X < PAGER_ACTIVATE_X);
+});
+
+test('leftDeskPanOffsets gates swipe direction so leftward drags never steal horizontal table scrolls', () => {
+  const closed = leftDeskPanOffsets(false);
+  assert.ok(closed.activeOffsetX > 0, 'closed Left Desk should only activate on rightward swipe');
+  assert.ok(closed.failOffsetX < 0, 'closed Left Desk should fail immediately on leftward swipe');
+
+  const open = leftDeskPanOffsets(true);
+  assert.ok(open.activeOffsetX < 0, 'open Left Desk should activate on leftward close swipe');
+  assert.ok(open.failOffsetX > 0);
 });
 
 test('clampPagerOffset bounds track translation cleanly to [-(count-1)*width, 0]', () => {

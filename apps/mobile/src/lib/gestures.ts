@@ -9,6 +9,22 @@ export const PAGER_FAIL_Y = 12;
 /** Opposite-direction travel (px) before activation that cancels the home pager. */
 export const PAGER_FAIL_OPPOSITE_X = 14;
 
+/**
+ * Directional axis-gating offsets for the mobile Left Desk pan gesture:
+ * - While closed, only rightward swipes activate so leftward swipes inside horizontal tables and
+ *   code blocks fail the desk pan immediately and scroll cleanly.
+ * - While open, leftward swipes close the desk.
+ */
+export function leftDeskPanOffsets(deskOpen: boolean): {
+  activeOffsetX: number;
+  failOffsetX: number;
+  failOffsetY: [number, number];
+} {
+  return deskOpen
+    ? { activeOffsetX: -16, failOffsetX: 12, failOffsetY: [-12, 12] }
+    : { activeOffsetX: 16, failOffsetX: -12, failOffsetY: [-12, 12] };
+}
+
 /** Clamp horizontal pager track offset cleanly within [-(pageCount - 1) * pageWidth, 0]. */
 export function clampPagerOffset(offset: number, pageWidth: number, pageCount = 2): number {
   'worklet';

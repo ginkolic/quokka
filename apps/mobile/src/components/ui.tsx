@@ -5,6 +5,7 @@ import type { Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import { useScrollToTop } from 'expo-router';
+import * as WebBrowser from 'expo-web-browser';
 import {
   ArrowDown,
   CaretRight,
@@ -56,6 +57,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { clampSheetOffset, sheetBackdropOpacity, shouldDismissSheet } from '../lib/gestures.ts';
+import { splitTextWithLinks } from '../lib/markdown-ast.ts';
 import {
   bottomBarPadding,
   buttonTokens,
@@ -734,6 +736,8 @@ export interface CollapsibleTextProps {
   maxLines?: number;
   style?: StyleProp<TextStyle>;
   selectable?: boolean;
+  /** Render safe HTTP(S) URLs as tappable accent links inside plain-text bubbles. */
+  linkify?: boolean;
   showMoreLabel?: string;
   showLessLabel?: string;
   toggleStyle?: StyleProp<ViewStyle>;
@@ -750,6 +754,7 @@ export function CollapsibleText({
   maxLines = 4,
   style,
   selectable = false,
+  linkify = false,
   showMoreLabel,
   showLessLabel,
   toggleStyle,
@@ -758,6 +763,10 @@ export function CollapsibleText({
   const theme = useTheme();
   const [expanded, setExpanded] = useState(false);
   const shouldCollapse = text.length > maxChars || text.split('\n').length > maxLines;
+  const linkSegments = useMemo(
+    () => (linkify ? splitTextWithLinks(text) : undefined),
+    [linkify, text],
+  );
 
   return (
     <View>
@@ -766,7 +775,22 @@ export function CollapsibleText({
         selectable={selectable}
         style={style}
       >
-        {text}
+        {linkSegments
+          ? linkSegments.map((seg, idx) =>
+              seg.kind === 'link' ? (
+                <Text
+                  key={idx}
+                  accessibilityRole="link"
+                  onPress={() => void WebBrowser.openBrowserAsync(seg.href)}
+                  style={{ color: theme.color.accent, textDecorationLine: 'underline' }}
+                >
+                  {seg.text}
+                </Text>
+              ) : (
+                <Text key={idx}>{seg.text}</Text>
+              ),
+            )
+          : text}
       </Text>
       {shouldCollapse ? (
         <Pressable
@@ -1731,8 +1755,9 @@ const styles = StyleSheet.create({
 
 /**
  * Floating "scroll to bottom" circular button centered above a composer (DESIGN 8, 9, 10).
- * Render inside a `position: 'relative'` wrapper around the bottom composer dock so it floats
- * cleanly above the input without shifting layout or replacing the navigation orb.
+ * Render as a sibling of the ScrollView inside its `flex: 1` wrapper so it anchors cleanly at
+ * `bottom: offset` above the composer dock without relying on percentage `bottom: '100%'` over
+ * an auto-height sibling container in Yoga.
  */
 export function ScrollToBottomButton({
   visible,
@@ -1747,10 +1772,7 @@ export function ScrollToBottomButton({
   if (!visible) return null;
   const gap = offset ?? theme.space['3'];
   return (
-    <View
-      pointerEvents="box-none"
-      style={[styles.scrollToBottomAnchor, { bottom: '100%', marginBottom: gap }]}
-    >
+    <View pointerEvents="box-none" style={[styles.scrollToBottomAnchor, { bottom: gap }]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={t('chat.scroll.toBottom')}
