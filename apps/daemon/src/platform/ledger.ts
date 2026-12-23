@@ -40,7 +40,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 50;
+export const LEDGER_SCHEMA = 51;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1235,6 +1235,30 @@ const MIGRATIONS: Record<number, MigrationStep> = {
       UPDATE routine_run SET read_at = finished_at WHERE read_at IS NULL;
       DELETE FROM needs_you WHERE source = 'routine' AND kind = 'review';
     `);
+  },
+  51: (db) => {
+    // Quokka Context FS (ARCHITECTURE 1): persist daemon-observed per-assignment commit facts
+    // so `.quokka/context/` (INDEX.md, state.yaml, commits/*) can be deterministically
+    // rematerialized from the ledger before each stage, and support single-assignment copy
+    // isolation plus focus/constraint metadata.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS task_commit_fact (
+        task_id TEXT NOT NULL REFERENCES task (id) ON DELETE CASCADE,
+        assignment_idx INTEGER NOT NULL,
+        slug TEXT NOT NULL,
+        runtime TEXT NOT NULL,
+        model TEXT,
+        isolation TEXT NOT NULL DEFAULT 'shared' CHECK (isolation IN ('shared', 'copy')),
+        facts_json TEXT NOT NULL,
+        patch_path TEXT,
+        output_dir TEXT,
+        touched_files_json TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (task_id, assignment_idx)
+      );
+    `);
+    addColumnIfMissing(db, 'task_assignment', 'isolation', 'TEXT');
+    addColumnIfMissing(db, 'task_assignment', 'meta_json', 'TEXT');
   },
 };
 

@@ -99,8 +99,18 @@ import {
   leaveCopy,
   keepChanges,
   removeCopy,
+  type KeptChanges,
   type WorkspaceCopy,
 } from './copies.ts';
+import {
+  captureTurnSnapshot,
+  collectCommitFacts,
+  materializeContextFs,
+  parseCommitFacts,
+  validateConstraints,
+  validateFocusPaths,
+  type TurnWorkspaceSnapshot,
+} from './context-fs.ts';
 import { HAND_OVER_TOOL, handOverTool, type HandOver } from './hand-over.ts';
 import { reachesOutside } from './outside-workspace.ts';
 import {
@@ -420,12 +430,19 @@ export class TaskRunner {
   }
 
   /** Each part with an agent that can run now and the model it will use. */
-  private resolveAssignments(parts: readonly TaskAssignment[]): TaskAssignment[] {
+  private resolveAssignments(
+    parts: readonly TaskAssignment[],
+    workspacePath?: string,
+  ): TaskAssignment[] {
     return parts.map((part, idx) => {
       const worker = this.usableRuntime(part.runtime);
       const saved = readWorkerConfig(this.options.ledger, worker.name);
       const model = part.model?.trim() || saved.model;
       const thinking = part.thinking?.trim() || saved.thinking;
+      const focusPaths = validateFocusPaths(part.focusPaths, workspacePath);
+      const constraints = validateConstraints(part.constraints);
+      const isolation =
+        part.isolation === 'copy' || part.isolation === 'shared' ? part.isolation : undefined;
       return {
         title: part.title,
         instruction: part.instruction,
@@ -434,6 +451,9 @@ export class TaskRunner {
         ...(thinking ? { thinking } : {}),
         ...(part.pauseAfter ? { pauseAfter: true } : {}),
         ...(part.together && idx > 0 ? { together: true } : {}),
+        ...(isolation ? { isolation } : {}),
+        ...(focusPaths.length > 0 ? { focusPaths } : {}),
+        ...(constraints.length > 0 ? { constraints } : {}),
       };
     });
   }
@@ -452,6 +472,11 @@ export class TaskRunner {
       ((input.repos?.length ?? 0) > 0 || input.mount?.mode === 'read-write')
     )
       throw new UserError(t('task.assignment.togetherNeedsCopy'));
+    if (
+      assignments?.some((part) => !part.together && part.isolation === 'copy') &&
+      ((input.repos?.length ?? 0) > 0 || input.mount?.mode === 'read-write')
+    )
+      throw new UserError(t('task.assignment.copyNeedsCopy'));
     // With several agents starting at the same time, the task is on the last of them.
     const first = assignments?.[stageAround(assignments, 0).end];
     const runtimeName = first?.runtime ?? input.runtime ?? this.options.defaultRuntime();
@@ -713,12 +738,17 @@ export class TaskRunner {
     if (parts.length === 0) throw new UserError(t('task.badInput'));
     if ((task.assignments?.length ?? 1) + parts.length > ASSIGNMENTS_MAX)
       throw new UserError(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
-    const added = this.resolveAssignments(parts);
+    const added = this.resolveAssignments(parts, task.workspace);
     if (
       added.some((part) => part.together) &&
       (isMultiRepo(task) || (task.workspace !== undefined && this.worksInPlace(task)))
     )
       throw new UserError(t('task.assignment.togetherNeedsCopy'));
+    if (
+      added.some((part) => !part.together && part.isolation === 'copy') &&
+      (isMultiRepo(task) || (task.workspace !== undefined && this.worksInPlace(task)))
+    )
+      throw new UserError(t('task.assignment.copyNeedsCopy'));
     return added;
   }
 
@@ -925,7 +955,7 @@ export class TaskRunner {
         ledger.tasks.startTurn(id, said || assignmentAt(task)!.current.instruction, {
           ...(metas ? { attachments: metas } : {}),
         }).num;
-      if (said) this.recordInstruction(id, task, said, turnNum);
+      if (said) this.recordInstruction(id, task, said, turnNum, Date.now(), true);
       return { task, turnNum };
     });
   }
@@ -1699,13 +1729,14 @@ export class TaskRunner {
     said: string,
     turnNum: number,
     now = Date.now(),
+    handover = false,
   ): void {
     const { ledger } = this.options;
     ledger.atomic(() => {
       ledger.tasks.step(
         id,
         {
-          externalId: `instruction:${now}:${turnNum}`,
+          externalId: `${handover ? 'handover' : 'instruction'}:${now}:${turnNum}`,
           kind: 'message',
           title: t('task.step.instruction'),
           status: 'done',
@@ -1723,6 +1754,52 @@ export class TaskRunner {
         now,
       );
     });
+  }
+
+  /** Collect and persist daemon-observed commit facts for one finished assignment (best-effort). */
+  private async recordCommitFacts(params: {
+    taskId: string;
+    assignmentIdx: number;
+    part: Pick<TaskAssignment, 'runtime' | 'title' | 'model' | 'isolation' | 'together'>;
+    isolation: 'shared' | 'copy';
+    workspace: Workspace;
+    before?: TurnWorkspaceSnapshot;
+    turnNums: ReadonlySet<number>;
+    research?: ResearchTracker;
+    keptCopyChanges?: KeptChanges;
+    durationMs?: number;
+    inPlace: boolean;
+  }): Promise<void> {
+    try {
+      const { tasks } = this.options.ledger;
+      const priorFailedCheckKeys = new Set<string>();
+      for (const rec of tasks.commitFacts(params.taskId)) {
+        if (rec.assignmentIdx >= params.assignmentIdx) continue;
+        const parsed = parseCommitFacts(rec);
+        for (const ch of parsed?.execution.checks ?? []) {
+          if (ch.status === 'failed') priorFailedCheckKeys.add(ch.key);
+        }
+      }
+      const steps = tasks
+        .steps(params.taskId)
+        .filter((st) => st.turn !== undefined && params.turnNums.has(st.turn));
+      const { record } = await collectCommitFacts({
+        assignmentIdx: params.assignmentIdx,
+        part: params.part,
+        isolation: params.isolation,
+        workspace: params.workspace,
+        ...(params.before ? { before: params.before } : {}),
+        steps,
+        priorFailedCheckKeys,
+        ...(params.research?.snapshot() ? { research: params.research.snapshot()! } : {}),
+        ...(params.keptCopyChanges ? { keptCopyChanges: params.keptCopyChanges } : {}),
+        ...(params.durationMs !== undefined ? { durationMs: params.durationMs } : {}),
+        inPlace: params.inPlace,
+      });
+      tasks.saveCommitFact(params.taskId, record);
+    } catch {
+      // Best effort: commit fact capture must never break task completion.
+    }
   }
 
   private launch(
@@ -2253,6 +2330,10 @@ export class TaskRunner {
         return false;
       };
 
+      // Track pre-stage workspace snapshot per assignment index so multi-turn assignments capture
+      // full cumulative deltas across all turns of that assignment.
+      const assignmentSnapshots = new Map<number, TurnWorkspaceSnapshot>();
+
       // An interrupt that arrived while preparing the workspace supersedes the initial turn
       // before the worker starts, instead of being cleared when entering the loop.
       const early = control.inbox.nextInterrupt();
@@ -2375,221 +2456,349 @@ export class TaskRunner {
             // Usage tracking must never disrupt worker execution.
           }
         };
-        const beforeImages = snapshotWorkspaceImages(workspace.path);
-        const builtTurn = await this.turn(
-          task.id,
-          runtime,
-          workspace,
-          watched,
-          phaseSignal,
-          again || restarted,
-          turnNum,
-          followUpPrompt,
-          stagedImages,
-          stagedFiles,
-          stagedReferences,
-          effectiveContextTaskIds,
-          stagedContextFiles,
-          stagedSkills,
-          effectiveSkillIds,
-          turnNewImages,
-          turnNewFiles,
-          grantedMcp,
-          research,
-          noteDenial,
-          recordTurnUsage,
+        const activeTaskState = tasks.get(task.id)!;
+        const activePart = assignmentAt(activeTaskState);
+        const activeAssignmentIdx = activePart?.idx ?? 0;
+        const singleCopyMode = Boolean(
+          activePart && activePart.current.isolation === 'copy' && !activePart.current.together,
         );
-        turnNewImages = [];
-        turnNewFiles = [];
-        if (signal.aborted) {
-          grantedMcp?.revoke();
-          throw new Stopped();
-        }
-        const beforeRun = phase.signal.aborted ? control.inbox.nextInterrupt() : undefined;
-        if (beforeRun) {
-          control.phase = undefined;
-          grantedMcp?.revoke();
-          await startPending(beforeRun, { cutShort: true });
-          continue;
-        }
+        const singleCopyFolder = singleCopyMode
+          ? copiesFolder(this.options.workspaces, task.id)
+          : undefined;
+        let singleCopy: WorkspaceCopy | undefined;
+        let keptSingleCopy: KeptChanges | undefined;
+        let preStageSnapshot: TurnWorkspaceSnapshot | undefined;
         let runtimeAbortedByInterrupt = false;
         let turn: Awaited<ReturnType<WorkerRuntime['run']>> | undefined;
+        let beforeImages: ReturnType<typeof snapshotWorkspaceImages> = new Map();
+        let shouldContinueLoop = false;
+        let shouldReturn = false;
+
         try {
-          turn = await runtime.run(builtTurn);
-          if (turn.stopReason !== 'end_turn') handOver?.cancel();
-          await handOver?.settled();
-        } catch (err) {
-          handOver?.cancel();
-          if (
-            !signal.aborted &&
-            !(err instanceof SessionResumeError) &&
-            phase.signal.aborted &&
-            control.inbox.interrupted
-          ) {
-            runtimeAbortedByInterrupt = true;
+          if (singleCopyMode) {
+            singleCopy = await copyWorkspace(
+              workspace,
+              join(singleCopyFolder!, String(activeAssignmentIdx + 1)),
+            );
           } else {
-            throw err;
-          }
-        } finally {
-          this.clearTaskDrafts(task.id);
-          grantedMcp?.revoke();
-          research.checkFile({ force: true });
-        }
-        if (!turnReportedUsage) {
-          try {
-            const latestTask = tasks.get(task.id);
-            this.options.ledger.usage.record({
-              source: 'task',
-              runtime: runtime.name,
-              ...(latestTask?.model ? { model: latestTask.model } : {}),
-              taskId: task.id,
-              turnNum,
-              reported: false,
-            });
-          } catch {
-            // Usage tracking must never disrupt worker execution.
-          }
-        }
-        if (signal.aborted) throw new Stopped();
-        control.phase = undefined;
-        const duringRun =
-          runtimeAbortedByInterrupt || phase.signal.aborted
-            ? control.inbox.nextInterrupt()
-            : undefined;
-        if (duringRun) {
-          await startPending(duringRun, { cutShort: true });
-          continue;
-        }
-        const completedTurn = turn!;
-        const normalizedTurnText = completedTurn.text
-          ? rewriteWorkspaceMarkdownImagePaths(completedTurn.text, workspace.path)
-          : '';
-        const collectTurnOutputImages = (): TaskOutputImage[] => {
-          // Deduplicate only against the final conclusion text displayed in the main stream so
-          // images mentioned only in intermediate narration (hidden into Execution Steps on settle)
-          // are still collected onto the turn.
-          const referenced = extractWorkspaceMarkdownImagePaths(normalizedTurnText);
-          if (!normalizedTurnText) {
-            const lastTextStep = tasks
-              .steps(task.id)
-              .findLast(
-                (s) => s.turn === turnNum && s.kind === 'text' && Boolean(s.detail?.trim()),
+            if (!assignmentSnapshots.has(activeAssignmentIdx)) {
+              assignmentSnapshots.set(
+                activeAssignmentIdx,
+                await captureTurnSnapshot(workspace, isInPlaceWorkspace),
               );
-            if (lastTextStep?.detail) {
-              const normalized = rewriteWorkspaceMarkdownImagePaths(
-                lastTextStep.detail,
-                workspace.path,
-              );
-              for (const p of extractWorkspaceMarkdownImagePaths(normalized)) referenced.add(p);
+            }
+            preStageSnapshot = assignmentSnapshots.get(activeAssignmentIdx);
+          }
+          const turnWorkspace: Workspace = singleCopy ?? workspace;
+          beforeImages = snapshotWorkspaceImages(turnWorkspace.path);
+          const builtTurn = await this.turn(
+            task.id,
+            runtime,
+            turnWorkspace,
+            watched,
+            phaseSignal,
+            again || restarted,
+            turnNum,
+            followUpPrompt,
+            stagedImages,
+            stagedFiles,
+            stagedReferences,
+            effectiveContextTaskIds,
+            stagedContextFiles,
+            stagedSkills,
+            effectiveSkillIds,
+            turnNewImages,
+            turnNewFiles,
+            grantedMcp,
+            research,
+            noteDenial,
+            recordTurnUsage,
+            undefined,
+            singleCopyMode,
+          );
+          turnNewImages = [];
+          turnNewFiles = [];
+          if (signal.aborted) {
+            grantedMcp?.revoke();
+            throw new Stopped();
+          }
+          const beforeRun = phase.signal.aborted ? control.inbox.nextInterrupt() : undefined;
+          if (beforeRun) {
+            control.phase = undefined;
+            grantedMcp?.revoke();
+            await startPending(beforeRun, { cutShort: true });
+            shouldContinueLoop = true;
+          } else {
+            try {
+              turn = await runtime.run(builtTurn);
+              if (turn.stopReason !== 'end_turn') handOver?.cancel();
+              await handOver?.settled();
+            } catch (err) {
+              handOver?.cancel();
+              if (
+                !signal.aborted &&
+                !(err instanceof SessionResumeError) &&
+                phase.signal.aborted &&
+                control.inbox.interrupted
+              ) {
+                runtimeAbortedByInterrupt = true;
+              } else {
+                throw err;
+              }
+            } finally {
+              this.clearTaskDrafts(task.id);
+              grantedMcp?.revoke();
+              research.checkFile({ force: true });
+            }
+            if (!turnReportedUsage) {
+              try {
+                const latestTask = tasks.get(task.id);
+                this.options.ledger.usage.record({
+                  source: 'task',
+                  runtime: runtime.name,
+                  ...(latestTask?.model ? { model: latestTask.model } : {}),
+                  taskId: task.id,
+                  turnNum,
+                  reported: false,
+                });
+              } catch {
+                // Usage tracking must never disrupt worker execution.
+              }
+            }
+            if (signal.aborted) throw new Stopped();
+            control.phase = undefined;
+            const duringRun =
+              runtimeAbortedByInterrupt || phase.signal.aborted
+                ? control.inbox.nextInterrupt()
+                : undefined;
+            if (duringRun) {
+              await startPending(duringRun, { cutShort: true });
+              shouldContinueLoop = true;
+            } else {
+              const completedTurn = turn!;
+              let normalizedTurnText = completedTurn.text
+                ? rewriteWorkspaceMarkdownImagePaths(completedTurn.text, turnWorkspace.path)
+                : '';
+              const collectTurnOutputImages = (): TaskOutputImage[] => {
+                if (singleCopy) {
+                  return keptSingleCopy
+                    ? collectNewWorkspaceImages(workspace.path, new Map()).filter((image) =>
+                        [...keptSingleCopy!.moved.values()].includes(image.path),
+                      )
+                    : [];
+                }
+                // Deduplicate only against the final conclusion text displayed in the main stream so
+                // images mentioned only in intermediate narration (hidden into Execution Steps on settle)
+                // are still collected onto the turn.
+                const referenced = extractWorkspaceMarkdownImagePaths(normalizedTurnText);
+                if (!normalizedTurnText) {
+                  const lastTextStep = tasks
+                    .steps(task.id)
+                    .findLast(
+                      (s) => s.turn === turnNum && s.kind === 'text' && Boolean(s.detail?.trim()),
+                    );
+                  if (lastTextStep?.detail) {
+                    const normalized = rewriteWorkspaceMarkdownImagePaths(
+                      lastTextStep.detail,
+                      workspace.path,
+                    );
+                    for (const p of extractWorkspaceMarkdownImagePaths(normalized))
+                      referenced.add(p);
+                  }
+                }
+                return collectNewWorkspaceImages(workspace.path, beforeImages, referenced);
+              };
+              // Causal turn outcome: external CLIs may end a turn with `end_turn` and empty output
+              // after a permission denial/expiry/block rather than returning `stopReason: 'cancelled'`.
+              // Treat an empty turn following a denial as failed so it never reports a false "done".
+              // A CLI can also refuse an action itself, which Quokka never hears about; then the only
+              // signs are no reply and no work that succeeded, or a last action that failed.
+              const endedEmpty =
+                completedTurn.stopReason === 'end_turn' &&
+                turnDenial === undefined &&
+                !normalizedTurnText &&
+                endedWithoutResult(tasks.steps(task.id), turnNum);
+              if (
+                completedTurn.stopReason === 'cancelled' ||
+                (turnDenial !== undefined && !normalizedTurnText) ||
+                endedEmpty
+              ) {
+                if (singleCopy && normalizedTurnText) {
+                  normalizedTurnText = leaveCopy(normalizedTurnText, singleCopy.path, undefined);
+                }
+                const error =
+                  turnDenial === 'denied'
+                    ? t('task.cancelledByDenial')
+                    : turnDenial === 'expired'
+                      ? t('task.cancelledByExpiry')
+                      : turnDenial === 'blocked'
+                        ? t('task.cancelledByBlock')
+                        : endedEmpty
+                          ? t('task.endedWithoutResult')
+                          : t('task.cancelledByWorker');
+                if (normalizedTurnText)
+                  tasks.step(task.id, {
+                    kind: 'message',
+                    title: t('task.step.reply'),
+                    status: 'done',
+                    detail: normalizedTurnText,
+                    turn: turnNum,
+                  });
+                const outputImages = collectTurnOutputImages();
+                tasks.finishTurn(
+                  task.id,
+                  turnNum,
+                  normalizedTurnText || error,
+                  Date.now(),
+                  outputImages,
+                );
+                const resultSummary = await this.collectResultSummary(
+                  workspace,
+                  research,
+                  normalizedTurnText,
+                  isInPlaceWorkspace,
+                  task.id,
+                );
+                if (signal.aborted) throw new Stopped();
+                const interrupt = control.inbox.nextInterrupt();
+                if (interrupt) {
+                  await startPending(
+                    interrupt,
+                    normalizedTurnText ? { summary: normalizedTurnText } : {},
+                  );
+                  shouldContinueLoop = true;
+                } else {
+                  const failed = set({
+                    status: 'failed',
+                    currentStep: null,
+                    ...(normalizedTurnText ? { summary: normalizedTurnText } : {}),
+                    resultSummary: resultSummary ?? null,
+                    durationMs: accumulateDuration(),
+                    error,
+                  });
+                  releaseRunning();
+                  this.settleTaskEnded(failed);
+                  shouldReturn = true;
+                }
+              } else {
+                if (singleCopy) {
+                  keptSingleCopy = await keepChanges(
+                    workspace,
+                    singleCopy,
+                    activeAssignmentIdx,
+                    runtime.name,
+                  );
+                  if (signal.aborted) throw new Stopped();
+                  const settledCopy = (text: string) =>
+                    leaveCopy(text, singleCopy!.path, keptSingleCopy);
+                  normalizedTurnText = settledCopy(normalizedTurnText);
+                  tasks.rewriteTexts(task.id, turnNum, settledCopy);
+                  if (keptSingleCopy) {
+                    tasks.step(task.id, {
+                      kind: 'tool',
+                      title: t(
+                        singleCopy.baseTree ? 'task.together.keptPatch' : 'task.together.keptFiles',
+                        {
+                          count: keptSingleCopy.files,
+                          path: keptSingleCopy.path,
+                        },
+                      ),
+                      status: 'done',
+                      turn: turnNum,
+                    });
+                  }
+                }
+                const replyText = normalizedTurnText || t('task.noSummary');
+                if (normalizedTurnText)
+                  tasks.step(task.id, {
+                    kind: 'message',
+                    title: t('task.step.reply'),
+                    status: 'done',
+                    detail: normalizedTurnText,
+                    turn: turnNum,
+                  });
+                const turnOutputImages = collectTurnOutputImages();
+                tasks.finishTurn(task.id, turnNum, replyText, Date.now(), turnOutputImages);
+                if (
+                  completedTurn.stopReason === 'refusal' ||
+                  completedTurn.stopReason === 'max_turn_requests'
+                ) {
+                  const resultSummary = await this.collectResultSummary(
+                    workspace,
+                    research,
+                    normalizedTurnText,
+                    isInPlaceWorkspace,
+                    task.id,
+                  );
+                  if (signal.aborted) throw new Stopped();
+                  const interrupt = control.inbox.nextInterrupt();
+                  if (interrupt) {
+                    await startPending(interrupt, { summary: normalizedTurnText });
+                    shouldContinueLoop = true;
+                  } else {
+                    const failed = set({
+                      status: 'failed',
+                      currentStep: null,
+                      summary: normalizedTurnText,
+                      resultSummary: resultSummary ?? null,
+                      durationMs: accumulateDuration(),
+                      error: t(
+                        completedTurn.stopReason === 'refusal'
+                          ? 'task.refused'
+                          : 'task.tooManyTurns',
+                      ),
+                    });
+                    releaseRunning();
+                    this.settleTaskEnded(failed);
+                    shouldReturn = true;
+                  }
+                } else {
+                  const latestAfterTurn = tasks.get(task.id)!;
+                  const partForFacts = assignmentAt(latestAfterTurn)?.current ?? {
+                    runtime: runtime.name,
+                    title: latestAfterTurn.title,
+                    ...(latestAfterTurn.model ? { model: latestAfterTurn.model } : {}),
+                  };
+                  const partTurnNums = new Set(
+                    tasks
+                      .turns(task.id)
+                      .filter(
+                        (tr) =>
+                          tr.assignment === activeAssignmentIdx ||
+                          (!latestAfterTurn.assignments && tr.num <= turnNum),
+                      )
+                      .map((tr) => tr.num),
+                  );
+                  partTurnNums.add(turnNum);
+                  await this.recordCommitFacts({
+                    taskId: task.id,
+                    assignmentIdx: activeAssignmentIdx,
+                    part: partForFacts,
+                    isolation: singleCopy ? 'copy' : 'shared',
+                    workspace,
+                    ...(preStageSnapshot ? { before: preStageSnapshot } : {}),
+                    turnNums: partTurnNums,
+                    research,
+                    ...(keptSingleCopy ? { keptCopyChanges: keptSingleCopy } : {}),
+                    inPlace: isInPlaceWorkspace,
+                  });
+                  if (!(await settleOrGoOn(replyText, normalizedTurnText, false))) {
+                    shouldReturn = true;
+                  }
+                }
+              }
             }
           }
-          return collectNewWorkspaceImages(workspace.path, beforeImages, referenced);
-        };
-        // Causal turn outcome: external CLIs may end a turn with `end_turn` and empty output
-        // after a permission denial/expiry/block rather than returning `stopReason: 'cancelled'`.
-        // Treat an empty turn following a denial as failed so it never reports a false "done".
-        // A CLI can also refuse an action itself, which Quokka never hears about; then the only
-        // signs are no reply and no work that succeeded, or a last action that failed.
-        const endedEmpty =
-          completedTurn.stopReason === 'end_turn' &&
-          turnDenial === undefined &&
-          !normalizedTurnText &&
-          endedWithoutResult(tasks.steps(task.id), turnNum);
-        if (
-          completedTurn.stopReason === 'cancelled' ||
-          (turnDenial !== undefined && !normalizedTurnText) ||
-          endedEmpty
-        ) {
-          const error =
-            turnDenial === 'denied'
-              ? t('task.cancelledByDenial')
-              : turnDenial === 'expired'
-                ? t('task.cancelledByExpiry')
-                : turnDenial === 'blocked'
-                  ? t('task.cancelledByBlock')
-                  : endedEmpty
-                    ? t('task.endedWithoutResult')
-                    : t('task.cancelledByWorker');
-          if (normalizedTurnText)
-            tasks.step(task.id, {
-              kind: 'message',
-              title: t('task.step.reply'),
-              status: 'done',
-              detail: normalizedTurnText,
-              turn: turnNum,
-            });
-          const outputImages = collectTurnOutputImages();
-          tasks.finishTurn(task.id, turnNum, normalizedTurnText || error, Date.now(), outputImages);
-          const resultSummary = await this.collectResultSummary(
-            workspace,
-            research,
-            normalizedTurnText,
-            isInPlaceWorkspace,
-            task.id,
-          );
-          if (signal.aborted) throw new Stopped();
-          const interrupt = control.inbox.nextInterrupt();
-          if (interrupt) {
-            await startPending(
-              interrupt,
-              normalizedTurnText ? { summary: normalizedTurnText } : {},
-            );
-            continue;
+        } finally {
+          if (singleCopy) {
+            await removeCopy(workspace, singleCopy.path).catch(() => {});
+            if (singleCopyFolder) {
+              rmSync(singleCopyFolder, { recursive: true, force: true, maxRetries: 3 });
+            }
           }
-          const failed = set({
-            status: 'failed',
-            currentStep: null,
-            ...(normalizedTurnText ? { summary: normalizedTurnText } : {}),
-            resultSummary: resultSummary ?? null,
-            durationMs: accumulateDuration(),
-            error,
-          });
-          releaseRunning();
-          this.settleTaskEnded(failed);
-          return;
         }
-        const replyText = normalizedTurnText || t('task.noSummary');
-        if (normalizedTurnText)
-          tasks.step(task.id, {
-            kind: 'message',
-            title: t('task.step.reply'),
-            status: 'done',
-            detail: normalizedTurnText,
-            turn: turnNum,
-          });
-        const turnOutputImages = collectTurnOutputImages();
-        tasks.finishTurn(task.id, turnNum, replyText, Date.now(), turnOutputImages);
-        if (
-          completedTurn.stopReason === 'refusal' ||
-          completedTurn.stopReason === 'max_turn_requests'
-        ) {
-          const resultSummary = await this.collectResultSummary(
-            workspace,
-            research,
-            normalizedTurnText,
-            isInPlaceWorkspace,
-            task.id,
-          );
-          if (signal.aborted) throw new Stopped();
-          const interrupt = control.inbox.nextInterrupt();
-          if (interrupt) {
-            await startPending(interrupt, { summary: normalizedTurnText });
-            continue;
-          }
-          const failed = set({
-            status: 'failed',
-            currentStep: null,
-            summary: normalizedTurnText,
-            resultSummary: resultSummary ?? null,
-            durationMs: accumulateDuration(),
-            error: t(completedTurn.stopReason === 'refusal' ? 'task.refused' : 'task.tooManyTurns'),
-          });
-          releaseRunning();
-          this.settleTaskEnded(failed);
-          return;
-        }
-
-        if (!(await settleOrGoOn(replyText, normalizedTurnText, false))) return;
+        if (shouldReturn) return;
+        if (shouldContinueLoop) continue;
       }
     } catch (err) {
       control.phase = undefined;
@@ -2858,6 +3067,17 @@ export class TaskRunner {
         : [];
       tasks.finishTurn(task.id, turnNum, reply, Date.now(), images);
       tasks.finishTogether(task.id, part.idx);
+      await this.recordCommitFacts({
+        taskId: task.id,
+        assignmentIdx: part.idx,
+        part,
+        isolation: 'copy',
+        workspace,
+        turnNums: new Set([turnNum]),
+        research: run.research,
+        ...(kept ? { keptCopyChanges: kept } : {}),
+        inPlace: false,
+      });
       return undefined;
     };
 
@@ -3284,26 +3504,88 @@ export class TaskRunner {
     onUsage?: WorkerTurn['onUsage'],
     /** For one of several agents that work at the same time: its part, and who hears it ask. */
     own?: { idx: number; ask: (what: string) => void; answered: () => void },
+    /** True when a single assignment runs in its own isolated snapshot copy. */
+    isolatedSingleCopy = false,
   ): Promise<WorkerTurn> {
     const { gate, ledger } = this.options;
     const tasks = ledger.tasks;
     const current = tasks.get(taskId)!;
     // Agents that run at the same time may name their steps alike.
     const stepId = (id: string) => (own ? `${turnNum}:${id}` : id);
-    const turns = tasks.turns(taskId).filter((tr) => tr.num < turnNum && Boolean(tr.reply));
+    const allTurns = tasks.turns(taskId);
+    const turns = allTurns.filter((tr) => tr.num < turnNum && Boolean(tr.reply));
     const part = own
       ? { idx: own.idx, current: current.assignments![own.idx]! }
       : assignmentAt(current);
     const stage = own ? stageAround(current.assignments!, own.idx) : undefined;
     // This agent's own earlier turns. What the agents before it wrote comes in full, separately.
     const ownTurns = part ? turns.filter((tr) => tr.assignment === part.idx) : turns;
+    const earlierEndIdx = stage?.start ?? part?.idx ?? 0;
+    const immediateStartIdx =
+      part && earlierEndIdx > 0 ? stageAround(current.assignments!, earlierEndIdx - 1).start : 0;
+    const memoryBlock = ledger.memory.workerMemory(current.repoName, current.project);
+    const referencedTasks = this.collectReferencedTasks(contextTaskIds, stagedContextFiles);
+    const inPlace = !workspace.repos && this.worksInPlace(current);
+    const instructionRecords = tasks.instructionRecords(taskId);
+    const laterInstructions = instructionRecords
+      .map((item) => item.text)
+      .slice(-LATER_INSTRUCTIONS_MAX);
+
+    let materializedQfs: Awaited<ReturnType<typeof materializeContextFs>> | undefined;
+    if (part && earlierEndIdx > 0) {
+      const earlierSlice = current.assignments!.slice(0, earlierEndIdx);
+      const laterSlice = current
+        .assignments!.slice((stage?.end ?? part.idx) + 1)
+        .map((later) => ({ runtime: later.runtime, title: later.title }));
+      const alongsideSlice = stage
+        ? current
+            .assignments!.slice(stage.start, stage.end + 1)
+            .filter((_one, offset) => stage.start + offset !== part.idx)
+            .map((one) => ({ runtime: one.runtime, title: one.title }))
+        : undefined;
+      try {
+        materializedQfs = await materializeContextFs({
+          task: current,
+          workspace,
+          currentPart: part.current,
+          earlierAssignments: earlierSlice.map((earlierPart, idx) => ({
+            idx,
+            part: earlierPart,
+            ...((note) => (note ? { changesNote: note } : {}))(changesNote(workspace.path, idx)),
+          })),
+          ...(alongsideSlice ? { alongside: alongsideSlice } : {}),
+          later: laterSlice,
+          allTurns: allTurns.filter((tr) => tr.num < turnNum),
+          allSteps: tasks.steps(taskId),
+          storedFacts: tasks.commitFacts(taskId).filter((f) => f.assignmentIdx < earlierEndIdx),
+          instructions: instructionRecords,
+          ...(memoryBlock ? { memoryBlock } : {}),
+          references,
+          referencedTasks,
+          images,
+          files,
+          ...(research?.snapshot() ? { research: research.snapshot()! } : {}),
+          inPlace,
+        });
+      } catch {
+        // Best effort: fall back to standard prompt rendering if disk materialization fails.
+      }
+    }
+
     const assignment = part
       ? {
           instruction: part.current.instruction,
+          ...(part.current.isolation ? { isolation: part.current.isolation } : {}),
+          ...(part.current.focusPaths ? { focusPaths: part.current.focusPaths } : {}),
+          ...(part.current.constraints ? { constraints: part.current.constraints } : {}),
           earlier: await Promise.all(
-            current.assignments!.slice(0, stage?.start ?? part.idx).map(async (earlier, idx) => ({
+            current.assignments!.slice(0, earlierEndIdx).map(async (earlier, idx) => ({
               runtime: earlier.runtime,
               title: earlier.title,
+              isImmediate: idx >= immediateStartIdx,
+              ...(materializedQfs?.commitDirByIdx.get(idx)
+                ? { commitDir: materializedQfs.commitDirByIdx.get(idx)! }
+                : {}),
               ...((note) => (note ? { changes: note } : {}))(changesNote(workspace.path, idx)),
               ...(await stageHandoverOutput(
                 workspace,
@@ -3341,9 +3623,6 @@ export class TaskRunner {
       turn: tr.num,
       summary: compactTurnSummary(tr.reply),
     }));
-    const laterInstructions = tasks.instructions(taskId).slice(-LATER_INSTRUCTIONS_MAX);
-    const memoryBlock = ledger.memory.workerMemory(current.repoName, current.project);
-    const referencedTasks = this.collectReferencedTasks(contextTaskIds, stagedContextFiles);
 
     let briefSkills = stagedSkills;
     let skillsFiltered = false;
@@ -3362,6 +3641,8 @@ export class TaskRunner {
       goal: current.goal,
       ...(workspace.baseNote ? { baseNote: workspace.baseNote } : {}),
       ...(assignment ? { assignment } : {}),
+      ...(materializedQfs?.stateYaml ? { currentStateYaml: materializedQfs.stateYaml } : {}),
+      ...(materializedQfs?.indexMd ? { contextIndexMd: materializedQfs.indexMd } : {}),
       references,
       referencedTasks,
       images,
@@ -3393,10 +3674,7 @@ export class TaskRunner {
     };
 
     const setup = own ? part!.current : current;
-    // A worker only knows that an edit stays in its workspace; when that is the user's own folder,
-    // nothing brings the earlier file back. With several folders no flag is needed: one changed in
-    // place is a link, so an edit there already lands outside the workspace.
-    const inPlace = !workspace.repos && this.worksInPlace(current);
+    const ephemeralCopy = Boolean(own || isolatedSingleCopy);
     const prompt = renderTaskBrief(brief, runtime.briefProfile ?? DEFAULT_BRIEF_PROFILE);
     const effectiveFollowUp = followUpPrompt
       ? renderFollowUpDelta(followUpPrompt, {
@@ -3416,7 +3694,7 @@ export class TaskRunner {
       ...(mcpGateway ? { mcpGateway } : {}),
       ...(effectiveFollowUp ? { followUpPrompt: effectiveFollowUp } : {}),
       ...(turnNewImages.length > 0 ? { followUpImages: [...turnNewImages] } : {}),
-      ...(current.sessionId && !own ? { sessionId: current.sessionId } : {}),
+      ...(current.sessionId && !ephemeralCopy ? { sessionId: current.sessionId } : {}),
       ...(setup.model ? { model: setup.model } : {}),
       ...(setup.thinking ? { thinking: setup.thinking } : {}),
       approvalMode: gate.mode(),
@@ -3452,11 +3730,11 @@ export class TaskRunner {
       },
       onSessionId: (sessionId) => {
         // The task has room for one session, and this one belongs to a copy that goes away.
-        if (own) return;
+        if (ephemeralCopy) return;
         tasks.update(taskId, { sessionId, sessionKept: true });
       },
       onSessionState: (state) => {
-        if (turnNum > 1 && !own) {
+        if (turnNum > 1 && !ephemeralCopy) {
           tasks.setTurnSessionFresh(taskId, turnNum, state === 'fresh');
         }
       },

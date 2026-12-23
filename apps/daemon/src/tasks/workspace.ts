@@ -577,7 +577,7 @@ export async function stagePriorTurnsFile(
 }
 
 /** Above this an agent's output is too long to repeat in the next agent's prompt. */
-const HANDOVER_INLINE_MAX = 60_000;
+const HANDOVER_INLINE_MAX = 48_000;
 
 /**
  * Everything one agent wrote, for the agent after it: in full in the prompt, and also as a file when
@@ -606,7 +606,7 @@ export async function stageHandoverOutput(
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, `${output}\n`, { mode: 0o600 });
   await ensureQuokkaGitExcluded(workspace);
-  return { output: `${output.slice(0, HANDOVER_INLINE_MAX).trimEnd()}…`, outputPath };
+  return { output, outputPath };
 }
 
 /**

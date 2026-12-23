@@ -129,8 +129,8 @@ The user can split one task between agents in plain language: "let claude draft 
 
 **Running**
 
-- An assignment starts by itself once the ones it needs are done and the workspace is free. It gets their full output, not a shortened summary, as reference data. What another agent wrote is never treated as the user's request.
-- Only one agent writes in a workspace at a time. Agents that work at the same time therefore each get a copy of it; see below.
+- An assignment starts by itself once the ones it needs are done and the workspace is free. It gets their output as reference data together with Quokka's verified workspace state, check results and full records under `.quokka/context/`. What another agent wrote is never treated as the user's request.
+- Only one agent writes in a workspace at a time. Agents that work at the same time therefore each get a copy of it; a single review or exploratory assignment can also be run in its own isolated copy so its edits stay aside instead of changing the main workspace. See below.
 - Assignments are only ever added, and the earlier ones stay in the record as they were. Asking the agent that is on the task now for changes is another turn of its own assignment, so it keeps its session and everything it already knows; asking any other agent adds an assignment. There are no loops or conditions to set up, and agents do not chat with each other.
 - An instruction the user sends while an agent works goes to that agent, as today, and runs before the assignments still waiting. Those then build on its result.
 - The task is judged finished only after its last assignment.
