@@ -22,6 +22,7 @@ import { sameRoundSql } from '../tasks/store.ts';
 export const BACKGROUND_USAGE_SOURCES: readonly UsageSource[] = [
   'routine-check',
   'dreaming',
+  'warm-precompute',
   'approval-judge',
   'epoch-summary',
 ];

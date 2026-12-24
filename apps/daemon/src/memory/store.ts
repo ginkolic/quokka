@@ -11,9 +11,10 @@ import type {
   MemoryStatus,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { estimateTextTokens, IDLE_FOLD_MS } from '../assistant/context.ts';
+import { escapeClosingTag, estimateTextTokens, IDLE_FOLD_MS } from '../assistant/context.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import { UserError } from '../shared/errors.ts';
+import { redact } from '../shared/redact.ts';
 
 export const ABSTRACT_MAX = 160;
 export const OVERVIEW_MAX = 2000;
@@ -69,6 +70,10 @@ export interface DreamCursor {
   chatId: number;
   taskAt: number;
   approvalAt: number;
+  /** Optional tie-breaker id for tasks sharing `taskAt` millisecond. */
+  taskId?: string;
+  /** Optional tie-breaker id for approvals sharing `approvalAt` millisecond. */
+  approvalId?: string;
 }
 
 export interface StoredDreamRun extends DreamRun {
@@ -206,7 +211,7 @@ function toDreamRun(row: RawDreamRow): StoredDreamRun {
 }
 
 function sanitizeText(raw: string, max: number): string {
-  const trimmed = raw.trim();
+  const trimmed = redact(raw).trim();
   if (!trimmed || trimmed.length > max) throw new UserError(t('memory.badContent'));
   return trimmed;
 }
@@ -539,18 +544,26 @@ export class MemoryStore {
             .run(now, id, now, current.id);
           this.ledger.history.remove('memory', current.id);
         }
+        this.ledger.db
+          .prepare(
+            `UPDATE memory_node
+             SET status = 'superseded', superseded_at = ?, superseded_by = ?, updated_at = ?
+             WHERE uri = ? AND status = 'candidate' AND id != ?`,
+          )
+          .run(now, id, now, existing.uri, id);
       }
 
       this.ledger.db
         .prepare(
           `UPDATE memory_node
            SET abstract = ?, overview = ?, status = ?,
+               valid_from = CASE WHEN ? = 'active' AND status != 'active' THEN ? ELSE valid_from END,
                superseded_at = CASE WHEN ? = 'active' THEN NULL ELSE superseded_at END,
                superseded_by = CASE WHEN ? = 'active' THEN NULL ELSE superseded_by END,
                last_seen_at = ?, updated_at = ?
            WHERE id = ?`,
         )
-        .run(abstract, overview, nextStatus, nextStatus, nextStatus, now, now, id);
+        .run(abstract, overview, nextStatus, nextStatus, now, nextStatus, nextStatus, now, now, id);
 
       const updated = this.get(id)!;
       if (updated.status === 'active') this.indexNode(updated, now);
@@ -592,25 +605,42 @@ export class MemoryStore {
 
   /**
    * Delete the older versions kept at a URI, and what tidying runs wrote about it, so nothing the
-   * user asked to forget stays behind in them. The current entry is not touched.
+   * user asked to forget stays behind in them. The current entry (or `keepId`) is not touched.
    */
-  purgeHistory(rawUri: string): void {
+  purgeHistory(rawUri: string, options: { keepId?: string } = {}): void {
     const parsed = parseMemoryUri(rawUri);
     if (!parsed) throw new UserError(t('memory.badUri'));
     this.ledger.atomic(() => {
       const old = this.ledger.db
-        .prepare("SELECT id FROM memory_node WHERE uri = ? AND status = 'superseded'")
+        .prepare(
+          "SELECT id FROM memory_node WHERE uri = ? AND status IN ('superseded', 'candidate')",
+        )
         .all(parsed.uri) as { id: string }[];
-      for (const { id } of old) this.remove(id);
+      for (const { id } of old) {
+        if (options.keepId && id === options.keepId) continue;
+        this.remove(id);
+      }
       const runs = this.ledger.db
         .prepare(
           'SELECT id, changes FROM dream_run WHERE changes IS NOT NULL AND summary IS NOT NULL',
         )
         .all() as { id: string; changes: string }[];
       for (const run of runs) {
-        const ops = JSON.parse(run.changes) as { uri?: string }[];
-        if (ops.some((op) => op.uri === parsed.uri))
+        let ops: unknown;
+        try {
+          ops = JSON.parse(run.changes);
+        } catch {
+          continue;
+        }
+        if (
+          Array.isArray(ops) &&
+          ops.some(
+            (op) =>
+              op !== null && typeof op === 'object' && (op as { uri?: unknown }).uri === parsed.uri,
+          )
+        ) {
           this.ledger.db.prepare('UPDATE dream_run SET summary = NULL WHERE id = ?').run(run.id);
+        }
       }
     });
   }
@@ -766,10 +796,13 @@ export class MemoryStore {
     const frozenAt = frozenAtRaw ? Number.parseInt(frozenAtRaw, 10) : 0;
     if (cached !== undefined && frozenAt > 0) {
       if (nowMs - frozenAt < idleMs) return cached;
-      // Also check true user idle gap in main conversation so an active multi-minute burst stays frozen.
+      // Check true user idle gap in main conversation (ignoring background notices) so an active
+      // multi-minute burst stays frozen while unattended task completions do not pin stale index.
       const recentChat = this.ledger.db
         .prepare(
-          "SELECT at FROM chat_message WHERE context_scope = 'main' AND at <= ? ORDER BY id DESC LIMIT 2",
+          `SELECT at FROM chat_message
+           WHERE context_scope = 'main' AND role = 'user' AND internal = 0 AND at <= ?
+           ORDER BY id DESC LIMIT 2`,
         )
         .all(nowMs) as { at: number }[];
       const prevChatAt =
@@ -786,22 +819,38 @@ export class MemoryStore {
   }
 
   /**
-   * Resolve active worker memory nodes (`user/profile`, optional `projects/<slug>`, and optional
-   * `repos/<repoName>` or local `repos/local/<alias>`) from one shared source of truth for both
-   * worker prompt injection and handoff card disclosure.
+   * Resolve active worker memory nodes (`user/profile`, optional `projects/<slug>`, and one or
+   * more `repos/<owner>/<name>` / local `repos/local/<alias>` nodes) from one shared source of
+   * truth for both worker prompt injection and handoff card disclosure.
    */
   resolveWorkerMemories(
-    repoName?: string,
+    repoNames?: string | readonly string[],
     projectName?: string,
-  ): { profile?: MemoryNode; project?: MemoryNode; repo?: MemoryNode } {
+  ): { profile?: MemoryNode; project?: MemoryNode; repo?: MemoryNode; repos: MemoryNode[] } {
     const profile = this.activeByUri('user/profile');
-    let repo: MemoryNode | undefined;
-    if (repoName) {
+    const names =
+      repoNames === undefined
+        ? []
+        : typeof repoNames === 'string'
+          ? repoNames
+            ? [repoNames]
+            : []
+          : repoNames;
+    const repos: MemoryNode[] = [];
+    const seen = new Set<string>();
+    for (const raw of names) {
+      const repoName = raw.trim();
+      if (!repoName) continue;
+      let found: MemoryNode | undefined;
       if (repoName.startsWith('mount:')) {
         const alias = repoName.slice('mount:'.length);
-        repo = this.activeByUri(`repos/local/${alias}`) ?? this.activeByUri(`repos/${alias}`);
+        found = this.activeByUri(`repos/local/${alias}`) ?? this.activeByUri(`repos/${alias}`);
       } else {
-        repo = this.activeByUri(`repos/${repoName}`);
+        found = this.activeByUri(`repos/${repoName}`);
+      }
+      if (found && !seen.has(found.id)) {
+        seen.add(found.id);
+        repos.push(found);
       }
     }
     const projectSlug = projectName
@@ -810,38 +859,76 @@ export class MemoryStore {
       .replace(/[^a-z0-9._\-\u4e00-\u9fff]+/g, '-')
       .replace(/^-+|-+$/g, '');
     const project = projectSlug ? this.activeByUri(`projects/${projectSlug}`) : undefined;
+    const repo = repos[0];
     return {
       ...(profile ? { profile } : {}),
       ...(project ? { project } : {}),
       ...(repo ? { repo } : {}),
+      repos,
     };
   }
 
   /**
    * Compile a bounded L1 `<quokka-memory>` context block for an external CLI worker.
-   * Includes active `user/profile`, optional `repos/<repoName>`, and optional `projects/<project>`,
-   * capped at 800 tokens, with independent per-section budgets so a long profile never truncates
-   * repository/project conventions.
+   * Includes active `user/profile`, optional `projects/<project>`, and every matched repository's
+   * memory (`repos/<owner>/<name>` or `repos/local/<alias>`), capped at 800 tokens, with fair
+   * per-section budgets so a long profile or first repo never starves subsequent repo conventions.
    */
-  workerMemory(repoName?: string, projectName?: string): string | undefined {
-    const { profile, project, repo } = this.resolveWorkerMemories(repoName, projectName);
-    if (!profile && !repo && !project) return undefined;
+  workerMemory(repoNames?: string | readonly string[], projectName?: string): string | undefined {
+    const { profile, project, repos } = this.resolveWorkerMemories(repoNames, projectName);
+    if (!profile && repos.length === 0 && !project) return undefined;
 
     const profileBlock = profile ? `## ${profile.uri}\n${profile.overview}` : undefined;
     const contextSections = [
       ...(project ? [`## ${project.uri}\n${project.overview}`] : []),
-      ...(repo ? [`## ${repo.uri}\n${repo.overview}`] : []),
+      ...repos.map((r) => `## ${r.uri}\n${r.overview}`),
     ];
-    const repoBlock = contextSections.length > 0 ? contextSections.join('\n\n') : undefined;
 
+    const fitSections = (sections: readonly string[], budget: number): string => {
+      if (sections.length === 0 || budget <= 0) return '';
+      const joined = sections.join('\n\n');
+      if (estimateTextTokens(joined) <= budget) return joined;
+      // Allocate fair per-section budgets, redistributing surplus from shorter sections.
+      const costs = sections.map((s) => estimateTextTokens(s));
+      const remaining = new Set(sections.map((_, i) => i));
+      const budgets = new Array<number>(sections.length).fill(0);
+      let pool = Math.max(0, budget - (sections.length - 1) * 2);
+      while (remaining.size > 0 && pool > 0) {
+        const share = Math.max(1, Math.floor(pool / remaining.size));
+        let progressed = false;
+        for (const idx of [...remaining]) {
+          if (costs[idx]! <= share) {
+            budgets[idx] = costs[idx]!;
+            pool -= costs[idx]!;
+            remaining.delete(idx);
+            progressed = true;
+          }
+        }
+        if (!progressed) {
+          const even = Math.floor(pool / remaining.size);
+          let extra = pool - even * remaining.size;
+          for (const idx of remaining) {
+            budgets[idx] = even + (extra > 0 ? 1 : 0);
+            if (extra > 0) extra--;
+          }
+          break;
+        }
+      }
+      return sections
+        .map((s, i) => truncateToTokens(s, budgets[i]!))
+        .filter(Boolean)
+        .join('\n\n');
+    };
+
+    const repoJoined = contextSections.length > 0 ? contextSections.join('\n\n') : undefined;
     const parts: string[] = [];
-    if (profileBlock && repoBlock) {
+    if (profileBlock && repoJoined) {
       const profileTokens = estimateTextTokens(profileBlock);
-      const repoTokens = estimateTextTokens(repoBlock);
+      const repoTokens = estimateTextTokens(repoJoined);
       if (profileTokens + repoTokens <= WORKER_MEMORY_MAX_TOKENS) {
-        parts.push(profileBlock, repoBlock);
+        parts.push(profileBlock, repoJoined);
       } else {
-        // Guarantee up to 500 tokens for repo conventions and 300 for user profile, sharing surplus.
+        // Guarantee up to 500 tokens for repo/project conventions and 300 for user profile, sharing surplus.
         const repoBase = 500;
         const profileBase = WORKER_MEMORY_MAX_TOKENS - repoBase;
         const profileBudget =
@@ -851,16 +938,16 @@ export class MemoryStore {
         const repoBudget = Math.max(repoBase, WORKER_MEMORY_MAX_TOKENS - profileBudget);
         parts.push(
           truncateToTokens(profileBlock, profileBudget),
-          truncateToTokens(repoBlock, repoBudget),
+          fitSections(contextSections, repoBudget),
         );
       }
     } else if (profileBlock) {
       parts.push(truncateToTokens(profileBlock, WORKER_MEMORY_MAX_TOKENS));
-    } else if (repoBlock) {
-      parts.push(truncateToTokens(repoBlock, WORKER_MEMORY_MAX_TOKENS));
+    } else if (repoJoined) {
+      parts.push(fitSections(contextSections, WORKER_MEMORY_MAX_TOKENS));
     }
 
-    const body = parts.join('\n\n');
+    const body = escapeClosingTag(parts.join('\n\n'), 'quokka-memory');
     return [
       '<quokka-memory>',
       'Reference context from Quokka long-term memory. If anything here conflicts with this',
@@ -888,6 +975,49 @@ export class MemoryStore {
       )
       .get() as unknown as RawDreamRow | undefined;
     return row ? toDreamRun(row) : undefined;
+  }
+
+  /** Latest finished auto Dreaming run (`done` or `failed`), used to enforce failure backoff. */
+  lastAutoDream(): StoredDreamRun | undefined {
+    const row = this.ledger.db
+      .prepare(
+        `SELECT * FROM dream_run
+         WHERE trigger = 'auto' AND status IN ('done', 'failed')
+         ORDER BY COALESCE(finished_at, started_at) DESC, started_at DESC
+         LIMIT 1`,
+      )
+      .get() as unknown as RawDreamRow | undefined;
+    return row ? toDreamRun(row) : undefined;
+  }
+
+  /** Count consecutive failed auto runs since the last completed (`done`) auto run. */
+  consecutiveFailedAutoDreams(): number {
+    const rows = this.ledger.db
+      .prepare(
+        `SELECT status FROM dream_run
+         WHERE trigger = 'auto' AND status IN ('done', 'failed')
+         ORDER BY COALESCE(finished_at, started_at) DESC, started_at DESC
+         LIMIT 10`,
+      )
+      .all() as { status: string }[];
+    let count = 0;
+    for (const row of rows) {
+      if (row.status === 'failed') count++;
+      else break;
+    }
+    return count;
+  }
+
+  /** Mark any leftover `running` dream_run rows from a prior crash/SIGKILL as failed on startup. */
+  recoverInterruptedDreams(now = Date.now()): number {
+    const info = this.ledger.db
+      .prepare(
+        `UPDATE dream_run
+         SET status = 'failed', finished_at = ?, error = COALESCE(error, ?)
+         WHERE status = 'running'`,
+      )
+      .run(now, t('memory.dreamFailed'));
+    return Number(info.changes);
   }
 
   startDreamRun(trigger: 'auto' | 'manual', cursor: DreamCursor, now = Date.now()): StoredDreamRun {

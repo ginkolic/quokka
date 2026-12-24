@@ -349,7 +349,8 @@ export interface paths {
         /** @description All active, candidate and recent archived memory nodes plus recent Dreaming runs. */
         get: operations["MemoryApi_list"];
         put?: never;
-        post?: never;
+        /** @description Manually create or replace an active explicit memory node. */
+        post: operations["MemoryApi_create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2390,6 +2391,12 @@ export interface components {
             /** @enum {string} */
             status?: "active" | "archived";
         };
+        /** @description User-created memory node submitted directly from Settings. */
+        MemoryCreate: {
+            uri: string;
+            abstract: string;
+            overview: string;
+        };
         MemoryDreamConfig: {
             enabled: boolean;
         };
@@ -3887,7 +3894,7 @@ export interface components {
          * @description Attribution source for one recorded token usage entry.
          * @enum {string}
          */
-        UsageSource: "assistant" | "task" | "routine-check" | "approval-judge" | "epoch-summary" | "dreaming";
+        UsageSource: "assistant" | "task" | "routine-check" | "approval-judge" | "epoch-summary" | "dreaming" | "warm-precompute";
         /**
          * @description Top-level attribution bucket shown on the Usage screen.
          * @enum {string}
@@ -5052,6 +5059,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MemoryView"];
+                };
+            };
+        };
+    };
+    MemoryApi_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryCreate"];
+            };
+        };
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryNode"];
+                };
+            };
+            /** @description The server could not understand the request due to invalid syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Access is unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server cannot find the requested resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state of the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Client error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };

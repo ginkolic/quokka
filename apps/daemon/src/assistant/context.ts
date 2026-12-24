@@ -609,11 +609,36 @@ export function buildAssistantContext(options: BuildContextOptions): BuiltContex
     estimatedTokens = estimateMessagesTokens(messages);
   }
 
-  // If still over budget after batch folding, advance windowStartId in a chunk (down to 75% budget)
-  // using binary search over turn boundaries (O(log T) instead of O(T^2)) so subsequent turns
-  // remain prefix-stable without quadratic re-rendering.
-  if (estimatedTokens > budgetTokens && turns.length > 1) {
-    const targetAfterTrim = Math.floor(budgetTokens * 0.75);
+  // Pre-compute the fixed leaf epoch summary block (<= 15% of total budget) for turns already
+  // trimmed before `windowStartId` so `messages[0]` stays byte-identical across turns instead of
+  // shrinking turn-by-turn between 85% and 100% budget and busting Prompt Caching.
+  const epochMaxBudget = Math.floor(budgetTokens * 0.15);
+  const buildEpochMessage = (
+    beforeId: number,
+  ): { message: Message; tokens: number } | undefined => {
+    if (beforeId <= 0 || epochMaxBudget < 64) return undefined;
+    const epochs = listEpochs(ledger, { beforeMessageId: beforeId, limit: 8 });
+    const formatted = formatEpochsForContext(epochs, epochMaxBudget);
+    if (!formatted) return undefined;
+    const message: Message = {
+      role: 'user',
+      content: formatted.text,
+      timestamp: formatted.oldestTimestamp,
+    };
+    return { message, tokens: estimateMessageTokens(message) };
+  };
+
+  let epochBlock = buildEpochMessage(windowStartId);
+  let liveBudget =
+    epochBlock && budgetTokens - epochBlock.tokens >= 1024
+      ? budgetTokens - epochBlock.tokens
+      : budgetTokens;
+
+  // If still over `liveBudget` after batch folding, advance windowStartId in a chunk (down to 75%
+  // of `liveBudget`) using binary search over turn boundaries (O(log T) instead of O(T^2)) so
+  // subsequent turns remain prefix-stable without quadratic re-rendering.
+  if (estimatedTokens > liveBudget && turns.length > 1) {
+    const targetAfterTrim = Math.floor(liveBudget * 0.75);
     let lo = 1;
     let hi = turns.length - 1;
     let bestIdx = turns[hi]!;
@@ -659,30 +684,17 @@ export function buildAssistantContext(options: BuildContextOptions): BuiltContex
     if (nextStartId > windowStartId) {
       windowStartId = nextStartId;
       ledger.setSetting(WINDOW_START_KEY, String(windowStartId));
+      epochBlock = buildEpochMessage(windowStartId);
+      liveBudget =
+        epochBlock && budgetTokens - epochBlock.tokens >= 1024
+          ? budgetTokens - epochBlock.tokens
+          : budgetTokens;
     }
   }
 
-  // Prepend append-only leaf epoch summaries for turns trimmed before windowStartId (<= 15% budget),
-  // reserving space within `budgetTokens` when possible so total estimatedTokens never overflows.
-  if (windowStartId > 0) {
-    const epochs = listEpochs(ledger, { beforeMessageId: windowStartId, limit: 8 });
-    const epochBudget = Math.max(
-      0,
-      Math.min(Math.floor(budgetTokens * 0.15), budgetTokens - estimatedTokens),
-    );
-    const formatted = epochBudget >= 64 ? formatEpochsForContext(epochs, epochBudget) : undefined;
-    if (formatted) {
-      const epochMessage: Message = {
-        role: 'user',
-        content: formatted.text,
-        timestamp: formatted.oldestTimestamp,
-      };
-      const epochTokens = estimateMessageTokens(epochMessage);
-      if (estimatedTokens + epochTokens <= budgetTokens) {
-        messages = [epochMessage, ...messages];
-        estimatedTokens += epochTokens;
-      }
-    }
+  if (epochBlock && estimatedTokens + epochBlock.tokens <= budgetTokens) {
+    messages = [epochBlock.message, ...messages];
+    estimatedTokens += epochBlock.tokens;
   }
 
   return {

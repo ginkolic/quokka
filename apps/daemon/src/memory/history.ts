@@ -64,6 +64,34 @@ function kindsFor(scope: HistorySearchScope): HistorySourceKind[] {
   return ['chat', 'task', 'turn', 'memory'];
 }
 
+/** Common Chinese particles/punctuation used to segment unspaced long CJK queries on fallback. */
+const CJK_SPLIT_RE =
+  /[的了在是和与及把被给对从向于到吗呢吧啊哦呀嘛都也就很这那一个些个种、，。？！：；（）【】《》“”‘’·\s]+/u;
+
+/** Extract meaningful CJK sub-terms (trigrams, falling back to bigrams) for relaxed recall. */
+function extractCjkFallbackTerms(query: string): { trigrams: string[]; bigrams: string[] } {
+  const segments = query
+    .split(CJK_SPLIT_RE)
+    .map((s) => s.trim())
+    .filter((s) => /[\u4e00-\u9fff]/.test(s));
+  const trigrams = new Set<string>();
+  const bigrams = new Set<string>();
+  for (const seg of segments) {
+    const chars = [...seg];
+    if (chars.length >= 3) {
+      for (let i = 0; i <= chars.length - 3 && trigrams.size < 12; i++) {
+        trigrams.add(chars.slice(i, i + 3).join(''));
+      }
+    }
+    if (chars.length >= 2) {
+      for (let i = 0; i <= chars.length - 2 && bigrams.size < 12; i++) {
+        bigrams.add(chars.slice(i, i + 2).join(''));
+      }
+    }
+  }
+  return { trigrams: [...trigrams], bigrams: [...bigrams] };
+}
+
 export class HistorySearch {
   private readonly ledger: Ledger;
 
@@ -123,7 +151,7 @@ export class HistorySearch {
     }
   }
 
-  /** Search past conversations and tasks. Supports CJK, English, and 1-2 character short terms. */
+  /** Search past conversations, tasks, and active memory. Supports CJK phrases, English, and 1-2 char terms. */
   search(
     rawQuery: string,
     options: { scope?: HistorySearchScope; limit?: number } = {},
@@ -139,10 +167,14 @@ export class HistorySearch {
     const longTerms = terms.filter((t) => [...t].length >= 3);
     const shortTerms = terms.filter((t) => [...t].length < 3);
 
-    const runFts = (joiner: ' ' | ' OR '): RawRow[] => {
-      if (longTerms.length === 0) return [];
-      const matchExpr = longTerms.map(ftsPhrase).join(joiner);
-      const shortClauses = shortTerms.map(
+    const runFts = (
+      ftsTerms: readonly string[],
+      joiner: ' ' | ' OR ',
+      extraShorts: readonly string[],
+    ): RawRow[] => {
+      if (ftsTerms.length === 0) return [];
+      const matchExpr = ftsTerms.map(ftsPhrase).join(joiner);
+      const shortClauses = extraShorts.map(
         () => "(INSTR(LOWER(title || ' ' || content), LOWER(?)) > 0)",
       );
       const where = [
@@ -155,16 +187,52 @@ export class HistorySearch {
           `SELECT source_kind, source_id, ref_id, title, content, created_at
            FROM history_fts
            WHERE ${where}
-           ORDER BY bm25(history_fts), created_at DESC
+           ORDER BY bm25(history_fts, 0.0, 0.0, 0.0, 3.0, 1.0, 0.0), created_at DESC
            LIMIT ?`,
         )
-        .all(matchExpr, ...kinds, ...shortTerms, limit) as unknown as RawRow[];
+        .all(matchExpr, ...kinds, ...extraShorts, limit) as unknown as RawRow[];
     };
 
     let rows: RawRow[] = [];
+    let highlightTerms = terms;
     if (longTerms.length > 0) {
-      rows = runFts(' ');
-      if (rows.length === 0 && longTerms.length > 1) rows = runFts(' OR ');
+      rows = runFts(longTerms, ' ', shortTerms);
+      if (rows.length === 0 && longTerms.length > 1) {
+        rows = runFts(longTerms, ' OR ', shortTerms);
+      }
+      if (rows.length === 0 && shortTerms.length > 0) {
+        rows = runFts(longTerms, ' OR ', []);
+      }
+      // Relaxed CJK recall: when an unspaced Chinese query (e.g. "数据库迁移的方案") misses exact
+      // contiguous phrase matching, split out particles and search overlapping CJK trigrams/bigrams.
+      if (rows.length === 0 && /[\u4e00-\u9fff]/.test(query)) {
+        const cjk = extractCjkFallbackTerms(query);
+        const latinLong = longTerms.filter((t) => !/[\u4e00-\u9fff]/.test(t));
+        const trigramPool = [...new Set([...latinLong, ...cjk.trigrams])].slice(0, 12);
+        if (trigramPool.length > 0) {
+          rows = runFts(trigramPool, ' OR ', []);
+          highlightTerms = trigramPool;
+        }
+        if (rows.length === 0 && cjk.bigrams.length > 0) {
+          const clauses = cjk.bigrams.map(
+            () => "(INSTR(LOWER(title || ' ' || content), LOWER(?)) > 0)",
+          );
+          const scoreExpr = clauses.map((c) => `(CASE WHEN ${c} THEN 1 ELSE 0 END)`).join(' + ');
+          const where = [`source_kind IN (${kindPlaceholders})`, `(${clauses.join(' OR ')})`].join(
+            ' AND ',
+          );
+          rows = this.ledger.db
+            .prepare(
+              `SELECT source_kind, source_id, ref_id, title, content, created_at
+               FROM history_fts
+               WHERE ${where}
+               ORDER BY (${scoreExpr}) DESC, created_at DESC
+               LIMIT ?`,
+            )
+            .all(...kinds, ...cjk.bigrams, ...cjk.bigrams, limit) as unknown as RawRow[];
+          highlightTerms = cjk.bigrams;
+        }
+      }
     } else {
       const clauses = terms.map(() => "(INSTR(LOWER(title || ' ' || content), LOWER(?)) > 0)");
       const where = [`source_kind IN (${kindPlaceholders})`, ...clauses].join(' AND ');
@@ -184,7 +252,7 @@ export class HistorySearch {
       id: row.source_id,
       ...(row.ref_id ? { refId: row.ref_id } : {}),
       title: cut(row.title, 120),
-      snippet: makeSnippet(row.content || row.title, terms),
+      snippet: makeSnippet(row.content || row.title, highlightTerms),
       at: iso(row.created_at),
     }));
   }

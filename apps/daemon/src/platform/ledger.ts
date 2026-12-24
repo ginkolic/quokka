@@ -42,7 +42,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 55;
+export const LEDGER_SCHEMA = 56;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -820,6 +820,7 @@ const MIGRATIONS: Record<number, MigrationStep> = {
         'approval-judge',
         'epoch-summary',
         'dreaming',
+        'warm-precompute',
         'triage'
       )),
       runtime TEXT NOT NULL,
@@ -1463,6 +1464,49 @@ const MIGRATIONS: Record<number, MigrationStep> = {
         ON proactive_evolution_run (created_at DESC);
     `);
     addColumnIfMissing(db, 'proactive_ledger', 'context_json', 'TEXT');
+  },
+  56: (db) => {
+    // Allow dedicated `warm-precompute` attribution in `token_usage` instead of conflating with `dreaming`.
+    db.exec(`
+      CREATE TABLE token_usage_v56 (
+        id INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL,
+        source TEXT NOT NULL CHECK (source IN (
+          'assistant',
+          'task',
+          'routine-check',
+          'approval-judge',
+          'epoch-summary',
+          'dreaming',
+          'warm-precompute',
+          'triage'
+        )),
+        runtime TEXT NOT NULL,
+        provider TEXT,
+        model TEXT,
+        task_id TEXT,
+        turn_num INTEGER,
+        routine_id TEXT,
+        reported INTEGER NOT NULL DEFAULT 1 CHECK (reported IN (0, 1)),
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        calls INTEGER NOT NULL DEFAULT 1
+      );
+      INSERT INTO token_usage_v56
+        (id, at, source, runtime, provider, model, task_id, turn_num, routine_id, reported,
+         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens, calls)
+      SELECT id, at, source, runtime, provider, model, task_id, turn_num, routine_id, reported,
+             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens, calls
+      FROM token_usage;
+      DROP TABLE token_usage;
+      ALTER TABLE token_usage_v56 RENAME TO token_usage;
+      CREATE INDEX IF NOT EXISTS token_usage_at ON token_usage (at);
+      CREATE INDEX IF NOT EXISTS token_usage_source_at ON token_usage (source, at);
+      CREATE INDEX IF NOT EXISTS token_usage_task ON token_usage (task_id, turn_num);
+    `);
   },
 };
 

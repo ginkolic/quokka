@@ -2,11 +2,16 @@
 // long-term memory, inspect source refs, edit inline, promote candidates, delete nodes, toggle
 // automatic Dreaming, and trigger manual consolidation.
 import {
+  buildManualMemoryUri,
+  createMemory,
   deleteMemory,
+  memoryDisplayLabel,
   memoryView,
+  requestChatJump,
   runMemoryDream,
   setMemoryDreamConfig,
   updateMemory,
+  type ManualMemoryKind,
 } from '@quokka/client-core';
 import type { DreamRun, MemoryNode, MemorySourceRef, MemoryView } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -19,6 +24,7 @@ import {
   CheckCircle,
   Clock,
   PencilSimple,
+  Plus,
   Sparkle,
   Trash,
   XCircle,
@@ -38,7 +44,6 @@ import {
   Switch,
   WorkingRing,
 } from '../components/ui.tsx';
-import { requestChatJump } from '@quokka/client-core';
 import { onLinkClick, openedFrom, settingsPath, taskPath } from '../lib/router.ts';
 import { dayAndTime } from '../lib/time.ts';
 import { ProactivitySection } from './settings-proactivity.tsx';
@@ -63,6 +68,15 @@ const RUN_STATUS_KEYS = {
   running: 'settings.memory.runStatus.running',
   skipped: 'settings.memory.runStatus.skipped',
   failed: 'settings.memory.runStatus.failed',
+} as const;
+
+const ADD_KINDS: readonly ManualMemoryKind[] = ['user', 'repo', 'project', 'topic'];
+
+const ADD_KIND_LABELS = {
+  user: 'settings.memory.addKind.user',
+  repo: 'settings.memory.addKind.repo',
+  project: 'settings.memory.addKind.project',
+  topic: 'settings.memory.addKind.topic',
 } as const;
 
 function SourceRefChip({ source }: { source: MemorySourceRef }) {
@@ -93,12 +107,6 @@ function SourceRefChip({ source }: { source: MemorySourceRef }) {
       {label}
     </a>
   );
-}
-
-function memoryDisplayLabel(node: MemoryNode): string | undefined {
-  // Never expose internal paths like user/profile or topics/foo (#220, #198).
-  if (node.uri.startsWith('repos/')) return node.uri.slice('repos/'.length);
-  return undefined;
 }
 
 function MemoryRow({
@@ -498,6 +506,267 @@ function DreamRunRow({ run, now }: { run: DreamRun; now: number }) {
   );
 }
 
+function AddMemoryForm({
+  formId,
+  onCreated,
+  onCancel,
+}: {
+  formId: string;
+  onCreated: () => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [kind, setKind] = useState<ManualMemoryKind>('user');
+  const [target, setTarget] = useState('');
+  const [abstract, setAbstract] = useState('');
+  const [overview, setOverview] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const [targetError, setTargetError] = useState<string | undefined>();
+  const [abstractError, setAbstractError] = useState<string | undefined>();
+  const [overviewError, setOverviewError] = useState<string | undefined>();
+
+  const headingId = useId();
+  const targetId = useId();
+  const targetErrorId = useId();
+  const abstractId = useId();
+  const abstractErrorId = useId();
+  const overviewId = useId();
+  const overviewErrorId = useId();
+
+  const targetRef = useRef<HTMLInputElement>(null);
+  const abstractRef = useRef<HTMLInputElement>(null);
+  const overviewRef = useRef<HTMLTextAreaElement>(null);
+
+  const validateTarget = (k: ManualMemoryKind, raw: string): string | undefined => {
+    const built = buildManualMemoryUri(k, raw);
+    return built.ok ? undefined : t(built.errorKey);
+  };
+
+  const handleSubmit = async () => {
+    setError(undefined);
+    const built = buildManualMemoryUri(kind, target);
+    const nextTargetErr = built.ok ? undefined : t(built.errorKey);
+    const trimmedAbstract = abstract.trim();
+    const trimmedOverview = overview.trim();
+    const nextAbstractErr = trimmedAbstract ? undefined : t('memory.badContent');
+    const nextOverviewErr = trimmedOverview ? undefined : t('memory.badContent');
+
+    setTargetError(nextTargetErr);
+    setAbstractError(nextAbstractErr);
+    setOverviewError(nextOverviewErr);
+
+    if (nextTargetErr) {
+      targetRef.current?.focus();
+      return;
+    }
+    if (nextAbstractErr) {
+      abstractRef.current?.focus();
+      return;
+    }
+    if (nextOverviewErr) {
+      overviewRef.current?.focus();
+      return;
+    }
+    if (!built.ok) return;
+
+    setBusy(true);
+    const res = await createMemory({
+      uri: built.uri,
+      abstract: trimmedAbstract,
+      overview: trimmedOverview,
+    });
+    setBusy(false);
+    if (!res.ok) {
+      setError(errorOf(res));
+      return;
+    }
+    await onCreated();
+  };
+
+  const targetLabel =
+    kind === 'repo'
+      ? t('settings.memory.addTargetRepoLabel')
+      : kind === 'project'
+        ? t('settings.memory.addTargetProjectLabel')
+        : t('settings.memory.addTargetTopicLabel');
+  const targetPlaceholder =
+    kind === 'repo'
+      ? t('settings.memory.addTargetRepoPlaceholder')
+      : kind === 'project'
+        ? t('settings.memory.addTargetProjectPlaceholder')
+        : t('settings.memory.addTargetTopicPlaceholder');
+
+  return (
+    <form
+      id={formId}
+      aria-labelledby={headingId}
+      noValidate
+      className={`${cardClass} flex flex-col gap-4 p-4 tablet:p-6`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void handleSubmit();
+      }}
+    >
+      <h3 id={headingId} className="text-body font-semibold text-text-primary">
+        {t('settings.memory.addTitle')}
+      </h3>
+
+      <fieldset className="flex flex-col gap-2">
+        <legend className="text-caption font-medium text-text-secondary">
+          {t('settings.memory.addKindLabel')}
+        </legend>
+        <div className="flex flex-wrap gap-2 pt-1">
+          {ADD_KINDS.map((option) => {
+            const checked = kind === option;
+            return (
+              <label
+                key={option}
+                className={
+                  'inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-button border px-3 text-secondary font-medium transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent ' +
+                  (checked
+                    ? 'border-accent bg-accent-soft text-accent'
+                    : 'border-line bg-surface-page text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
+                }
+              >
+                <input
+                  type="radio"
+                  name="memoryKind"
+                  value={option}
+                  checked={checked}
+                  disabled={busy}
+                  onChange={() => {
+                    setKind(option);
+                    setTarget('');
+                    setTargetError(undefined);
+                    setError(undefined);
+                  }}
+                  className="sr-only"
+                />
+                {checked && <Check aria-hidden size={14} />}
+                <span>{t(ADD_KIND_LABELS[option])}</span>
+              </label>
+            );
+          })}
+        </div>
+      </fieldset>
+
+      {kind === 'user' ? (
+        <p className={noteClass}>{t('settings.memory.addUserHint')}</p>
+      ) : (
+        <div className="flex flex-col gap-1">
+          <label htmlFor={targetId} className="text-caption font-medium text-text-secondary">
+            {targetLabel}
+          </label>
+          <input
+            ref={targetRef}
+            id={targetId}
+            name="memoryTarget"
+            type="text"
+            required
+            disabled={busy}
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            enterKeyHint="next"
+            placeholder={targetPlaceholder}
+            value={target}
+            aria-invalid={targetError ? 'true' : 'false'}
+            aria-describedby={targetError ? targetErrorId : undefined}
+            onBlur={() => {
+              if (target.trim()) setTargetError(validateTarget(kind, target));
+            }}
+            onChange={(event) => {
+              setTarget(event.target.value);
+              if (targetError) setTargetError(undefined);
+            }}
+            className={fieldClass}
+          />
+          {targetError && (
+            <p id={targetErrorId} className="text-caption text-status-failed">
+              {targetError}
+            </p>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-col gap-1">
+        <label htmlFor={abstractId} className="text-caption font-medium text-text-secondary">
+          {t('settings.memory.abstractLabel')}
+        </label>
+        <input
+          ref={abstractRef}
+          id={abstractId}
+          name="memoryAbstract"
+          type="text"
+          maxLength={160}
+          required
+          disabled={busy}
+          enterKeyHint="next"
+          placeholder={t('settings.memory.addAbstractPlaceholder')}
+          value={abstract}
+          aria-invalid={abstractError ? 'true' : 'false'}
+          aria-describedby={abstractError ? abstractErrorId : undefined}
+          onChange={(event) => {
+            setAbstract(event.target.value);
+            if (abstractError) setAbstractError(undefined);
+          }}
+          className={fieldClass}
+        />
+        {abstractError && (
+          <p id={abstractErrorId} className="text-caption text-status-failed">
+            {abstractError}
+          </p>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <label htmlFor={overviewId} className="text-caption font-medium text-text-secondary">
+          {t('settings.memory.overviewLabel')}
+        </label>
+        <textarea
+          ref={overviewRef}
+          id={overviewId}
+          name="memoryOverview"
+          rows={4}
+          maxLength={2000}
+          required
+          disabled={busy}
+          placeholder={t('settings.memory.addOverviewPlaceholder')}
+          value={overview}
+          aria-invalid={overviewError ? 'true' : 'false'}
+          aria-describedby={overviewError ? overviewErrorId : undefined}
+          onChange={(event) => {
+            setOverview(event.target.value);
+            if (overviewError) setOverviewError(undefined);
+          }}
+          className={`${fieldClass} min-h-28 py-2.5 leading-relaxed`}
+        />
+        {overviewError && (
+          <p id={overviewErrorId} className="text-caption text-status-failed">
+            {overviewError}
+          </p>
+        )}
+      </div>
+
+      <Alert message={error} />
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="submit"
+          variant="primary"
+          loading={busy}
+          loadingLabel={t('settings.memory.saving')}
+        >
+          {t('settings.memory.save')}
+        </Button>
+        <Button type="button" variant="secondary" disabled={busy} onClick={onCancel}>
+          {t('settings.memory.cancel')}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export function MemorySection({ now, settings }: { now: number; settings?: unknown }) {
   const [view, setView] = useState<MemoryView | undefined>();
   const [loading, setLoading] = useState(true);
@@ -507,8 +776,10 @@ export function MemorySection({ now, settings }: { now: number; settings?: unkno
   const [archivedUndoId, setArchivedUndoId] = useState<string | undefined>();
   const [togglingDream, setTogglingDream] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [proactivityTick, setProactivityTick] = useState(0);
   const autoDreamId = useId();
+  const addFormId = useId();
   const reqSeq = useRef(0);
 
   const load = useCallback(async () => {
@@ -625,6 +896,7 @@ export function MemorySection({ now, settings }: { now: number; settings?: unkno
         </div>
         <div className="flex flex-wrap items-center gap-3 pt-1 pb-3">
           <Button
+            type="button"
             variant="secondary"
             loading={isDreaming}
             loadingLabel={t('settings.memory.dreaming')}
@@ -632,6 +904,16 @@ export function MemorySection({ now, settings }: { now: number; settings?: unkno
           >
             <Sparkle aria-hidden size={16} />
             {t('settings.memory.dreamNow')}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            aria-expanded={adding}
+            aria-controls={addFormId}
+            onClick={() => setAdding((open) => !open)}
+          >
+            <Plus aria-hidden size={16} />
+            {t('settings.memory.addButton')}
           </Button>
           {isDreaming && (
             <LiveElapsed
@@ -655,6 +937,17 @@ export function MemorySection({ now, settings }: { now: number; settings?: unkno
           </div>
         )}
       </div>
+
+      {adding && (
+        <AddMemoryForm
+          formId={addFormId}
+          onCreated={async () => {
+            setAdding(false);
+            await load();
+          }}
+          onCancel={() => setAdding(false)}
+        />
+      )}
 
       {archivedUndoId && (
         <div

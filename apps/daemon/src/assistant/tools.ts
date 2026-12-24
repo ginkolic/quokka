@@ -42,6 +42,7 @@ import {
 import { readWorkerConfig } from '../tasks/worker.ts';
 import {
   listWorkspaceFiles,
+  originRepoName,
   readWorkspaceFile,
   readWorkspaceImage,
   workspaceDiff,
@@ -1133,13 +1134,13 @@ const searchHistoryParams = obj({
 const readMemoryParams = obj({
   uri: str({
     description:
-      'Memory URI from the Memory Index, such as "user/profile", "repos/owner/name", or "topics/slug".',
+      'Memory URI from the Memory Index, such as "user/profile", "repos/owner/name", "repos/local/alias", "projects/slug", or "topics/slug".',
   }),
 });
 const saveMemoryParams = obj({
   uri: str({
     description:
-      'Target URI: "user/profile" for general user preferences, "repos/owner/name" for repository conventions, or "topics/slug" for long-running topics.',
+      'Target URI: "user/profile" for general user preferences, "repos/owner/name" (or "repos/local/alias" for a local repo without a hosted origin) for repository conventions, "projects/slug" for conventions shared by a multi-folder project, or "topics/slug" for long-running topics.',
   }),
   abstract: str({
     description: 'L0 one-line abstract (<= 100 chars, Chinese matching the user).',
@@ -1861,20 +1862,35 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             }),
           [],
         );
-        const memoryRepoName = repository
-          ? repository
-          : resolvedMount?.mode === 'git-worktree'
-            ? `mount:${resolvedMount.alias}`
-            : undefined;
+        const memoryRepoNames: string[] = [];
+        if (multi) {
+          for (const repo of multi.repos) {
+            if (repo.source === 'provider') {
+              memoryRepoNames.push(repo.name);
+            } else {
+              if (repo.repository) {
+                const origin = await originRepoName(repo.repository);
+                if (origin) memoryRepoNames.push(origin);
+              }
+              memoryRepoNames.push(`mount:${repo.name}`);
+            }
+          }
+        } else if (repository) {
+          memoryRepoNames.push(repository);
+        } else if (resolvedMount?.mode === 'git-worktree') {
+          const origin = await originRepoName(resolvedMount.realPath);
+          if (origin) memoryRepoNames.push(origin);
+          memoryRepoNames.push(`mount:${resolvedMount.alias}`);
+        }
         const memoryProjectName = multi?.project ?? singleProjectName;
         const matchedMemories = ledger.memory.resolveWorkerMemories(
-          memoryRepoName,
+          memoryRepoNames,
           memoryProjectName,
         );
         const memoryLabels = [
           ...(matchedMemories.profile ? [t('taskProposal.context.memoryProfile')] : []),
           ...(matchedMemories.project ? [t('taskProposal.context.memoryProject')] : []),
-          ...(matchedMemories.repo ? [t('taskProposal.context.memoryRepo')] : []),
+          ...(matchedMemories.repos.length > 0 ? [t('taskProposal.context.memoryRepo')] : []),
         ];
         const attachmentNames = taskAttachments
           .map((a) => a.filename?.trim() ?? '')
@@ -2982,7 +2998,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'search_history',
       label: 'search_history',
       description:
-        'Search past conversations and tasks stored locally (full-text search). Use when the user refers to earlier discussions, decisions, or completed tasks not in the recent window.',
+        'Search past conversations, tasks, and active long-term memory stored locally (full-text search). Use when the user refers to earlier discussions, decisions, completed tasks, or memories not in the recent window. For hits with kind="memory", use hit.refId as the URI for read_memory(uri).',
       parameters: searchHistoryParams,
       execute: async (_id, params) => {
         const p = params as { query: string; scope?: HistorySearchScope; limit?: number };
@@ -3111,7 +3127,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'save_memory',
       label: 'save_memory',
       description:
-        'Save or update a durable long-term memory node (user/profile, repos/owner/name, or topics/slug). Goes through the approval gate. Use only when the user explicitly asks to remember something or states a clear durable preference — never for scheduled routines/reminders, secrets, or live-queryable state. When updating an existing URI, call read_memory first and merge still-valid facts so earlier entries are not lost.',
+        'Save or update a durable long-term memory node (user/profile, repos/owner/name, repos/local/alias, projects/slug, or topics/slug). Goes through the approval gate. Use only when the user explicitly asks to remember something or states a clear durable preference — never for scheduled routines/reminders, secrets, or live-queryable state. When updating an existing URI, call read_memory first and merge still-valid facts so earlier entries are not lost.',
       parameters: saveMemoryParams,
       execute: async (_id, params) => {
         const p = params as {
@@ -3136,6 +3152,18 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           existing && (existing.abstract !== abstract || existing.overview !== overview)
             ? `${abstract}\n\n${overview}\n\n---\n${existing.abstract}\n${existing.overview}`
             : `${abstract}\n\n${overview}`;
+        const triggerChatId =
+          deps.triggerMessageId !== undefined && ledger.chat.get(deps.triggerMessageId)
+            ? deps.triggerMessageId
+            : (
+                ledger.db
+                  .prepare(
+                    `SELECT id FROM chat_message
+                     WHERE context_scope = 'main' AND role = 'user' AND internal = 0
+                     ORDER BY id DESC LIMIT 1`,
+                  )
+                  .get() as { id: number } | undefined
+              )?.id;
         return gated(
           deps,
           {
@@ -3146,21 +3174,33 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             preview,
             reversible: p.forgets !== true,
             why: t(p.forgets === true ? 'memory.why.saveForgets' : 'memory.why.save'),
-            scope: 'memory.write',
+            scope: `memory.save:${parsed.uri}`,
+            noStandingGrant: true,
           },
-          () => {
-            // Do NOT refresh the frozen L0 Memory Index here: the current turn already has this
-            // fact in conversation, and keeping the prefix frozen preserves Prompt Caching.
-            const latestChat = ledger.chat.mainContext({ limit: 1 }).at(-1);
+          (_content, approvalId) => {
+            // Do NOT refresh the frozen L0 Memory Index on ordinary saves: the current turn already
+            // has this fact in conversation, and keeping the prefix frozen preserves Prompt Caching.
+            // When rewriting to drop forgotten content (`forgets=true`), refresh immediately so
+            // forgotten text never lingers in the system prompt.
+            const sourceRefs: { kind: 'chat' | 'approval'; id: string }[] = [];
+            if (triggerChatId !== undefined) {
+              sourceRefs.push({ kind: 'chat', id: String(triggerChatId) });
+            }
+            if (approvalId) {
+              sourceRefs.push({ kind: 'approval', id: approvalId });
+            }
             ledger.memory.upsert({
               uri: parsed.uri,
               abstract,
               overview,
               status: 'active',
               origin: 'explicit',
-              sourceRefs: latestChat ? [{ kind: 'chat', id: String(latestChat.id) }] : [],
+              sourceRefs,
             });
-            if (p.forgets === true) ledger.memory.purgeHistory(parsed.uri);
+            if (p.forgets === true) {
+              ledger.memory.purgeHistory(parsed.uri);
+              ledger.memory.refreshFrozenIndex();
+            }
             ledger.events.append({ type: 'settings.changed' });
             return { said: t('memory.said.saved', { uri: parsed.uri }) };
           },
@@ -3188,7 +3228,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           preview = `${found.uri}\n${found.abstract}`;
           performForget = () => {
             ledger.memory.archive(found.id);
-            ledger.memory.purgeHistory(found.uri);
+            ledger.memory.purgeHistory(found.uri, { keepId: found.id });
           };
         } else {
           const parsed = parseMemoryUri(uriRaw!);
@@ -3211,12 +3251,14 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             what: t('memory.op.forget', { target: targetLabel }),
             where: targetLabel,
             preview,
-            reversible: true,
+            reversible: false,
             why: t('memory.why.forget'),
-            scope: 'memory.write',
+            scope: `memory.forget:${targetLabel}`,
+            noStandingGrant: true,
           },
           () => {
             performForget();
+            ledger.memory.refreshFrozenIndex();
             ledger.events.append({ type: 'settings.changed' });
             return { said: t('memory.said.forgotten', { target: targetLabel }) };
           },

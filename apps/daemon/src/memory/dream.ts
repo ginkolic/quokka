@@ -9,7 +9,7 @@
 //   3. `approval` records where the user explicitly denied or edited content.
 // External `<data>`, GitHub comments, web pages, and MCP tool results NEVER enter Dreaming.
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
-import type { DreamRun, MemoryOrigin, MemorySourceRef } from '@quokka/protocol';
+import type { DreamRun, MemoryNode, MemoryOrigin, MemorySourceRef } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { AssistantRuntime } from '../assistant/config.ts';
 import type { Ledger } from '../platform/ledger.ts';
@@ -27,12 +27,17 @@ const CHECK_INTERVAL_MS = 30 * 60_000;
 const FIRST_CHECK_MS = 5 * 60_000;
 const DEFAULT_IDLE_MS = 10 * 60_000;
 const DEFAULT_MIN_INTERVAL_MS = 24 * 60 * 60_000;
+const DEFAULT_FAIL_BACKOFF_MS = 2 * 60 * 60_000;
 const DEFAULT_PROMOTE_SPAN_MS = 2 * 24 * 60 * 60_000;
 const DEFAULT_MIN_USER_MESSAGES = 6;
 const DEFAULT_MIN_TASKS = 2;
 const DEFAULT_MIN_APPROVALS = 2;
 const GATHER_MAX_CHARS = 24_000;
+const EXISTING_MEMORY_MAX_CHARS = 16_000;
+const DREAM_MAX_OUTPUT_TOKENS = 4_096;
 const DREAM_TIMEOUT_MS = 60_000;
+const SETTING_CURSOR_TASK_ID = 'memory.dream.cursorTaskId';
+const SETTING_CURSOR_APPROVAL_ID = 'memory.dream.cursorApprovalId';
 
 export class MemoryError extends Error {
   readonly status: 400 | 404 | 409;
@@ -52,6 +57,7 @@ export interface DreamerOptions {
   firstMs?: number;
   idleMs?: number;
   minIntervalMs?: number;
+  failBackoffMs?: number;
   promoteMinSpanMs?: number;
   minUserMessages?: number;
   minTasks?: number;
@@ -65,6 +71,11 @@ interface GatheredSignals {
   taskCount: number;
   approvalCount: number;
   nextCursor: DreamCursor;
+  validRefs: {
+    chat: Set<string>;
+    task: Set<string>;
+    approval: Set<string>;
+  };
 }
 
 type ConsolidationOp =
@@ -118,7 +129,7 @@ export const DREAM_PROMPT = [
   '{',
   '  "summary": "<one concise Chinese sentence describing what was consolidated, no exclamation marks>",',
   '  "ops": [',
-  '    {"op": "upsert_candidate", "uri": "user/profile | repos/owner/name | topics/slug", "abstract": "<=100 chars", "overview": "<=1800 chars", "sourceRefs": [{"kind": "chat|task|approval", "id": "..."}]},',
+  '    {"op": "upsert_candidate", "uri": "user/profile | repos/owner/name | repos/local/alias | projects/slug | topics/slug", "abstract": "<=100 chars", "overview": "<=1800 chars", "sourceRefs": [{"kind": "chat|task|approval", "id": "..."}]},',
   '    {"op": "upsert_active", "uri": "...", "abstract": "...", "overview": "...", "origin": "explicit|task|approval", "sourceRefs": [...]},',
   '    {"op": "promote", "uri": "..."},',
   '    {"op": "supersede", "uri": "...", "abstract": "...", "overview": "...", "sourceRefs": [...]},',
@@ -131,9 +142,11 @@ export const DREAM_PROMPT = [
   '- `user/profile`: durable personal preferences that shape how the assistant and workers behave',
   '  (language/tone, formatting style, workflow/review habits, preferred toolchain, or timezone/city',
   '  explicitly stated by the user).',
-  '- `repos/<owner>/<name>`: user-confirmed conventions, build/test commands, branching/merge rules,',
-  '  or non-obvious workflow decisions for a specific repo. Do NOT store generic project descriptions',
-  '  or summaries that belong in README/AGENTS.md.',
+  '- `repos/<owner>/<name>` (or `repos/local/<alias>` for a local repository without a hosted origin):',
+  '  user-confirmed conventions, build/test commands, branching/merge rules, or non-obvious workflow',
+  '  decisions for a specific repo. Do NOT store generic project descriptions or summaries that belong',
+  '  in README/AGENTS.md.',
+  '- `projects/<slug>`: durable conventions shared across a multi-folder or named local project.',
   '- `topics/<slug>`: ongoing multi-session projects, initiatives, or recurring focus areas (e.g. an',
   '  active migration or long-term research track) — never scheduled reminders/checks or one-off',
   '  questions/tasks.',
@@ -312,6 +325,119 @@ export function parseDreamPlan(rawText: string): DreamPlan | undefined {
   return { summary, ops };
 }
 
+function readDreamCursor(ledger: Ledger): DreamCursor {
+  const base = ledger.memory.lastCompletedDream()?.cursor ?? {
+    chatId: 0,
+    taskAt: 0,
+    approvalAt: 0,
+  };
+  const parseTie = (settingKey: string, expectedAt: number): string | undefined => {
+    const raw = ledger.setting(settingKey);
+    if (!raw) return undefined;
+    const sep = raw.indexOf(':');
+    if (sep <= 0) return undefined;
+    const ts = Number.parseInt(raw.slice(0, sep), 10);
+    const id = raw.slice(sep + 1);
+    return ts === expectedAt && id ? id : undefined;
+  };
+  const taskId = parseTie(SETTING_CURSOR_TASK_ID, base.taskAt);
+  const approvalId = parseTie(SETTING_CURSOR_APPROVAL_ID, base.approvalAt);
+  return {
+    ...base,
+    ...(taskId ? { taskId } : {}),
+    ...(approvalId ? { approvalId } : {}),
+  };
+}
+
+function writeDreamCursorTies(ledger: Ledger, cursor: DreamCursor): void {
+  if (cursor.taskId) {
+    ledger.setSetting(SETTING_CURSOR_TASK_ID, `${cursor.taskAt}:${cursor.taskId}`);
+  }
+  if (cursor.approvalId) {
+    ledger.setSetting(SETTING_CURSOR_APPROVAL_ID, `${cursor.approvalAt}:${cursor.approvalId}`);
+  }
+}
+
+function advanceTaskCursor(cursor: DreamCursor, updatedAt: number, id: string): void {
+  if (updatedAt > cursor.taskAt || (updatedAt === cursor.taskAt && id > (cursor.taskId ?? ''))) {
+    cursor.taskAt = updatedAt;
+    cursor.taskId = id;
+  }
+}
+
+function advanceApprovalCursor(cursor: DreamCursor, decidedAt: number, id: string): void {
+  if (
+    decidedAt > cursor.approvalAt ||
+    (decidedAt === cursor.approvalAt && id > (cursor.approvalId ?? ''))
+  ) {
+    cursor.approvalAt = decidedAt;
+    cursor.approvalId = id;
+  }
+}
+
+/**
+ * Format existing memory nodes within `maxChars` so large memory stores never overflow model
+ * context windows. Prioritizes `user/profile`, all candidates, and active nodes referenced in
+ * `<signals>` with full L1 overviews; falls back to compact L0 abstracts for unrelated older nodes.
+ */
+export function formatExistingMemoryForDream(
+  existingNodes: readonly MemoryNode[],
+  signalText: string,
+  maxChars = EXISTING_MEMORY_MAX_CHARS,
+): string {
+  if (existingNodes.length === 0) return '(none)';
+  const signalLower = signalText.toLowerCase();
+  const matchesSignals = (node: MemoryNode): boolean => {
+    if (node.uri === 'user/profile' || node.status === 'candidate') return true;
+    const uriLower = node.uri.toLowerCase();
+    if (signalLower.includes(uriLower)) return true;
+    const withoutPrefix = uriLower.replace(/^(?:repos\/local\/|repos\/|projects\/|topics\/)/, '');
+    if (withoutPrefix.length >= 2 && signalLower.includes(withoutPrefix)) return true;
+    const lastSegment = withoutPrefix.split('/').pop() ?? '';
+    return lastSegment.length >= 3 && signalLower.includes(lastSegment);
+  };
+
+  const fullLine = (n: MemoryNode) =>
+    `- [${n.status}] ${n.uri} (evidence=${n.evidenceCount}, firstSeen=${n.firstSeenAt.slice(0, 10)}, lastSeen=${n.lastSeenAt.slice(0, 10)})\n  abstract: ${n.abstract}\n  overview: ${n.overview}`;
+  const compactLine = (n: MemoryNode) =>
+    `- [${n.status}] ${n.uri} (evidence=${n.evidenceCount}, lastSeen=${n.lastSeenAt.slice(0, 10)}; abstract-only to fit budget): ${n.abstract}`;
+
+  const priority = existingNodes.filter(matchesSignals);
+  const rest = existingNodes
+    .filter((n) => !matchesSignals(n))
+    .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt) || a.uri.localeCompare(b.uri));
+
+  const out: string[] = [];
+  let used = 0;
+  for (const n of priority) {
+    const entry = fullLine(n);
+    if (out.length === 0 || used + entry.length + 1 <= maxChars) {
+      out.push(entry);
+      used += entry.length + 1;
+    } else {
+      const compact = compactLine(n);
+      if (used + compact.length + 1 <= maxChars) {
+        out.push(compact);
+        used += compact.length + 1;
+      }
+    }
+  }
+  for (const n of rest) {
+    const entry = fullLine(n);
+    if (used + entry.length + 1 <= maxChars) {
+      out.push(entry);
+      used += entry.length + 1;
+      continue;
+    }
+    const compact = compactLine(n);
+    if (used + compact.length + 1 <= maxChars) {
+      out.push(compact);
+      used += compact.length + 1;
+    }
+  }
+  return out.join('\n');
+}
+
 /** Gather strictly first-party signals since `cursor`, bounded by `GATHER_MAX_CHARS` with fair per-source quotas. */
 export function gatherFirstPartySignals(
   ledger: Ledger,
@@ -322,6 +448,11 @@ export function gatherFirstPartySignals(
   let taskCount = 0;
   let approvalCount = 0;
   const nextCursor: DreamCursor = { ...cursor };
+  const validRefs = {
+    chat: new Set<string>(),
+    task: new Set<string>(),
+    approval: new Set<string>(),
+  };
 
   // Query raw candidates from all 3 first-party sources first so heavy chat volume never starves
   // tasks or approval corrections, and a task + its follow-up turns are committed atomically.
@@ -340,16 +471,18 @@ export function gatherFirstPartySignals(
 
   const tasks = ledger.db
     .prepare(
-      `SELECT id, title, repo_name, runtime, status, intent, summary, updated_at
+      `SELECT id, title, repo_name, project, runtime, status, intent, summary, updated_at
        FROM task
-       WHERE updated_at > ?
-       ORDER BY updated_at ASC
+       WHERE status NOT IN ('queued', 'running')
+         AND (updated_at > ? OR (updated_at = ? AND id > ?))
+       ORDER BY updated_at ASC, id ASC
        LIMIT 40`,
     )
-    .all(cursor.taskAt) as {
+    .all(cursor.taskAt, cursor.taskAt, cursor.taskId ?? '') as {
     id: string;
     title: string;
     repo_name: string | null;
+    project: string | null;
     runtime: string;
     status: string;
     intent: string | null;
@@ -362,12 +495,12 @@ export function gatherFirstPartySignals(
       `SELECT id, tool, target, what, answer, edited_content, decided_at
        FROM approval
        WHERE decided_at IS NOT NULL
-         AND decided_at > ?
+         AND (decided_at > ? OR (decided_at = ? AND id > ?))
          AND (answer = 'deny' OR edited_content IS NOT NULL)
-       ORDER BY decided_at ASC
+       ORDER BY decided_at ASC, id ASC
        LIMIT 40`,
     )
-    .all(cursor.approvalAt) as {
+    .all(cursor.approvalAt, cursor.approvalAt, cursor.approvalId ?? '') as {
     id: string;
     tool: string;
     target: string;
@@ -397,27 +530,41 @@ export function gatherFirstPartySignals(
     }
     approvalLines.push(line);
     approvalChars += line.length + 1;
-    nextCursor.approvalAt = Math.max(nextCursor.approvalAt, app.decided_at);
+    validRefs.approval.add(app.id);
+    advanceApprovalCursor(nextCursor, app.decided_at, app.id);
     approvalCount++;
   }
 
-  // Build atomic task blocks (task header + follow-up turns) so cursor.taskAt never advances past
-  // a task whose follow-up turns were truncated.
-  const taskBlocks: { lines: string[]; chars: number; updatedAt: number }[] = [];
+  // Build atomic task blocks (task header + newest follow-up turns) so cursor.taskAt never
+  // advances past a task whose turns were truncated and long tasks never hide recent corrections.
+  const taskBlocks: { id: string; lines: string[]; chars: number; updatedAt: number }[] = [];
   for (const task of tasks) {
-    const repoPart = task.repo_name ? ` repo=${task.repo_name}` : '';
+    const taskRepos = ledger.db
+      .prepare('SELECT name, source FROM task_repo WHERE task_id = ? ORDER BY idx ASC')
+      .all(task.id) as { name: string; source: string }[];
+    const repoPart =
+      taskRepos.length > 1
+        ? ` repos=[${taskRepos.map((r) => (r.source === 'local' ? `local/${r.name}` : r.name)).join(',')}]`
+        : task.repo_name
+          ? ` repo=${task.repo_name}`
+          : taskRepos.length === 1
+            ? ` repo=${taskRepos[0]!.source === 'local' ? `local/${taskRepos[0]!.name}` : taskRepos[0]!.name}`
+            : '';
+    const projectPart = task.project ? ` project="${clip(task.project, 80)}"` : '';
     const intentPart = task.intent ? ` intent="${clip(task.intent, 240)}"` : '';
     const summaryPart = task.summary ? ` summary="${clip(task.summary, 350)}"` : '';
-    const header = `[task:${task.id} ${isoDate(task.updated_at)}] status=${task.status} runtime=${task.runtime}${repoPart} title="${clip(task.title, 120)}"${intentPart}${summaryPart}`;
+    const header = `[task:${task.id} ${isoDate(task.updated_at)}] status=${task.status} runtime=${task.runtime}${projectPart}${repoPart} title="${clip(task.title, 120)}"${intentPart}${summaryPart}`;
     const blockLines = [header];
 
     const turns = ledger.db
       .prepare(
-        `SELECT num, at, prompt, reply
-         FROM task_turn
-         WHERE task_id = ? AND num > 1
-         ORDER BY num ASC
-         LIMIT 10`,
+        `SELECT num, at, prompt, reply FROM (
+           SELECT num, at, prompt, reply
+           FROM task_turn
+           WHERE task_id = ? AND num > 1
+           ORDER BY num DESC
+           LIMIT 10
+         ) ORDER BY num ASC`,
       )
       .all(task.id) as { num: number; at: number; prompt: string; reply: string | null }[];
     for (const tr of turns) {
@@ -426,7 +573,12 @@ export function gatherFirstPartySignals(
       );
     }
     const blockChars = blockLines.reduce((sum, l) => sum + l.length + 1, 0);
-    taskBlocks.push({ lines: blockLines, chars: blockChars, updatedAt: task.updated_at });
+    taskBlocks.push({
+      id: task.id,
+      lines: blockLines,
+      chars: blockChars,
+      updatedAt: task.updated_at,
+    });
   }
 
   const taskLines: string[] = [];
@@ -441,27 +593,32 @@ export function gatherFirstPartySignals(
     const blk = taskBlocks[nextTaskBlockIdx]!;
     if (taskLines.length > 0 && taskChars + blk.chars > taskReserve) break;
     if (taskLines.length === 0 && blk.chars > firstTaskCap) {
-      // Fit the header + as many follow-up turns as fit within `firstTaskCap` so an oversized
-      // multi-turn task neither head-of-line blocks `cursor.taskAt` nor starves pending chats.
+      // Fit the header + as many newest follow-up turns as fit within `firstTaskCap` so an
+      // oversized multi-turn task neither head-of-line blocks `cursor.taskAt` nor starves chats.
       const header = blk.lines[0]!;
       const cap = header.length + 1 <= firstTaskCap ? firstTaskCap : maxForFirstTask;
       if (approvalLines.length > 0 && header.length + 1 > cap) break;
       taskLines.push(header);
       taskChars += header.length + 1;
-      for (let tIdx = 1; tIdx < blk.lines.length; tIdx++) {
+      const pickedTurns: string[] = [];
+      for (let tIdx = blk.lines.length - 1; tIdx >= 1; tIdx--) {
         const tl = blk.lines[tIdx]!;
-        if (taskChars + tl.length + 1 > cap) break;
-        taskLines.push(tl);
+        if (taskChars + tl.length + 1 > cap) continue;
+        pickedTurns.push(tl);
         taskChars += tl.length + 1;
       }
-      nextCursor.taskAt = Math.max(nextCursor.taskAt, blk.updatedAt);
+      pickedTurns.reverse();
+      taskLines.push(...pickedTurns);
+      validRefs.task.add(blk.id);
+      advanceTaskCursor(nextCursor, blk.updatedAt, blk.id);
       taskCount++;
       nextTaskBlockIdx++;
       break;
     }
     taskLines.push(...blk.lines);
     taskChars += blk.chars;
-    nextCursor.taskAt = Math.max(nextCursor.taskAt, blk.updatedAt);
+    validRefs.task.add(blk.id);
+    advanceTaskCursor(nextCursor, blk.updatedAt, blk.id);
     taskCount++;
   }
 
@@ -480,6 +637,7 @@ export function gatherFirstPartySignals(
     }
     chatLines.push(line);
     chatChars += line.length + 1;
+    validRefs.chat.add(String(row.id));
     nextCursor.chatId = Math.max(nextCursor.chatId, row.id);
     if (row.role === 'user') userCount++;
   }
@@ -492,7 +650,8 @@ export function gatherFirstPartySignals(
     taskLines.push(...blk.lines);
     taskChars += blk.chars;
     remaining -= blk.chars;
-    nextCursor.taskAt = Math.max(nextCursor.taskAt, blk.updatedAt);
+    validRefs.task.add(blk.id);
+    advanceTaskCursor(nextCursor, blk.updatedAt, blk.id);
     taskCount++;
   }
   if (unpushedApprovals > 0 && remaining > 0) {
@@ -505,7 +664,8 @@ export function gatherFirstPartySignals(
       if (line.length + 1 > remaining) break;
       approvalLines.push(line);
       remaining -= line.length + 1;
-      nextCursor.approvalAt = Math.max(nextCursor.approvalAt, app.decided_at);
+      validRefs.approval.add(app.id);
+      advanceApprovalCursor(nextCursor, app.decided_at, app.id);
       approvalCount++;
     }
   }
@@ -516,6 +676,7 @@ export function gatherFirstPartySignals(
     taskCount,
     approvalCount,
     nextCursor,
+    validRefs,
   };
 }
 
@@ -534,6 +695,8 @@ export class Dreamer {
   }
 
   start(): void {
+    // Recover any orphaned `running` rows left behind by a prior crash or SIGKILL.
+    this.options.ledger.memory.recoverInterruptedDreams(this.now());
     this.schedule(this.options.firstMs ?? FIRST_CHECK_MS);
   }
 
@@ -579,13 +742,25 @@ export class Dreamer {
       if (Number.isFinite(finishedMs) && nowMs - finishedMs < minIntervalMs) return false;
     }
 
+    // Exponential backoff after failed auto runs so persistent errors never burn tokens every 30m.
+    const lastAuto = ledger.memory.lastAutoDream();
+    if (lastAuto?.status === 'failed') {
+      const failedAt = Date.parse(lastAuto.finishedAt ?? lastAuto.startedAt);
+      if (Number.isFinite(failedAt)) {
+        const failures = Math.max(1, ledger.memory.consecutiveFailedAutoDreams());
+        const baseBackoff = this.options.failBackoffMs ?? DEFAULT_FAIL_BACKOFF_MS;
+        const backoffMs = Math.min(minIntervalMs, baseBackoff * 2 ** (failures - 1));
+        if (nowMs - failedAt < backoffMs) return false;
+      }
+    }
+
     const idleMs = this.options.idleMs ?? DEFAULT_IDLE_MS;
     const latestChat = ledger.db
       .prepare("SELECT MAX(at) AS last_at FROM chat_message WHERE context_scope = 'main'")
       .get() as { last_at: number | null } | undefined;
     if (latestChat?.last_at && nowMs - latestChat.last_at < idleMs) return false;
 
-    const cursor: DreamCursor = lastDone?.cursor ?? { chatId: 0, taskAt: 0, approvalAt: 0 };
+    const cursor = readDreamCursor(ledger);
     const signals = gatherFirstPartySignals(ledger, cursor, GATHER_MAX_CHARS);
     const minUser = this.options.minUserMessages ?? DEFAULT_MIN_USER_MESSAGES;
     const minTasks = this.options.minTasks ?? DEFAULT_MIN_TASKS;
@@ -616,11 +791,7 @@ export class Dreamer {
     if (!runtime) {
       if (trigger === 'manual') throw new MemoryError(400, t('memory.dreamNoModel'));
       const now = this.now();
-      const cursor = ledger.memory.lastCompletedDream()?.cursor ?? {
-        chatId: 0,
-        taskAt: 0,
-        approvalAt: 0,
-      };
+      const cursor = readDreamCursor(ledger);
       const started = ledger.memory.startDreamRun('auto', cursor, now);
       return ledger.memory.finishDreamRun(started.id, {
         status: 'skipped',
@@ -630,11 +801,7 @@ export class Dreamer {
     }
 
     const startMs = this.now();
-    const prevCursor: DreamCursor = ledger.memory.lastCompletedDream()?.cursor ?? {
-      chatId: 0,
-      taskAt: 0,
-      approvalAt: 0,
-    };
+    const prevCursor = readDreamCursor(ledger);
 
     // Phase 1 — Orient
     const existingNodes = ledger.memory.list({ statuses: ['active', 'candidate'] });
@@ -664,15 +831,11 @@ export class Dreamer {
     }
 
     // Phase 3 — Consolidate (single structured model call, temperature 0, no thinking)
-    const existingText =
-      existingNodes.length === 0
-        ? '(none)'
-        : existingNodes
-            .map(
-              (n) =>
-                `- [${n.status}] ${n.uri} (evidence=${n.evidenceCount}, firstSeen=${n.firstSeenAt.slice(0, 10)}, lastSeen=${n.lastSeenAt.slice(0, 10)})\n  abstract: ${n.abstract}\n  overview: ${n.overview}`,
-            )
-            .join('\n');
+    const existingText = formatExistingMemoryForDream(
+      existingNodes,
+      gathered.text,
+      EXISTING_MEMORY_MAX_CHARS,
+    );
 
     const userPrompt = [
       `Today: ${isoDate(startMs)}`,
@@ -686,6 +849,10 @@ export class Dreamer {
 
     const timeout = AbortSignal.timeout(DREAM_TIMEOUT_MS);
     const combined = AbortSignal.any([this.stopping.signal, timeout]);
+    const maxOutputTokens =
+      typeof runtime.model.maxTokens === 'number' && runtime.model.maxTokens > 0
+        ? Math.min(DREAM_MAX_OUTPUT_TOKENS, runtime.model.maxTokens)
+        : DREAM_MAX_OUTPUT_TOKENS;
 
     try {
       const msg: Message = { role: 'user', content: userPrompt, timestamp: startMs };
@@ -695,7 +862,7 @@ export class Dreamer {
         {
           ...(runtime.apiKey === undefined ? {} : { apiKey: runtime.apiKey }),
           signal: combined,
-          maxTokens: 2000,
+          maxTokens: maxOutputTokens,
           temperature: 0,
         },
       );
@@ -738,9 +905,15 @@ export class Dreamer {
         return ledger.memory.finishDreamRun(run.id, {
           status: 'failed',
           error: t('memory.dreamFailed'),
+          ...(reply.stopReason === 'length'
+            ? { summary: 'consolidation output truncated at maxTokens' }
+            : {}),
           now: this.now(),
         });
       }
+
+      const filterValidRefs = (refs: readonly MemorySourceRef[]): MemorySourceRef[] =>
+        refs.filter((ref) => gathered.validRefs[ref.kind].has(ref.id));
 
       // Phase 4 — Prune & Index (single atomic transaction)
       const finishMs = this.now();
@@ -755,7 +928,7 @@ export class Dreamer {
               overview: op.overview,
               status: 'candidate',
               origin: 'dream',
-              sourceRefs: op.sourceRefs,
+              sourceRefs: filterValidRefs(op.sourceRefs),
               now: finishMs,
             });
             applied.push({ op: 'upsert_candidate', uri: node.uri, id: node.id });
@@ -777,7 +950,7 @@ export class Dreamer {
               overview: op.overview,
               status: 'active',
               origin: op.origin,
-              sourceRefs: op.sourceRefs,
+              sourceRefs: filterValidRefs(op.sourceRefs),
               now: finishMs,
             });
             if (changed) applied.push({ op: 'upsert_active', uri: node.uri, id: node.id });
@@ -788,7 +961,7 @@ export class Dreamer {
               overview: op.overview,
               status: 'active',
               origin: 'dream',
-              sourceRefs: op.sourceRefs,
+              sourceRefs: filterValidRefs(op.sourceRefs),
               now: finishMs,
             });
             if (changed) applied.push({ op: 'supersede', uri: node.uri, id: node.id });
@@ -800,6 +973,7 @@ export class Dreamer {
             }
           } else if (op.op === 'archive') {
             const count = ledger.memory.archiveByUri(op.uri, finishMs);
+            ledger.memory.purgeHistory(op.uri);
             if (count > 0) applied.push({ op: 'archive', uri: op.uri, count });
           } else if (op.op === 'upsert_loop_candidate') {
             const DAY_MS = 24 * 60 * 60_000;
@@ -839,6 +1013,7 @@ export class Dreamer {
         const pruned = ledger.memory.pruneStale(finishMs);
         if (pruned > 0) applied.push({ op: 'prune', count: pruned });
         ledger.memory.refreshFrozenIndex(finishMs);
+        writeDreamCursorTies(ledger, gathered.nextCursor);
 
         const summary = plan.summary || t('memory.dreamDone', { count: applied.length });
         const finished = ledger.memory.finishDreamRun(run.id, {

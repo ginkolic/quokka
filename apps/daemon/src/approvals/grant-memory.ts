@@ -86,10 +86,10 @@ export function memoryNoteFor(
   return undefined;
 }
 
-/** The grants, each with a note when the user's profile memory names the program it runs. */
+/** The grants, each with a note when active memory (profile first, then repo/project/topic) names the program it runs. */
 export function withMemoryNotes(ledger: Ledger, grants: Grant[]): Grant[] {
   if (grants.length === 0) return grants;
-  const memory = ledger.memory.list({ statuses: ['active'], scope: 'user' });
+  const memory = ledger.memory.list({ statuses: ['active'] });
   if (memory.length === 0) return grants;
   const commands = new Map(
     (

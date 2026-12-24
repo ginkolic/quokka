@@ -27,6 +27,11 @@ const CHECK_INTERVAL_MS = 60_000;
 const FIRST_CHECK_MS = 90_000;
 const DAY_MS = 24 * 60 * 60_000;
 const LAST_CHAT_SETTING = 'proactivity.warmPrecompute.lastChatId';
+export const SETTING_WARM_PRECOMPUTE_ENABLED = 'proactivity.warmPrecompute.enabled';
+
+/** Verb patterns that clearly denote mutating/side-effecting tools omitted from the read-only planner catalog. */
+const LIKELY_WRITE_TOOL_RE =
+  /(?:^|[_.-])(create|update|delete|remove|merge|post|send|reply|comment|close|reopen|rerun|push|write|edit|put|patch|mark|approve|dismiss|assign|trigger|cancel|set|add|publish|submit|fork|archive|purge)(?:$|[_.-])/i;
 
 export interface WarmPrecomputePlanCall {
   tool: string;
@@ -207,7 +212,7 @@ export class WarmPrecomputer {
   /** Check idle, busy, new-turn, and daily budget gates before touching any model. */
   shouldRun(nowMs = this.now()): boolean {
     const { ledger } = this.options;
-    if (!ledger.memory.isDreamEnabled()) return false;
+    if (ledger.setting(SETTING_WARM_PRECOMPUTE_ENABLED) === '0') return false;
     if (this.options.isBusy()) return false;
 
     const latestUser = ledger.db
@@ -330,7 +335,7 @@ export class WarmPrecomputer {
           tokensUsed = usage.total;
           ledger.usage.record({
             at: this.now(),
-            source: 'dreaming',
+            source: 'warm-precompute',
             runtime: 'assistant',
             provider: reply.provider || runtime.model.provider,
             model: reply.model || runtime.model.id,
@@ -455,6 +460,9 @@ export class WarmPrecomputer {
     }
     if (this.options.plugins) {
       for (const { tool } of this.options.plugins.tools()) {
+        // Omit clearly mutating tools from the planner catalog so call slots are not wasted;
+        // `invokeStrictlyReadOnly` still hard-enforces `plan.op.effect === 'read-only'` at runtime.
+        if (LIKELY_WRITE_TOOL_RE.test(tool.name)) continue;
         out.push({ name: tool.name, description: tool.description });
       }
     }
