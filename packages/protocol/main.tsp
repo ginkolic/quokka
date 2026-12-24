@@ -211,6 +211,12 @@ model TaskAssignment {
   pauseAfter?: boolean;
   /** Runs at the same time as the part before it, in a copy of the workspace of its own. */
   together?: boolean;
+  /** Runs in an isolated snapshot copy of the workspace even when alone; edits stay aside as a patch/folder. */
+  isolation?: "shared" | "copy";
+  /** Optional workspace-relative paths this agent should focus on. */
+  focusPaths?: string[];
+  /** Optional explicit constraints or non-goals for this part. */
+  constraints?: string[];
 }
 
 /** An agent's part of a running task, and how far it is. */
@@ -748,6 +754,12 @@ model Approval {
   replyTo?: ApprovalReplyTo;
   /** True when this card belongs to a suspended unattended run that resumes automatically upon decision. */
   deferred?: boolean;
+  /**
+   * When raised during an isolated routine check rather than the visible main conversation: the
+   * routine's id and title. Absent for main-conversation and worker-task approvals.
+   */
+  routineId?: string;
+  routineTitle?: string;
 }
 
 model ApprovalDecision {

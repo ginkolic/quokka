@@ -10,16 +10,30 @@ import { loadWebModule } from './ssr-loader.ts';
 import {
   applyLegacyRedirect,
   backLinkTarget,
+  canGoBackInApp,
   canonicalizePath,
+  currentHistoryState,
+  ensureInitialHistoryEntry,
+  navigateBack,
   navigateTo,
   normalizePlace,
+  parseDetailPanel,
   PATHS,
   placeOf,
   railPlaceOf,
+  readScrollPosition,
   redirectOf,
+  replaceTo,
   routeOf,
+  saveScrollPosition,
+  withDetailPanel,
   type Place,
 } from '../src/lib/router.ts';
+import {
+  activeDismissLayerCount,
+  pushDismissLayer,
+  registerEscapeFallback,
+} from '../src/lib/back-stack.ts';
 import { buildSearchGroups } from '../src/lib/search.ts';
 import {
   ALL_PLACES,
@@ -305,6 +319,29 @@ describe('desktop rail, BackLink, and search overlay', () => {
       }).kind,
       'working',
     );
+    // Deduplicating the currently open task keeps the anchor calm while preserving rim activity.
+    const dedupOnly = resolveQuokkaAnchorState({
+      connection: 'live',
+      needsYouCount: 0,
+      tasks: [runningTask],
+      replying: false,
+      excludeTaskId: runningTask.id,
+    });
+    assert.equal(dedupOnly.kind, 'idle');
+    assert.equal(dedupOnly.workingTitle, undefined);
+    assert.equal(dedupOnly.anyWorking, true);
+
+    const otherTask = makeTask('t-other', { status: 'running', title: '修复测试' });
+    const dedupWithOther = resolveQuokkaAnchorState({
+      connection: 'live',
+      needsYouCount: 0,
+      tasks: [runningTask, otherTask],
+      replying: false,
+      excludeTaskId: runningTask.id,
+    });
+    assert.equal(dedupWithOther.kind, 'working');
+    assert.equal(dedupWithOther.workingTitle, '修复测试');
+    assert.equal(dedupWithOther.anyWorking, true);
     assert.equal(
       resolveQuokkaAnchorState({
         connection: 'live',
@@ -411,7 +448,39 @@ describe('desktop rail, BackLink, and search overlay', () => {
       }),
     );
     assert.match(taskBar, /href="\/chat"/);
-    assert.match(taskBar, new RegExp(`>${t('nav.chat')}<`));
+    assert.match(taskBar, new RegExp(`aria-label="${t('nav.backTo', { place: t('nav.chat') })}"`));
+    assert.match(taskBar, new RegExp(`title="${t('nav.backTo', { place: t('nav.chat') })}"`));
+    assert.doesNotMatch(taskBar, new RegExp(`>${t('nav.chat')}<`));
+    assert.match(taskBar, /border-transparent/);
+
+    // Scrolled full-page task merges title, hairline, and right action into the single 52px bar
+    // while keeping Living Quokka centered (deduplicated against activeTaskId) with rim activity.
+    const activeTask = makeTask('t1', { status: 'running', title: '排查状态流转' });
+    const scrolledTaskBar = renderToStaticMarkup(
+      createElement(hubMod.QuokkaTopBar, {
+        route: routeOf('/tasks/t1'),
+        state: { ...baseState, tasks: [activeTask] },
+        now: Date.parse('2026-12-01T10:05:00Z'),
+        activeTaskId: 't1',
+        topBar: {
+          scrolled: true,
+          title: createElement('span', { 'data-inline-title': '' }, activeTask.title),
+          right: createElement('button', { type: 'button', 'data-right-slot': '' }, 'diff'),
+        },
+        hubMode: 'closed',
+        onHubModeChange: () => {},
+        onOpenPhoneDesk: () => {},
+        needsYouBadge: null,
+      }),
+    );
+    assert.match(scrolledTaskBar, /border-line/);
+    assert.match(scrolledTaskBar, /qk-indeterminate-bar/);
+    assert.match(scrolledTaskBar, /data-inline-title=""/);
+    assert.match(scrolledTaskBar, /data-right-slot=""/);
+    // The open task's title appears once (in the inline left slot), never repeated in the anchor.
+    assert.equal(scrolledTaskBar.split('排查状态流转').length - 1, 1);
+    // Idle "Quokka" word collapses while the inline title is shown so the mark stays centered cleanly.
+    assert.doesNotMatch(scrolledTaskBar, new RegExp(`>${t('app.name')}<`));
 
     const deskHtml = renderToStaticMarkup(
       createElement(hubMod.PhoneLeftDesk, {
@@ -499,6 +568,51 @@ describe('desktop rail, BackLink, and search overlay', () => {
     assert.ok(!desk.includes('检查磁盘'), 'a paused routine that was read leaves');
     assert.ok(!desk.includes('交周报'), 'a reminder has no report');
     assert.ok(desk.includes(t('shell.hub.allRoutines')));
+  });
+
+  test('the hub keeps approvals and CI failures apart and groups the other GitHub notices', () => {
+    const at = '2026-12-01T10:00:00Z';
+    const notice = (id: string, extra = {}) => ({
+      id,
+      kind: 'event' as const,
+      title: `通知 ${id}`,
+      why: 'acme/web',
+      createdAt: at,
+      source: 'github',
+      ...extra,
+    });
+    const render = (items: ReturnType<typeof notice>[]) =>
+      renderToStaticMarkup(
+        createElement(hubMod.PhoneLeftDesk, {
+          open: true,
+          state: {
+            items,
+            approvals: {},
+            settled: {},
+            tasks: [],
+            assistant: undefined,
+            routines: [],
+            settings: undefined,
+            connection: 'live' as const,
+          },
+          now: Date.parse('2026-12-01T10:05:00Z'),
+          currentPlace: 'chat',
+          onClose: () => {},
+        }),
+      );
+    const many = render([
+      notice('a'),
+      notice('b'),
+      notice('c'),
+      notice('ci', { action: 'fix-ci' }),
+    ]);
+    assert.ok(many.includes('通知 ci'));
+    assert.ok(!many.includes('通知 a'));
+    assert.ok(many.includes(t('shell.hub.moreGithub', { count: 3 })));
+
+    const few = render([notice('a'), notice('b')]);
+    assert.ok(few.includes('通知 a') && few.includes('通知 b'));
+    assert.ok(!few.includes(t('shell.hub.moreGithub', { count: 2 })));
   });
 
   test('the hub lists every running task, since there is no task list to fall back on', () => {
@@ -649,5 +763,220 @@ describe('desktop rail, BackLink, and search overlay', () => {
 
     const noMatch = buildSearchGroups({ tasks, routines, messages, query: '不存在的内容xyz', now });
     assert.deepEqual(noMatch, []);
+  });
+
+  test('URL detail panel encoding, real in-app back navigation, replaceTo, and scroll memory', () => {
+    // Panel serialization/parsing round-trips cleanly and preserves existing params/hash.
+    assert.deepEqual(parseDetailPanel('?panel=task%3At-42'), { kind: 'task', taskId: 't-42' });
+    assert.deepEqual(parseDetailPanel('?panel=report%3Ar-1%3Arun-9'), {
+      kind: 'report',
+      routineId: 'r-1',
+      runId: 'run-9',
+    });
+    assert.equal(parseDetailPanel('?panel=bogus'), undefined);
+    const withTask = withDetailPanel('/today?approval=a1#top', { kind: 'task', taskId: 't:1' });
+    assert.deepEqual(
+      parseDetailPanel(withTask.slice(withTask.indexOf('?'), withTask.indexOf('#'))),
+      {
+        kind: 'task',
+        taskId: 't:1',
+      },
+    );
+    assert.equal(withDetailPanel(withTask, undefined), '/today?approval=a1#top');
+
+    // Scroll memory stores and restores offsets per history entry.
+    saveScrollPosition(9001, 420.6);
+    assert.equal(readScrollPosition(9001), 421);
+    assert.equal(readScrollPosition(9999), undefined);
+
+    // Simulated browser history stack to verify navigateBack, replaceTo, and overlay sentinels.
+    type Entry = { url: string; state: unknown };
+    const entries: Entry[] = [{ url: '/chat', state: null }];
+    let index = 0;
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+
+    const syncLocation = (win: {
+      location: { pathname: string; search: string; hash: string };
+    }) => {
+      const parsed = new URL(entries[index]!.url, 'http://quokka.test');
+      win.location.pathname = parsed.pathname;
+      win.location.search = parsed.search;
+      win.location.hash = parsed.hash;
+    };
+
+    const fakeWin = {
+      location: { pathname: '/chat', search: '', hash: '' },
+      history: {
+        get state() {
+          return entries[index]!.state;
+        },
+        pushState(state: unknown, _title: string, url: string) {
+          entries.splice(index + 1);
+          entries.push({ url, state });
+          index = entries.length - 1;
+          syncLocation(fakeWin);
+        },
+        replaceState(state: unknown, _title: string, url: string) {
+          entries[index] = { url, state };
+          syncLocation(fakeWin);
+        },
+        back() {
+          if (index === 0) return;
+          index -= 1;
+          syncLocation(fakeWin);
+          fakeWin.dispatchEvent(new Event('popstate'));
+        },
+      },
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev: Event) {
+        for (const fn of [...(listeners.get(ev.type) ?? [])]) fn(ev);
+        return true;
+      },
+    };
+
+    const g = globalThis as { window?: unknown; PopStateEvent?: unknown };
+    const saved = { window: g.window, PopStateEvent: g.PopStateEvent };
+    g.window = fakeWin;
+    g.PopStateEvent = Event;
+    try {
+      ensureInitialHistoryEntry();
+      assert.equal(canGoBackInApp(), false);
+
+      // Cold deep link fallback navigates forward to fallback instead of leaving app.
+      navigateBack('today');
+      assert.equal(fakeWin.location.pathname, '/today');
+      assert.equal(canGoBackInApp(), true);
+
+      // replaceTo switches section in place while keeping origin and depth intact.
+      navigateTo('/settings/assistant', 'today');
+      const depthBeforeReplace = currentHistoryState().depth;
+      replaceTo('/settings/records?tab=usage');
+      assert.equal(fakeWin.location.pathname, '/settings/records');
+      assert.equal(fakeWin.location.search, '?tab=usage');
+      assert.equal(currentHistoryState().from, 'today');
+      assert.equal(currentHistoryState().depth, depthBeforeReplace);
+
+      // Real Back pops straight back to /today in one step without history ping-pong.
+      navigateBack('chat');
+      assert.equal(fakeWin.location.pathname, '/today');
+      assert.equal(entries.length, 3);
+      assert.equal(index, 1);
+
+      // LIFO dismiss stack: topmost overlay closes first on Escape, respecting defaultPrevented.
+      const dismissed: string[] = [];
+      const popA = pushDismissLayer('layer-a', () => dismissed.push('a'));
+      const popB = pushDismissLayer('layer-b', () => dismissed.push('b'));
+      const popFallback = registerEscapeFallback(() => dismissed.push('fallback'));
+      assert.equal(activeDismissLayerCount(), 2);
+
+      const prevented = Object.assign(new Event('keydown', { cancelable: true }), {
+        key: 'Escape',
+      });
+      prevented.preventDefault();
+      fakeWin.dispatchEvent(prevented);
+      assert.deepEqual(dismissed, []);
+
+      fakeWin.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+      assert.deepEqual(dismissed, ['b']);
+      popB();
+      fakeWin.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+      assert.deepEqual(dismissed, ['b', 'a']);
+      popA();
+      fakeWin.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+      assert.deepEqual(dismissed, ['b', 'a', 'fallback']);
+      popFallback();
+
+      // Mobile overlay history sentinel: OS back closes overlay without leaving /today;
+      // navigating from inside overlay replaces the sentinel so cleanup never pops the new route.
+      let overlayClosed = 0;
+      const cleanup1 = pushDismissLayer(
+        'desk-1',
+        () => {
+          overlayClosed += 1;
+        },
+        { historyKey: 'phone-desk' },
+      );
+      assert.ok(currentHistoryState().overlay?.startsWith('phone-desk:'));
+      fakeWin.history.back();
+      assert.equal(overlayClosed, 1);
+      assert.equal(fakeWin.location.pathname, '/today');
+      cleanup1();
+
+      const cleanup2 = pushDismissLayer(
+        'desk-2',
+        () => {
+          overlayClosed += 1;
+        },
+        { historyKey: 'phone-desk' },
+      );
+      navigateTo('/settings/devices', 'today');
+      cleanup2();
+      assert.equal(fakeWin.location.pathname, '/settings/devices');
+      assert.equal(currentHistoryState().overlay, undefined);
+    } finally {
+      g.window = saved.window;
+      g.PopStateEvent = saved.PopStateEvent;
+    }
+  });
+
+  test('setAssistantAbout attaches context without overwriting unsent draft text', async () => {
+    const composerMod = await loadWebModule<typeof import('../src/components/composer.tsx')>(
+      '/src/components/composer.tsx',
+    );
+    composerMod.takeAssistantPrefill();
+    composerMod.setAssistantAbout({ kind: 'task', id: 't-7', title: '重构路由' });
+    const next = composerMod.takeAssistantPrefill();
+    assert.equal(next?.text, undefined);
+    assert.deepEqual(next?.about, { kind: 'task', id: 't-7', title: '重构路由' });
+  });
+
+  test('ReportPage suppresses duplicate BackLink when inShell and keeps it standalone', async () => {
+    const reportMod =
+      await loadWebModule<typeof import('../src/pages/report.tsx')>('/src/pages/report.tsx');
+    const routine = makeRoutine('r-1', {
+      title: '每日巡检',
+      lastRunAt: '2026-12-01T08:30:00Z',
+      lastStatus: 'done',
+      lastResult: '一切正常',
+    });
+    const state = {
+      items: [],
+      approvals: {},
+      settled: {},
+      tasks: [],
+      assistant: undefined,
+      routines: [routine],
+      settings: undefined,
+      connection: 'live' as const,
+    };
+    const standalone = renderToStaticMarkup(
+      createElement(reportMod.ReportPage, {
+        routineId: 'r-1',
+        runId: 'latest',
+        state,
+        from: 'routines',
+      }),
+    );
+    const inShell = renderToStaticMarkup(
+      createElement(reportMod.ReportPage, {
+        routineId: 'r-1',
+        runId: 'latest',
+        state,
+        from: 'routines',
+        inShell: true,
+      }),
+    );
+    assert.match(standalone, /href="\/settings\/routines"/);
+    assert.doesNotMatch(inShell, /href="\/settings\/routines"/);
   });
 });

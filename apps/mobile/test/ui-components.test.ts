@@ -200,4 +200,50 @@ describe('mobile ui primitives', () => {
     );
     assert.match(taskSource, /shouldAnimateScroll\(target\.animated,\s*reducedMotion\)/);
   });
+
+  test('ScrollToBottomButton anchors cleanly at bottom without Yoga percentage bottom: 100% overlap', () => {
+    const uiSource = readFileSync(
+      fileURLToPath(new URL('../src/components/ui.tsx', import.meta.url)),
+      'utf8',
+    );
+    const fnIdx = uiSource.indexOf('export function ScrollToBottomButton(');
+    assert.ok(fnIdx > 0, 'expected ScrollToBottomButton in ui.tsx');
+    const fnBody = uiSource.slice(fnIdx);
+    assert.doesNotMatch(
+      fnBody,
+      /bottom:\s*['"]100%['"]/,
+      'ScrollToBottomButton must not rely on bottom: "100%" over an auto-height dock in Yoga',
+    );
+    assert.match(fnBody, /scrollToBottomAnchor,\s*\{\s*bottom:\s*gap\s*\}/);
+    assert.match(uiSource, /splitTextWithLinks/);
+  });
+
+  test('mobile Conversation merges outline trigger into single-row LivingQuokkaHeader and uses bordered surface.card composer', () => {
+    const indexSource = readFileSync(
+      fileURLToPath(new URL('../app/(tabs)/index.tsx', import.meta.url)),
+      'utf8',
+    );
+    assert.match(indexSource, /leftDeskPanOffsets\(deskOpen\)/);
+    assert.match(indexSource, /\.withRef\(deskPanRef\)/);
+    assert.match(indexSource, /<LivingQuokkaHeader[\s\S]*trailing=/);
+    assert.match(indexSource, /<ListBullets\b/);
+
+    const paneSource = readFileSync(
+      fileURLToPath(new URL('../src/components/assistant-pane.tsx', import.meta.url)),
+      'utf8',
+    );
+    assert.match(paneSource, /!standalone && outlineBaseGroups\.length > 0/);
+    assert.match(paneSource, /surface="card"/);
+    assert.match(paneSource, /formatOutlineTitle/);
+    assert.match(paneSource, /linkify/);
+
+    const composerSource = readFileSync(
+      fileURLToPath(new URL('../src/components/assistant-composer.tsx', import.meta.url)),
+      'utf8',
+    );
+    assert.match(
+      composerSource,
+      /borderWidth:\s*surface === 'card' \? StyleSheet\.hairlineWidth : 0/,
+    );
+  });
 });

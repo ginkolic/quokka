@@ -1,7 +1,7 @@
 // Settings → Memory (DESIGN 1.1, 2, 5, 6, 7, 8, 9, 10, 12, 13, 15): view path-scoped L0/L1
 // long-term memory, inspect source refs, edit inline, promote candidates, delete nodes, toggle
 // automatic Dreaming, and trigger manual consolidation.
-import { dayAndTime } from '@quokka/client-core';
+import { dayAndTime, requestChatJump } from '@quokka/client-core';
 import type { MemoryNode, MemoryView } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { Stack, useRouter } from 'expo-router';
@@ -380,12 +380,6 @@ function MemoryRow({
                   </Text>
                   {node.sourceRefs.map((ref) => {
                     const key = `${ref.kind}:${ref.id}`;
-                    const route =
-                      ref.kind === 'task'
-                        ? (`/tasks/${ref.id}` as const)
-                        : ref.kind === 'chat'
-                          ? ('/assistant' as const)
-                          : ('/settings/audit' as const);
                     const label =
                       ref.kind === 'task'
                         ? t('settings.memory.source.task', { id: ref.id.slice(0, 8) })
@@ -396,7 +390,20 @@ function MemoryRow({
                       <Pressable
                         key={key}
                         accessibilityRole="link"
-                        onPress={() => router.push(route)}
+                        onPress={() => {
+                          if (ref.kind === 'task') {
+                            router.push({
+                              pathname: '/tasks/[id]',
+                              params: { id: ref.id, from: 'settings' },
+                            });
+                          } else if (ref.kind === 'chat') {
+                            const msgId = Number(ref.id);
+                            if (Number.isInteger(msgId) && msgId > 0) requestChatJump(msgId);
+                            router.navigate('/');
+                          } else {
+                            router.push('/settings/audit');
+                          }
+                        }}
                         style={{
                           backgroundColor: theme.color['surface.sunken'],
                           borderRadius: theme.radius.mark,

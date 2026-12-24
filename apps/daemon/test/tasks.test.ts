@@ -1370,3 +1370,76 @@ test('acpRuntime records a mode-degraded audit entry instead of silently skippin
   assert.match(audits[0]!.what, /不支持模式「auto」.*「default」/);
   assert.match(audits[0]!.detail ?? '', /effective=default/);
 });
+
+test('ACP worker isolates subagent session updates while routing subagent permissions and usage', async (t) => {
+  const cwd = tempDir(t);
+  git(cwd, 'init');
+  const worker = acpRuntime({
+    name: 'fake-subagent',
+    command: process.execPath,
+    args: [agentScript],
+    env: { FAKE_AGENT_SUBAGENT: '1' },
+    mode: 'auto',
+    isolation: 'workspace-sandbox',
+  });
+  const asked: string[] = [];
+  const settled: string[] = [];
+  const steps: { id: string; kind?: string; detail?: string; status: string }[] = [];
+  const deltas: { kind: string; delta: string }[] = [];
+  const plans: string[][] = [];
+  const usages: number[] = [];
+
+  const result = await worker.run({
+    taskId: 'task-acp-subagent',
+    cwd,
+    prompt: 'Fix the flaky test',
+    approvalMode: 'auto',
+    watched: true,
+    signal: new AbortController().signal,
+    ask: async (action) => {
+      asked.push(action.preview);
+      return { settle: (outcome) => settled.push(outcome) };
+    },
+    step: (s) =>
+      steps.push({
+        id: s.id,
+        ...(s.kind ? { kind: s.kind } : {}),
+        ...(s.detail ? { detail: s.detail } : {}),
+        status: s.status,
+      }),
+    onDelta: (d) => deltas.push({ kind: d.kind, delta: d.delta }),
+    onPlan: (entries) => plans.push(entries.map((e) => String(e.text ?? ''))),
+    onUsage: (sample) => usages.push(sample.total ?? 0),
+  });
+
+  // Final reply, live deltas, thoughts, and plan belong strictly to the main session.
+  assert.equal(result.stopReason, 'end_turn');
+  assert.equal(result.text, 'Fixed the flaky test (mode auto).');
+  assert.deepEqual(
+    deltas.filter((d) => d.kind === 'text').map((d) => d.delta),
+    ['Fixed the flaky test (mode auto).'],
+  );
+  assert.deepEqual(
+    deltas.filter((d) => d.kind === 'thought').map((d) => d.delta),
+    ['Main thought.'],
+  );
+  assert.deepEqual(
+    steps.filter((s) => s.kind === 'text').map((s) => s.detail),
+    ['Fixed the flaky test (mode auto).'],
+  );
+  assert.deepEqual(
+    steps.filter((s) => s.kind === 'thought').map((s) => s.detail),
+    ['Main thought.'],
+  );
+  assert.deepEqual(plans, [['Main plan step']]);
+
+  // Both main and subagent permission requests were routed and settled cleanly with non-colliding IDs.
+  assert.deepEqual(asked, ['npm test', 'pnpm lint']);
+  assert.deepEqual(settled, ['done', 'done']);
+  const toolIds = new Set(steps.filter((s) => s.kind === 'tool').map((s) => s.id));
+  assert.ok(toolIds.has('call-1'));
+  assert.ok(toolIds.has('sub-session-1:call-1'));
+
+  // Subagent usage_update was recorded without suppressing main PromptResponse.usage.
+  assert.deepEqual(usages, [60, 990]);
+});

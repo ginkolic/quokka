@@ -5,9 +5,13 @@
 // - Nothing auto-opens after deciding: returns to Today / previous screen and activates the shared
 //   500ms settle guard protecting both these buttons and Today's bottom composer Send button.
 import {
+  approvalAnswerLabel,
   approvalReplyToView,
   approvalRuntimeLabel,
+  approvalSourceLabel,
   canAskAssistant,
+  isConversationApproval,
+  parsePushPreview,
   taskLine,
 } from '@quokka/client-core';
 import type { ApprovalAnswer } from '@quokka/protocol';
@@ -24,7 +28,6 @@ import {
   CardQuestionBlock,
   floorKind,
   markMobileDecisionSettled,
-  parsePreviewGitStat,
 } from '../../src/components/approval-card.tsx';
 import {
   Alert,
@@ -122,7 +125,7 @@ export default function DecisionScreen() {
   const hasMoreWays = offers('task') || offers('always');
   const canEdit = approval.editable && approval.confirmFloor;
   const busy = sending !== undefined;
-  const gitStat = !approval.editable ? parsePreviewGitStat(approval.preview) : undefined;
+  const push = !approval.editable ? parsePushPreview(approval.preview) : undefined;
   const replyTo = approvalReplyToView(approval);
 
   const answer = async (choice: ApprovalAnswer) => {
@@ -251,7 +254,11 @@ export default function DecisionScreen() {
                 { color: theme.color['text.secondary'] },
               ]}
             >
-              {task ? `${task.title} · ${runtimeLabel}` : runtimeLabel}
+              {task
+                ? `${task.title} · ${runtimeLabel}`
+                : approval.taskId === 'assistant' && !isConversationApproval(approval)
+                  ? `${approvalSourceLabel(approval)} · ${runtimeLabel}`
+                  : runtimeLabel}
             </Text>
           )}
 
@@ -443,7 +450,7 @@ export default function DecisionScreen() {
                 : t('today.approvalCardFromBare', { runtime: runtimeLabel })}
             </Text>
           </>
-        ) : gitStat ? (
+        ) : push ? (
           <View
             style={{
               padding: theme.space['4'] + theme.space['1'],
@@ -460,14 +467,14 @@ export default function DecisionScreen() {
                   { color: theme.color['text.secondary'] },
                 ]}
               >
-                {t('today.filesChanged', { count: gitStat.files.length })}
+                {t('today.filesChanged', { count: push.files.length })}
               </Text>
               <Text style={monoStyle(theme, 'secondary')}>
-                <Text style={{ color: theme.color['diff.added'] }}>+{gitStat.totalAdded}</Text>{' '}
-                <Text style={{ color: theme.color['diff.removed'] }}>−{gitStat.totalRemoved}</Text>
+                <Text style={{ color: theme.color['diff.added'] }}>+{push.totalAdded}</Text>{' '}
+                <Text style={{ color: theme.color['diff.removed'] }}>−{push.totalRemoved}</Text>
               </Text>
             </View>
-            {gitStat.files.map((file) => (
+            {push.files.map((file) => (
               <View key={file.path} style={[styles.inlineRow, { gap: theme.space['3'] }]}>
                 <View style={styles.flex1}>
                   <Text
@@ -529,10 +536,29 @@ export default function DecisionScreen() {
                   selectable
                   style={[monoStyle(theme, 'secondary'), { color: theme.color['text.primary'] }]}
                 >
-                  {gitStat.command}
+                  {push.command}
                 </Text>
               </ScrollView>
             </View>
+            {push.commits.length > 0 && (
+              <View
+                accessibilityLabel={t('approval.commitsLabel')}
+                style={{ gap: theme.space['1'] }}
+              >
+                {push.commits.map((commit) => (
+                  <Text
+                    key={commit}
+                    selectable
+                    style={[
+                      monoStyle(theme, 'secondary'),
+                      { color: theme.color['text.secondary'] },
+                    ]}
+                  >
+                    {commit}
+                  </Text>
+                ))}
+              </View>
+            )}
           </View>
         ) : (
           <>
@@ -661,7 +687,7 @@ export default function DecisionScreen() {
                   { color: theme.color['accent.on'] },
                 ]}
               >
-                {sending === 'once' ? t('approval.submitting') : t('approval.confirm')}
+                {sending === 'once' ? t('approval.submitting') : approvalAnswerLabel(approval)}
               </Text>
             </Pressable>
             <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
@@ -780,11 +806,7 @@ export default function DecisionScreen() {
                   { color: theme.color['accent.on'] },
                 ]}
               >
-                {sending === 'once'
-                  ? t('approval.submitting')
-                  : approval.confirmFloor
-                    ? t('approval.confirm')
-                    : t('approval.approveOnce')}
+                {sending === 'once' ? t('approval.submitting') : approvalAnswerLabel(approval)}
               </Text>
             </Pressable>
           </View>

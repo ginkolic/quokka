@@ -251,6 +251,9 @@ export async function seedPreviewData(
   ledger.setSetting(WORKER_KEY, 'codex');
   if (gate.autoAvailable()) gate.setMode('auto');
 
+  const CI_REPLY =
+    '失败来自日期库升级后的时区变化。我把测试固定到了 UTC，并更新了两处快照，本地全部通过。';
+
   // 1. Task: "修复 #123 的 CI 失败" — waiting on push approval.
   const ciStarted = atToday(8, 12);
   const ciTask = ledger.tasks.create(
@@ -314,14 +317,15 @@ export async function seedPreviewData(
     },
     atToday(2, 16),
   );
+  // A real task saves its reply before it asks to push.
+  ledger.tasks.finishTurn(ciTask.id, 1, CI_REPLY, atToday(1, 17));
   ledger.tasks.update(
     ciTask.id,
     {
       status: 'waiting',
       branch: 'fix-ci',
       currentStep: '等待批准推送分支',
-      summary:
-        '失败来自日期库升级后的时区变化。我把测试固定到了 UTC，并更新了两处快照，本地全部通过。',
+      summary: CI_REPLY,
       startedAt: ciStarted,
       durationMs: Math.max(now - ciStarted, 0),
       pushState: 'pending',
@@ -347,10 +351,12 @@ export async function seedPreviewData(
       preview: [
         'git push origin fix-ci',
         '',
-        'src/date.test.ts            | 24 ++++++++++++------',
-        'src/__snapshots__/date.snap | 18 +++++++++-----',
-        'package.json                | 11 ++++++---',
-        '3 files changed, 42 insertions(+), 11 deletions(-)',
+        '7f3c2a1 把测试固定到 UTC，更新快照',
+        '',
+        'src/date.test.ts            | 24 ++++++++++++++++--------',
+        'src/__snapshots__/date.snap | 18 ++++++++++++------',
+        'package.json                | 11 +++++++----',
+        '3 files changed, 35 insertions(+), 18 deletions(-)',
       ].join('\n'),
       intent: '修一下 #123 的 CI',
       readOutside: true,

@@ -1,6 +1,14 @@
 // Pure mobile navigation & background event logic (testable in Node without RN runtime).
-import { ended, groupTasks, routinePreview, taskLine, type Connection } from '@quokka/client-core';
+import {
+  ended,
+  groupTasks,
+  isConversationApproval,
+  routinePreview,
+  taskLine,
+  type Connection,
+} from '@quokka/client-core';
 import type { Approval, ChatMessage, Routine, Task } from '@quokka/protocol';
+import { t } from '@quokka/strings';
 
 export type HomePage = 'chat' | 'today';
 export type MobilePlace = 'chat' | 'tasks' | 'today' | 'routines' | 'settings';
@@ -256,7 +264,108 @@ export function filterMobileSheetSearch(params: {
     }
   }
 
+  for (const entry of buildMobileSettingsSearchEntries()) {
+    if (`${entry.title} ${entry.detail} ${entry.keywords}`.toLowerCase().includes(q)) {
+      results.push({
+        id: `settings:${entry.id}`,
+        kind: 'settings',
+        title: entry.title,
+        detail: entry.detail,
+        targetId: entry.route,
+      });
+      if (results.length >= limit) return results;
+    }
+  }
+
   return results;
+}
+
+function buildMobileSettingsSearchEntries(): readonly {
+  id: string;
+  route: string;
+  title: string;
+  detail: string;
+  keywords: string;
+}[] {
+  return [
+    {
+      id: 'assistant',
+      route: '/settings/assistant',
+      title: t('settings.assistant.title'),
+      detail: t('command.setting.assistant'),
+      keywords: 'assistant model api key gateway ollama subscription',
+    },
+    {
+      id: 'workers',
+      route: '/settings/workers',
+      title: t('settings.nav.workers'),
+      detail: t('command.setting.workers'),
+      keywords: 'worker cli agy codex pi claude',
+    },
+    {
+      id: 'projects',
+      route: '/settings/projects',
+      title: t('settings.nav.projects'),
+      detail: t('command.setting.projects'),
+      keywords: 'project folder directory repo git mount',
+    },
+    {
+      id: 'approvals',
+      route: '/settings/approvals',
+      title: t('settings.nav.approvals'),
+      detail: t('command.setting.approvals'),
+      keywords: 'approval security permission auto ask full grant',
+    },
+    {
+      id: 'plugins',
+      route: '/settings/plugins',
+      title: t('settings.plugins.title'),
+      detail: t('command.setting.plugins'),
+      keywords: 'plugin github feishu mcp web search',
+    },
+    {
+      id: 'skills',
+      route: '/settings/skills',
+      title: t('settings.skills.title'),
+      detail: t('command.setting.skills'),
+      keywords: 'skill skill.md import',
+    },
+    {
+      id: 'memory',
+      route: '/settings/memory',
+      title: t('settings.memory.title'),
+      detail: t('command.setting.memory'),
+      keywords: 'memory dream profile',
+    },
+    {
+      id: 'general',
+      route: '/settings/general',
+      title: t('settings.nav.general'),
+      detail: t('command.setting.general'),
+      keywords: 'general appearance theme dark light font cleanup',
+    },
+    {
+      id: 'devices',
+      route: '/settings/devices',
+      title: t('settings.devices.title'),
+      detail: t('command.setting.devices'),
+      keywords: 'device pair phone remote ssh',
+    },
+    {
+      id: 'audit',
+      route: '/settings/audit',
+      title: t('settings.audit.title'),
+      detail: t('command.setting.audit'),
+      keywords: 'audit history undo',
+    },
+    {
+      id: 'usage',
+      route: '/settings/usage',
+      title: t('settings.usage.title'),
+      detail: t('command.setting.usage'),
+      keywords: 'usage token',
+    },
+  ];
 }
 
 /**
@@ -276,7 +385,7 @@ export function detectMobileEvent(
     const watchingNeedsYou =
       !view.activeTaskId && (view.screen === 'needs-you' || view.screen === 'today');
     const watchingSameTask =
-      (approval.taskId === 'assistant' && !view.activeTaskId && view.screen === 'chat') ||
+      (isConversationApproval(approval) && !view.activeTaskId && view.screen === 'chat') ||
       (view.activeTaskId !== undefined && view.activeTaskId === approval.taskId);
     if (watchingNeedsYou || watchingSameTask) continue;
     return {

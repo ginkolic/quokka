@@ -67,7 +67,8 @@ export interface ComposerPrefillAttachment {
 
 /** A draft handed to the Conversation composer from elsewhere, with optional context, refs and attachments. */
 export interface AssistantPrefill {
-  text: string;
+  /** Omitted when only attaching an `about` reference, so an unsent draft in Chat stays intact. */
+  text?: string;
   about?: ChatAbout;
   refs?: ChatRefs;
   attachments?: ComposerPrefillAttachment[];
@@ -102,6 +103,14 @@ export function onComposerAbout(listener: (about: ChatAbout) => void): () => voi
 export function offerComposerAbout(about: ChatAbout): boolean {
   for (const listener of aboutListeners) listener(about);
   return aboutListeners.size > 0;
+}
+
+/**
+ * Queue a reference for Conversation when it is not currently active, preserving any unsent
+ * draft text/refs/attachments already typed in the Conversation composer.
+ */
+export function setAssistantAbout(about: ChatAbout): void {
+  prefill = prefill ? { ...prefill, about } : { about };
 }
 
 /**

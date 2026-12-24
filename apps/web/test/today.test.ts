@@ -320,21 +320,6 @@ describe('Phase 2 Today page, states, settle guard, and badge rules', () => {
     appMod = await loadWebModule<AppModule>('/src/app.tsx');
   });
 
-  test('parsePreviewGitStat extracts command, totals, and proportional file diff bars', () => {
-    const push = makePushApproval();
-    const stat = approvalMod.parsePreviewGitStat(push.preview);
-    assert.ok(stat);
-    assert.equal(stat.command, 'git push origin fix-ci');
-    assert.equal(stat.totalAdded, 42);
-    assert.equal(stat.totalRemoved, 11);
-    assert.equal(stat.files.length, 3);
-    assert.equal(stat.files[0]?.path, 'src/date.test.ts');
-    assert.ok((stat.files[0]?.addPx ?? 0) > 0);
-    assert.ok((stat.files[0]?.removePx ?? 0) > 0);
-
-    assert.equal(approvalMod.parsePreviewGitStat('echo hello'), undefined);
-  });
-
   test('resolveTodayMode distinguishes signed-out, loading, setup, first-day, quiet, and active', () => {
     const base = makeSeededState();
     assert.equal(
@@ -368,7 +353,7 @@ describe('Phase 2 Today page, states, settle guard, and badge rules', () => {
     assert.equal(todayMod.resolveTodayMode(freshSetup, true), 'first-day');
   });
 
-  test('renders Many state: expanded first approval, max 3 collapsed rows + "还有 3 件", right column, and phone hero card without direct approve', () => {
+  test('renders Many state: expanded first approval, every other approval and GitHub rows in one column, and phone hero card without direct approve', () => {
     const state = makeSeededState();
     const html = renderToStaticMarkup(
       createElement(todayMod.TodayPage, {
@@ -377,7 +362,7 @@ describe('Phase 2 Today page, states, settle guard, and badge rules', () => {
       }),
     );
 
-    // Desktop headline & expanded push approval with diff stat
+    // Phone headline & expanded push approval with diff stat
     assert.ok(html.includes(t('today.headline', { count: 7 })));
     assert.ok(html.includes('推送分支 fix-ci 到 origin'));
     assert.ok(html.includes('git push origin fix-ci'));
@@ -388,17 +373,14 @@ describe('Phase 2 Today page, states, settle guard, and badge rules', () => {
     assert.ok(html.includes(t('approval.moreWays')));
     assert.ok(html.includes(t('approval.askQuestion')));
 
-    // Collapsed list: 6 remaining items -> 3 visible + "还有 3 件"
+    // The other approval and all five GitHub notices are listed; nothing is folded yet.
     assert.ok(html.includes('在 #118 发表评论'));
     assert.ok(html.includes(t('today.viewAndDecide')));
     assert.ok(html.includes(t('approval.irreversible')));
     assert.ok(html.includes(t('needsYou.fixCi')));
     assert.ok(html.includes(t('needsYou.askAssistant')));
-    assert.ok(html.includes(t('today.moreItems', { count: 3 })));
-    assert.ok(
-      !html.includes('更新贡献指南'),
-      'items beyond 3 should stay folded behind "还有 N 件"',
-    );
+    assert.ok(html.includes(t('today.waitingApproval')));
+    assert.ok(html.includes('更新贡献指南'));
 
     // Since you left + failed routine with 立即运行 + answered chat
     assert.ok(html.includes(t('today.sinceLeft')));
@@ -407,7 +389,7 @@ describe('Phase 2 Today page, states, settle guard, and badge rules', () => {
     assert.ok(html.includes(t('routines.runNow')));
     assert.ok(html.includes('先用 sqlite-vec'));
 
-    // Right column: In progress with 3 steps, Earlier today
+    // Same column: In progress with 3 steps, Earlier today
     assert.ok(html.includes(t('today.inProgress')));
     assert.ok(html.includes('调研三种本地向量数据库'));
     assert.ok(html.includes('选定 3 种方案'));
@@ -421,6 +403,37 @@ describe('Phase 2 Today page, states, settle guard, and badge rules', () => {
     assert.ok(phoneSectionMatch);
     assert.ok(phoneSectionMatch[0].includes(t('today.viewAndDecide')));
     assert.ok(!phoneSectionMatch[0].includes(t('approval.approveOnce')));
+  });
+
+  test('folds GitHub notices past five, never what waits for a decision', () => {
+    const seeded = makeSeededState();
+    const github = seeded.items!.find((item) => item.source === 'github')!;
+    const approval = seeded.items!.find((item) => item.kind === 'approval')!;
+    const state = makeSeededState({
+      items: [
+        approval,
+        ...Array.from({ length: 7 }, (_, i) => ({
+          ...github,
+          id: `gh-${i}`,
+          title: `通知 ${i}`,
+        })),
+        ...Array.from({ length: 6 }, (_, i) => ({
+          id: `q-${i}`,
+          kind: 'question' as const,
+          title: `提问 ${i}`,
+          why: '等你回答',
+          createdAt: github.createdAt,
+        })),
+      ],
+    });
+    const html = renderToStaticMarkup(
+      createElement(todayMod.TodayPage, { state, nowOverride: FIXED_NOW }),
+    );
+    const desktop = html.slice(html.indexOf('id="today-approvals"'));
+    for (let i = 0; i < 6; i++) assert.ok(desktop.includes(`提问 ${i}`));
+    assert.ok(desktop.includes('通知 4'));
+    assert.ok(!desktop.includes('通知 5'));
+    assert.ok(desktop.includes(t('today.moreItems', { count: 2 })));
   });
 
   test('renders Quiet state with calm hero card and Today results', () => {
@@ -1088,8 +1101,8 @@ describe('Phase 2 Today page, states, settle guard, and badge rules', () => {
       }),
     );
 
-    const asideMatch = html.match(/id="today-active-side"[\s\S]*?<\/section>/);
-    assert.ok(asideMatch, 'expected desktop right-column RunningTasksSection');
+    const asideMatch = html.match(/id="today-active"[\s\S]*?<\/section>/);
+    assert.ok(asideMatch, 'expected desktop RunningTasksSection');
     const aside = asideMatch[0];
 
     // Primary task shows 2 compacted done steps (no raw `File ` prefix) + 1 live working ring row.

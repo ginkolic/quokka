@@ -176,6 +176,7 @@ export function PhoneReportModal({
   now,
   onClose,
   onOpenSettings,
+  onNavigateAway,
 }: {
   routine: Routine;
   /** The run to show; the newest one without it. */
@@ -183,6 +184,7 @@ export function PhoneReportModal({
   now: number;
   onClose: () => void;
   onOpenSettings?: () => void;
+  onNavigateAway?: () => void;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -329,7 +331,8 @@ export function PhoneReportModal({
     if (!trimmed || !client || sending || offline) return;
     if (!canChat) {
       onClose();
-      router.push('/settings/assistant');
+      onNavigateAway?.();
+      router.push({ pathname: '/settings/assistant', params: { from: 'routines' } });
       return;
     }
     setSending(true);
@@ -433,209 +436,220 @@ export function PhoneReportModal({
         style={[styles.flex1, { backgroundColor: theme.color['surface.grouped'] }]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <ScrollView
-          ref={reportScrollRef}
-          style={styles.flex1}
-          contentContainerStyle={{
-            paddingHorizontal: theme.space['4'],
-            paddingTop: theme.space['3'],
-            paddingBottom: theme.space['6'],
-            gap: theme.space['6'],
-          }}
-          keyboardShouldPersistTaps="handled"
-          onLayout={(ev) => {
-            reportMetricsRef.current.viewportHeight = ev.nativeEvent.layout.height;
-            syncReportAway();
-          }}
-          onContentSizeChange={(_w, h) => {
-            reportMetricsRef.current.contentHeight = h;
-            syncReportAway();
-          }}
-          onScroll={(ev) => {
-            const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
-            reportMetricsRef.current = {
-              y: contentOffset.y,
-              contentHeight: contentSize.height,
-              viewportHeight: layoutMeasurement.height,
-            };
-            syncReportAway();
-          }}
-          scrollEventThrottle={16}
-          keyboardDismissMode={KEYBOARD_DISMISS_MODE}
-        >
-          <View style={{ paddingHorizontal: theme.space['1'], gap: theme.space['2'] }}>
-            <Text
-              style={[
-                textStyle(theme, 'secondary', 'regular'),
-                { color: theme.color['text.secondary'] },
-              ]}
-            >
-              {activeWhen
-                ? t('routines.p5.reportBreadcrumbWithWhen', {
-                    title: routine.title,
-                    when: activeWhen,
-                  })
-                : t('routines.p5.reportBreadcrumb', { title: routine.title })}
-            </Text>
-            <Text
-              selectable
-              style={[
-                textStyle(theme, 'display', 'semibold'),
-                { color: theme.color['text.primary'] },
-              ]}
-            >
-              {displayHeadline}
-            </Text>
-          </View>
+        <View style={styles.flex1}>
+          <ScrollView
+            ref={reportScrollRef}
+            style={styles.flex1}
+            contentContainerStyle={{
+              paddingHorizontal: theme.space['4'],
+              paddingTop: theme.space['3'],
+              paddingBottom: theme.space['6'],
+              gap: theme.space['6'],
+            }}
+            keyboardShouldPersistTaps="handled"
+            onLayout={(ev) => {
+              reportMetricsRef.current.viewportHeight = ev.nativeEvent.layout.height;
+              syncReportAway();
+            }}
+            onContentSizeChange={(_w, h) => {
+              reportMetricsRef.current.contentHeight = h;
+              syncReportAway();
+            }}
+            onScroll={(ev) => {
+              const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
+              reportMetricsRef.current = {
+                y: contentOffset.y,
+                contentHeight: contentSize.height,
+                viewportHeight: layoutMeasurement.height,
+              };
+              syncReportAway();
+            }}
+            scrollEventThrottle={16}
+            keyboardDismissMode={KEYBOARD_DISMISS_MODE}
+          >
+            <View style={{ paddingHorizontal: theme.space['1'], gap: theme.space['2'] }}>
+              <Text
+                style={[
+                  textStyle(theme, 'secondary', 'regular'),
+                  { color: theme.color['text.secondary'] },
+                ]}
+              >
+                {activeWhen
+                  ? t('routines.p5.reportBreadcrumbWithWhen', {
+                      title: routine.title,
+                      when: activeWhen,
+                    })
+                  : t('routines.p5.reportBreadcrumb', { title: routine.title })}
+              </Text>
+              <Text
+                selectable
+                style={[
+                  textStyle(theme, 'display', 'semibold'),
+                  { color: theme.color['text.primary'] },
+                ]}
+              >
+                {displayHeadline}
+              </Text>
+            </View>
 
-          {!activeRun && fetchedSummaries === undefined ? (
-            <SkeletonRows count={3} />
-          ) : !activeRun ? (
-            <Text
-              style={[
-                textStyle(theme, 'body', 'regular'),
-                { color: theme.color['text.secondary'], paddingHorizontal: theme.space['1'] },
-              ]}
-            >
-              {t('routines.p5.reportNoResult')}
-            </Text>
-          ) : failed ? (
-            <View
-              style={{
-                borderRadius: theme.radius.card,
-                backgroundColor: theme.color['surface.card'],
-                padding: theme.space['4'],
-                gap: theme.space['3'],
-              }}
-            >
-              <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
-                <XCircle size={16} color={theme.color['status.failed']} />
-                <Text
-                  style={[
-                    textStyle(theme, 'body', 'regular'),
-                    styles.flex1,
-                    { color: theme.color['status.failed'] },
-                  ]}
-                >
-                  {activeRun.result}
-                </Text>
-              </View>
-              {!offline && (
-                <View style={styles.selfStart}>
-                  <Button
-                    variant="secondary"
-                    loading={runningNow || Boolean(routine.running)}
-                    loadingLabel={t('routines.running')}
-                    onPress={() => {
-                      if (!client) return;
-                      setRunningNow(true);
-                      void client.runRoutine(routine.id).then((res) => {
-                        setRunningNow(false);
-                        setSendError(errorMessage(res));
-                      });
-                    }}
+            {!activeRun && fetchedSummaries === undefined ? (
+              <SkeletonRows count={3} />
+            ) : !activeRun ? (
+              <Text
+                style={[
+                  textStyle(theme, 'body', 'regular'),
+                  { color: theme.color['text.secondary'], paddingHorizontal: theme.space['1'] },
+                ]}
+              >
+                {t('routines.p5.reportNoResult')}
+              </Text>
+            ) : failed ? (
+              <View
+                style={{
+                  borderRadius: theme.radius.card,
+                  backgroundColor: theme.color['surface.card'],
+                  padding: theme.space['4'],
+                  gap: theme.space['3'],
+                }}
+              >
+                <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
+                  <XCircle size={16} color={theme.color['status.failed']} />
+                  <Text
+                    style={[
+                      textStyle(theme, 'body', 'regular'),
+                      styles.flex1,
+                      { color: theme.color['status.failed'] },
+                    ]}
                   >
-                    {t('routines.runNow')}
-                  </Button>
+                    {activeRun.result}
+                  </Text>
                 </View>
-              )}
-            </View>
-          ) : reportBody ? (
-            <View
-              style={{
-                borderRadius: theme.radius.card,
-                backgroundColor: theme.color['surface.card'],
-                padding: theme.space['4'],
-                minWidth: 0,
-                overflow: 'hidden',
-              }}
-            >
-              <Markdown>{reportBody}</Markdown>
-            </View>
-          ) : null}
+                {!offline && (
+                  <View style={styles.selfStart}>
+                    <Button
+                      variant="secondary"
+                      loading={runningNow || Boolean(routine.running)}
+                      loadingLabel={t('routines.running')}
+                      onPress={() => {
+                        if (!client) return;
+                        setRunningNow(true);
+                        void client.runRoutine(routine.id).then((res) => {
+                          setRunningNow(false);
+                          setSendError(errorMessage(res));
+                        });
+                      }}
+                    >
+                      {t('routines.runNow')}
+                    </Button>
+                  </View>
+                )}
+              </View>
+            ) : reportBody ? (
+              <View
+                style={{
+                  borderRadius: theme.radius.card,
+                  backgroundColor: theme.color['surface.card'],
+                  padding: theme.space['4'],
+                  minWidth: 0,
+                  overflow: 'hidden',
+                }}
+              >
+                <Markdown>{reportBody}</Markdown>
+              </View>
+            ) : null}
 
-          {(messages.length > 0 ||
-            (state.assistant?.replying && messages.at(-1)?.role === 'user')) && (
-            <View style={{ gap: theme.space['3'] }}>
-              {messages.map((msg) => {
-                if (msg.role === 'user') {
+            {(messages.length > 0 ||
+              (state.assistant?.replying && messages.at(-1)?.role === 'user')) && (
+              <View style={{ gap: theme.space['3'] }}>
+                {messages.map((msg) => {
+                  if (msg.role === 'user') {
+                    return (
+                      <View
+                        key={msg.id}
+                        style={{
+                          alignSelf: 'flex-end',
+                          maxWidth: '85%',
+                          borderRadius: theme.radius.sheet,
+                          backgroundColor: theme.color['accent.soft'],
+                          paddingHorizontal: theme.space['4'],
+                          paddingVertical: theme.space['3'],
+                        }}
+                      >
+                        <Text
+                          selectable
+                          style={[
+                            textStyle(theme, 'body', 'regular'),
+                            { color: theme.color['text.primary'] },
+                          ]}
+                        >
+                          {msg.text}
+                        </Text>
+                      </View>
+                    );
+                  }
+                  const updatedRoutine = msg.activity?.some(
+                    (a) => a.tool === 'update_routine' && a.status === 'done',
+                  );
                   return (
                     <View
                       key={msg.id}
-                      style={{
-                        alignSelf: 'flex-end',
-                        maxWidth: '85%',
-                        borderRadius: theme.radius.sheet,
-                        backgroundColor: theme.color['accent.soft'],
-                        paddingHorizontal: theme.space['4'],
-                        paddingVertical: theme.space['3'],
-                      }}
+                      style={{ gap: theme.space['2'], paddingHorizontal: theme.space['1'] }}
                     >
-                      <Text
-                        selectable
-                        style={[
-                          textStyle(theme, 'body', 'regular'),
-                          { color: theme.color['text.primary'] },
-                        ]}
-                      >
-                        {msg.text}
-                      </Text>
+                      <Markdown>{msg.text}</Markdown>
+                      {updatedRoutine && (
+                        <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
+                          <Check size={16} color={theme.color['status.done']} />
+                          <Text
+                            style={[
+                              textStyle(theme, 'secondary', 'regular'),
+                              { color: theme.color['text.secondary'] },
+                            ]}
+                          >
+                            {t('routines.p5.assistantUpdatedRoutine', { title: routine.title })}
+                          </Text>
+                        </View>
+                      )}
                     </View>
                   );
-                }
-                const updatedRoutine = msg.activity?.some(
-                  (a) => a.tool === 'update_routine' && a.status === 'done',
-                );
-                return (
-                  <View
-                    key={msg.id}
-                    style={{ gap: theme.space['2'], paddingHorizontal: theme.space['1'] }}
-                  >
-                    <Markdown>{msg.text}</Markdown>
-                    {updatedRoutine && (
-                      <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
-                        <Check size={16} color={theme.color['status.done']} />
-                        <Text
-                          style={[
-                            textStyle(theme, 'secondary', 'regular'),
-                            { color: theme.color['text.secondary'] },
-                          ]}
-                        >
-                          {t('routines.p5.assistantUpdatedRoutine', { title: routine.title })}
-                        </Text>
+                })}
+                {reportReplying && (
+                  <View style={{ gap: theme.space['2'], paddingHorizontal: theme.space['1'] }}>
+                    {state.assistant?.draft ? (
+                      <View style={{ gap: theme.space['1'] }}>
+                        <Markdown streaming>{state.assistant.draft}</Markdown>
+                        {!offline &&
+                          (reportLivePhase.hasRunningTool ? (
+                            <ConversationLiveIndicator
+                              phase={reportLivePhase}
+                              since={reportReplyStartedAt}
+                            />
+                          ) : (
+                            <StreamingCaret />
+                          ))}
                       </View>
+                    ) : (
+                      !offline && (
+                        <ConversationLiveIndicator
+                          phase={reportLivePhase}
+                          since={reportReplyStartedAt}
+                        />
+                      )
                     )}
                   </View>
-                );
-              })}
-              {reportReplying && (
-                <View style={{ gap: theme.space['2'], paddingHorizontal: theme.space['1'] }}>
-                  {state.assistant?.draft ? (
-                    <View style={{ gap: theme.space['1'] }}>
-                      <Markdown streaming>{state.assistant.draft}</Markdown>
-                      {!offline &&
-                        (reportLivePhase.hasRunningTool ? (
-                          <ConversationLiveIndicator
-                            phase={reportLivePhase}
-                            since={reportReplyStartedAt}
-                          />
-                        ) : (
-                          <StreamingCaret />
-                        ))}
-                    </View>
-                  ) : (
-                    !offline && (
-                      <ConversationLiveIndicator
-                        phase={reportLivePhase}
-                        since={reportReplyStartedAt}
-                      />
-                    )
-                  )}
-                </View>
-              )}
-            </View>
-          )}
-        </ScrollView>
+                )}
+              </View>
+            )}
+          </ScrollView>
+
+          <ScrollToBottomButton
+            visible={reportAway && (messages.length > 0 || reportReplying)}
+            onPress={() =>
+              reportScrollRef.current?.scrollToEnd({
+                animated: shouldAnimateScroll(true, reducedMotion),
+              })
+            }
+          />
+        </View>
 
         {/* Bottom report composer */}
         <View
@@ -646,14 +660,6 @@ export function PhoneReportModal({
             gap: theme.space['2'],
           }}
         >
-          <ScrollToBottomButton
-            visible={reportAway && (messages.length > 0 || reportReplying)}
-            onPress={() =>
-              reportScrollRef.current?.scrollToEnd({
-                animated: shouldAnimateScroll(true, reducedMotion),
-              })
-            }
-          />
           <Alert message={sendError} />
           <View
             style={{

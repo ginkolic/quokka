@@ -7,8 +7,16 @@
 import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { ListBullets } from 'phosphor-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import {
+  BackHandler,
+  Keyboard,
+  Pressable,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   interpolate,
@@ -21,6 +29,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { AssistantPane } from '../../src/components/assistant-pane.tsx';
 import { LivingQuokkaHeader, MobileLeftDesk } from '../../src/components/thumb-nav.tsx';
+import { leftDeskPanOffsets } from '../../src/lib/gestures.ts';
 import { parseHomePageParam } from '../../src/lib/mobile-events.ts';
 import { useMobileNav } from '../../src/state/mobile-nav.tsx';
 import { useTheme } from '../../src/theme/index.tsx';
@@ -33,11 +42,13 @@ export default function MobileHomeScreen() {
   const router = useRouter();
   const reducedMotion = useReducedMotion();
   const { width: windowWidth } = useWindowDimensions();
-  const { setActivePage } = useMobileNav();
+  const { setActivePage, deskPanRef } = useMobileNav();
   const params = useLocalSearchParams<{ page?: string; approval?: string }>();
 
   const deskWidth = Math.min(DESK_MAX_WIDTH, Math.round(windowWidth * DESK_WIDTH_RATIO));
   const [deskOpen, setDeskOpen] = useState(false);
+  const [outlineAvailable, setOutlineAvailable] = useState(false);
+  const [openOutlineSignal, setOpenOutlineSignal] = useState(0);
   const progress = useSharedValue(0);
   const startProgress = useSharedValue(0);
 
@@ -80,7 +91,18 @@ export default function MobileHomeScreen() {
     animateTo(false);
   }, [animateTo]);
 
+  // Android hardware back closes the open Left Desk instead of exiting the app.
+  useEffect(() => {
+    if (!deskOpen) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      closeDesk();
+      return true;
+    });
+    return () => sub.remove();
+  }, [deskOpen, closeDesk]);
+
   const pan = useMemo(() => {
+    const offsets = leftDeskPanOffsets(deskOpen);
     const syncState = (nextOpen: boolean) => {
       if (nextOpen) {
         Keyboard.dismiss();
@@ -89,8 +111,10 @@ export default function MobileHomeScreen() {
       setDeskOpen(nextOpen);
     };
     return Gesture.Pan()
-      .activeOffsetX([-16, 16])
-      .failOffsetY([-12, 12])
+      .withRef(deskPanRef)
+      .activeOffsetX(offsets.activeOffsetX)
+      .failOffsetX(offsets.failOffsetX)
+      .failOffsetY(offsets.failOffsetY)
       .onBegin(() => {
         startProgress.value = progress.value;
       })
@@ -109,7 +133,15 @@ export default function MobileHomeScreen() {
         }
         runOnJS(syncState)(shouldOpen);
       });
-  }, [deskWidth, progress, reducedMotion, startProgress, theme.easing.standard]);
+  }, [
+    deskOpen,
+    deskPanRef,
+    deskWidth,
+    progress,
+    reducedMotion,
+    startProgress,
+    theme.easing.standard,
+  ]);
 
   const deskStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: interpolate(progress.value, [0, 1], [-24, 0]) }],
@@ -151,9 +183,38 @@ export default function MobileHomeScreen() {
         <Animated.View
           style={[styles.stage, stageStyle, { backgroundColor: theme.color['surface.page'] }]}
         >
-          <LivingQuokkaHeader onOpenDesk={openDesk} />
+          <LivingQuokkaHeader
+            onOpenDesk={openDesk}
+            trailing={
+              outlineAvailable ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('chat.outline.title')}
+                  onPress={() => {
+                    void Haptics.selectionAsync().catch(() => {});
+                    setOpenOutlineSignal((n) => n + 1);
+                  }}
+                  style={({ pressed }) => [
+                    styles.headerIconBtn,
+                    {
+                      width: theme.size.touch,
+                      height: theme.size.touch,
+                      borderRadius: theme.radius.full,
+                      backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
+                    },
+                  ]}
+                >
+                  <ListBullets size={20} color={theme.color['text.secondary']} />
+                </Pressable>
+              ) : undefined
+            }
+          />
           <View style={styles.flex1}>
-            <AssistantPane standalone />
+            <AssistantPane
+              standalone
+              onOutlineAvailableChange={setOutlineAvailable}
+              openOutlineSignal={openOutlineSignal}
+            />
           </View>
 
           {deskOpen && (
@@ -197,5 +258,9 @@ const styles = StyleSheet.create({
     flex: 1,
     zIndex: 2,
     overflow: 'hidden',
+  },
+  headerIconBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

@@ -566,6 +566,8 @@ export function AssistantComposer({
               minHeight: theme.size.touch + theme.space['2'],
               backgroundColor: boxBg,
               borderRadius: theme.radius.sheet,
+              borderWidth: surface === 'card' ? StyleSheet.hairlineWidth : 0,
+              borderColor: surface === 'card' ? theme.color.line : 'transparent',
               padding: theme.space['1'],
               gap: theme.space['1'],
             },

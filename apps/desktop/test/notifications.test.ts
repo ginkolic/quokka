@@ -148,11 +148,56 @@ test('desktop notifications fire for decisions in both event orders and distingu
   assert.equal(notifications.length, 2);
   assert.equal(notifications[1]?.title, t('notify.confirmTitle', { what: commentApproval.what }));
   assert.match(notifications[1]?.body ?? '', /撤不回/);
-  assert.equal(notifications[1]?.route, '/today?approval=apr-comment-42');
+  // Watched main-conversation assistant approvals open /chat (and suppress when Chat is focused).
+  assert.equal(notifications[1]?.route, '/chat');
+
+  // Unwatched routine approvals belong in Needs you, never Conversation, so they route to /today.
+  const routineApproval = makeApproval({
+    id: 'apr-routine-7',
+    taskId: 'assistant',
+    runtime: 'pi',
+    routineId: 'rt-daily',
+    routineTitle: '每日巡检',
+    expiresAt: '2026-12-01T08:19:00Z',
+    reasonCode: 'proposal_unwatched',
+    what: '开始任务「自动修复」',
+    why: '无人值守任务，默认需要确认',
+  });
+  tracker.applyEvent({
+    seq: 5,
+    at: routineApproval.createdAt,
+    data: {
+      type: 'needs-you.added',
+      item: {
+        id: 'approval:apr-routine-7',
+        kind: 'approval',
+        title: routineApproval.what,
+        why: routineApproval.why,
+        approvalId: routineApproval.id,
+        taskId: 'assistant',
+        createdAt: routineApproval.createdAt,
+      },
+    },
+  });
+  tracker.applyEvent({
+    seq: 6,
+    at: routineApproval.createdAt,
+    data: { type: 'approval.updated', approval: routineApproval },
+  });
+  assert.equal(notifications.length, 3);
+  assert.equal(notifications[2]?.route, '/today?approval=apr-routine-7');
+  assert.equal(
+    shouldSuppressDesktopNotification('http://127.0.0.1:4747/chat', notifications[2]!.route, true),
+    false,
+  );
+  assert.equal(
+    shouldSuppressDesktopNotification('http://127.0.0.1:4747/chat', notifications[1]!.route, true),
+    true,
+  );
 
   // Question items also require a decision and open /today.
   tracker.applyEvent({
-    seq: 5,
+    seq: 7,
     at: '2026-12-01T08:06:00Z',
     data: {
       type: 'needs-you.added',
@@ -165,17 +210,17 @@ test('desktop notifications fire for decisions in both event orders and distingu
       },
     },
   });
-  assert.equal(notifications.length, 3);
-  assert.equal(notifications[2]?.kind, 'question');
-  assert.equal(notifications[2]?.route, '/today');
+  assert.equal(notifications.length, 4);
+  assert.equal(notifications[3]?.kind, 'question');
+  assert.equal(notifications[3]?.route, '/today');
 
   // Subsequent updates to an already-notified approval never double-notify.
   tracker.applyEvent({
-    seq: 6,
+    seq: 8,
     at: '2026-12-01T08:07:00Z',
     data: { type: 'approval.updated', approval: { ...pushApproval, state: 'approved' } },
   });
-  assert.equal(notifications.length, 3);
+  assert.equal(notifications.length, 4);
 });
 
 test('desktop notifications never fire for reports, event feeds, finished/failed tasks, or settled approvals', () => {

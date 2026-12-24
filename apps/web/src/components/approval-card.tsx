@@ -1,15 +1,17 @@
-// The approval card (DESIGN 3, Today redesign §5.1): optional needs-you band (task title or
-// confirm-floor header + runtime and elapsed time), title with reversible/irreversible mark, one
-// line with where and why, worker summary when known, structured git-stat or exact preview, and
+// The approval card (DESIGN 3): title, effect marks right under it, one line with where and why,
+// worker summary when known, structured push or exact preview, who asked and since when, and
 // answers guarded by useSettle so rapid clicks never trigger a newly revealed action.
 import {
+  approvalAnswerLabel,
   approvalPreviewMeta,
   approvalReplyToView,
   cardQuestionThread,
   decideApproval,
   duration,
   type ConversationState,
+  parsePushPreview,
   parsePushRepos,
+  type PushPreview,
   approvalRuntimeLabel,
 } from '@quokka/client-core';
 import type { Approval, ApprovalAnswer } from '@quokka/protocol';
@@ -26,7 +28,7 @@ import {
   XCircle,
 } from '@phosphor-icons/react';
 import { useEffect, useId, useState } from 'react';
-import { taskPath } from '../lib/router.ts';
+import { placeOf, taskPath } from '../lib/router.ts';
 import { removeSettledCard } from '../lib/settled-cards.ts';
 import { useShell } from '../lib/shell-context.ts';
 import { relativeTime } from '../lib/time.ts';
@@ -40,70 +42,6 @@ import {
   useSettle,
   type SettleGuard,
 } from './ui.tsx';
-
-export interface ParsedPreviewFile {
-  path: string;
-  added: number;
-  removed: number;
-  addPx: number;
-  removePx: number;
-}
-
-export interface ParsedPreviewStat {
-  command: string;
-  totalAdded: number;
-  totalRemoved: number;
-  files: ParsedPreviewFile[];
-}
-
-/**
- * Parse a git-push preview that contains a command line followed by `git diff --stat` rows
- * so desktop Today and mobile Decision can render proportional diff bars (Today redesign §5.1).
- */
-export function parsePreviewGitStat(preview: string): ParsedPreviewStat | undefined {
-  const lines = preview
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length < 3) return undefined;
-  const command = lines[0]!;
-  const summaryLine = lines.at(-1)!;
-  const summaryMatch = summaryLine.match(
-    /(\d+)\s+files?\s+changed(?:,\s+(\d+)\s+insertions?\(\+\))?(?:,\s+(\d+)\s+deletions?\(-\))?/,
-  );
-  if (!summaryMatch) return undefined;
-
-  const rawFiles: { path: string; total: number; plus: number; minus: number }[] = [];
-  for (const line of lines.slice(1, -1)) {
-    const m = line.match(/^(.+?)\s*\|\s*(\d+)\s*([+-]*)$/);
-    if (!m) return undefined;
-    const bar = m[3] ?? '';
-    rawFiles.push({
-      path: m[1]!.trim(),
-      total: Number(m[2]),
-      plus: (bar.match(/\+/g) ?? []).length,
-      minus: (bar.match(/-/g) ?? []).length,
-    });
-  }
-  if (rawFiles.length === 0) return undefined;
-
-  const totalAdded = Number(summaryMatch[2] ?? 0);
-  const totalRemoved = Number(summaryMatch[3] ?? 0);
-  const maxChanges = Math.max(1, ...rawFiles.map((f) => f.total));
-
-  const files: ParsedPreviewFile[] = rawFiles.map((f) => {
-    const marks = f.plus + f.minus;
-    const added = marks > 0 ? Math.round((f.total * f.plus) / marks) : f.total;
-    const removed = Math.max(0, f.total - added);
-    const barTotal = Math.max(12, Math.round((f.total / maxChanges) * 68));
-    const addPx =
-      added > 0 ? Math.max(6, Math.round((added / Math.max(1, f.total)) * barTotal)) : 0;
-    const removePx = removed > 0 ? Math.max(6, barTotal - addPx) : 0;
-    return { path: f.path, added, removed, addPx, removePx };
-  });
-
-  return { command, totalAdded, totalRemoved, files };
-}
 
 export function floorKind(approval: Approval): string {
   if (approval.effect === 'sends-as-user') return t('approval.floor.sendsAsUser');
@@ -131,7 +69,7 @@ export function ApprovalPreviewContent({
   resetKey,
 }: {
   text: string;
-  tone: 'prose' | 'code' | 'bubble-accent' | 'bubble-sunken';
+  tone: 'code' | 'quote' | 'reading' | 'bubble-accent' | 'bubble-sunken';
   ariaLabel?: string | undefined;
   maxLines?: number | undefined;
   maxChars?: number | undefined;
@@ -157,15 +95,17 @@ export function ApprovalPreviewContent({
       ? 'rounded-sheet bg-accent-soft px-4 py-3 text-body text-text-primary whitespace-pre-wrap [overflow-wrap:anywhere]'
       : tone === 'bubble-sunken'
         ? 'rounded-sheet bg-surface-sunken px-4 py-3 text-body text-text-primary whitespace-pre-wrap [overflow-wrap:anywhere]'
-        : tone === 'prose'
-          ? 'rounded-row bg-surface-sunken px-4 py-3 font-sans text-body text-text-primary whitespace-pre-wrap break-words'
-          : 'rounded-row bg-surface-sunken px-4 py-3 font-mono text-secondary text-text-primary whitespace-pre-wrap break-words';
+        : tone === 'quote'
+          ? 'text-secondary text-text-secondary whitespace-pre-wrap [overflow-wrap:anywhere]'
+          : tone === 'reading'
+            ? 'text-reading text-text-primary whitespace-pre-wrap [overflow-wrap:anywhere]'
+            : 'rounded-row bg-surface-sunken px-4 py-3 font-mono text-secondary text-text-primary whitespace-pre-wrap break-words';
 
   const scrollClass = expanded ? ' max-h-96 overflow-auto' : ' overflow-x-auto';
 
   return (
     <div className="flex flex-col gap-1">
-      {tone === 'bubble-accent' || tone === 'bubble-sunken' ? (
+      {tone !== 'code' ? (
         <p
           tabIndex={ariaLabel ? 0 : undefined}
           role={ariaLabel ? 'region' : undefined}
@@ -207,24 +147,86 @@ export function ApprovalPreviewContent({
   );
 }
 
+/** What a push would send: the exact command, its commits, and every file with its change bar. */
+function PushPreviewView({ push }: { push: PushPreview }) {
+  return (
+    <div
+      tabIndex={0}
+      role="region"
+      aria-label={t('approval.previewLabel')}
+      className="flex flex-col font-mono text-secondary"
+    >
+      <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 pb-1">
+        <span className="break-all text-text-primary">{push.command}</span>
+        <span className="shrink-0 tabular-nums">
+          <span className="text-diff-added">+{push.totalAdded}</span>{' '}
+          <span className="text-diff-removed">−{push.totalRemoved}</span>
+        </span>
+      </div>
+      <PushCommits commits={push.commits} />
+      <ul
+        tabIndex={push.files.length > 6 ? 0 : undefined}
+        className="mt-2 flex max-h-64 flex-col divide-y divide-line overflow-y-auto border-y border-line"
+      >
+        {push.files.map((file) => (
+          <li key={file.path} className="flex min-h-10 items-center gap-4 text-text-secondary">
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{file.path}</span>
+            <DiffBar file={file} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The commits a push would send, one exact line each. */
+export function PushCommits({ commits }: { commits: readonly string[] }) {
+  if (commits.length === 0) return null;
+  return (
+    <ul
+      aria-label={t('approval.commitsLabel')}
+      tabIndex={commits.length > 6 ? 0 : undefined}
+      className="flex max-h-40 flex-col gap-1 overflow-y-auto font-mono text-secondary text-text-secondary"
+    >
+      {commits.map((commit) => (
+        <li key={commit} className="[overflow-wrap:anywhere]">
+          {commit}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** How much of a file was added and removed, relative to the most changed one. */
+export function DiffBar({ file }: { file: PushPreview['files'][number] }) {
+  return (
+    <span
+      role="img"
+      aria-label={t('today.diffBarAria', { added: file.added, removed: file.removed })}
+      className="flex h-2 w-18 shrink-0 justify-end gap-1"
+    >
+      {file.addPx > 0 && (
+        <span style={{ width: `${file.addPx}px` }} className="rounded-full bg-diff-added" />
+      )}
+      {file.removePx > 0 && (
+        <span style={{ width: `${file.removePx}px` }} className="rounded-full bg-diff-removed" />
+      )}
+    </span>
+  );
+}
+
 /** Fixed marks and words, never color alone (DESIGN 3, 5, 9). */
-function EffectMarks({
-  approval,
-  showFloorMark = true,
-}: {
-  approval: Approval;
-  showFloorMark?: boolean;
-}) {
+function EffectMarks({ approval }: { approval: Approval }) {
   return (
     <span className="flex flex-wrap items-center gap-2 text-secondary">
-      {showFloorMark && approval.confirmFloor && (
+      {approval.confirmFloor && (
         <span className="inline-flex items-center gap-1 rounded-mark border border-status-needs-you px-2 py-0.5 text-caption font-medium text-status-needs-you">
           <LockSimple aria-hidden size={16} />
           {t('approval.floorMark', { kind: floorKind(approval) })}
         </span>
       )}
       {approval.reversible ? (
-        <span className="inline-flex min-h-7.5 items-center gap-1 text-secondary text-text-secondary">
+        <span className="inline-flex min-h-7.5 items-center gap-1 text-secondary font-medium text-text-primary">
           <ArrowUUpLeft aria-hidden size={16} />
           {t('approval.reversible')}
         </span>
@@ -318,8 +320,6 @@ export interface ApprovalCardProps {
   standalone?: boolean;
   /** Shown on the asking task's own page, where naming and linking that task says nothing new. */
   onTaskPage?: boolean;
-  /** Show the Today top band with task/confirm-floor title and runtime/elapsed meta. */
-  showBand?: boolean;
   /** When offline, keep the preview readable and replace answers with a quiet lock note. */
   offline?: boolean;
   /** Optional shared settle guard from the parent screen to protect against layout-shift clicks. */
@@ -336,7 +336,6 @@ export function ApprovalCard({
   workerSummary,
   standalone = true,
   onTaskPage = false,
-  showBand = standalone && !onTaskPage,
   offline = false,
   settle: externalSettle,
   now: externalNow,
@@ -408,95 +407,41 @@ export function ApprovalCard({
   const canEdit = approval.editable && approval.confirmFloor;
   const runtimeLabel = approvalRuntimeLabel(approval);
   const age = approvalAgeLabel(approval.createdAt, now);
-  const bandMeta = age
-    ? t('today.approvalTaskMeta', { runtime: runtimeLabel, time: age })
-    : runtimeLabel;
-  const gitStat = !approval.editable ? parsePreviewGitStat(approval.preview) : undefined;
+  const push = !approval.editable ? parsePushPreview(approval.preview) : undefined;
   const pushRepos = approval.editable ? [] : parsePushRepos(approval.preview);
   const replyTo = approvalReplyToView(approval);
 
   return (
     <li
       className={
-        standalone
-          ? 'overflow-hidden rounded-card border bg-surface-card ' +
-            (approval.confirmFloor ? 'border-status-needs-you' : 'border-line')
-          : undefined
+        standalone ? 'overflow-hidden rounded-card border border-line bg-surface-card' : undefined
       }
     >
       <article aria-label={t('approval.card', { what: approval.what })} aria-busy={busy}>
-        {showBand && (
-          <div className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 bg-status-needs-you-soft px-6 py-2 text-secondary">
-            {approval.confirmFloor ? (
-              <>
-                <LockSimple aria-hidden size={16} className="shrink-0 text-status-needs-you" />
-                <span className="min-w-0 flex-1 line-clamp-1 font-semibold [overflow-wrap:anywhere] text-status-needs-you">
-                  {t('approval.floorMark', { kind: floorKind(approval) })}
-                </span>
-              </>
-            ) : (
-              <>
-                <span aria-hidden className="size-2 shrink-0 rounded-full bg-status-needs-you" />
-                {approval.taskId === 'assistant' ? (
-                  <span
-                    title={taskTitle}
-                    className="min-w-0 flex-1 line-clamp-1 font-semibold [overflow-wrap:anywhere] text-text-primary"
-                  >
-                    {taskTitle ?? t('assistant.cardFrom')}
-                  </span>
-                ) : (
-                  <a
-                    href={taskPath(approval.taskId)}
-                    title={taskTitle}
-                    onClick={(event) => {
-                      if (
-                        event.button !== 0 ||
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.shiftKey ||
-                        event.altKey
-                      )
-                        return;
-                      event.preventDefault();
-                      openTaskPanel(approval.taskId, 'today');
-                    }}
-                    className={`min-w-0 flex-1 line-clamp-1 font-semibold [overflow-wrap:anywhere] text-text-primary hover:underline ${touchAreaClass}`}
-                  >
-                    {taskTitle ?? approval.taskId.slice(0, 8)}
-                  </a>
-                )}
-              </>
-            )}
-            <span className="text-text-secondary">{bandMeta}</span>
-          </div>
-        )}
-
-        <div className={showBand ? 'flex flex-col gap-5 p-6' : 'flex flex-col gap-4 p-4'}>
+        <div className="flex flex-col gap-5 p-5 tablet:p-6">
           <div className="flex flex-col gap-4">
-            <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <h2 className="text-title font-semibold break-words text-text-primary">
-                  {approval.what}
-                </h2>
-                <div className="overflow-x-clip text-secondary text-text-secondary">
-                  <dl className="-ml-5 flex flex-wrap">
-                    <div className="min-w-0 pl-5">
-                      <dt className="sr-only">{t('approval.whereLabel')}</dt>
-                      <dd className="font-mono [overflow-wrap:anywhere]">{approval.where}</dd>
-                    </div>
-                    <div className="relative min-w-0 pl-5">
-                      <dt className="sr-only">{t('approval.whyLabel')}</dt>
-                      <dd className="break-words text-text-secondary">
-                        <span aria-hidden className="absolute left-2 text-text-muted">
-                          ·
-                        </span>
-                        {approval.why}
-                      </dd>
-                    </div>
-                  </dl>
-                </div>
+            <div className="flex min-w-0 flex-col gap-1">
+              <h2 className="text-title font-semibold break-words text-text-primary">
+                {approval.what}
+              </h2>
+              <EffectMarks approval={approval} />
+              <div className="overflow-x-clip text-secondary text-text-secondary">
+                <dl className="-ml-5 flex flex-wrap">
+                  <div className="min-w-0 pl-5">
+                    <dt className="sr-only">{t('approval.whereLabel')}</dt>
+                    <dd className="font-mono [overflow-wrap:anywhere]">{approval.where}</dd>
+                  </div>
+                  <div className="relative min-w-0 pl-5">
+                    <dt className="sr-only">{t('approval.whyLabel')}</dt>
+                    <dd className="break-words text-text-secondary">
+                      <span aria-hidden className="absolute left-2 text-text-muted">
+                        ·
+                      </span>
+                      {approval.why}
+                    </dd>
+                  </div>
+                </dl>
               </div>
-              <EffectMarks approval={approval} showFloorMark={!showBand} />
             </div>
 
             {workerSummary && (
@@ -514,12 +459,12 @@ export function ApprovalCard({
               <div
                 role="region"
                 aria-label={t('approval.replyToLabel')}
-                className="flex max-w-[85%] flex-col items-start gap-1 self-start"
+                className="flex flex-col border-l-2 border-line pl-3"
               >
-                <span className="pl-1 text-caption text-text-secondary">{replyTo.author}</span>
+                <span className="text-caption text-text-muted">{replyTo.author}</span>
                 <ApprovalPreviewContent
                   text={replyTo.text}
-                  tone="bubble-sunken"
+                  tone="quote"
                   maxLines={4}
                   maxChars={200}
                   resetKey={approval.id}
@@ -547,63 +492,16 @@ export function ApprovalCard({
                 />
                 {draftEmpty && <Alert message={t('approval.editEmpty')} />}
               </div>
-            ) : gitStat ? (
-              <div
-                tabIndex={0}
-                role="region"
-                aria-label={t('approval.previewLabel')}
-                className="flex flex-col gap-2 rounded-row bg-surface-sunken px-4 py-3 font-mono text-secondary"
-              >
-                <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 border-b border-line pb-2">
-                  <span className="break-all text-text-primary">{gitStat.command}</span>
-                  <span className="shrink-0 tabular-nums">
-                    <span className="text-diff-added">+{gitStat.totalAdded}</span>{' '}
-                    <span className="text-diff-removed">−{gitStat.totalRemoved}</span>
-                  </span>
-                </div>
-                <div
-                  tabIndex={gitStat.files.length > 6 ? 0 : undefined}
-                  className="flex max-h-64 flex-col gap-2 overflow-y-auto"
-                >
-                  {gitStat.files.map((file) => (
-                    <div
-                      key={file.path}
-                      className="flex items-center gap-4 text-caption text-text-secondary"
-                    >
-                      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{file.path}</span>
-                      <span
-                        role="img"
-                        aria-label={t('today.diffBarAria', {
-                          added: file.added,
-                          removed: file.removed,
-                        })}
-                        className="flex h-2 w-18 shrink-0 justify-end gap-1"
-                      >
-                        {file.addPx > 0 && (
-                          <span
-                            style={{ width: `${file.addPx}px` }}
-                            className="rounded-full bg-diff-added"
-                          />
-                        )}
-                        {file.removePx > 0 && (
-                          <span
-                            style={{ width: `${file.removePx}px` }}
-                            className="rounded-full bg-diff-removed"
-                          />
-                        )}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            ) : push ? (
+              <PushPreviewView push={push} />
             ) : replyTo && approval.confirmFloor ? (
-              <div className="flex max-w-[92%] flex-col items-end gap-1 self-end">
-                <span className="pr-1 text-caption text-text-secondary">
+              <div className="flex flex-col">
+                <span className="text-caption text-text-muted">
                   {t('today.approvalPreviewTarget')}
                 </span>
                 <ApprovalPreviewContent
                   text={approval.preview}
-                  tone="bubble-accent"
+                  tone="reading"
                   ariaLabel={t('approval.previewLabel')}
                   resetKey={approval.id}
                 />
@@ -639,48 +537,49 @@ export function ApprovalCard({
                  Editable content reads as prose (body face); the rest reads as code. */
               <ApprovalPreviewContent
                 text={approval.preview}
-                tone={approval.editable ? 'prose' : 'code'}
+                tone={approval.editable ? 'reading' : 'code'}
                 ariaLabel={t('approval.previewLabel')}
                 resetKey={approval.id}
               />
             )}
 
-            {!showBand && (
-              <p className="text-caption break-words text-text-muted [overflow-wrap:anywhere]">
-                {t('approval.fromLabel')}{' '}
-                {onTaskPage ? (
-                  runtimeLabel
-                ) : approval.taskId === 'assistant' ? (
-                  t('approval.from', {
-                    runtime: runtimeLabel,
-                    task: taskTitle ?? approval.taskId.slice(0, 8),
-                  })
-                ) : (
-                  <>
-                    {runtimeLabel}
-                    {' · '}
-                    <a
-                      href={taskPath(approval.taskId)}
-                      onClick={(event) => {
-                        if (
-                          event.button !== 0 ||
-                          event.metaKey ||
-                          event.ctrlKey ||
-                          event.shiftKey ||
-                          event.altKey
-                        )
-                          return;
-                        event.preventDefault();
-                        openTaskPanel(approval.taskId, 'today');
-                      }}
-                      className={`text-accent hover:underline ${touchAreaClass}`}
-                    >
-                      {taskTitle ?? approval.taskId.slice(0, 8)}
-                    </a>
-                  </>
-                )}
-              </p>
-            )}
+            <p className="text-caption break-words text-text-muted [overflow-wrap:anywhere]">
+              {t('approval.fromLabel')}{' '}
+              {onTaskPage ? (
+                runtimeLabel
+              ) : approval.taskId === 'assistant' ? (
+                t('approval.from', {
+                  runtime: runtimeLabel,
+                  task: taskTitle ?? approval.taskId.slice(0, 8),
+                })
+              ) : (
+                <>
+                  {runtimeLabel}
+                  {' · '}
+                  <a
+                    href={taskPath(approval.taskId)}
+                    onClick={(event) => {
+                      if (
+                        event.button !== 0 ||
+                        event.metaKey ||
+                        event.ctrlKey ||
+                        event.shiftKey ||
+                        event.altKey
+                      )
+                        return;
+                      event.preventDefault();
+                      const origin =
+                        typeof window !== 'undefined' ? placeOf(window.location.pathname) : 'today';
+                      openTaskPanel(approval.taskId, origin);
+                    }}
+                    className={`text-accent hover:underline ${touchAreaClass}`}
+                  >
+                    {taskTitle ?? approval.taskId.slice(0, 8)}
+                  </a>
+                </>
+              )}
+              {age && ` · ${age}`}
+            </p>
           </div>
 
           <div className="flex flex-col gap-2">
@@ -705,7 +604,7 @@ export function ApprovalCard({
                     ' tablet:min-w-36'
                   }
                 >
-                  {approval.confirmFloor ? t('approval.confirm') : t('approval.approveOnce')}
+                  {approvalAnswerLabel(approval)}
                 </Button>
                 {canEdit && (
                   <Button

@@ -198,6 +198,8 @@ export interface TableWidthOptions {
   containerWidth?: number;
   fontSize?: number;
   cellHorizontalPadding?: number;
+  /** When true, column 0 has 0 left padding and later columns use `cellHorizontalPadding` as gutter. */
+  flushOuterEdges?: boolean;
   minWidth?: number;
   maxWidth?: number;
 }
@@ -207,6 +209,8 @@ const DEFAULT_MAX_COL_WIDTH = 220;
 const DEFAULT_FONT_SIZE = 14;
 const DEFAULT_CELL_H_PADDING = 24;
 const HEADER_WEIGHT_FACTOR = 1.06;
+/** Minimum comfortable text width (in em) before a multi-line prose column prefers horizontal scroll. */
+const COMFORTABLE_PROSE_EM = 6.5;
 
 /**
  * Compute ordered-list marker width from body font size and the largest item number so 1-digit
@@ -244,9 +248,13 @@ export function isSameMarkdownBlockRender(
 
 /**
  * Compute a single consistent width per column across header and body rows so columns stay aligned
- * in React Native's row-based Flex layout. When space remains inside `containerWidth`, clamped text
- * columns receive spare width toward their natural fit before already-satisfied short columns grow;
- * wide tables clamp long cells to `maxWidth` so they wrap cleanly while scrolling horizontally.
+ * in React Native's row-based Flex layout:
+ * - Narrow tables expand within `containerWidth`, relieving clamped prose columns before short
+ *   columns grow.
+ * - 2- and 3-column prose tables on phones shrink only wide prose columns down to a comfortable
+ *   readable floor so ordinary summary tables fit on screen without awkward horizontal clipping.
+ * - Wider tables (4+ columns, large text, or unbreakable tokens) clamp wide columns cleanly and
+ *   scroll horizontally.
  */
 export function computeTableColumnWidths(
   table: Tokens.Table,
@@ -257,33 +265,87 @@ export function computeTableColumnWidths(
 
   const fontSize = options.fontSize ?? DEFAULT_FONT_SIZE;
   const padding = options.cellHorizontalPadding ?? DEFAULT_CELL_H_PADDING;
+  const flushOuterEdges = options.flushOuterEdges ?? false;
   const minWidth = options.minWidth ?? DEFAULT_MIN_COL_WIDTH;
-  const maxWidth = Math.max(minWidth, options.maxWidth ?? DEFAULT_MAX_COL_WIDTH);
+  const containerWidth = options.containerWidth ?? 0;
+  const target = containerWidth > 0 ? Math.floor(containerWidth) : 0;
+  const colPad = (ci: number) => (flushOuterEdges && ci === 0 ? 0 : padding);
+  const explicitMaxWidth = options.maxWidth;
+  const maxWidth = Math.max(
+    minWidth,
+    explicitMaxWidth ??
+      (target > 0
+        ? Math.min(DEFAULT_MAX_COL_WIDTH, Math.max(150, Math.round(target * 0.54)))
+        : DEFAULT_MAX_COL_WIDTH),
+  );
 
   const naturalWidths: number[] = [];
   const widths: number[] = [];
   for (let ci = 0; ci < colCount; ci++) {
+    const pad = colPad(ci);
     const headerCell = table.header[ci];
     const headerText = headerCell ? inlineText(headerCell.tokens) || headerCell.text : '';
-    let best = estimateTextWidth(headerText, fontSize) * HEADER_WEIGHT_FACTOR + padding;
+    let best = estimateTextWidth(headerText, fontSize) * HEADER_WEIGHT_FACTOR + pad;
 
     for (const row of table.rows) {
       const cell = row[ci];
       if (!cell) continue;
       const cellText = inlineText(cell.tokens) || cell.text;
-      const w = estimateTextWidth(cellText, fontSize) + padding;
+      const w = estimateTextWidth(cellText, fontSize) + pad;
       if (w > best) best = w;
     }
 
-    const natural = Math.max(minWidth, Math.ceil(best));
+    const colMin = flushOuterEdges && ci === 0 ? Math.max(36, minWidth - padding) : minWidth;
+    const natural = Math.max(colMin, Math.ceil(best));
     naturalWidths.push(natural);
     widths.push(Math.min(maxWidth, natural));
   }
 
-  const containerWidth = options.containerWidth ?? 0;
-  if (containerWidth > 0) {
-    const target = Math.floor(containerWidth);
+  if (target > 0) {
     let total = widths.reduce((sum, w) => sum + w, 0);
+
+    // For 2- and 3-column tables that barely overflow because wide prose columns took maxWidth,
+    // proportionally tighten only the wide prose columns if every column stays comfortably readable.
+    if (total > target && colCount <= 3 && explicitMaxWidth === undefined) {
+      const floors = widths.map((w, ci) => {
+        const proseFloor = Math.max(
+          minWidth,
+          Math.ceil(fontSize * COMFORTABLE_PROSE_EM) + colPad(ci),
+        );
+        return Math.min(w, proseFloor);
+      });
+      const floorTotal = floors.reduce((sum, f) => sum + f, 0);
+      const hasShrinkable = widths.some((w, ci) => w > (floors[ci] ?? w));
+      if (hasShrinkable && floorTotal <= target) {
+        const spare = target - floorTotal;
+        const weights = floors.map((f, ci) => {
+          const excess = Math.max(0, (naturalWidths[ci] ?? f) - f);
+          return excess > 0 ? Math.sqrt(excess) : 0;
+        });
+        const totalWeight = weights.reduce((sum, wt) => sum + wt, 0);
+        const fitted = [...floors];
+        if (spare > 0 && totalWeight > 0) {
+          let granted = 0;
+          for (let ci = 0; ci < fitted.length; ci++) {
+            const wt = weights[ci] ?? 0;
+            if (wt <= 0) continue;
+            const cap = Math.max(0, (naturalWidths[ci] ?? fitted[ci]!) - fitted[ci]!);
+            const add = Math.min(cap, Math.floor((spare * wt) / totalWeight));
+            fitted[ci] = fitted[ci]! + add;
+            granted += add;
+          }
+          let rem = spare - granted;
+          for (let ci = fitted.length - 1; ci >= 0 && rem > 0; ci--) {
+            if ((weights[ci] ?? 0) > 0) {
+              fitted[ci] = fitted[ci]! + 1;
+              rem--;
+            }
+          }
+        }
+        return fitted;
+      }
+    }
+
     if (total > 0 && total < target) {
       let spare = target - total;
       // First relieve columns that were clamped below their natural width so text avoids unnecessary
@@ -328,6 +390,114 @@ export function computeTableColumnWidths(
   }
 
   return widths;
+}
+
+export interface ScrollTrackMetrics {
+  /** Proportional width of the indicator thumb in [0.18, 1]. */
+  thumbRatio: number;
+  /** Leading offset ratio in [0, 1 - thumbRatio]. */
+  offsetRatio: number;
+}
+
+/** Pure thumb/offset math for the quiet 2px horizontal scroll track on overflowing tables. */
+export function computeScrollTrackMetrics(
+  scrollX: number,
+  contentWidth: number,
+  viewportWidth: number,
+): ScrollTrackMetrics {
+  if (contentWidth <= 0 || viewportWidth <= 0 || contentWidth <= viewportWidth) {
+    return { thumbRatio: 1, offsetRatio: 0 };
+  }
+  const thumbRatio = Math.max(0.18, Math.min(1, viewportWidth / contentWidth));
+  const maxScroll = contentWidth - viewportWidth;
+  const progress = Math.max(0, Math.min(1, scrollX / maxScroll));
+  const offsetRatio = progress * (1 - thumbRatio);
+  return { thumbRatio, offsetRatio };
+}
+
+export type TextLinkSegment =
+  { kind: 'text'; text: string } | { kind: 'link'; text: string; href: string };
+
+const PLAIN_URL_RE = /https?:\/\/[^\s<>"{}|\\^`[\]\u3000-\u303f\uff00-\uffef\u2018-\u201f]+/g;
+const TRAILING_URL_PUNCT = /[.,;:!?'"\u2019\u201d]+$/;
+
+function trimTrailingUrlPunct(raw: string): { url: string; trailing: string } {
+  let url = raw;
+  let trailing = '';
+  while (url.length > 0) {
+    const last = url[url.length - 1]!;
+    if (last === ')' || last === ']') {
+      const open = last === ')' ? '(' : '[';
+      const opens = url.split(open).length - 1;
+      const closes = url.split(last).length - 1;
+      if (closes > opens) {
+        url = url.slice(0, -1);
+        trailing = last + trailing;
+        continue;
+      }
+      break;
+    }
+    const punctMatch = TRAILING_URL_PUNCT.exec(url);
+    if (punctMatch) {
+      url = url.slice(0, -punctMatch[0].length);
+      trailing = punctMatch[0] + trailing;
+      continue;
+    }
+    break;
+  }
+  return { url, trailing };
+}
+
+/** Split plain user-bubble text into text runs and safe clickable HTTP(S) links. */
+export function splitTextWithLinks(text: string): TextLinkSegment[] {
+  if (!text || (!text.includes('http://') && !text.includes('https://'))) {
+    return text ? [{ kind: 'text', text }] : [];
+  }
+  const segments: TextLinkSegment[] = [];
+  let cursor = 0;
+  PLAIN_URL_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PLAIN_URL_RE.exec(text)) !== null) {
+    const start = match.index;
+    const { url, trailing } = trimTrailingUrlPunct(match[0]);
+    const href = safeHref(url);
+    if (!href) continue;
+    if (start > cursor) {
+      segments.push({ kind: 'text', text: text.slice(cursor, start) });
+    }
+    segments.push({ kind: 'link', text: url, href });
+    cursor = start + match[0].length - trailing.length;
+  }
+  if (cursor < text.length) {
+    segments.push({ kind: 'text', text: text.slice(cursor) });
+  }
+  return segments;
+}
+
+/**
+ * Format a conversation outline title cleanly when a user message is a bare URL: prefer the
+ * assistant reply's first H2 heading paired with the hostname (or hostname alone) instead of
+ * dumping a truncated opaque URL string into the outline drawer.
+ */
+export function formatOutlineTitle(
+  rawText: string,
+  sections: readonly string[],
+  fallback: string,
+): string {
+  const normalized = rawText.replace(/\s+/g, ' ').trim();
+  if (!normalized) return fallback;
+  const candidate = safeHref(normalized);
+  if (candidate && !/\s/.test(normalized)) {
+    try {
+      const host = new URL(candidate).hostname.replace(/^www\./i, '');
+      const firstSection = sections.find((s) => s.trim().length > 0)?.trim();
+      if (firstSection && host) return `${firstSection} · ${host}`;
+      if (host) return host;
+    } catch {
+      // Fall back to normalized raw text.
+    }
+  }
+  return normalized;
 }
 
 export type ParagraphSegment =

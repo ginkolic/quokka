@@ -59,6 +59,7 @@ export interface TaskHandoffCardProps {
   settled?: Readonly<Record<string, Approval>> | undefined;
   tasks: readonly Task[];
   resultCardTaskIds?: ReadonlySet<string> | undefined;
+  anchoredTaskIds?: ReadonlySet<string> | undefined;
   now?: number | undefined;
   replying: boolean;
   offline: boolean;
@@ -72,6 +73,7 @@ export function TaskHandoffCard({
   settled,
   tasks,
   resultCardTaskIds,
+  anchoredTaskIds,
   now,
   replying,
   offline,
@@ -203,6 +205,10 @@ export function TaskHandoffCard({
         openTaskPanel(targetId, 'chat');
       };
 
+    // If this task is already anchored in-place on a notice card (ended or active follow-up),
+    // yield silently so the task never renders a second card at the conversation tail.
+    if (task && anchoredTaskIds?.has(task.id)) return null;
+
     // Once the task has ended, yield silently when a separate notice-anchored TaskResultCard
     // already represents it, or swap in-place to TaskResultCard so the task stays at one stable
     // position across its entire lifecycle (active -> ended -> follow-up -> ended).
@@ -244,7 +250,9 @@ export function TaskHandoffCard({
           <span className="truncate text-secondary text-text-secondary" title={stepText}>
             {stepText}
           </span>
-          {!showStatus && <span className="sr-only">{statusLabel}</span>}
+          {(!showStatus || task?.status === 'running') && (
+            <span className="sr-only">{statusLabel}</span>
+          )}
           <MetaLine
             items={[
               <TaskLineup key="lineup" task={task ?? startedLineup(proposal)} />,
@@ -253,7 +261,8 @@ export function TaskHandoffCard({
                   {startedLabel}
                 </time>
               ),
-              showStatus && statusLabel,
+              // The running time beside it already says it is at work.
+              showStatus && task?.status !== 'running' && statusLabel,
               turnCount > 1 && t('task.turnDivider', { num: turnCount }),
               prLabel,
               task && <TaskTime key="time" task={task} now={effectiveNow} />,
@@ -734,6 +743,7 @@ export function TaskHandoffList({
   settled,
   tasks,
   resultCardTaskIds,
+  anchoredTaskIds,
   now,
   replying,
   offline,
@@ -745,13 +755,19 @@ export function TaskHandoffList({
   settled?: Readonly<Record<string, Approval>> | undefined;
   tasks: readonly Task[];
   resultCardTaskIds?: ReadonlySet<string> | undefined;
+  anchoredTaskIds?: ReadonlySet<string> | undefined;
   now?: number | undefined;
   replying: boolean;
   offline: boolean;
   settle?: SettleGuard | undefined;
   onContinueTask?: ((task: Task) => void) | undefined;
 }) {
-  const visible = filterVisibleProposals(proposals, { approvals, settled, resultCardTaskIds });
+  const visible = filterVisibleProposals(proposals, {
+    approvals,
+    settled,
+    resultCardTaskIds,
+    anchoredTaskIds,
+  });
   if (visible.length === 0) return null;
   return (
     <div className="flex flex-col gap-3">
@@ -763,6 +779,7 @@ export function TaskHandoffList({
           settled={settled}
           tasks={tasks}
           resultCardTaskIds={resultCardTaskIds}
+          anchoredTaskIds={anchoredTaskIds}
           now={now}
           replying={replying}
           offline={offline}

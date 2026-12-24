@@ -207,6 +207,7 @@ export {
   taskOutputFiles,
   workspaceFileForLink,
   requestStopReply,
+  approvalAnswerLabel,
   approvalRuntimeLabel,
   resolveComposerAction,
   resolveConversationActivities,
@@ -290,7 +291,10 @@ export {
   type TaskTurnView,
   filterProcessSteps,
   filterToolSteps,
+  parsePushPreview,
   parsePushRepos,
+  type PushPreview,
+  type PushPreviewFile,
   processStepPreview,
   selectMainStreamBlocks,
 } from './derived.ts';

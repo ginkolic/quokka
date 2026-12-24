@@ -10,7 +10,7 @@ import { INBOX_KEEP_MS, InboxWorker } from '../src/proactivity/inbox.ts';
 import { PROACTIVE_LEDGER_KEEP_MS } from '../src/proactivity/store.ts';
 import { tempDir } from './helpers.ts';
 
-test('Migration 50 -> 51 upgrades losslessly and preserves audit and approval immutability triggers', (t) => {
+test('Migration 52 -> 55 upgrades losslessly and preserves audit and approval immutability triggers', (t) => {
   const path = join(tempDir(t), 'ledger.sqlite');
   const first = Ledger.open(path);
   const auditId = first.audit.record({
@@ -29,15 +29,18 @@ test('Migration 50 -> 51 upgrades losslessly and preserves audit and approval im
     text: '检查状态',
   });
 
-  // Simulate a v50 database by dropping v51 tables and downgrading user_version to 50.
+  // Simulate a v52 database by dropping v53-v55 proactivity tables and downgrading user_version to 52.
   first.db.exec(`
+    DROP TABLE proactive_evolution_run;
+    DROP TABLE proactive_spec;
+    DROP TABLE proactive_outbox;
     DROP TABLE proactive_ledger;
     DROP TABLE warm_context;
     DROP TABLE deferred_call;
     DROP TABLE open_loop;
     DROP TABLE observation_snapshot;
     DROP TABLE event_inbox;
-    PRAGMA user_version = 50;
+    PRAGMA user_version = 52;
   `);
   first.close();
 

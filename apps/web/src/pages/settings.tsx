@@ -108,7 +108,9 @@ import {
   normalizePlace,
   normalizeSettingsSection,
   onLinkClick,
+  onReplaceLinkClick,
   openedFrom,
+  replaceTo,
   SETTINGS_GROUPS,
   settingsPath,
   type Place,
@@ -131,7 +133,7 @@ import { MemorySection } from './settings-memory.tsx';
 import { ProjectsSection } from './settings-repos.tsx';
 import { SkillsSection } from './settings-skills.tsx';
 import { UsageSection } from './settings-usage.tsx';
-import { RoutinesPage } from './routines.tsx';
+import { RoutinesPage } from '../lib/page-loaders.ts';
 
 type Result = { ok: true } | { ok: false; status: number; message?: string };
 const problem = (result: Result) =>
@@ -160,7 +162,7 @@ function Section({
       className="flex scroll-mt-18 flex-col gap-6 desktop:scroll-mt-6"
     >
       <div className="flex flex-col gap-1">
-        <h2 id={headingId} className="text-display font-semibold desktop:text-title">
+        <h2 id={headingId} className="text-display font-semibold">
           {title}
         </h2>
         {subtitle && <p className="text-secondary text-text-secondary">{subtitle}</p>}
@@ -721,7 +723,6 @@ function AssistantForm({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const ids = {
-    auth: useId(),
     provider: useId(),
     baseUrl: useId(),
     model: useId(),
@@ -755,9 +756,9 @@ function AssistantForm({
 
   const authOptions = useMemo(
     () => [
-      { value: 'key', label: t('settings.assistant.authKey') },
-      { value: 'subscription', label: t('settings.assistant.authSubscription') },
-      { value: 'gateway', label: t('settings.assistant.authGateway') },
+      { value: 'key' as const, label: t('settings.assistant.authKey') },
+      { value: 'subscription' as const, label: t('settings.assistant.authSubscription') },
+      { value: 'gateway' as const, label: t('settings.assistant.authGateway') },
     ],
     [],
   );
@@ -862,24 +863,19 @@ function AssistantForm({
           }
         });
       }}
-      className={`${cardClass} flex flex-col gap-4 px-4 py-4`}
+      className="flex flex-col gap-6"
     >
       {/* The header already names the model once it is set up. */}
       {!(setup.provider && setup.model) && (
         <p className={noteClass}>{t('settings.assistant.notSet')}</p>
       )}
       <div className="flex min-w-0 flex-col gap-1">
-        <label htmlFor={ids.auth} className="text-secondary font-medium">
-          {t('settings.assistant.auth')}
-        </label>
-        <SelectField
-          id={ids.auth}
+        <SegmentedControl<Auth>
+          aria-label={t('settings.assistant.auth')}
           value={auth}
           options={authOptions}
-          className="w-full tablet:max-w-xs"
-          onValueChange={(next) => {
-            const nextAuth: Auth =
-              next === 'subscription' ? 'subscription' : next === 'gateway' ? 'gateway' : 'key';
+          className="w-full [&>button]:flex-1"
+          onChange={(nextAuth) => {
             setAuth(nextAuth);
             const list =
               nextAuth === 'subscription'
@@ -2451,7 +2447,7 @@ function PluginRow({ plugin }: { plugin: PluginState }) {
           className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-row text-left text-text-primary transition-colors hover:opacity-80"
         >
           <span className="flex min-w-0 flex-1 flex-col justify-center gap-1">
-            <span className="font-medium break-words">{plugin.name}</span>
+            <span className="font-semibold break-words">{plugin.name}</span>
             <span className="text-secondary break-words text-text-secondary">{plugin.summary}</span>
             <span className="text-secondary empty:hidden">
               {busy ? (
@@ -3001,30 +2997,25 @@ function PluginsList({ plugins }: { plugins: PluginState[] }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <AddCustomMcpBlock />
       {plugins.length === 0 ? (
         <p className={`px-1 ${noteClass}`}>{t('settings.plugins.empty')}</p>
       ) : showGroups ? (
         <>
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-1">
             <h3 className="text-secondary font-semibold text-text-secondary">
               {t('settings.plugins.on')}
             </h3>
-            <ul
-              className={`${cardClass} divide-y divide-line overflow-hidden px-4 py-1 tablet:px-6`}
-            >
+            <ul className="divide-y divide-line">
               {enabled.map((plugin) => (
                 <PluginRow key={plugin.id} plugin={plugin} />
               ))}
             </ul>
           </div>
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-1">
             <h3 className="text-secondary font-semibold text-text-secondary">
               {t('settings.plugins.off')}
             </h3>
-            <ul
-              className={`${cardClass} divide-y divide-line overflow-hidden px-4 py-1 tablet:px-6`}
-            >
+            <ul className="divide-y divide-line">
               {disabled.map((plugin) => (
                 <PluginRow key={plugin.id} plugin={plugin} />
               ))}
@@ -3032,12 +3023,13 @@ function PluginsList({ plugins }: { plugins: PluginState[] }) {
           </div>
         </>
       ) : (
-        <ul className={`${cardClass} divide-y divide-line overflow-hidden px-4 py-1 tablet:px-6`}>
+        <ul className="divide-y divide-line">
           {plugins.map((plugin) => (
             <PluginRow key={plugin.id} plugin={plugin} />
           ))}
         </ul>
       )}
+      <AddCustomMcpBlock />
     </div>
   );
 }
@@ -3380,7 +3372,16 @@ function RecordsSection({
           aria-label={t('settings.records.tabLabel')}
           value={tab}
           options={options}
-          onChange={setTab}
+          onChange={(next) => {
+            setTab(next);
+            if (typeof window !== 'undefined') {
+              const params = new URLSearchParams(window.location.search);
+              if (next === 'usage') params.set('tab', 'usage');
+              else params.delete('tab');
+              const qs = params.toString();
+              replaceTo(`/settings/records${qs ? `?${qs}` : ''}`);
+            }
+          }}
         />
       </div>
       {tab === 'audit' ? (
@@ -3430,19 +3431,19 @@ function SectionNav({ active, onSelect }: { active: SettingsSection; onSelect: (
       aria-label={t('settings.nav.label')}
       className="sticky top-0 z-10 hidden border-b border-line bg-surface-page tablet:-mx-8 tablet:-mt-6 tablet:block desktop:top-6 desktop:mx-0 desktop:mt-0 desktop:border-b-0 desktop:bg-transparent"
     >
-      <h1 className="px-8 pt-3 text-title font-semibold text-text-primary desktop:mb-4 desktop:px-3 desktop:pt-0 desktop:text-display">
+      <h1 className="px-8 pt-3 text-title font-semibold text-text-primary desktop:sr-only">
         {t('nav.settings')}
       </h1>
       <div
         ref={stripRef}
-        className="pa-no-scrollbar flex items-center gap-1 overflow-x-auto px-4 py-2 tablet:px-8 desktop:max-h-[calc(100dvh-136px)] desktop:flex-col desktop:items-stretch desktop:gap-4 desktop:overflow-y-auto desktop:p-0 desktop:pb-6"
+        className="pa-no-scrollbar flex items-center gap-1 overflow-x-auto px-4 py-2 tablet:px-8 desktop:max-h-[calc(100dvh-96px)] desktop:flex-col desktop:items-stretch desktop:gap-5 desktop:overflow-y-auto desktop:p-0 desktop:pb-6"
       >
         {SETTINGS_GROUPS.map((group, groupIndex) => (
           <div
             key={group.id}
             role="group"
             aria-label={t(group.labelKey)}
-            className="flex shrink-0 items-center gap-1 desktop:flex-col desktop:items-stretch desktop:gap-1"
+            className="flex shrink-0 items-center gap-1 desktop:flex-col desktop:items-stretch desktop:gap-0"
           >
             {groupIndex > 0 && (
               <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line desktop:hidden" />
@@ -3464,7 +3465,7 @@ function SectionNav({ active, onSelect }: { active: SettingsSection; onSelect: (
                   href={path}
                   onClick={(event) => {
                     onSelect();
-                    onLinkClick(path)(event);
+                    onReplaceLinkClick(path)(event);
                   }}
                   aria-current={isActive ? 'page' : undefined}
                   className="flex min-h-11 shrink-0 items-center gap-3 rounded-row px-3 text-secondary font-medium whitespace-nowrap text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary aria-[current=page]:bg-surface-sunken aria-[current=page]:text-text-primary"
@@ -3514,7 +3515,7 @@ function PhoneSettingsList({
       ? t('settings.assistant.notSet')
       : undefined;
 
-  const descriptions: Partial<Record<SettingsSection, string | undefined>> = {
+  const values: Partial<Record<SettingsSection, string | undefined>> = {
     assistant: assistantDesc,
     workers:
       readyWorkers.length > 0
@@ -3538,7 +3539,6 @@ function PhoneSettingsList({
     devices: settings
       ? t('settings.devices.summary', { count: settings.devices.devices.length })
       : undefined,
-    records: t('settings.records.summary'),
   };
 
   return (
@@ -3557,9 +3557,25 @@ function PhoneSettingsList({
                   key={sectionId}
                   leading={<Icon aria-hidden size={20} className="text-text-secondary" />}
                   title={meta.label()}
-                  description={descriptions[sectionId]}
+                  trailing={
+                    <>
+                      {values[sectionId] && (
+                        <span
+                          className={
+                            'max-w-1/2 truncate text-secondary ' +
+                            (sectionId === 'assistant' && !settings?.assistant.model
+                              ? 'text-text-primary'
+                              : 'text-text-secondary')
+                          }
+                        >
+                          {values[sectionId]}
+                        </span>
+                      )}
+                      <CaretRight aria-hidden size={16} className="shrink-0 text-text-muted" />
+                    </>
+                  }
                   href={path}
-                  onClick={onLinkClick(path)}
+                  onClick={onLinkClick(path, openedFrom())}
                 />
               );
             })}
@@ -3631,7 +3647,7 @@ export function SettingsPage({
       <div
         className={
           (showPhoneList ? 'hidden tablet:flex ' : 'flex ') +
-          'flex-col gap-6 desktop:grid desktop:grid-cols-[188px_minmax(0,1fr)] desktop:items-start desktop:gap-10'
+          'flex-col gap-6 desktop:grid desktop:grid-cols-[208px_minmax(0,1fr)] desktop:items-start desktop:gap-16'
         }
       >
         <SectionNav active={effectiveSection} onSelect={() => setNavSwitched(true)} />

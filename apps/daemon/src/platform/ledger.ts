@@ -42,7 +42,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 53;
+export const LEDGER_SCHEMA = 55;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1238,7 +1238,36 @@ const MIGRATIONS: Record<number, MigrationStep> = {
       DELETE FROM needs_you WHERE source = 'routine' AND kind = 'review';
     `);
   },
-  51: `
+  51: (db) => {
+    // Quokka Context FS (ARCHITECTURE 1): persist daemon-observed per-assignment commit facts
+    // so `.quokka/context/` (INDEX.md, state.yaml, commits/*) can be deterministically
+    // rematerialized from the ledger before each stage, and support single-assignment copy
+    // isolation plus focus/constraint metadata.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS task_commit_fact (
+        task_id TEXT NOT NULL REFERENCES task (id) ON DELETE CASCADE,
+        assignment_idx INTEGER NOT NULL,
+        slug TEXT NOT NULL,
+        runtime TEXT NOT NULL,
+        model TEXT,
+        isolation TEXT NOT NULL DEFAULT 'shared' CHECK (isolation IN ('shared', 'copy')),
+        facts_json TEXT NOT NULL,
+        patch_path TEXT,
+        output_dir TEXT,
+        touched_files_json TEXT,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (task_id, assignment_idx)
+      );
+    `);
+    addColumnIfMissing(db, 'task_assignment', 'isolation', 'TEXT');
+    addColumnIfMissing(db, 'task_assignment', 'meta_json', 'TEXT');
+  },
+  52: (db) => {
+    // Explicit provenance for approvals raised by isolated routine checks (vs main conversation).
+    addColumnIfMissing(db, 'approval', 'routine_id', 'TEXT');
+    addColumnIfMissing(db, 'approval', 'routine_title', 'TEXT');
+  },
+  53: `
     -- Anticipatory Proactivity Kernel M1 (ARCHITECTURE 10):
     -- Durable event inbox, L0 observation snapshots, prospective open loops,
     -- deferred tool call checkpoints, warm context capsules, and proactive telemetry.
@@ -1363,7 +1392,7 @@ const MIGRATIONS: Record<number, MigrationStep> = {
       ON proactive_ledger (entity_uri, suppress_until)
       WHERE suppress_until IS NOT NULL;
   `,
-  52: `
+  54: `
     -- Anticipatory Proactivity Kernel M2 (ARCHITECTURE 10):
     -- Focus-protected Proactive Outbox decoupling decision from delivery & digest folding.
     CREATE TABLE IF NOT EXISTS proactive_outbox (
@@ -1394,7 +1423,7 @@ const MIGRATIONS: Record<number, MigrationStep> = {
       ON proactive_outbox (needs_you_id)
       WHERE needs_you_id IS NOT NULL;
   `,
-  53: (db) => {
+  55: (db) => {
     // Anticipatory Proactivity Kernel M3 (ARCHITECTURE 10):
     // Versioned Typed Proactive Spec, counterfactual evolution audit log, and compact decision
     // replay snapshots on `proactive_ledger`.

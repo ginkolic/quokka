@@ -25,6 +25,10 @@ interface Scenario {
   result?: Json;
   /** The `error` on the assistant message, such as `authentication_failed`. */
   error?: string;
+  /** Emit a subagent assistant message with an error before main finishes. */
+  subagentError?: string;
+  /** Emit stray `result` messages carrying `parent_tool_use_id` or a foreign `session_id` mid-turn. */
+  straySubagentResults?: boolean;
   /** Report another permission mode than the one asked for. */
   mode?: string;
   /** The session to resume is gone. */
@@ -132,7 +136,18 @@ async function play() {
     event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: reply } },
   });
   // A subagent's words, which are not the reply.
-  assistant('m3', { type: 'text', text: 'subagent note' }, { parent_tool_use_id: 'x' });
+  assistant(
+    'm3',
+    { type: 'text', text: 'subagent note' },
+    {
+      parent_tool_use_id: 'x',
+      ...(scenario.subagentError ? { error: scenario.subagentError } : {}),
+    },
+  );
+  if (scenario.straySubagentResults) {
+    result({ result: 'subagent early result', parent_tool_use_id: 'x' });
+    result({ result: 'foreign session result', session_id: 'session-other' });
+  }
   assistant(
     'm2',
     { type: 'text', text: reply },

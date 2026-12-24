@@ -65,7 +65,13 @@ function itemSubline(item: NeedsYouItem, approvals: Record<string, Approval>): s
  * Idle BrandMark, Working QuokkaEatingMark + live summary, Needs you single amber count badge,
  * or offline/signed-out tap-to-reconnect cue. Never shows "已连接" when healthy.
  */
-export function LivingQuokkaHeader({ onOpenDesk }: { onOpenDesk: () => void }) {
+export function LivingQuokkaHeader({
+  onOpenDesk,
+  trailing,
+}: {
+  onOpenDesk: () => void;
+  trailing?: ReactNode;
+}) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
@@ -136,112 +142,119 @@ export function LivingQuokkaHeader({ onOpenDesk }: { onOpenDesk: () => void }) {
         {
           paddingTop: insets.top + theme.space['1'],
           paddingBottom: theme.space['1'],
+          paddingHorizontal: theme.space['2'],
           backgroundColor: theme.color['surface.page'],
         },
       ]}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        onPress={handlePress}
-        style={({ pressed }) => [
-          styles.anchorPill,
-          {
-            minHeight: theme.size.touch,
-            paddingHorizontal: theme.space['3'],
-            borderRadius: theme.radius.full,
-            gap: theme.space['2'],
-            backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
-          },
-        ]}
-      >
-        {anchor.kind === 'working' ? (
-          <QuokkaEatingMark size={24} />
-        ) : (
-          <BrandMark size={22} outlined />
-        )}
+      <View style={{ width: theme.size.touch, height: theme.size.touch }} />
+      <View style={styles.headerCenter}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          onPress={handlePress}
+          style={({ pressed }) => [
+            styles.anchorPill,
+            {
+              minHeight: theme.size.touch,
+              paddingHorizontal: theme.space['3'],
+              borderRadius: theme.radius.full,
+              gap: theme.space['2'],
+              backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
+            },
+          ]}
+        >
+          {anchor.kind === 'working' ? (
+            <QuokkaEatingMark size={24} />
+          ) : (
+            <BrandMark size={22} outlined />
+          )}
 
-        {anchor.kind === 'offline' ? (
-          <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
-            <WorkingRing size={14} borderWidth={2} color={theme.color['status.needsYou']} />
+          {anchor.kind === 'offline' ? (
+            <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
+              <WorkingRing size={14} borderWidth={2} color={theme.color['status.needsYou']} />
+              <Text
+                numberOfLines={1}
+                style={[
+                  textStyle(theme, 'secondary', 'medium'),
+                  { color: theme.color['status.needsYou'] },
+                ]}
+              >
+                {t('connection.reconnecting')}
+              </Text>
+            </View>
+          ) : anchor.kind === 'signed-out' ? (
+            <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
+              <View
+                style={[
+                  styles.statusDot,
+                  {
+                    borderRadius: theme.radius.full,
+                    backgroundColor: theme.color['status.failed'],
+                  },
+                ]}
+              />
+              <Text
+                numberOfLines={1}
+                style={[
+                  textStyle(theme, 'secondary', 'medium'),
+                  { color: theme.color['status.failed'] },
+                ]}
+              >
+                {t('connection.signedOut')}
+              </Text>
+            </View>
+          ) : anchor.kind === 'working' ? (
             <Text
               numberOfLines={1}
               style={[
                 textStyle(theme, 'secondary', 'medium'),
-                { color: theme.color['status.needsYou'] },
+                styles.workingLabel,
+                { color: theme.color['text.primary'] },
               ]}
             >
-              {t('connection.reconnecting')}
+              {workingSummary}
             </Text>
-          </View>
-        ) : anchor.kind === 'signed-out' ? (
-          <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
-            <View
+          ) : (
+            <Text
+              numberOfLines={1}
               style={[
-                styles.statusDot,
+                textStyle(theme, 'secondary', 'medium'),
+                { color: theme.color['text.secondary'] },
+              ]}
+            >
+              {t(anchor.kind === 'new-report' ? 'shell.hub.newReport' : 'app.name')}
+            </Text>
+          )}
+
+          {anchor.kind === 'needs-you' && (
+            <Animated.View
+              style={[
+                styles.orbBadge,
+                badgeAnimatedStyle,
                 {
                   borderRadius: theme.radius.full,
-                  backgroundColor: theme.color['status.failed'],
+                  backgroundColor: theme.color['status.needsYou'],
                 },
               ]}
-            />
-            <Text
-              numberOfLines={1}
-              style={[
-                textStyle(theme, 'secondary', 'medium'),
-                { color: theme.color['status.failed'] },
-              ]}
             >
-              {t('connection.signedOut')}
-            </Text>
-          </View>
-        ) : anchor.kind === 'working' ? (
-          <Text
-            numberOfLines={1}
-            style={[
-              textStyle(theme, 'secondary', 'medium'),
-              styles.workingLabel,
-              { color: theme.color['text.primary'] },
-            ]}
-          >
-            {workingSummary}
-          </Text>
-        ) : (
-          <Text
-            numberOfLines={1}
-            style={[
-              textStyle(theme, 'secondary', 'medium'),
-              { color: theme.color['text.secondary'] },
-            ]}
-          >
-            {t(anchor.kind === 'new-report' ? 'shell.hub.newReport' : 'app.name')}
-          </Text>
-        )}
-
-        {anchor.kind === 'needs-you' && (
-          <Animated.View
-            style={[
-              styles.orbBadge,
-              badgeAnimatedStyle,
-              {
-                borderRadius: theme.radius.full,
-                backgroundColor: theme.color['status.needsYou'],
-              },
-            ]}
-          >
-            <Text
-              numberOfLines={1}
-              style={[
-                textStyle(theme, 'caption', 'semibold'),
-                styles.badgeText,
-                { color: theme.color['accent.on'] },
-              ]}
-            >
-              {badgeText}
-            </Text>
-          </Animated.View>
-        )}
-      </Pressable>
+              <Text
+                numberOfLines={1}
+                style={[
+                  textStyle(theme, 'caption', 'semibold'),
+                  styles.badgeText,
+                  { color: theme.color['accent.on'] },
+                ]}
+              >
+                {badgeText}
+              </Text>
+            </Animated.View>
+          )}
+        </Pressable>
+      </View>
+      <View style={[styles.iconBtn, { width: theme.size.touch, height: theme.size.touch }]}>
+        {trailing}
+      </View>
     </View>
   );
 }
@@ -492,7 +505,8 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
     } else if (item.kind === 'report' && item.targetId) {
       setReading({ routineId: item.targetId });
     } else if (item.kind === 'settings') {
-      pushAndClose(() => router.push('/settings'));
+      const target = item.targetId?.startsWith('/settings') ? item.targetId : '/settings';
+      pushAndClose(() => router.push(target as '/settings'));
     } else {
       pushAndClose(() => router.push('/routines'));
     }
@@ -941,6 +955,7 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
           {...(reading.runId ? { runId: reading.runId } : {})}
           now={now}
           onClose={() => setReading(undefined)}
+          onNavigateAway={onClose}
         />
       )}
     </View>
@@ -952,6 +967,12 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   headerWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  headerCenter: {
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -959,7 +980,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    maxWidth: '86%',
+    maxWidth: '100%',
   },
   inlineRow: {
     flexDirection: 'row',

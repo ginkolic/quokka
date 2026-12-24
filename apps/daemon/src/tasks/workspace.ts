@@ -577,7 +577,7 @@ export async function stagePriorTurnsFile(
 }
 
 /** Above this an agent's output is too long to repeat in the next agent's prompt. */
-const HANDOVER_INLINE_MAX = 60_000;
+const HANDOVER_INLINE_MAX = 48_000;
 
 /**
  * Everything one agent wrote, for the agent after it: in full in the prompt, and also as a file when
@@ -606,7 +606,7 @@ export async function stageHandoverOutput(
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, `${output}\n`, { mode: 0o600 });
   await ensureQuokkaGitExcluded(workspace);
-  return { output: `${output.slice(0, HANDOVER_INLINE_MAX).trimEnd()}…`, outputPath };
+  return { output, outputPath };
 }
 
 /**
@@ -903,13 +903,23 @@ export async function commitsSince(path: string, baseCommit: string): Promise<nu
   return Number(await git(path, ['rev-list', '--count', `${baseCommit}..HEAD`]));
 }
 
-/** The task's commits, one line each, for the push card. */
-export const commitLog = (path: string, baseCommit: string) =>
-  git(path, ['log', '--format=%h %s', `${baseCommit}..HEAD`]);
+/** The task's commits up to `head`, one line each, for the push card. */
+export const commitLog = (path: string, baseCommit: string, head: string) =>
+  git(path, ['log', '--format=%h %s', `${baseCommit}..${head}`]);
 
-/** Short file change summary since `baseCommit` (committed + uncommitted). */
-export const diffStat = (path: string, baseCommit: string) =>
-  git(path, ['diff', '--stat', baseCommit]).catch(() => '');
+/**
+ * What the push card says would change: only the commits up to `head`, since work not committed
+ * is not pushed. Wide enough that git does not shorten the paths.
+ */
+export const pushStat = (path: string, baseCommit: string, head: string) =>
+  git(path, [
+    '-c',
+    'core.quotePath=false',
+    'diff',
+    '--stat=400,340',
+    '--stat-graph-width=40',
+    `${baseCommit}..${head}`,
+  ]).catch(() => '');
 
 const PATCH_MAX = 120_000;
 const UNTRACKED_MAX_FILES = 50;

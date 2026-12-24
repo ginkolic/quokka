@@ -56,7 +56,6 @@ import {
   KEYBOARD_DISMISS_MODE,
   LiveElapsed,
   OfflineBanner,
-  ScrollToBottomButton,
   SegmentedControl,
   shouldAnimateScroll,
   SkeletonRows,
@@ -570,7 +569,7 @@ export default function RoutinesScreen() {
     const trimmed = draft.trim();
     if (!trimmed || !client || sending || offline) return;
     if (!canChat) {
-      router.push('/settings/assistant');
+      router.push({ pathname: '/settings/assistant', params: { from: 'routines' } });
       return;
     }
     setSending(true);
@@ -582,7 +581,7 @@ export default function RoutinesScreen() {
       return;
     }
     setDraft('');
-    router.push('/assistant');
+    router.navigate('/');
   };
 
   return (
@@ -599,7 +598,7 @@ export default function RoutinesScreen() {
           headerLeft: () => (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={t('nav.backTo', { place: t('nav.today') })}
+              accessibilityLabel={t('nav.backTo', { place: t('nav.chat') })}
               onPress={() => {
                 if (router.canGoBack()) router.back();
                 else router.replace('/');
@@ -690,7 +689,12 @@ export default function RoutinesScreen() {
               </Text>
               {notSet && (
                 <View style={styles.selfStart}>
-                  <Button variant="secondary" onPress={() => router.push('/settings/assistant')}>
+                  <Button
+                    variant="secondary"
+                    onPress={() =>
+                      router.push({ pathname: '/settings/assistant', params: { from: 'routines' } })
+                    }
+                  >
                     {t('assistant.openSettings')}
                   </Button>
                 </View>

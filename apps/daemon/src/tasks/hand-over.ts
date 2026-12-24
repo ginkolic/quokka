@@ -7,8 +7,11 @@ import type { ApprovalGate } from '../approvals/gate.ts';
 import { formatAssignments, formatLineup } from '../assistant/proposal.ts';
 import type { GatewayOwnTool } from '../mcp/gateway.ts';
 import { UserError } from '../shared/errors.ts';
+import { validateConstraints, validateFocusPaths } from './context-fs.ts';
 import {
   ASSIGNMENTS_MAX,
+  ASSIGNMENT_CONSTRAINTS_MAX,
+  ASSIGNMENT_FOCUS_PATHS_MAX,
   ASSIGNMENT_INSTRUCTION_MAX,
   ASSIGNMENT_TITLE_MAX,
   assignmentAt,
@@ -21,7 +24,7 @@ export const HAND_OVER_TOOL = 'quokka_add_agents';
 const CALL_WAIT_MS = 40_000;
 
 /** What an agent sent, checked; nothing in it can be trusted to have the right shape. */
-function readParts(args: Record<string, unknown>): TaskAssignment[] {
+function readParts(args: Record<string, unknown>, workspacePath?: string): TaskAssignment[] {
   const parts = args['agents'];
   if (!Array.isArray(parts) || parts.length === 0) throw new UserError(t('task.badInput'));
   return parts.map((raw: unknown, idx) => {
@@ -40,11 +43,20 @@ function readParts(args: Record<string, unknown>): TaskAssignment[] {
       );
     if (idx === 0 && part['together'] === true)
       throw new UserError(t('task.assignment.togetherFirst'));
+    const rawIsolation = part['isolation'];
+    if (rawIsolation !== undefined && rawIsolation !== 'shared' && rawIsolation !== 'copy') {
+      throw new UserError(t('task.badInput'));
+    }
+    const focusPaths = validateFocusPaths(part['focusPaths'], workspacePath);
+    const constraints = validateConstraints(part['constraints']);
     return {
       title,
       instruction,
       runtime,
       ...(part['together'] === true ? { together: true } : {}),
+      ...(rawIsolation === 'copy' || rawIsolation === 'shared' ? { isolation: rawIsolation } : {}),
+      ...(focusPaths.length > 0 ? { focusPaths } : {}),
+      ...(constraints.length > 0 ? { constraints } : {}),
     };
   });
 }
@@ -79,7 +91,7 @@ export function handOverTool(options: {
 
   const propose = async (args: Record<string, unknown>): Promise<string> => {
     const task = options.task();
-    const parts = options.check(task, readParts(args));
+    const parts = options.check(task, readParts(args, task.workspace));
     const at = assignmentAt(task);
     const planned = task.assignments?.slice((at?.idx ?? 0) + 1) ?? [];
     // A part that is tried again tends to ask for the same agents again.
@@ -162,6 +174,26 @@ export function handOverTool(options: {
                     type: 'boolean',
                     description:
                       'Works at the same time as the one before it, on its own copy; nothing is merged. For reviews and comparing. Never on the first.',
+                  },
+                  isolation: {
+                    type: 'string',
+                    enum: ['shared', 'copy'],
+                    description:
+                      'Use "copy" to run this agent in an isolated snapshot copy even when alone (recommended for read-only reviews or speculative checks); changes stay aside as a patch/folder instead of mutating the main workspace.',
+                  },
+                  focusPaths: {
+                    type: 'array',
+                    maxItems: ASSIGNMENT_FOCUS_PATHS_MAX,
+                    items: { type: 'string' },
+                    description:
+                      'Optional workspace-relative paths this agent should focus on (must stay inside the workspace).',
+                  },
+                  constraints: {
+                    type: 'array',
+                    maxItems: ASSIGNMENT_CONSTRAINTS_MAX,
+                    items: { type: 'string' },
+                    description:
+                      'Optional explicit constraints or non-goals for this agent (for example "do not edit production files").',
                   },
                 },
                 required: ['agent', 'title', 'instruction'],

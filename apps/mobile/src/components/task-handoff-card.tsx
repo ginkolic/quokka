@@ -62,6 +62,7 @@ export interface TaskHandoffCardProps {
   settled?: Readonly<Record<string, Approval>> | undefined;
   tasks: readonly Task[];
   resultCardTaskIds?: ReadonlySet<string> | undefined;
+  anchoredTaskIds?: ReadonlySet<string> | undefined;
   now?: number | undefined;
   replying: boolean;
   offline: boolean;
@@ -75,6 +76,7 @@ export function TaskHandoffCard({
   settled,
   tasks,
   resultCardTaskIds,
+  anchoredTaskIds,
   now,
   replying,
   offline,
@@ -168,6 +170,10 @@ export function TaskHandoffCard({
     const task = proposal.taskId ? tasks.find((item) => item.id === proposal.taskId) : undefined;
     const title = task?.title ?? proposal.title;
     const effectiveNow = now ?? Date.now();
+
+    // If this task is already anchored in-place on a notice card (ended or active follow-up),
+    // yield silently so the task never renders a second card at the conversation tail.
+    if (task && anchoredTaskIds?.has(task.id)) return null;
 
     // Once the task has ended, yield silently when the conversation's MobileTaskResultCard
     // already represents it, or swap in-place to MobileTaskResultCard when no separate result
@@ -941,6 +947,7 @@ export function TaskHandoffList({
   settled,
   tasks,
   resultCardTaskIds,
+  anchoredTaskIds,
   now,
   replying,
   offline,
@@ -952,6 +959,7 @@ export function TaskHandoffList({
   settled?: Readonly<Record<string, Approval>> | undefined;
   tasks: readonly Task[];
   resultCardTaskIds?: ReadonlySet<string> | undefined;
+  anchoredTaskIds?: ReadonlySet<string> | undefined;
   now?: number | undefined;
   replying: boolean;
   offline: boolean;
@@ -959,7 +967,12 @@ export function TaskHandoffList({
   onContinueTask?: ((task: Task) => void) | undefined;
 }) {
   const theme = useTheme();
-  const visible = filterVisibleProposals(proposals, { approvals, settled, resultCardTaskIds });
+  const visible = filterVisibleProposals(proposals, {
+    approvals,
+    settled,
+    resultCardTaskIds,
+    anchoredTaskIds,
+  });
   if (visible.length === 0) return null;
   return (
     <View style={{ gap: theme.space['3'] }}>
@@ -971,6 +984,7 @@ export function TaskHandoffList({
           settled={settled}
           tasks={tasks}
           resultCardTaskIds={resultCardTaskIds}
+          anchoredTaskIds={anchoredTaskIds}
           now={now}
           replying={replying}
           offline={offline}

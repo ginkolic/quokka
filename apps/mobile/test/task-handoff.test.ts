@@ -135,6 +135,38 @@ describe('mobile task handoff logic and outcomes', () => {
       ).length,
       0,
     );
+
+    // Unwatched routine proposals stay out of main conversation orphan proposals in all states.
+    const routineStarted = makeProposal({
+      approvalId: 'apr-routine-1',
+      state: 'started',
+      taskId: 'task-routine',
+      reasonCode: 'proposal_unwatched',
+    });
+    const routineWaiting = makeProposal({
+      approvalId: 'apr-routine-2',
+      state: 'waiting',
+      reasonCode: 'proposal_unwatched',
+    });
+    assert.deepEqual(
+      collectOrphanProposals(
+        [msg],
+        {
+          [routineWaiting.approvalId]: makeApproval(routineWaiting, {
+            reasonCode: 'proposal_unwatched',
+            expiresAt: '2026-12-01T00:26:00Z',
+          }),
+        },
+        {
+          [routineStarted.approvalId]: makeApproval(routineStarted, {
+            reasonCode: 'proposal_unwatched',
+            expiresAt: '2026-12-01T00:26:00Z',
+          }),
+        },
+        new Set([21]),
+      ),
+      [],
+    );
   });
 
   test('handles 开始, 改一下 (disabled while replying + 409), and 先不用', async () => {

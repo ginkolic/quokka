@@ -35,6 +35,7 @@ import {
   XCircle,
 } from '@phosphor-icons/react';
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -62,13 +63,14 @@ import {
   WorkingRing,
   type SegmentedOption,
 } from '../components/ui.tsx';
-import { useShell } from '../lib/shell-context.ts';
+import { useShell, type PanelHeaderState } from '../lib/shell-context.ts';
 import {
   backLinkTarget,
   navigateTo,
   onLinkClick,
   openedFrom,
   PATHS,
+  replaceTo,
   routeOf,
   routineReportPath,
   type PagePlace,
@@ -619,6 +621,8 @@ export interface ReportPageProps {
   from?: PagePlace | undefined;
   /** Optional past-runs fixture (ready for daemon issue 110; hidden when <= 1 run). */
   runs?: readonly RoutineRun[] | undefined;
+  /** True when hosted inside the Living Quokka shell, which renders the unified 52px top bar. */
+  inShell?: boolean | undefined;
 }
 
 export function ReportPage({
@@ -627,6 +631,7 @@ export function ReportPage({
   state,
   from: fromProp,
   runs: runsProp,
+  inShell = false,
 }: ReportPageProps) {
   const now = useNow(30_000);
   const [browserFrom, setBrowserFrom] = useState<PagePlace | undefined>(() =>
@@ -701,7 +706,55 @@ export function ReportPage({
     [reportReplying, state.assistant?.draftActivity],
   );
   const liveDraft = reportReplying ? (state.assistant?.draft ?? '') : '';
-  const { scrollRef } = useShell();
+  const { scrollRef, setTopBarSlot } = useShell();
+  const [scrolledFromTop, setScrolledFromTop] = useState(false);
+
+  useEffect(() => {
+    if (!inShell || !scrollRef.current) return;
+    const el = scrollRef.current;
+    const sync = () => {
+      const next = el.scrollTop > 4;
+      setScrolledFromTop((prev) => (prev === next ? prev : next));
+    };
+    sync();
+    el.addEventListener('scroll', sync, { passive: true });
+    return () => el.removeEventListener('scroll', sync);
+  }, [inShell, scrollRef, routineId, runId]);
+
+  const scrollReportToTop = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    el.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+  }, [scrollRef]);
+
+  useEffect(() => {
+    if (!inShell || !setTopBarSlot) return;
+    setTopBarSlot('report', {
+      scrolled: scrolledFromTop,
+      title:
+        scrolledFromTop && routine ? (
+          <button
+            type="button"
+            onClick={scrollReportToTop}
+            title={routine.title}
+            className="flex min-h-11 min-w-0 cursor-pointer items-center rounded-row px-1 text-left transition-colors hover:bg-surface-sunken"
+          >
+            <span className="truncate text-secondary font-semibold text-text-primary">
+              {routine.title}
+            </span>
+          </button>
+        ) : undefined,
+    });
+  }, [inShell, setTopBarSlot, scrolledFromTop, routine, scrollReportToTop]);
+
+  useEffect(() => {
+    if (!inShell || !setTopBarSlot) return;
+    return () => setTopBarSlot('report', undefined);
+  }, [inShell, setTopBarSlot]);
+
   const { away: scrollAway, scrollToBottom } = useScrollAway(scrollRef, {
     enabled: reportMessages.length > 0 || reportReplying,
     resetKey: `${routineId}:${runId ?? ''}`,
@@ -721,11 +774,13 @@ export function ReportPage({
   if (!routine) {
     return (
       <div className="-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] flex min-h-0 min-w-0 flex-1 flex-col gap-4 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:p-0">
-        <BackLink
-          from={effectiveBack ?? 'routines'}
-          hasHistory={hasHistory}
-          className="[&>span]:hidden tablet:[&>span]:inline"
-        />
+        {!inShell && (
+          <BackLink
+            from={effectiveBack ?? 'routines'}
+            hasHistory={hasHistory}
+            className="[&>span]:hidden tablet:[&>span]:inline"
+          />
+        )}
         <section className="overflow-hidden rounded-card bg-surface-card tablet:border tablet:border-line">
           <EmptyState icon={FileText} title={t('routines.p5.reportMissing')} />
         </section>
@@ -783,25 +838,29 @@ export function ReportPage({
       <div className="flex min-w-0 flex-1 flex-col gap-6">
         {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
 
-        {/* Top bar: origin BackLink on left, past-runs SegmentedControl on right (hidden until issue 110 has >1 runs) */}
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <BackLink
-            from={effectiveBack ?? 'routines'}
-            hasHistory={hasHistory}
-            className="[&>span]:hidden tablet:[&>span]:inline"
-          />
-          <span className="flex-1" />
-          {showPastRuns && activeRun && (
-            <SegmentedControl
-              aria-label={t('routines.p5.pastRuns')}
-              options={pastRunOptions}
-              value={activeRun.id}
-              onChange={(nextRunId) => {
-                navigateTo(routineReportPath(routine.id, nextRunId), effectiveBack ?? 'routines');
-              }}
-            />
-          )}
-        </div>
+        {/* Top controls: standalone BackLink (suppressed inside shell, which owns the 52px top bar) + past-run tabs */}
+        {(!inShell || (showPastRuns && activeRun)) && (
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {!inShell && (
+              <BackLink
+                from={effectiveBack ?? 'routines'}
+                hasHistory={hasHistory}
+                className="[&>span]:hidden tablet:[&>span]:inline"
+              />
+            )}
+            <span className="flex-1" />
+            {showPastRuns && activeRun && (
+              <SegmentedControl
+                aria-label={t('routines.p5.pastRuns')}
+                options={pastRunOptions}
+                value={activeRun.id}
+                onChange={(nextRunId) => {
+                  replaceTo(routineReportPath(routine.id, nextRunId), effectiveBack ?? 'routines');
+                }}
+              />
+            )}
+          </div>
+        )}
 
         <ReportBody
           key={activeRun?.id ?? 'none'}
@@ -950,16 +1009,65 @@ export function ReportPanel({
   state,
   from,
   onRunChange,
+  onPanelHeaderChange,
 }: {
   routineId: string;
   runId: string;
   state: NeedsYouState;
   from: Place;
   onRunChange: (runId: string) => void;
+  onPanelHeaderChange?: ((header: PanelHeaderState | undefined) => void) | undefined;
 }) {
   const now = useNow(30_000);
   const { askAbout } = useShell();
   const { routine, runs, activeRun, loadingBody } = useReport(routineId, runId, state, undefined);
+  const panelScrollRef = useRef<HTMLDivElement>(null);
+  const [scrolled, setScrolled] = useState(false);
+  const [stuck, setStuck] = useState(false);
+
+  useEffect(() => {
+    setScrolled(false);
+    setStuck(false);
+    panelScrollRef.current?.scrollTo({ top: 0 });
+  }, [routineId, runId]);
+
+  const scrollPanelToTop = useCallback(() => {
+    const el = panelScrollRef.current;
+    if (!el) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    el.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+  }, []);
+
+  const routineTitle = routine?.title;
+  useEffect(() => {
+    if (!onPanelHeaderChange) return;
+    if (!routineTitle) {
+      onPanelHeaderChange(undefined);
+      return;
+    }
+    const titleNode = stuck ? (
+      <button
+        type="button"
+        onClick={scrollPanelToTop}
+        aria-label={t('task.p4.scrollToTop')}
+        title={t('task.p4.scrollToTop')}
+        className="-ml-2 inline-flex min-h-11 min-w-0 max-w-full cursor-pointer items-center rounded-row px-2 text-left text-secondary font-semibold text-text-primary transition-colors hover:bg-surface-sunken"
+      >
+        <span className="min-w-0 truncate">{routineTitle}</span>
+      </button>
+    ) : undefined;
+    onPanelHeaderChange({ scrolled, title: titleNode });
+  }, [onPanelHeaderChange, routineTitle, scrolled, stuck, scrollPanelToTop]);
+
+  useEffect(() => {
+    if (!onPanelHeaderChange) return;
+    return () => {
+      onPanelHeaderChange(undefined);
+    };
+  }, [onPanelHeaderChange]);
+
   if (!routine)
     return state.routines === undefined ? (
       <SkeletonRows count={3} />
@@ -975,7 +1083,17 @@ export function ReportPanel({
     'flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-40 disabled:hover:bg-transparent';
   return (
     <>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4">
+      <div
+        ref={panelScrollRef}
+        onScroll={(event) => {
+          const top = event.currentTarget.scrollTop;
+          const nextScrolled = top > 4;
+          const nextStuck = top > 44;
+          setScrolled((prev) => (prev === nextScrolled ? prev : nextScrolled));
+          setStuck((prev) => (prev === nextStuck ? prev : nextStuck));
+        }}
+        className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 py-4"
+      >
         {runs.length > 1 && (
           <div
             role="group"

@@ -58,8 +58,9 @@ import {
   type PagePlace,
 } from '../lib/router.ts';
 import { desktopBridge, isLocalDesktopDaemon } from '../lib/desktop.ts';
+import { useShell } from '../lib/shell-context.ts';
 import { markRoutinesSeen } from '../lib/since-left-seen.ts';
-import { dayAndTime } from '../lib/time.ts';
+import { dayAndTime, relativeTime } from '../lib/time.ts';
 import { useNow } from '../lib/use-now.ts';
 import {
   formatRoutineSchedule,
@@ -318,6 +319,7 @@ function ActiveRoutineBlock({
     };
   }, []);
 
+  const { openReport } = useShell();
   const isRunning = Boolean(routine.running) || running;
   const failed = routine.lastStatus === 'failed';
   const missed = routine.lastStatus === 'missed';
@@ -328,10 +330,15 @@ function ActiveRoutineBlock({
   const quiet = !failed && !missed && isQuietRoutineResult(routine.lastResult);
   const hasReport = Boolean(routine.lastRunAt && routine.lastResult?.trim() && !failed && !missed);
   const hasDetail = Boolean(detailPreview);
-  const reportHref = routineReportPath(
-    routine.id,
-    routine.lastRunId ?? routine.lastRunAt ?? 'latest',
-  );
+  const reportRunId = routine.lastRunId ?? routine.lastRunAt ?? 'latest';
+  const reportHref = routineReportPath(routine.id, reportRunId);
+  const handleReportLinkClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return;
+    event.preventDefault();
+    if (routine.lastRunAt) markRoutineRead(routine.id, routine.lastRunAt);
+    openReport(routine.id, reportRunId, 'routines');
+  };
   const instructionText =
     routine.text?.trim() || (routine.kind === 'brief' ? t('routines.p5.briefAutoInstruction') : '');
 
@@ -369,7 +376,7 @@ function ActiveRoutineBlock({
     return keyword && reason.includes(keyword) ? reason : t('routines.p5.missedPrefix', { reason });
   })();
 
-  const phoneSettingsBtn = (
+  const settingsBtn = (
     <button
       type="button"
       onClick={onToggleOpen}
@@ -385,10 +392,34 @@ function ActiveRoutineBlock({
     </button>
   );
 
+  const desktopTitle = (
+    <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-secondary">
+      <span className="font-semibold [overflow-wrap:anywhere] text-text-primary">
+        {routine.title}
+      </span>
+      <span className="text-text-muted tabular-nums">{scheduleLabel}</span>
+      {unread && <span className="font-medium text-accent">{t('routines.p5.newIssue')}</span>}
+      {routine.running ? (
+        <span className="inline-flex items-center gap-1.5 text-caption text-accent">
+          <WorkingRing size="xs" tone="accent" />
+          <span>{t('routines.running')}</span>
+          <LiveElapsed since={routine.runningSince} prefix="· " />
+        </span>
+      ) : (
+        runStarted && (
+          <span className="inline-flex items-center gap-1 text-caption text-status-done">
+            <Check aria-hidden size={16} />
+            {t('routines.runStarted')}
+          </span>
+        )
+      )}
+    </span>
+  );
+
   return (
     <article
       aria-label={routine.title}
-      className="flex flex-col tablet:gap-1 tablet:border-b tablet:border-line tablet:pt-3 tablet:pb-4"
+      className="flex flex-col tablet:border-b tablet:border-line tablet:py-1"
     >
       {/* Phone card row layout (PhonePage.dc.html routines) */}
       <div className="tablet:hidden">
@@ -418,7 +449,7 @@ function ActiveRoutineBlock({
                 {t('routines.runNow')}
               </Button>
             )}
-            {phoneSettingsBtn}
+            {settingsBtn}
           </div>
         ) : missed ? (
           <div className="flex min-h-18 items-center gap-2 py-3 pr-2 pl-5">
@@ -442,16 +473,13 @@ function ActiveRoutineBlock({
                 {t('routines.runNow')}
               </Button>
             )}
-            {phoneSettingsBtn}
+            {settingsBtn}
           </div>
         ) : hasReport ? (
           <div className="flex min-h-18 items-center gap-1 pr-2">
             <a
               href={reportHref}
-              onClick={(event) => {
-                if (routine.lastRunAt) markRoutineRead(routine.id, routine.lastRunAt);
-                onLinkClick(reportHref, 'routines')(event);
-              }}
+              onClick={handleReportLinkClick}
               className="flex min-h-18 min-w-0 flex-1 items-center gap-2 py-3 pr-2 pl-5 text-text-primary transition-colors hover:bg-surface-sunken"
             >
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -490,7 +518,7 @@ function ActiveRoutineBlock({
                 <CaretRight aria-hidden size={16} className="shrink-0 text-text-muted" />
               )}
             </a>
-            {phoneSettingsBtn}
+            {settingsBtn}
           </div>
         ) : (
           <button
@@ -509,126 +537,70 @@ function ActiveRoutineBlock({
         )}
       </div>
 
-      {/* Desktop hairline row layout (Routines.dc.html) */}
-      <div className="hidden flex-col gap-1 tablet:flex">
-        {/* Meta header row: name, schedule, last run time, unread badge, and grey settings icon */}
-        <div className="flex items-center gap-3">
-          <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 text-secondary">
-            <span className="font-semibold [overflow-wrap:anywhere] text-text-primary">
-              {routine.title}
-            </span>
-            <span className="text-text-muted tabular-nums">
-              {routine.lastRunAt ? `${scheduleLabel} · ${whenLabel}` : scheduleLabel}
-            </span>
-            {unread && <span className="text-text-secondary">{t('routines.p5.newIssue')}</span>}
-            {routine.running ? (
-              <span className="inline-flex items-center gap-1.5 text-caption text-accent">
-                <WorkingRing size="xs" tone="accent" />
-                <span>{t('routines.running')}</span>
-                <LiveElapsed since={routine.runningSince} prefix="· " />
-              </span>
-            ) : (
-              runStarted && (
-                <span className="inline-flex items-center gap-1 text-caption text-status-done">
-                  <Check aria-hidden size={16} />
-                  {t('routines.runStarted')}
-                </span>
-              )
-            )}
-          </span>
-          <button
-            type="button"
-            onClick={onToggleOpen}
-            aria-expanded={open}
-            aria-label={t('routines.p5.settingsLabel', { title: routine.title })}
-            title={t('routines.p5.settingsLabel', { title: routine.title })}
-            className={
-              'flex size-11 shrink-0 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary ' +
-              (open ? 'bg-surface-sunken text-text-primary' : 'bg-transparent')
-            }
-          >
-            <SlidersHorizontal aria-hidden size={20} />
-          </button>
-        </div>
-
-        {/* Headline and detail */}
-        {failed ? (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span className="inline-flex min-w-0 flex-[1_1_240px] items-start gap-2 text-body text-status-failed">
-              <XCircle aria-hidden size={16} className="mt-1 shrink-0" />
-              <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]">
-                {t('routines.p5.failedPrefix', {
-                  reason: headline || t('routine.check.failed'),
-                })}
-              </span>
-            </span>
-            {!offline && (
-              <Button
-                variant="secondary"
-                loading={isRunning}
-                loadingLabel={t('routines.running')}
-                onClick={handleRunNow}
-              >
-                {t('routines.runNow')}
-              </Button>
-            )}
-          </div>
-        ) : missed ? (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span className="inline-flex min-w-0 flex-[1_1_240px] items-start gap-2 text-body text-text-secondary">
-              <Clock aria-hidden size={16} className="mt-1 shrink-0 text-text-muted" />
-              <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]">{missedText}</span>
-            </span>
-            {!offline && (
-              <Button
-                variant="secondary"
-                loading={isRunning}
-                loadingLabel={t('routines.running')}
-                onClick={handleRunNow}
-              >
-                {t('routines.runNow')}
-              </Button>
-            )}
-          </div>
-        ) : quiet ? (
+      {/* Desktop hairline row: name and schedule, then the last result on one line. */}
+      <div className="hidden min-h-18 items-center gap-3 tablet:flex">
+        {hasReport ? (
           <a
             href={reportHref}
-            onClick={(event) => {
-              if (routine.lastRunAt) markRoutineRead(routine.id, routine.lastRunAt);
-              onLinkClick(reportHref, 'routines')(event);
-            }}
-            className="inline-flex min-h-11 items-center text-body text-text-secondary transition-colors hover:text-text-primary"
+            title={headline}
+            onClick={handleReportLinkClick}
+            className="group flex min-h-11 min-w-0 flex-1 flex-col justify-center"
           >
-            {headline}
-          </a>
-        ) : hasReport ? (
-          <a
-            href={reportHref}
-            onClick={(event) => {
-              if (routine.lastRunAt) markRoutineRead(routine.id, routine.lastRunAt);
-              onLinkClick(reportHref, 'routines')(event);
-            }}
-            className="group flex min-h-11 flex-col justify-center gap-1 text-text-primary"
-          >
-            <span className="line-clamp-2 text-heading font-semibold [overflow-wrap:anywhere] transition-colors group-hover:text-accent">
+            {desktopTitle}
+            <span
+              className={
+                'truncate text-secondary group-hover:underline ' +
+                (unread ? 'font-semibold text-text-primary' : 'text-text-secondary')
+              }
+            >
               {headline}
             </span>
-            {detailPreview && (
-              <span className="line-clamp-2 text-body [overflow-wrap:anywhere] text-text-secondary">
-                {detailPreview}
-              </span>
-            )}
           </a>
         ) : (
-          <p className="text-body text-text-muted">{t('routines.p5.noRunsYet')}</p>
+          <span className="flex min-w-0 flex-1 flex-col">
+            {desktopTitle}
+            <span
+              className={
+                'line-clamp-2 text-secondary [overflow-wrap:anywhere] ' +
+                (failed ? 'text-status-failed' : 'text-text-secondary')
+              }
+            >
+              {failed
+                ? t('routines.p5.failedPrefix', { reason: headline || t('routine.check.failed') })
+                : missed
+                  ? missedText
+                  : t('routines.p5.noRunsYet')}
+            </span>
+          </span>
         )}
+        {routine.lastRunAt && (
+          <time
+            dateTime={routine.lastRunAt}
+            title={whenLabel}
+            className="shrink-0 text-caption text-text-muted tabular-nums"
+          >
+            {relativeTime(routine.lastRunAt, now)}
+          </time>
+        )}
+        {(failed || missed) && !offline && (
+          <Button
+            variant="secondary"
+            loading={isRunning}
+            loadingLabel={t('routines.running')}
+            onClick={handleRunNow}
+            className="shrink-0"
+          >
+            {t('routines.runNow')}
+          </Button>
+        )}
+        {settingsBtn}
       </div>
 
       {/* Brief first-time confirmation banner */}
       {routine.kind === 'brief' && !routine.confirmed && (
         <section
           aria-label={t('routines.confirmTitle')}
-          className="mx-4 mt-1 mb-3 flex flex-col gap-3 rounded-card bg-status-needs-you-soft px-4 py-3 tablet:mx-0 tablet:mt-2 tablet:mb-0"
+          className="mx-4 mt-1 mb-3 flex flex-col gap-3 rounded-card bg-surface-sunken px-4 py-3 tablet:mx-0 tablet:mt-1 tablet:mb-3"
         >
           <p className="text-secondary font-medium text-text-primary">
             {t('routines.confirmTitle')}
@@ -639,7 +611,7 @@ function ActiveRoutineBlock({
 
       {/* Collapsible inline settings panel (Routines.dc.html) */}
       {open && (
-        <div className="mx-4 mt-1 mb-3 flex flex-col gap-3 rounded-card bg-surface-sunken p-4 text-secondary tablet:mx-0 tablet:mt-2 tablet:mb-0">
+        <div className="mx-4 mt-1 mb-3 flex flex-col gap-3 rounded-card bg-surface-sunken p-4 text-secondary tablet:mx-0 tablet:mt-1 tablet:mb-3">
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
             <span className="w-18 shrink-0 text-text-secondary">
               {t('routines.p5.fieldSchedule')}
@@ -738,7 +710,7 @@ function ActiveRoutineBlock({
             {routine.lastRunAt && (
               <a
                 href={reportHref}
-                onClick={onLinkClick(reportHref, 'routines')}
+                onClick={handleReportLinkClick}
                 className="inline-flex min-h-11 items-center rounded-button px-3 text-secondary font-medium text-accent transition-colors hover:bg-surface-card"
               >
                 {t('routines.p5.viewHistory')}
@@ -806,7 +778,7 @@ function ReminderRow({
           aria-expanded={open}
           className="flex min-w-0 flex-1 items-center gap-3 text-left tablet:pointer-events-none"
         >
-          <span className="min-w-0 flex-1 break-words text-body text-text-primary">
+          <span className="min-w-0 flex-1 break-words text-body font-semibold text-text-primary">
             {routine.title}
           </span>
           <span className="shrink-0 text-secondary text-text-secondary tabular-nums tablet:text-caption tablet:text-text-muted">

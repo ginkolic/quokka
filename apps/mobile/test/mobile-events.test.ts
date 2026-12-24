@@ -238,6 +238,18 @@ test('detectMobileEvent announces background approvals and task completions whil
     undefined,
   );
 
+  // Unwatched routine approval while user is in Chat -> NOT shown inline in chat, so emits event
+  const routineApproval: Approval = {
+    ...makeApproval('a-routine', 'assistant', '开始任务「巡检修复」'),
+    expiresAt: '2026-11-29T10:15:00Z',
+    reasonCode: 'proposal_unwatched',
+  };
+  const evRoutine = detectMobileEvent({}, { 'a-routine': routineApproval }, [running], [running], {
+    screen: 'chat',
+  });
+  assert.equal(evRoutine?.kind, 'needs-you');
+  assert.equal(evRoutine?.targetId, 'a-routine');
+
   // Assistant approval while user is on Routines/Settings -> emits event
   const evAssistantOther = detectMobileEvent({}, { a2: assistantApproval }, [running], [running], {
     screen: 'other',
@@ -278,4 +290,37 @@ test('detectMobileEvent announces background approvals and task completions whil
     detectMobileEvent({}, {}, [running], [finished], { screen: 'other', activeTaskId: 't1' }),
     undefined,
   );
+});
+
+test('mobile sheet search indexes Settings sections and home wires Android BackHandler + stack routes', () => {
+  const generalMatches = filterMobileSheetSearch({
+    tasks: [],
+    routines: [],
+    messages: [],
+    query: '深色',
+  });
+  assert.equal(generalMatches[0]?.kind, 'settings');
+  assert.equal(generalMatches[0]?.targetId, '/settings/general');
+
+  const usageMatches = filterMobileSheetSearch({
+    tasks: [],
+    routines: [],
+    messages: [],
+    query: 'token',
+  });
+  assert.equal(usageMatches[0]?.kind, 'settings');
+  assert.equal(usageMatches[0]?.targetId, '/settings/usage');
+
+  const indexSource = readFileSync(
+    fileURLToPath(new URL('../app/(tabs)/index.tsx', import.meta.url)),
+    'utf8',
+  );
+  assert.match(indexSource, /BackHandler\.addEventListener\('hardwareBackPress'/);
+
+  const layoutSource = readFileSync(
+    fileURLToPath(new URL('../app/_layout.tsx', import.meta.url)),
+    'utf8',
+  );
+  assert.match(layoutSource, /name="decision\/\[id\]"/);
+  assert.match(layoutSource, /name="settings\/general"/);
 });

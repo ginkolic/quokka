@@ -773,6 +773,15 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
   });
   turnDone.catch(() => {});
 
+  const notifThreadId = (params: Record<string, unknown>): string | undefined =>
+    asString(params['threadId']) ?? asString(params['thread_id']);
+  const isOtherThread = (params: Record<string, unknown>): boolean => {
+    const tid = notifThreadId(params);
+    return Boolean(tid && activeThreadId && tid !== activeThreadId);
+  };
+  const itemScopeKey = (threadId: string | undefined, itemId: string): string =>
+    threadId && activeThreadId && threadId !== activeThreadId ? `${threadId}:${itemId}` : itemId;
+
   const handleServerRequest = async (
     session: JsonRpcSession,
     id: string | number,
@@ -780,9 +789,11 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
     params: Record<string, unknown>,
   ) => {
     try {
+      const reqThreadId = notifThreadId(params);
       if (method === 'item/commandExecution/requestApproval') {
-        const itemId = asString(params['itemId']) ?? '';
-        if (itemId) askedItemIds.add(itemId);
+        const rawItemId = asString(params['itemId']) ?? '';
+        const itemKey = rawItemId ? itemScopeKey(reqThreadId, rawItemId) : '';
+        if (itemKey) askedItemIds.add(itemKey);
         const command = asString(params['command']) ?? '';
         const cmdCwd = asString(params['cwd']);
         const reason = asString(params['reason']);
@@ -793,7 +804,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
         });
         const allowed = await turn.ask({ ...action, nativeApproval: true }).catch(() => undefined);
         if (allowed) {
-          if (itemId) pendingAudit.set(itemId, allowed);
+          if (itemKey) pendingAudit.set(itemKey, allowed);
           else allowed.settle('done');
           session.respond(id, { decision: 'accept' });
         } else {
@@ -803,9 +814,10 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
       }
 
       if (method === 'item/fileChange/requestApproval') {
-        const itemId = asString(params['itemId']) ?? '';
-        if (itemId) askedItemIds.add(itemId);
-        const item = itemId ? itemsById.get(itemId) : undefined;
+        const rawItemId = asString(params['itemId']) ?? '';
+        const itemKey = rawItemId ? itemScopeKey(reqThreadId, rawItemId) : '';
+        if (itemKey) askedItemIds.add(itemKey);
+        const item = itemKey ? itemsById.get(itemKey) : undefined;
         const changes = Array.isArray(item?.['changes'])
           ? (item!['changes'] as CodexFileChangeEntry[])
           : [];
@@ -814,7 +826,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
         const action = buildFileChangeAction(changes, reason, grantRoot, turn);
         const allowed = await turn.ask({ ...action, nativeApproval: true }).catch(() => undefined);
         if (allowed) {
-          if (itemId) pendingAudit.set(itemId, allowed);
+          if (itemKey) pendingAudit.set(itemKey, allowed);
           else allowed.settle('done');
           session.respond(id, { decision: 'accept' });
         } else {
@@ -824,7 +836,8 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
       }
 
       if (method === 'item/permissions/requestApproval') {
-        const itemId = asString(params['itemId']) ?? '';
+        const rawItemId = asString(params['itemId']) ?? '';
+        const itemKey = rawItemId ? itemScopeKey(reqThreadId, rawItemId) : '';
         const reason = asString(params['reason']) ?? 'extra permissions';
         const permissions =
           params['permissions'] && typeof params['permissions'] === 'object'
@@ -849,7 +862,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
           })
           .catch(() => undefined);
         if (allowed) {
-          if (itemId) pendingAudit.set(itemId, allowed);
+          if (itemKey) pendingAudit.set(itemKey, allowed);
           else allowed.settle('done');
           session.respond(id, { permissions, scope: 'turn' });
         } else {
@@ -918,25 +931,50 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
     }
   };
 
+  interface ThreadUsageTracker {
+    baselineTotal?: NormalizedTokens;
+    latestTotal?: NormalizedTokens;
+    lastTotalKey: string;
+    summedLast?: NormalizedTokens;
+  }
+
   let effectiveModel: string | undefined = turn.model;
   let turnStarted = false;
-  let baselineTotal: NormalizedTokens | undefined;
-  let latestTotal: NormalizedTokens | undefined;
-  let lastTotalKey = '';
-  let summedLast: NormalizedTokens | undefined;
+  const usageByThread = new Map<string, ThreadUsageTracker>();
   let completedUsageFallback: NormalizedTokens | undefined;
   let usageFlushed = false;
 
   const totalKey = (u: NormalizedTokens) =>
     `${u.input}:${u.output}:${u.cacheRead}:${u.cacheWrite}:${u.total}`;
 
+  const addNormalizedTokens = (
+    acc: NormalizedTokens | undefined,
+    next: NormalizedTokens,
+  ): NormalizedTokens =>
+    acc
+      ? {
+          input: acc.input + next.input,
+          output: acc.output + next.output,
+          cacheRead: acc.cacheRead + next.cacheRead,
+          cacheWrite: acc.cacheWrite + next.cacheWrite,
+          total: acc.total + next.total,
+          calls: acc.calls + next.calls,
+        }
+      : { ...next };
+
   const flushUsage = () => {
     if (usageFlushed) return;
     usageFlushed = true;
-    const reported =
-      summedLast ??
-      (latestTotal ? diffNormalizedTokens(latestTotal, baselineTotal) : undefined) ??
-      completedUsageFallback;
+    let reported: NormalizedTokens | undefined;
+    for (const tracker of usageByThread.values()) {
+      const threadUsage =
+        tracker.summedLast ??
+        (tracker.latestTotal
+          ? diffNormalizedTokens(tracker.latestTotal, tracker.baselineTotal)
+          : undefined);
+      if (threadUsage) reported = addNormalizedTokens(reported, threadUsage);
+    }
+    reported ??= completedUsageFallback;
     if (!reported) return;
     turn.onUsage?.({
       ...(effectiveModel ? { model: effectiveModel } : {}),
@@ -954,44 +992,50 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
     cwd: turn.cwd,
     ...(turn.mcpGateway ? { mcpGateway: turn.mcpGateway } : {}),
     onNotification: (method, params) => {
+      // `codex app-server` auto-subscribes this stdio connection to child threads spawned by
+      // subagents (`spawn_agent`). Keep turn lifecycle, plan, and assistant text/thought streams
+      // strictly scoped to `activeThreadId` so a subagent finishing never terminates the main turn
+      // or closes the app-server prematurely.
       if (method === 'thread/tokenUsage/updated') {
         const usageWrap = (params['tokenUsage'] ?? params['token_usage'] ?? params) as
           Record<string, unknown> | undefined;
         if (usageWrap && typeof usageWrap === 'object') {
+          const threadKey = notifThreadId(params) ?? '__default__';
+          let tracker = usageByThread.get(threadKey);
+          if (!tracker) {
+            tracker = { lastTotalKey: '' };
+            usageByThread.set(threadKey, tracker);
+          }
           const totalNorm = normalizeCodexUsage(usageWrap['total']);
           const lastNorm = normalizeCodexUsage(usageWrap['last']);
           if (!turnStarted) {
             if (totalNorm) {
-              baselineTotal = totalNorm;
-              lastTotalKey = totalKey(totalNorm);
+              tracker.baselineTotal = totalNorm;
+              tracker.lastTotalKey = totalKey(totalNorm);
             }
             return;
           }
           const key = totalNorm ? totalKey(totalNorm) : '';
-          if (totalNorm) latestTotal = totalNorm;
-          if (lastNorm && (!key || key !== lastTotalKey)) {
-            if (key) lastTotalKey = key;
-            summedLast = summedLast
-              ? {
-                  input: summedLast.input + lastNorm.input,
-                  output: summedLast.output + lastNorm.output,
-                  cacheRead: summedLast.cacheRead + lastNorm.cacheRead,
-                  cacheWrite: summedLast.cacheWrite + lastNorm.cacheWrite,
-                  total: summedLast.total + lastNorm.total,
-                  calls: summedLast.calls + 1,
-                }
-              : { ...lastNorm, calls: 1 };
+          if (totalNorm) tracker.latestTotal = totalNorm;
+          if (lastNorm && (!key || key !== tracker.lastTotalKey)) {
+            if (key) tracker.lastTotalKey = key;
+            tracker.summedLast = addNormalizedTokens(tracker.summedLast, {
+              ...lastNorm,
+              calls: 1,
+            });
           }
         }
         return;
       }
       if (method === 'turn/started') {
+        if (!turnStarted || isOtherThread(params)) return;
         const turnObj = params['turn'] as Record<string, unknown> | undefined;
         const tid = asString(turnObj?.['id']);
-        if (tid) activeTurnId = tid;
+        if (tid && !activeTurnId) activeTurnId = tid;
         return;
       }
       if (method === 'turn/plan/updated') {
+        if (!turnStarted || isOtherThread(params)) return;
         const rawPlan = params['plan'];
         if (Array.isArray(rawPlan)) {
           const entries: RawPlanEntry[] = rawPlan.flatMap((entry) => {
@@ -1010,14 +1054,18 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
         return;
       }
       if (method === 'item/started') {
+        if (!turnStarted) return;
         const item = params['item'] as Record<string, unknown> | undefined;
         if (!item) return;
+        const type = asString(item['type']);
+        if (isOtherThread(params) && (type === 'agentMessage' || type === 'reasoning')) return;
         const id = asString(item['id']);
-        if (id) itemsById.set(id, item);
+        const itemKey = id ? itemScopeKey(notifThreadId(params), id) : undefined;
+        if (itemKey) itemsById.set(itemKey, item);
         const step = stepFromItem(item, turn.cwd, 'running');
         if (step) {
           turn.step({
-            id: step.id,
+            id: itemKey ?? step.id,
             kind: 'tool',
             ...(step.category ? { category: step.category } : {}),
             title: step.title,
@@ -1028,6 +1076,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
         return;
       }
       if (method === 'item/agentMessage/delta') {
+        if (!turnStarted || isOtherThread(params)) return;
         const itemId = asString(params['itemId']) ?? 'default';
         const delta = typeof params['delta'] === 'string' ? params['delta'] : '';
         if (delta) {
@@ -1039,6 +1088,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
         return;
       }
       if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') {
+        if (!turnStarted || isOtherThread(params)) return;
         const itemId = asString(params['itemId']) ?? 'reasoning';
         const delta = typeof params['delta'] === 'string' ? params['delta'] : '';
         if (delta) {
@@ -1049,19 +1099,27 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
         return;
       }
       if (method === 'item/commandExecution/outputDelta') {
+        if (!turnStarted) return;
         const itemId = asString(params['itemId']);
         const delta = typeof params['delta'] === 'string' ? params['delta'] : '';
         if (itemId && delta) {
-          turn.onDelta?.({ itemId, kind: 'tool_output', delta });
+          turn.onDelta?.({
+            itemId: itemScopeKey(notifThreadId(params), itemId),
+            kind: 'tool_output',
+            delta,
+          });
         }
         return;
       }
       if (method === 'item/completed') {
+        if (!turnStarted) return;
         const item = params['item'] as Record<string, unknown> | undefined;
         if (!item) return;
+        const otherThread = isOtherThread(params);
         const id = asString(item['id']);
         const type = asString(item['type']);
         if (type === 'agentMessage') {
+          if (otherThread) return;
           const itemId = id ?? 'default';
           const text = (asString(item['text']) ?? messageBuffers.get(itemId) ?? '').trim();
           messageBuffers.delete(itemId);
@@ -1078,6 +1136,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
           return;
         }
         if (type === 'reasoning') {
+          if (otherThread) return;
           const itemId = id ?? 'reasoning';
           const summaryArr = Array.isArray(item['summary']) ? item['summary'] : [];
           const summaryText = summaryArr
@@ -1107,9 +1166,10 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
           }
           return;
         }
+        const itemKey = id ? itemScopeKey(notifThreadId(params), id) : undefined;
         const rawStatus = asString(item['status']) ?? '';
         const failed = rawStatus === 'failed' || rawStatus === 'declined' || rawStatus === 'error';
-        const startedItem = id ? itemsById.get(id) : undefined;
+        const startedItem = itemKey ? itemsById.get(itemKey) : undefined;
         if (!failed) {
           const observed = extractCodexSources(startedItem, item, turn.cwd);
           if (observed.length > 0) turn.onSources?.(observed);
@@ -1117,7 +1177,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
         const step = stepFromItem(item, turn.cwd, failed ? 'failed' : 'done');
         if (step) {
           turn.step({
-            id: step.id,
+            id: itemKey ?? step.id,
             kind: 'tool',
             ...(step.category ? { category: step.category } : {}),
             title: step.title,
@@ -1125,13 +1185,13 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
             ...(step.detail ? { detail: step.detail } : {}),
           });
         }
-        const audit = id ? pendingAudit.get(id) : undefined;
-        if (id && audit) {
-          pendingAudit.delete(id);
+        const audit = itemKey ? pendingAudit.get(itemKey) : undefined;
+        if (itemKey && audit) {
+          pendingAudit.delete(itemKey);
           audit.settle(failed ? 'failed' : 'done', failed ? step?.detail : undefined);
         } else if (
           approvalPolicy !== 'untrusted' &&
-          (!id || !askedItemIds.has(id)) &&
+          (!itemKey || !askedItemIds.has(itemKey)) &&
           rawStatus !== 'declined' &&
           (type === 'commandExecution' || type === 'fileChange')
         ) {
@@ -1170,11 +1230,15 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
             });
           }
         }
-        if (id) itemsById.delete(id);
+        if (itemKey) itemsById.delete(itemKey);
         return;
       }
       if (method === 'turn/completed') {
+        if (!turnStarted || isOtherThread(params)) return;
         const turnObj = params['turn'] as Record<string, unknown> | undefined;
+        const completedTurnId =
+          asString(turnObj?.['id']) ?? asString(params['turnId']) ?? asString(params['turn_id']);
+        if (activeTurnId && completedTurnId && completedTurnId !== activeTurnId) return;
         const fallbackRaw =
           turnObj?.['usage'] ?? turnObj?.['tokenUsage'] ?? params['usage'] ?? params['tokenUsage'];
         const fallbackNorm = normalizeCodexUsage(fallbackRaw);

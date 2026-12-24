@@ -1727,6 +1727,12 @@ export interface components {
             replyTo?: components["schemas"]["ApprovalReplyTo"];
             /** @description True when this card belongs to a suspended unattended run that resumes automatically upon decision. */
             deferred?: boolean;
+            /**
+             * @description When raised during an isolated routine check rather than the visible main conversation: the
+             *     routine's id and title. Absent for main-conversation and worker-task approvals.
+             */
+            routineId?: string;
+            routineTitle?: string;
         };
         /** @enum {string} */
         ApprovalAnswer: "once" | "task" | "always" | "deny" | "revise";
@@ -3376,6 +3382,15 @@ export interface components {
             pauseAfter?: boolean;
             /** @description Runs at the same time as the part before it, in a copy of the workspace of its own. */
             together?: boolean;
+            /**
+             * @description Runs in an isolated snapshot copy of the workspace even when alone; edits stay aside as a patch/folder.
+             * @enum {string}
+             */
+            isolation?: "shared" | "copy";
+            /** @description Optional workspace-relative paths this agent should focus on. */
+            focusPaths?: string[];
+            /** @description Optional explicit constraints or non-goals for this part. */
+            constraints?: string[];
         };
         /** @description An agent's part of a running task, and how far it is. */
         TaskAssignmentState: {

@@ -4,10 +4,12 @@
 //   signed out; the single NeedsYouCount badge is passed from app.tsx so only one count badge
 //   exists in the entire web app.
 import {
+  approvalRuntimeLabel,
   dismissItem,
   ended,
   groupTasks,
   hasNewReport,
+  isConversationApproval,
   isNoticeItem,
   routineReports,
   taskLine,
@@ -17,7 +19,7 @@ import type { NeedsYouState, RoutineWithReport } from '@quokka/client-core';
 import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
-  CaretLeft,
+  ArrowLeft,
   CaretRight,
   ChatCircle,
   FileText,
@@ -40,15 +42,20 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
+import { floorKind } from './approval-card.tsx';
 import { BrandMark, QuokkaEatingMark } from './brand-mark.tsx';
 import { StatusMark } from './task-parts.tsx';
 import { Alert, Button, WorkingRing } from './ui.tsx';
+import { preloadRoute } from '../lib/page-loaders.ts';
 import {
   backLinkTarget,
   navigateTo,
+  onBackLinkClick,
   onLinkClick,
+  openedFrom,
   PATHS,
   PLACE_LABEL_KEYS,
+  routineReportPath,
   settingsPath,
   taskPath,
   type Place,
@@ -60,7 +67,7 @@ import {
   type SearchGroupKind,
   type SearchItem,
 } from '../lib/search.ts';
-import { useShell } from '../lib/shell-context.ts';
+import { useShell, type TopBarSlot } from '../lib/shell-context.ts';
 import { resolveQuokkaAnchorState, shortcutLabel } from '../lib/shell-nav.ts';
 import { stripTrailingPeriod } from '../pages/report.tsx';
 import { relativeTime } from '../lib/time.ts';
@@ -117,15 +124,21 @@ function itemLabel(item: NeedsYouItem, approvals: Record<string, Approval>): str
 
 function itemSubline(item: NeedsYouItem, approvals: Record<string, Approval>): string {
   const approval = item.approvalId ? approvals[item.approvalId] : undefined;
-  if (approval) return approval.where || approval.why;
+  if (approval)
+    return t('task.p4.approvalMeta', {
+      effect: approval.confirmFloor ? floorKind(approval) : approvalRuntimeLabel(approval),
+      why: t(approval.reversible ? 'approval.reversible' : 'approval.irreversible'),
+    });
   return item.why || '';
 }
 
 function HubOfflineNotice({
   connection,
+  currentPlace,
   onNavigate,
 }: {
   connection: NeedsYouState['connection'];
+  currentPlace: Place;
   onNavigate: () => void;
 }) {
   if (connection === 'live' || connection === 'connecting') return null;
@@ -152,9 +165,14 @@ function HubOfflineNotice({
       </div>
       <Button
         variant="secondary"
+        onPointerEnter={() => preloadRoute(settingsPath('devices'))}
+        onFocus={() => preloadRoute(settingsPath('devices'))}
         onClick={() => {
           onNavigate();
-          navigateTo(settingsPath('devices'), 'chat');
+          navigateTo(
+            settingsPath('devices'),
+            currentPlace === 'settings' ? openedFrom() : currentPlace,
+          );
         }}
         className="min-h-9 shrink-0 px-3"
       >
@@ -196,7 +214,7 @@ function HubNoticeRow({
   };
   return (
     <li className="flex flex-col gap-1">
-      <div className="flex min-h-11 items-center gap-2 rounded-row bg-status-needs-you-soft pr-2 transition-colors hover:bg-surface-sunken">
+      <div className="flex min-h-11 items-center gap-2 rounded-row pr-2 transition-colors hover:bg-surface-sunken">
         <button
           type="button"
           onClick={onOpen}
@@ -240,6 +258,8 @@ function HubReportRow({
     <li>
       <button
         type="button"
+        onPointerEnter={() => preloadRoute(routineReportPath(routine.id, report.runId))}
+        onFocus={() => preloadRoute(routineReportPath(routine.id, report.runId))}
         onClick={onOpen}
         className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-row px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
       >
@@ -299,7 +319,15 @@ function HubOverviewBody({
   const [earlier, setEarlier] = useState(0);
   const maxEnded = compact ? 2 : 4 + earlier;
 
-  const shownNeeds = items.slice(0, maxNeedsYou);
+  // Approvals, questions, reviews and CI failures keep their own row; the other GitHub
+  // notifications share one, so they never push those out of the hub.
+  const grouped = items.filter(
+    (item) =>
+      item.source === 'github' && !item.approvalId && !item.taskId && item.action !== 'fix-ci',
+  );
+  const groupGithub = !compact && grouped.length > 2;
+  const single = groupGithub ? items.filter((item) => !grouped.includes(item)) : items;
+  const shownNeeds = single.slice(0, maxNeedsYou);
   // The full hub lists every running task: there is no separate task list to fall back on.
   const shownRunning = compact ? runningTasks.slice(0, 2) : runningTasks;
   // Every unread report has its row; read ones only fill up to the usual four.
@@ -320,18 +348,18 @@ function HubOverviewBody({
     onClose();
     const approval = item.approvalId ? state.approvals[item.approvalId] : undefined;
     if (approval) {
-      if (approval.taskId === 'assistant') {
+      if (isConversationApproval(approval)) {
         navigateTo(PATHS.chat, currentPlace);
         return;
       }
-      if (approval.taskId) {
+      if (approval.taskId && approval.taskId !== 'assistant') {
         openTaskPanel(approval.taskId, currentPlace);
         return;
       }
       navigateTo(`${PATHS.today}?approval=${encodeURIComponent(approval.id)}`, currentPlace);
       return;
     }
-    if (item.taskId) {
+    if (item.taskId && item.taskId !== 'assistant') {
       openTaskPanel(item.taskId, currentPlace);
       return;
     }
@@ -345,12 +373,16 @@ function HubOverviewBody({
 
   return (
     <div className="flex flex-col gap-3">
-      <HubOfflineNotice connection={state.connection} onNavigate={onClose} />
+      <HubOfflineNotice
+        connection={state.connection}
+        currentPlace={currentPlace}
+        onNavigate={onClose}
+      />
 
-      {shownNeeds.length > 0 && (
+      {items.length > 0 && (
         <section aria-label={t('shell.hub.needsYou')} className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-caption font-medium text-text-muted">
+            <span className="text-secondary font-semibold text-text-secondary">
               {t('shell.hub.needsYou')}
             </span>
             {showAllNeedsLink && (
@@ -360,14 +392,14 @@ function HubOverviewBody({
                   onClose();
                   onLinkClick('today', currentPlace)(event);
                 }}
-                className="inline-flex items-center gap-0.5 text-caption font-medium text-text-secondary transition-colors hover:text-text-primary"
+                className="-my-2 inline-flex min-h-11 items-center gap-0.5 text-secondary font-medium text-text-secondary transition-colors hover:text-text-primary"
               >
                 <span>{t('shell.hub.allNeedsYou')}</span>
                 <CaretRight aria-hidden size={12} />
               </a>
             )}
           </div>
-          <ul className="flex flex-col gap-1">
+          <ul className="flex flex-col divide-y divide-line">
             {shownNeeds.map((item) => {
               const title = itemLabel(item, state.approvals);
               const sub = itemSubline(item, state.approvals);
@@ -388,7 +420,7 @@ function HubOverviewBody({
                   <button
                     type="button"
                     onClick={() => openNeedsItem(item)}
-                    className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-row bg-status-needs-you-soft px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
+                    className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-row px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
                   >
                     <span
                       aria-hidden
@@ -402,14 +434,31 @@ function HubOverviewBody({
                         <span className="truncate text-caption text-text-secondary">{sub}</span>
                       )}
                     </span>
-                    <span className="inline-flex shrink-0 items-center gap-0.5 text-caption font-medium text-status-needs-you">
-                      <span>{t('shell.hub.decideNow')}</span>
-                      <CaretRight aria-hidden size={12} />
+                    <span className="shrink-0 text-caption text-text-muted tabular-nums">
+                      {relativeTime(item.createdAt, now)}
                     </span>
                   </button>
                 </li>
               );
             })}
+            {groupGithub && (
+              <li>
+                <a
+                  href={PATHS.today}
+                  onClick={(event) => {
+                    onClose();
+                    onLinkClick('today', currentPlace)(event);
+                  }}
+                  className="flex min-h-11 w-full items-center gap-3 rounded-row px-3 py-2 transition-colors hover:bg-surface-sunken"
+                >
+                  <span aria-hidden className="size-2 shrink-0 rounded-full bg-status-needs-you" />
+                  <span className="min-w-0 flex-1 truncate text-secondary font-semibold text-text-primary">
+                    {t('shell.hub.moreGithub', { count: grouped.length })}
+                  </span>
+                  <CaretRight aria-hidden size={14} className="shrink-0 text-text-muted" />
+                </a>
+              </li>
+            )}
           </ul>
         </section>
       )}
@@ -417,11 +466,11 @@ function HubOverviewBody({
       {shownRunning.length > 0 && (
         <section aria-label={t('shell.hub.inProgress')} className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-caption font-medium text-text-muted">
+            <span className="text-secondary font-semibold text-text-secondary">
               {t('shell.hub.inProgress')}
             </span>
           </div>
-          <ul className="flex flex-col gap-0.5">
+          <ul className="flex flex-col divide-y divide-line">
             {shownRunning.map((task) => {
               const step = taskLine(task) || t(`task.status.${task.status}`);
               const when = taskRowTime(task, now).short;
@@ -429,6 +478,8 @@ function HubOverviewBody({
                 <li key={task.id}>
                   <button
                     type="button"
+                    onPointerEnter={() => preloadRoute(taskPath(task.id))}
+                    onFocus={() => preloadRoute(taskPath(task.id))}
                     onClick={() => openTask(task)}
                     className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-row px-3 py-2 text-left transition-colors hover:bg-surface-sunken"
                   >
@@ -455,22 +506,26 @@ function HubOverviewBody({
       {shownReports.length > 0 && (
         <section aria-label={t('nav.routines')} className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-caption font-medium text-text-muted">{t('nav.routines')}</span>
+            <span className="text-secondary font-semibold text-text-secondary">
+              {t('nav.routines')}
+            </span>
             {!compact && (
               <a
                 href={PATHS.routines}
+                onPointerEnter={() => preloadRoute(PATHS.routines)}
+                onFocus={() => preloadRoute(PATHS.routines)}
                 onClick={(event) => {
                   onClose();
                   onLinkClick('routines', currentPlace)(event);
                 }}
-                className="inline-flex items-center gap-0.5 text-caption font-medium text-text-secondary transition-colors hover:text-text-primary"
+                className="-my-2 inline-flex min-h-11 items-center gap-0.5 text-secondary font-medium text-text-secondary transition-colors hover:text-text-primary"
               >
                 <span>{t('shell.hub.allRoutines')}</span>
                 <CaretRight aria-hidden size={12} />
               </a>
             )}
           </div>
-          <ul className="flex flex-col gap-0.5">
+          <ul className="flex flex-col divide-y divide-line">
             {shownReports.map((routine) => (
               <HubReportRow
                 key={routine.id}
@@ -491,14 +546,14 @@ function HubOverviewBody({
         (shownNeeds.length === 0 && shownRunning.length === 0 && shownReports.length === 0)) && (
         <section aria-label={t('shell.hub.recentEnded')} className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2 px-1">
-            <span className="text-caption font-medium text-text-muted">
+            <span className="text-secondary font-semibold text-text-secondary">
               {t('shell.hub.recentEnded')}
             </span>
           </div>
           {shownEnded.length === 0 ? (
             <p className="px-3 py-2 text-secondary text-text-muted">{t('shell.hub.emptyTasks')}</p>
           ) : (
-            <ul className="flex flex-col gap-0.5">
+            <ul className="flex flex-col divide-y divide-line">
               {shownEnded.map((task) => {
                 const line = taskLine(task) || t(`task.status.${task.status}`);
                 const when = relativeTime(task.updatedAt, now);
@@ -631,6 +686,8 @@ export function QuokkaTopBar({
   now,
   titleBar,
   reserveWindowControls,
+  activeTaskId,
+  topBar,
   hubMode,
   onHubModeChange,
   onOpenPhoneDesk,
@@ -641,6 +698,10 @@ export function QuokkaTopBar({
   now: number;
   titleBar?: 'mac-inset' | 'win-overlay' | 'native' | undefined;
   reserveWindowControls?: boolean;
+  /** Task currently open on screen (full page or side panel), omitted from center anchor copy. */
+  activeTaskId?: string | undefined;
+  /** Page-contributed scroll hairline, inline scrolled title, and right-slot control. */
+  topBar?: TopBarSlot | undefined;
   hubMode: HubMode;
   onHubModeChange: (mode: HubMode) => void;
   onOpenPhoneDesk: () => void;
@@ -666,8 +727,9 @@ export function QuokkaTopBar({
         tasks: state.tasks,
         replying,
         newReport,
+        excludeTaskId: activeTaskId,
       }),
-    [state.connection, needsYouCount, state.tasks, replying, newReport],
+    [state.connection, needsYouCount, state.tasks, replying, newReport, activeTaskId],
   );
 
   const clearTimers = useCallback(() => {
@@ -802,10 +864,16 @@ export function QuokkaTopBar({
     backPlace !== 'today' &&
     typeof window !== 'undefined' &&
     window.location.pathname.replace(/\/+$/, '') !== PATHS.settings;
-  const backLinkClass =
+  const backTextLinkClass =
     '-ml-1 min-h-11 items-center gap-1 rounded-row px-2 text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary';
+  const backIconLinkClass =
+    '-ml-2 size-11 shrink-0 items-center justify-center rounded-row text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary';
   const isMacInset = titleBar === 'mac-inset';
   const frameless = Boolean(titleBar && titleBar !== 'native');
+  const hasInlineTitle = Boolean(topBar?.title);
+  const showRimActivity =
+    anchor.kind === 'working' ||
+    ((anchor.kind === 'idle' || anchor.kind === 'new-report') && Boolean(anchor.anyWorking));
   const workingSummary =
     anchor.workingTitle ??
     (anchor.runningCount > 1
@@ -833,11 +901,13 @@ export function QuokkaTopBar({
         <span className="max-w-52 truncate text-secondary font-medium text-text-primary tablet:max-w-72">
           {workingSummary}
         </span>
-      ) : (
+      ) : anchor.kind === 'new-report' ? (
         <span className="text-secondary font-medium text-text-secondary">
-          {t(anchor.kind === 'new-report' ? 'shell.hub.newReport' : 'app.name')}
+          {t('shell.hub.newReport')}
         </span>
-      )}
+      ) : !hasInlineTitle ? (
+        <span className="text-secondary font-medium text-text-secondary">{t('app.name')}</span>
+      ) : null}
       {anchor.kind === 'needs-you' && needsYouBadge}
     </>
   );
@@ -854,14 +924,15 @@ export function QuokkaTopBar({
 
       <header
         className={
-          'relative z-40 flex h-13 shrink-0 items-center bg-surface-page px-3 tablet:px-5 ' +
+          'relative z-40 flex h-13 shrink-0 items-center border-b bg-surface-page px-3 transition-colors tablet:px-5 ' +
+          (topBar?.scrolled ? 'border-line ' : 'border-transparent ') +
           (frameless ? 'qk-drag ' : '') +
           (isMacInset ? 'tablet:pl-20 ' : '') +
           (reserveWindowControls ? 'tablet:pr-36 ' : '')
         }
       >
         {/* Quiet 2px top-rim activity thread while Quokka or tasks are working (DESIGN 11). */}
-        {anchor.kind === 'working' && (
+        {showRimActivity && (
           <div
             aria-hidden
             className="pointer-events-none absolute inset-x-0 top-0 h-0.5 overflow-hidden bg-surface-sunken"
@@ -879,36 +950,45 @@ export function QuokkaTopBar({
           />
         )}
 
-        {/* Left slot: unified back link on secondary screens; tablet-only Settings icon on Chat. */}
-        <div className="qk-no-drag flex min-w-0 flex-1 items-center justify-start gap-1">
+        {/* Left slot: pure back arrow + optional inline scrolled title on secondary screens;
+            phone settings subpages keep the Settings back label; tablet-only Settings icon on Chat. */}
+        <div className="qk-no-drag flex min-w-0 flex-1 items-center justify-start gap-1 pr-2">
           {isSecondary ? (
             <>
               {settingsSubpage && (
                 <a
                   href={PATHS.settings}
-                  onClick={onLinkClick(PATHS.settings)}
+                  onClick={onBackLinkClick(PATHS.settings, {
+                    matchPrevPath: (prev) => prev.replace(/\/+$/, '') === PATHS.settings,
+                  })}
                   aria-label={t('nav.backTo', { place: t('nav.settings') })}
-                  className={`${backLinkClass} inline-flex tablet:hidden`}
+                  className={`${backTextLinkClass} inline-flex tablet:hidden`}
                 >
-                  <CaretLeft aria-hidden size={18} className="shrink-0" />
+                  <ArrowLeft aria-hidden size={18} className="shrink-0" />
                   <span className="truncate">{t('nav.settings')}</span>
                 </a>
               )}
               <a
                 href={PATHS[backPlace]}
-                onClick={onLinkClick(backPlace)}
+                onClick={onBackLinkClick(backPlace)}
                 aria-label={t('nav.backTo', { place: backLabel })}
+                title={t('nav.backTo', { place: backLabel })}
                 className={
-                  backLinkClass + (settingsSubpage ? ' hidden tablet:inline-flex' : ' inline-flex')
+                  backIconLinkClass +
+                  (settingsSubpage ? ' hidden tablet:inline-flex' : ' inline-flex')
                 }
               >
-                <CaretLeft aria-hidden size={18} className="shrink-0" />
-                <span className="truncate">{backLabel}</span>
+                <ArrowLeft aria-hidden size={18} className="shrink-0" />
               </a>
+              {topBar?.title && (
+                <div className="qk-enter flex min-w-0 flex-1 items-center">{topBar.title}</div>
+              )}
             </>
           ) : (
             <a
               href={PATHS.settings}
+              onPointerEnter={() => preloadRoute(PATHS.settings)}
+              onFocus={() => preloadRoute(PATHS.settings)}
               onClick={onLinkClick('settings', 'chat')}
               aria-label={t('nav.settings')}
               title={t('nav.settingsTitle', { keys: shortcutLabel(',') })}
@@ -934,7 +1014,8 @@ export function QuokkaTopBar({
             aria-label={anchorAriaLabel(state, anchor)}
             title={t('shell.hub.hoverHint')}
             className={
-              'inline-flex min-h-10 max-w-[calc(100vw-96px)] cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 transition-colors hover:bg-surface-sunken ' +
+              'inline-flex min-h-10 max-w-[calc(100vw-96px)] cursor-pointer items-center gap-2 rounded-full py-1.5 transition-colors hover:bg-surface-sunken ' +
+              (hasInlineTitle && anchor.kind === 'idle' ? 'px-2 ' : 'px-3 ') +
               (hubMode !== 'closed' ? 'bg-surface-sunken' : 'bg-transparent')
             }
           >
@@ -1015,8 +1096,10 @@ export function QuokkaTopBar({
           )}
         </div>
 
-        {/* Right slot: stays balanced & empty so Quokka remains visually centered. */}
-        <div className="flex min-w-0 flex-1 items-center justify-end" />
+        {/* Right slot: stays balanced with left slot so Quokka remains visually centered. */}
+        <div className="qk-no-drag flex min-w-0 flex-1 items-center justify-end gap-1 pl-2">
+          {topBar?.right}
+        </div>
       </header>
     </>
   );
@@ -1040,6 +1123,8 @@ export function BottomLeftSettingsButton({
   return (
     <a
       href={PATHS.settings}
+      onPointerEnter={() => preloadRoute(PATHS.settings)}
+      onFocus={() => preloadRoute(PATHS.settings)}
       onClick={onLinkClick('settings', from)}
       aria-label={t('nav.settingsShortcut', { keys: shortcutLabel(',') })}
       title={t('nav.settingsTitle', { keys: shortcutLabel(',') })}
@@ -1185,6 +1270,8 @@ export function PhoneLeftDesk({
       <div className="shrink-0 border-t border-line px-3 pt-2 pb-[calc(env(safe-area-inset-bottom)+10px)]">
         <a
           href={PATHS.settings}
+          onPointerEnter={() => preloadRoute(PATHS.settings)}
+          onFocus={() => preloadRoute(PATHS.settings)}
           onClick={(event) => {
             onClose();
             onLinkClick('settings', currentPlace)(event);

@@ -262,6 +262,7 @@ export function TaskInlineArtifactCards({
   activeWorkbench,
   changesRead = true,
   compact = false,
+  quiet = false,
   onOpen,
 }: {
   task: Task;
@@ -277,6 +278,8 @@ export function TaskInlineArtifactCards({
   outputFiles: readonly TaskFile[];
   activeWorkbench: ArtifactWorkbenchState | null;
   compact?: boolean;
+  /** One line for the changes, while an approval below needs the attention. */
+  quiet?: boolean;
   onOpen: (tab: ArtifactTab, index?: number) => void;
 }) {
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
@@ -394,7 +397,27 @@ export function TaskInlineArtifactCards({
         <TaskReposCard task={task} files={parsedDiff?.files ?? (changesRead ? [] : undefined)} />
       )}
 
-      {hasDiffCard && diff && parsedDiff && (
+      {quiet && hasDiffCard && parsedDiff && (
+        <button
+          type="button"
+          aria-expanded={diffActive}
+          onClick={() => onOpen('diff', 0)}
+          className="-my-2 flex min-h-11 cursor-pointer items-center gap-2 self-start text-secondary text-text-secondary transition-colors hover:text-text-primary"
+        >
+          <GitDiff aria-hidden size={16} className="shrink-0" />
+          <span>
+            {parsedDiff.files.length > 0
+              ? t('task.artifact.changesTitle', { count: parsedDiff.files.length })
+              : t('task.artifact.changesTitleBare')}
+          </span>
+          {parsedDiff.files.length > 0 && (
+            <DiffCounts added={parsedDiff.added} removed={parsedDiff.removed} />
+          )}
+          <CaretRight aria-hidden size={14} className="shrink-0 text-text-muted" />
+        </button>
+      )}
+
+      {!quiet && hasDiffCard && diff && parsedDiff && (
         <section
           aria-label={t('task.p4.changesTitle')}
           className={

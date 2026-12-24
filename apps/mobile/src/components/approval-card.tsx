@@ -4,6 +4,7 @@
 // Also exports shared helpers + global decision settle timestamp so returning from the dedicated
 // phone Decision page protects the Today composer's Send button for 500ms.
 import {
+  approvalAnswerLabel,
   approvalPreviewMeta,
   approvalReplyToView,
   canAskAssistant,
@@ -11,6 +12,7 @@ import {
   duration,
   relativeTime,
   type ConversationState,
+  parsePushPreview,
   parsePushRepos,
   approvalRuntimeLabel,
 } from '@quokka/client-core';
@@ -72,71 +74,6 @@ export function isMobileDecisionSettling(
   windowMs: number = SETTLE_MS,
 ): boolean {
   return now - lastMobileDecisionMovedAt < windowMs;
-}
-
-export interface ParsedMobilePreviewFile {
-  path: string;
-  folder: string;
-  name: string;
-  added: number;
-  removed: number;
-  addPx: number;
-  removePx: number;
-}
-
-export interface ParsedMobilePreviewStat {
-  command: string;
-  totalAdded: number;
-  totalRemoved: number;
-  files: ParsedMobilePreviewFile[];
-}
-
-export function parsePreviewGitStat(preview: string): ParsedMobilePreviewStat | undefined {
-  const lines = preview
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length < 3) return undefined;
-  const command = lines[0]!;
-  const summaryLine = lines.at(-1)!;
-  const summaryMatch = summaryLine.match(
-    /(\d+)\s+files?\s+changed(?:,\s+(\d+)\s+insertions?\(\+\))?(?:,\s+(\d+)\s+deletions?\(-\))?/,
-  );
-  if (!summaryMatch) return undefined;
-
-  const rawFiles: { path: string; total: number; plus: number; minus: number }[] = [];
-  for (const line of lines.slice(1, -1)) {
-    const m = line.match(/^(.+?)\s*\|\s*(\d+)\s*([+-]*)$/);
-    if (!m) return undefined;
-    const bar = m[3] ?? '';
-    rawFiles.push({
-      path: m[1]!.trim(),
-      total: Number(m[2]),
-      plus: (bar.match(/\+/g) ?? []).length,
-      minus: (bar.match(/-/g) ?? []).length,
-    });
-  }
-  if (rawFiles.length === 0) return undefined;
-
-  const totalAdded = Number(summaryMatch[2] ?? 0);
-  const totalRemoved = Number(summaryMatch[3] ?? 0);
-  const maxChanges = Math.max(1, ...rawFiles.map((f) => f.total));
-
-  const files: ParsedMobilePreviewFile[] = rawFiles.map((f) => {
-    const marks = f.plus + f.minus;
-    const added = marks > 0 ? Math.round((f.total * f.plus) / marks) : f.total;
-    const removed = Math.max(0, f.total - added);
-    const barTotal = Math.max(12, Math.round((f.total / maxChanges) * 68));
-    const addPx =
-      added > 0 ? Math.max(6, Math.round((added / Math.max(1, f.total)) * barTotal)) : 0;
-    const removePx = removed > 0 ? Math.max(6, barTotal - addPx) : 0;
-    const slash = f.path.lastIndexOf('/');
-    const folder = slash >= 0 ? f.path.slice(0, slash + 1) : '';
-    const name = slash >= 0 ? f.path.slice(slash + 1) : f.path;
-    return { path: f.path, folder, name, added, removed, addPx, removePx };
-  });
-
-  return { command, totalAdded, totalRemoved, files };
 }
 
 export function floorKind(approval: Approval): string {
@@ -607,7 +544,7 @@ export function CardQuestionBlock({
           <Pressable
             accessibilityRole="link"
             onPress={() => {
-              router.push('/chat');
+              router.navigate('/');
             }}
             style={{
               minHeight: theme.size.touch,
@@ -688,7 +625,7 @@ export function ApprovalCard({
   const hasMoreWays = offers('task') || offers('always');
   const canEdit = approval.editable && approval.confirmFloor;
   const runtimeLabel = approvalRuntimeLabel(approval);
-  const gitStat = !approval.editable ? parsePreviewGitStat(approval.preview) : undefined;
+  const push = !approval.editable ? parsePushPreview(approval.preview) : undefined;
   const pushRepos = approval.editable ? [] : parsePushRepos(approval.preview);
   const replyTo = approvalReplyToView(approval);
   // Editable content is text written for people, so it reads as text; the rest may be code.
@@ -704,7 +641,7 @@ export function ApprovalCard({
       onPress={triggerAnswer('once')}
       style={canEdit ? undefined : styles.flex2}
     >
-      {approval.confirmFloor ? t('approval.confirm') : t('approval.approveOnce')}
+      {approvalAnswerLabel(approval)}
     </Button>
   );
 
@@ -825,7 +762,7 @@ export function ApprovalCard({
                   ]}
                 />
               </>
-            ) : gitStat ? (
+            ) : push ? (
               <View
                 style={{
                   backgroundColor: theme.color['surface.sunken'],
@@ -858,14 +795,12 @@ export function ApprovalCard({
                         { color: theme.color['text.primary'] },
                       ]}
                     >
-                      {gitStat.command}
+                      {push.command}
                     </Text>
                   </ScrollView>
                   <Text style={[monoStyle(theme, 'secondary'), { flexShrink: 0 }]}>
-                    <Text style={{ color: theme.color['diff.added'] }}>+{gitStat.totalAdded}</Text>{' '}
-                    <Text style={{ color: theme.color['diff.removed'] }}>
-                      −{gitStat.totalRemoved}
-                    </Text>
+                    <Text style={{ color: theme.color['diff.added'] }}>+{push.totalAdded}</Text>{' '}
+                    <Text style={{ color: theme.color['diff.removed'] }}>−{push.totalRemoved}</Text>
                   </Text>
                 </View>
                 <ScrollView
@@ -873,7 +808,7 @@ export function ApprovalCard({
                   style={{ maxHeight: 200 }}
                   contentContainerStyle={{ gap: theme.space['2'] }}
                 >
-                  {gitStat.files.map((file) => (
+                  {push.files.map((file) => (
                     <View key={file.path} style={[styles.actionRow, { gap: theme.space['3'] }]}>
                       <Text
                         style={[

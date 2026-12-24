@@ -20,6 +20,11 @@ Each heading names the part of PRODUCT.md it belongs to.
 - `context` holds only facts that are not in the conversation.
 - The runner renders a structured `TaskBrief` for each runtime, which describes git worktrees and linked plain folders as they are.
 - A fresh session gets bounded summaries of the prior turns, with the full history in `.quokka/context/prior-turns.md`. `instruct_task` forwards new attachments.
+- **Quokka Context FS (`.quokka/context/`).** For multi-agent handoffs, the daemon records objective per-assignment facts (`task_commit_fact`: git/directory delta, commits, normalized verification commands, observed sources, and copy patches) and rematerializes `.quokka/context/` from the ledger before each stage so earlier workers cannot tamper with it:
+  - `INDEX.md` (L0 map, ≤ 2,400 chars), `contract.md` (`trust=user`), `state.yaml` (`trust=system`), `memory.md`, and per-assignment immutable directories `commits/0N-<runtime>/{commit.md,facts.yaml,reply.md,trace.jsonl}` (redacted tool steps ≤ 256 KB).
+  - `state.yaml` combines a live workspace probe with deterministic temporal supersession for checks (`supersedes`, plus `stale_after_edits: true` when a later shared commit modifies files without re-running a passing check) and parallel patch overlap detection (`conflicts`).
+  - Prompt handoff inline text shares a 48,000-char pool across earlier agents (70% immediate previous stage, 30% older stages, head+tail clamped with pointers to L2 `reply.md`), and non-first stages collapse already-staged initial references (> 1,500 chars) to compact digests.
+  - A single assignment may also declare `isolation: "copy"` (and optional workspace-checked `focusPaths` and `constraints`), running in an isolated snapshot copy with changes kept aside like parallel copies.
 
 ### Composer references
 
@@ -106,7 +111,7 @@ JSON answers and the web app's text files of 1 KB or more are sent with gzip whe
 
 ## 10. Proactivity kernel (PRODUCT 3.3, 3.4, 5)
 
-Migrations 51–53 add nine domain-agnostic tables to the SQLite ledger without altering `approval` or `audit` immutability triggers:
+Migrations 53–55 add nine domain-agnostic tables to the SQLite ledger without altering `approval` or `audit` immutability triggers:
 
 - **`event_inbox`** (`EventInboxStore` + single-active `InboxWorker`): durable queue for `observer_delta`, `timer_due`, `approval_resolved`, `task_ended`, `idle_entered`, and `manual_trigger`. Supports idempotent `dedupe_key`, short-window burst merging via `coalesce_key` (15 s default), startup crash recovery (`processing -> pending`), exponential retry backoff, and `dead` lettering after max attempts.
 - **`observation_snapshot`** (`ToolDiffObserver`): deterministic JSON normalization (stripping volatile keys such as timestamps/request IDs and sorting keys) plus SHA-256 fingerprinting over any enabled plugin/product tool declaring `effect === 'read-only'`. Unchanged fingerprints consume zero tokens; changes atomically update the snapshot and enqueue `observer_delta`.

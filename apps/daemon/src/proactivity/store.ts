@@ -1,4 +1,4 @@
-// SQLite persistence stores for the Proactivity Kernel (Migration 51, ARCHITECTURE 10):
+// SQLite persistence stores for the Proactivity Kernel (Migrations 53–55, ARCHITECTURE 10):
 // - ObservationSnapshotStore: L0 deterministic fingerprint baselines (`observation_snapshot`)
 // - OpenLoopStore: unified prospective memory & stateful check/watch machine (`open_loop`)
 // - DeferredCallStore: durable suspend-and-resume checkpoints (`deferred_call`)

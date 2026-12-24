@@ -1,7 +1,13 @@
 // Pure view-model, API helper, and settle-guarded interaction logic for the conversation task
 // handoff card (#114, Today redesign §5.4, §4.4.2). Kept JSX-free so both components and
 // node --test suites exercise the exact same state transitions and 500ms settle guard.
-import type { Approval, ChatMessage, TaskProposal, TaskRepositoryChoice } from '@quokka/protocol';
+import type {
+  Approval,
+  ChatMessage,
+  NeedsYouItem,
+  TaskProposal,
+  TaskRepositoryChoice,
+} from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { approvalModeText, approvalReasonText } from './audit.ts';
 import { decideApproval, type CallOptions, type DecideResult } from './needs-you.ts';
@@ -70,8 +76,57 @@ export function collectProposalsForMessageIds(
 }
 
 /**
- * Find waiting or recently settled assistant task proposals not yet linked onto any persisted
- * `ChatMessage.proposals` (for example while the assistant turn is still streaming).
+ * True when an approval belongs to the visible main conversation (a watched assistant turn),
+ * rather than to a worker task or an unwatched background routine run whose messages are internal
+ * and never enter the main conversation (PRODUCT 3.3).
+ */
+export function isConversationApproval(approval: Approval): boolean {
+  if (approval.taskId !== 'assistant') return false;
+  if (approval.routineId !== undefined) return false;
+  if (approval.expiresAt !== undefined) return false;
+  if (
+    approval.reasonCode === 'proposal_unwatched' ||
+    approval.proposal?.reasonCode === 'proposal_unwatched'
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** Human-readable origin label for an assistant-scoped approval (main conversation vs routine). */
+export function approvalSourceLabel(approval: Approval): string {
+  if (approval.routineTitle?.trim()) {
+    return t('approval.fromRoutine', { title: approval.routineTitle.trim() });
+  }
+  if (!isConversationApproval(approval)) {
+    return t('approval.fromRoutineBare');
+  }
+  return t('assistant.cardFrom');
+}
+
+/**
+ * Pick the first Needs you item waiting outside Conversation (worker approval, routine approval,
+ * review, reminder, or event source), skipping approvals already rendered inline in Conversation
+ * (both non-proposal approval cards and `start_task` handoff proposal cards).
+ */
+export function selectOutsideConversationNeedsYouItem(
+  items: readonly NeedsYouItem[] | undefined,
+  approvals: Readonly<Record<string, Approval>>,
+): NeedsYouItem | undefined {
+  if (!items || items.length === 0) return undefined;
+  return items.find((item) => {
+    if (!item.approvalId) return true;
+    const approval = approvals[item.approvalId];
+    return !approval || !isConversationApproval(approval);
+  });
+}
+
+/**
+ * Find waiting or recently settled main-conversation assistant task proposals not yet linked onto
+ * any persisted visible `ChatMessage.proposals` (for example while the assistant turn is still
+ * streaming). Excludes unwatched/routine proposals (whose originating messages are internal) and
+ * settled proposals older than the current visible message window (e.g. pruned by `recent(200)`
+ * across an SSE reconnect) so historical proposals never resurrect at the conversation tail.
  */
 export function collectOrphanProposals(
   messages: readonly ChatMessage[],
@@ -80,7 +135,10 @@ export function collectOrphanProposals(
   renderedMessageIds?: { has(id: number): boolean },
 ): TaskProposal[] {
   const attached = new Set<string>();
+  let oldestMessageMs = Number.POSITIVE_INFINITY;
   for (const msg of messages) {
+    const ms = Date.parse(msg.at);
+    if (Number.isFinite(ms) && ms < oldestMessageMs) oldestMessageMs = ms;
     if (renderedMessageIds && !renderedMessageIds.has(msg.id)) continue;
     for (const proposal of msg.proposals ?? []) {
       attached.add(proposal.approvalId);
@@ -89,16 +147,20 @@ export function collectOrphanProposals(
 
   const seen = new Set<string>();
   const result: TaskProposal[] = [];
-  const add = (approval: Approval) => {
-    if (approval.taskId !== 'assistant' || !approval.proposal) return;
+  const add = (approval: Approval, isSettled: boolean) => {
+    if (!isConversationApproval(approval) || !approval.proposal) return;
+    if (isSettled && Number.isFinite(oldestMessageMs)) {
+      const createdMs = Date.parse(approval.createdAt);
+      if (Number.isFinite(createdMs) && createdMs < oldestMessageMs) return;
+    }
     const id = approval.proposal.approvalId;
     if (attached.has(id) || seen.has(id)) return;
     seen.add(id);
     result.push(approval.proposal);
   };
 
-  for (const approval of Object.values(settled)) add(approval);
-  for (const approval of Object.values(approvals)) add(approval);
+  for (const approval of Object.values(settled)) add(approval, true);
+  for (const approval of Object.values(approvals)) add(approval, false);
   return result;
 }
 
@@ -144,9 +206,9 @@ export function hasDistinctProposalGoal(proposal: TaskProposal): boolean {
 }
 
 /**
- * Filter out started proposals whose ended task is already represented by a conversation
- * TaskResultCard, preventing duplicate cards or stale status anchors while preserving active
- * tasks, waiting proposals, and non-started outcomes.
+ * Filter out started proposals whose task is already represented by a notice-anchored conversation
+ * card (ended `TaskResultCard` or active follow-up card in `cardsByMessageId`), preventing
+ * duplicate cards or stale tail anchors while preserving waiting proposals and non-started outcomes.
  */
 export function filterVisibleProposals(
   proposals: readonly TaskProposal[],
@@ -154,9 +216,12 @@ export function filterVisibleProposals(
     approvals?: Readonly<Record<string, Approval>> | undefined;
     settled?: Readonly<Record<string, Approval>> | undefined;
     resultCardTaskIds?: ReadonlySet<string> | undefined;
+    anchoredTaskIds?: ReadonlySet<string> | undefined;
   },
 ): TaskProposal[] {
-  if (!sources.resultCardTaskIds || sources.resultCardTaskIds.size === 0) {
+  const hasResultIds = Boolean(sources.resultCardTaskIds && sources.resultCardTaskIds.size > 0);
+  const hasAnchoredIds = Boolean(sources.anchoredTaskIds && sources.anchoredTaskIds.size > 0);
+  if (!hasResultIds && !hasAnchoredIds) {
     return [...proposals];
   }
   return proposals.filter((persisted) => {
@@ -167,7 +232,7 @@ export function filterVisibleProposals(
     return !(
       live.state === 'started' &&
       live.taskId &&
-      sources.resultCardTaskIds?.has(live.taskId)
+      (sources.resultCardTaskIds?.has(live.taskId) || sources.anchoredTaskIds?.has(live.taskId))
     );
   });
 }

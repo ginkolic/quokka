@@ -9,6 +9,7 @@ import { ArrowsOutSimple, X } from '@phosphor-icons/react';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -21,45 +22,49 @@ import {
   QuokkaTopBar,
   type HubMode,
 } from './components/quokka-hub.tsx';
-import { offerComposerAbout, setAssistantPrefill } from './components/composer.tsx';
-import { preloadMarkdown } from './components/rich-text.tsx';
+import { offerComposerAbout, setAssistantAbout } from './components/composer.tsx';
+import { registerEscapeFallback, useDismissLayer } from './lib/back-stack.ts';
 import { desktopBridge } from './lib/desktop.ts';
 import { formatPoliteAnnouncement, nextNeedsYouAnnouncement } from './lib/live-announce.ts';
 import {
+  preloadAllPages,
+  ReportPage,
+  ReportPanel,
+  RoutinesPage,
+  SettingsPage,
+  TaskPage,
+} from './lib/page-loaders.ts';
+import {
+  backLinkTarget,
+  canGoBackInApp,
+  currentHistoryState,
+  ensureInitialHistoryEntry,
+  navigateBack,
   navigateTo,
-  onLinkClick,
+  openedFrom,
   PATHS,
   PLACE_LABEL_KEYS,
+  readScrollPosition,
+  replaceTo,
   routineReportPath,
+  saveScrollPosition,
   taskPath,
   useRoute,
+  withDetailPanel,
+  type DetailPanel,
   type Place,
 } from './lib/router.ts';
-import { lazyPage } from './lib/lazy-page.tsx';
-import { ShellContext } from './lib/shell-context.ts';
+import {
+  ShellContext,
+  type PanelHeaderState,
+  type TopBarOwner,
+  type TopBarSlot,
+} from './lib/shell-context.ts';
 import { isSearchShortcut, isSettingsShortcut } from './lib/shell-nav.ts';
 import { useNeedsYouWithDraft } from './lib/use-needs-you.ts';
 import { useNow } from './lib/use-now.ts';
 import { ChatPage } from './pages/chat.tsx';
-import { ReportPage, ReportPanel } from './pages/report.tsx';
 import { TodayPage } from './pages/today.tsx';
-
-// Conversation and Today are the first screens; these load on their own.
-const RoutinesPage = lazyPage(() => import('./pages/routines.tsx').then((m) => m.RoutinesPage));
-const SettingsPage = lazyPage(() => import('./pages/settings.tsx').then((m) => m.SettingsPage));
-const TaskPage = lazyPage(() => import('./pages/task.tsx').then((m) => m.TaskPage));
-
-/** Fetch what the first screen did not need, so opening it later does not wait. */
-function preloadPages(): void {
-  preloadMarkdown();
-  TaskPage.preload();
-  SettingsPage.preload();
-  RoutinesPage.preload();
-}
-
-/** What the wide-screen detail panel shows; one thing at a time. */
-type DetailPanel =
-  { kind: 'task'; taskId: string } | { kind: 'report'; routineId: string; runId: string };
 
 const labelOf = (place: Place) => t(PLACE_LABEL_KEYS[place]);
 
@@ -114,13 +119,21 @@ export function App() {
   const [deskWidth, setDeskWidth] = useState<number>(computeDeskWidth);
   const [dragOffset, setDragOffset] = useState<number | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
-  const [panel, setPanel] = useState<DetailPanel | undefined>();
+  const panel: DetailPanel | undefined = route.taskId || route.runId ? undefined : route.panel;
   const panelTaskId = panel?.kind === 'task' ? panel.taskId : undefined;
+  const panelReportKey = panel?.kind === 'report' ? `${panel.routineId}:${panel.runId}` : undefined;
   const [panelFocusToken, setPanelFocusToken] = useState(0);
+  const [chatTopBar, setChatTopBar] = useState<TopBarSlot | undefined>();
+  const [taskTopBar, setTaskTopBar] = useState<TopBarSlot | undefined>();
+  const [reportTopBar, setReportTopBar] = useState<TopBarSlot | undefined>();
+  const [pageScrolled, setPageScrolled] = useState(false);
+  const [panelHeader, setPanelHeader] = useState<PanelHeaderState | undefined>();
   const [chatMounted, setChatMounted] = useState(() => place === 'chat');
   const [shellNeedsYouAnnouncement, setShellNeedsYouAnnouncement] = useState('');
   const shellKnownIdsRef = useRef<ReadonlySet<string> | undefined>(undefined);
   const shellAnnounceSeqRef = useRef(0);
+  const activeEntryIdRef = useRef<number | undefined>(route.entryId);
+  activeEntryIdRef.current = route.entryId;
   const swipeRef = useRef<{
     startX: number;
     startY: number;
@@ -131,9 +144,16 @@ export function App() {
   const [wideDetail, setWideDetail] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia(WIDE_DETAIL_QUERY).matches : false,
   );
+  const prevWideDetailRef = useRef(wideDetail);
   const [isPhone, setIsPhone] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia(PHONE_QUERY).matches : false,
   );
+
+  // Stamp the initial history entry once so in-app Back and scroll restoration know the session root.
+  useEffect(() => {
+    const entryId = ensureInitialHistoryEntry();
+    if (activeEntryIdRef.current === undefined) activeEntryIdRef.current = entryId;
+  }, []);
 
   // Announce newly arrived Needs-you items politely when away from Today (Today announces its own).
   useEffect(() => {
@@ -188,14 +208,32 @@ export function App() {
     });
   }, []);
 
-  // Close overlays on route transitions, and the right panel when its content gets its own page.
+  // Close overlays on route transitions.
   useEffect(() => {
     setHubMode('closed');
     setPhoneDeskOpen(false);
-    if (route.taskId || route.runId) setPanel(undefined);
   }, [route.taskId, route.runId, place]);
 
-  // Global keyboard shortcuts: Cmd/Ctrl+K (Quokka hub), Cmd/Ctrl+, (Settings), Escape (back/close).
+  // Handle `?panel=...` when the viewport is narrower than the wide side-panel threshold:
+  // - Cold load on a narrow screen promotes the shared panel link to its full page.
+  // - Shrinking an already-wide window strips `?panel=...` so a hidden panel never ghosts back.
+  useEffect(() => {
+    const wasWide = prevWideDetailRef.current;
+    prevWideDetailRef.current = wideDetail;
+    if (wideDetail || !panel || typeof window === 'undefined') return;
+    if (wasWide) {
+      const currentUrl = window.location.pathname + window.location.search + window.location.hash;
+      replaceTo(withDetailPanel(currentUrl, undefined));
+      return;
+    }
+    const promotedPath =
+      panel.kind === 'report'
+        ? routineReportPath(panel.routineId, panel.runId)
+        : taskPath(panel.taskId);
+    replaceTo(promotedPath, place);
+  }, [wideDetail, panel, place]);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+K (Quokka hub), Cmd/Ctrl+, (Settings).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isSearchShortcut(event)) {
@@ -211,34 +249,24 @@ export function App() {
         event.preventDefault();
         setHubMode('closed');
         setPhoneDeskOpen(false);
-        navigateTo(PATHS.settings, place);
-        return;
-      }
-      if (event.key === 'Escape') {
-        if (hubMode !== 'closed') {
-          event.preventDefault();
-          setHubMode('closed');
-          return;
-        }
-        if (phoneDeskOpen) {
-          event.preventDefault();
-          setPhoneDeskOpen(false);
-          return;
-        }
-        if (panel) {
-          event.preventDefault();
-          setPanel(undefined);
-          return;
-        }
-        if (place !== 'chat' && !isEditableOrOverlayTarget(event.target)) {
-          event.preventDefault();
-          navigateTo(PATHS.chat);
+        if (place !== 'settings') {
+          navigateTo(PATHS.settings, place);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hubMode, phoneDeskOpen, panel, place, isPhone]);
+  }, [place, isPhone]);
+
+  // Escape fallback when no overlay/dialog layer is active: go back through real history.
+  useEffect(() => {
+    return registerEscapeFallback((event) => {
+      if (place !== 'chat' && !isEditableOrOverlayTarget(event.target)) {
+        event.preventDefault();
+        navigateBack(backLinkTarget(route) ?? 'chat');
+      }
+    });
+  }, [place, route]);
 
   // Gently fade bottom-left Settings icon while typing in Conversation composer.
   useEffect(() => {
@@ -268,23 +296,43 @@ export function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     if ('requestIdleCallback' in window) {
-      const id = window.requestIdleCallback(preloadPages, { timeout: 2500 });
+      const id = window.requestIdleCallback(preloadAllPages, { timeout: 2500 });
       return () => window.cancelIdleCallback(id);
     }
-    const timer = setTimeout(preloadPages, 1500);
+    const timer = setTimeout(preloadAllPages, 1500);
     return () => clearTimeout(timer);
   }, []);
 
-  // Switching Settings sections lands cleanly at the top of the new section.
+  // Restore saved scroll position when returning through history, and land cleanly at top on fresh visits.
+  useLayoutEffect(() => {
+    if (place === 'chat' || route.taskId) {
+      setPageScrolled(false);
+      return;
+    }
+    const el = scrollRef.current;
+    const saved = readScrollPosition(route.entryId);
+    const targetTop = saved ?? 0;
+    if (el) el.scrollTop = targetTop;
+    setPageScrolled(targetTop > 4);
+  }, [place, route.settingsSection, route.routineId, route.runId, route.entryId, route.taskId]);
+
   useEffect(() => {
-    if (place === 'settings') scrollRef.current?.scrollTo({ top: 0 });
-  }, [place, route.settingsSection]);
+    setPanelHeader(undefined);
+  }, [panel?.kind, panelTaskId, panelReportKey]);
+
+  const setTopBarSlot = useCallback((owner: TopBarOwner, slot: TopBarSlot | undefined) => {
+    if (owner === 'chat') setChatTopBar(slot);
+    else if (owner === 'report') setReportTopBar(slot);
+    else setTaskTopBar(slot);
+  }, []);
 
   const openTaskPanel = useCallback(
     (taskId: string, from?: Place, options?: { focusComposer?: boolean }) => {
       if (typeof window !== 'undefined' && window.matchMedia(WIDE_DETAIL_QUERY).matches) {
         if (from === 'today' || from === 'chat' || from === 'routines' || from === 'settings') {
-          setPanel({ kind: 'task', taskId });
+          const currentUrl =
+            window.location.pathname + window.location.search + window.location.hash;
+          navigateTo(withDetailPanel(currentUrl, { kind: 'task', taskId }), openedFrom());
           if (options?.focusComposer) setPanelFocusToken((n) => n + 1);
           return;
         }
@@ -294,14 +342,25 @@ export function App() {
     [],
   );
 
-  const closeTaskPanel = useCallback(() => setPanel(undefined), []);
+  const closeTaskPanel = useCallback(() => {
+    if (typeof window === 'undefined' || !panel) return;
+    const currentUrl = window.location.pathname + window.location.search + window.location.hash;
+    const withoutPanel = withDetailPanel(currentUrl, undefined);
+    if (canGoBackInApp() && currentHistoryState().prevPath === withoutPanel) {
+      window.history.back();
+      return;
+    }
+    replaceTo(withoutPanel);
+  }, [panel]);
 
   const openReport = useCallback((routineId: string, runId: string, from?: Place) => {
     if (
+      typeof window !== 'undefined' &&
       window.matchMedia(WIDE_DETAIL_QUERY).matches &&
-      (from === 'today' || from === 'chat' || from === 'settings')
+      (from === 'today' || from === 'chat' || from === 'settings' || from === 'routines')
     ) {
-      setPanel({ kind: 'report', routineId, runId });
+      const currentUrl = window.location.pathname + window.location.search + window.location.hash;
+      navigateTo(withDetailPanel(currentUrl, { kind: 'report', routineId, runId }), openedFrom());
       return;
     }
     navigateTo(routineReportPath(routineId, runId), from);
@@ -310,7 +369,8 @@ export function App() {
   const askAbout = useCallback((about: ChatAbout, from?: Place) => {
     // Already in Conversation: what is being written there stays, the reference joins it.
     if (offerComposerAbout(about)) return;
-    setAssistantPrefill('', about);
+    // Queue the reference without clearing any unsent draft waiting in Conversation.
+    setAssistantAbout(about);
     navigateTo(PATHS.chat, from);
   }, []);
 
@@ -378,6 +438,19 @@ export function App() {
   const isWinOverlay = titleBar === 'win-overlay';
   const showPanel = Boolean(panel && !route.taskId && !route.runId && wideDetail);
 
+  // Register overlays in the global LIFO dismiss stack (topmost wins on Escape; phone Left Desk
+  // syncs a sentinel history entry so OS swipe-back closes the drawer instead of leaving the page).
+  useDismissLayer(showPanel, closeTaskPanel);
+  useDismissLayer(
+    phoneDeskOpen,
+    useCallback(() => setPhoneDeskOpen(false), []),
+    { historyKey: isPhone ? 'phone-desk' : undefined },
+  );
+  useDismissLayer(
+    hubMode !== 'closed',
+    useCallback(() => setHubMode('closed'), []),
+  );
+
   const shellValue = useMemo(
     () => ({
       scrollRef,
@@ -389,6 +462,7 @@ export function App() {
       closeTaskPanel,
       openReport,
       askAbout,
+      setTopBarSlot,
     }),
     [
       taskDraftStore,
@@ -399,13 +473,44 @@ export function App() {
       closeTaskPanel,
       openReport,
       askAbout,
+      setTopBarSlot,
     ],
   );
+
+  const activeTopBar: TopBarSlot | undefined =
+    place === 'chat'
+      ? chatTopBar
+      : route.taskId
+        ? taskTopBar
+        : route.routineId && route.runId
+          ? (reportTopBar ?? (pageScrolled ? { scrolled: true } : undefined))
+          : pageScrolled
+            ? { scrolled: true }
+            : undefined;
+  const activeTaskId = route.taskId ?? (showPanel ? panelTaskId : undefined);
 
   const panelPath =
     panel?.kind === 'report'
       ? routineReportPath(panel.routineId, panel.runId)
       : taskPath(panelTaskId ?? '');
+
+  const expandPanelToFullPage = useCallback(
+    (event: React.MouseEvent<HTMLAnchorElement>) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+        return;
+      event.preventDefault();
+      const currentUrl = window.location.pathname + window.location.search + window.location.hash;
+      const withoutPanel = withDetailPanel(currentUrl, undefined);
+      // When the side panel was pushed over the current page, replace it with the full page so
+      // pressing Back from the full page returns directly to the underlying page without re-opening the panel.
+      if (canGoBackInApp() && currentHistoryState().prevPath === withoutPanel) {
+        replaceTo(panelPath, place);
+        return;
+      }
+      navigateTo(panelPath, place);
+    },
+    [panelPath, place],
+  );
 
   const currentDeskOffset = isPhone
     ? dragOffset !== null
@@ -479,6 +584,8 @@ export function App() {
               now={now}
               titleBar={titleBar}
               reserveWindowControls={isWinOverlay && !showPanel}
+              activeTaskId={activeTaskId}
+              topBar={activeTopBar}
               hubMode={hubMode}
               onHubModeChange={setHubMode}
               onOpenPhoneDesk={() => setPhoneDeskOpen(true)}
@@ -505,6 +612,12 @@ export function App() {
                 ) : (
                   <div
                     ref={scrollRef}
+                    onScroll={(event) => {
+                      const top = event.currentTarget.scrollTop;
+                      saveScrollPosition(activeEntryIdRef.current, top);
+                      const next = top > 4;
+                      setPageScrolled((prev) => (prev === next ? prev : next));
+                    }}
                     className={
                       'qk-gutter relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto ' +
                       (place === 'today' ? 'bg-surface-grouped tablet:bg-surface-page' : '')
@@ -520,6 +633,7 @@ export function App() {
                           routineId={route.routineId}
                           runId={route.runId}
                           state={needsYou}
+                          inShell
                         />
                       ) : place === 'routines' ? (
                         <RoutinesPage state={needsYou} />
@@ -542,24 +656,28 @@ export function App() {
             >
               <div
                 className={
-                  'z-10 flex min-h-13 shrink-0 items-center justify-between gap-2 border-b border-line bg-surface-page px-4 ' +
+                  'z-10 flex h-13 shrink-0 items-center justify-between gap-2 border-b bg-surface-page pr-2 pl-4 transition-colors ' +
+                  (panelHeader?.scrolled ? 'border-line ' : 'border-transparent ') +
                   (titleBar && titleBar !== 'native' ? 'qk-drag ' : '') +
                   (isWinOverlay ? 'pr-40' : '')
                 }
               >
-                {/* The page right below says the title. */}
-                <span className="min-w-0 truncate text-secondary font-medium text-text-secondary">
-                  {t(panel.kind === 'task' ? 'nav.tasks' : 'nav.routines')}
-                </span>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="qk-no-drag flex min-w-0 flex-1 items-center">
+                  {panelHeader?.title && (
+                    <div className="qk-enter flex min-w-0 flex-1 items-center">
+                      {panelHeader.title}
+                    </div>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-0.5">
                   <a
                     href={panelPath}
-                    onClick={onLinkClick(panelPath, place)}
+                    onClick={expandPanelToFullPage}
                     aria-label={t('detail.openFull')}
                     title={t('detail.openFull')}
                     className="qk-no-drag flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
                   >
-                    <ArrowsOutSimple aria-hidden size={20} />
+                    <ArrowsOutSimple aria-hidden size={18} />
                   </a>
                   <button
                     type="button"
@@ -568,20 +686,36 @@ export function App() {
                     title={t('detail.close')}
                     className="qk-no-drag flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
                   >
-                    <X aria-hidden size={20} />
+                    <X aria-hidden size={18} />
                   </button>
                 </div>
               </div>
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                 {panel.kind === 'task' ? (
-                  <TaskPage id={panel.taskId} state={needsYou} embedded />
+                  <TaskPage
+                    id={panel.taskId}
+                    state={needsYou}
+                    embedded
+                    onPanelHeaderChange={setPanelHeader}
+                  />
                 ) : (
                   <ReportPanel
                     routineId={panel.routineId}
                     runId={panel.runId}
                     state={needsYou}
                     from={place}
-                    onRunChange={(runId) => setPanel({ ...panel, runId })}
+                    onRunChange={(runId) => {
+                      const currentUrl =
+                        window.location.pathname + window.location.search + window.location.hash;
+                      replaceTo(
+                        withDetailPanel(currentUrl, {
+                          kind: 'report',
+                          routineId: panel.routineId,
+                          runId,
+                        }),
+                      );
+                    }}
+                    onPanelHeaderChange={setPanelHeader}
                   />
                 )}
               </div>
