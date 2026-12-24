@@ -17,6 +17,7 @@ import type { Ledger } from '../platform/ledger.ts';
 import { redact } from '../shared/redact.ts';
 import { normalizePiUsage } from '../usage/store.ts';
 import type { DeferredCallManager } from './deferred.ts';
+import { evaluateConstrainedPomdp } from './decision.ts';
 import {
   buildReplayDataset,
   evaluateSpecOnReplay,
@@ -50,7 +51,7 @@ interface CandidateProposal {
   tokensUsed: number;
 }
 
-const EVOLUTION_PROPOSER_PROMPT = [
+export const EVOLUTION_PROPOSER_PROMPT = [
   'You are Quokka’s offline Typed Proactive Spec optimizer.',
   'You have NO tools and cannot change live state directly.',
   'Given the current active spec, strict numeric bounds, and anonymized 14-day counterfactual replay stats,',
@@ -58,11 +59,12 @@ const EVOLUTION_PROPOSER_PROMPT = [
   'Return ONE valid JSON object and nothing else:',
   '{',
   '  "patch": { "<field>": <value> },',
-  '  "rationale": "<concise plain explanation <= 240 chars>"',
+  '  "rationale": "<concise plain Chinese explanation <= 240 chars>"',
   '}',
   'Rules:',
   '- Every patched field MUST stay strictly inside <spec-bounds>.',
   '- If falsePositiveInterrupts > 0, prefer tightening interruptUtilityThreshold, activeFocusPenalty, focusWindowMs, or prepMinPAct.',
+  '- If falsePositiveInterrupts === 0 and approvedDowngradedCount > 0 (especially when approvedDowngradedInFocus > 0), you may cautiously lower interruptUtilityThreshold, baseInterruptCost, and/or activeFocusPenalty within <spec-bounds> to recover recall; any boundary-expanding proposal will require explicit human confirmation before taking effect.',
   '- Never propose empty or no-op patches; if no improvement is clear, return {"patch": {}, "rationale": "keep"}.',
 ].join('\n');
 
@@ -144,29 +146,44 @@ function buildHeuristicCandidates(
     }
   }
 
-  // 3. Responsive (boundary-expanding) candidate when user frequently approved & zero false positives.
-  const positiveSilenced = episodes.filter(
+  // 3. Responsive (boundary-expanding) candidates when user frequently approved & zero false positives.
+  // Always gated by `isBoundaryExpanding` -> Confirm-Floor human approval card before activation.
+  const positiveNonCritical = episodes.filter(
     (ep) =>
       (ep.outcome === 'approved' || ep.outcome === 'acted' || ep.outcome === 'edited') &&
       ep.input.facts.severity !== 'critical',
-  ).length;
-  if (baselineScore.falsePositiveInterrupts === 0 && positiveSilenced >= 2) {
-    const responsivePatch: Partial<TypedProactiveSpec> = {
-      interruptUtilityThreshold: clampBound(
-        'interruptUtilityThreshold',
-        baseline.interruptUtilityThreshold - 0.1,
-      ),
-      prepMinPAct: clampBound('prepMinPAct', baseline.prepMinPAct - 0.08),
-      baseInterruptCost: clampBound('baseInterruptCost', baseline.baseInterruptCost - 0.05),
-    };
-    const vResp = applySpecPatch(baseline, responsivePatch);
-    if (vResp.ok && diffProactiveSpecs(baseline, vResp.spec).length > 0) {
-      out.push({
-        spec: vResp.spec,
-        rationale: t('proactivity.evolution.heuristicResponsive'),
-        source: 'heuristic',
-        tokensUsed: 0,
+  );
+  if (baselineScore.falsePositiveInterrupts === 0 && positiveNonCritical.length >= 2) {
+    const responsiveGrid: Array<Partial<TypedProactiveSpec>> = [
+      {
+        interruptUtilityThreshold: clampBound(
+          'interruptUtilityThreshold',
+          baseline.interruptUtilityThreshold - 0.1,
+        ),
+        prepMinPAct: clampBound('prepMinPAct', baseline.prepMinPAct - 0.08),
+        baseInterruptCost: clampBound('baseInterruptCost', baseline.baseInterruptCost - 0.05),
+      },
+    ];
+    if (positiveNonCritical.some((ep) => ep.input.userActiveRecently)) {
+      responsiveGrid.push({
+        interruptUtilityThreshold: clampBound(
+          'interruptUtilityThreshold',
+          baseline.interruptUtilityThreshold - 0.18,
+        ),
+        baseInterruptCost: clampBound('baseInterruptCost', baseline.baseInterruptCost - 0.08),
+        activeFocusPenalty: clampBound('activeFocusPenalty', baseline.activeFocusPenalty - 0.18),
       });
+    }
+    for (const responsivePatch of responsiveGrid) {
+      const vResp = applySpecPatch(baseline, responsivePatch);
+      if (vResp.ok && diffProactiveSpecs(baseline, vResp.spec).length > 0) {
+        out.push({
+          spec: vResp.spec,
+          rationale: t('proactivity.evolution.heuristicResponsive'),
+          source: 'heuristic',
+          tokensUsed: 0,
+        });
+      }
     }
   }
 
@@ -520,6 +537,23 @@ export class SpecEvolutionEngine {
     const runtime = await this.options.runtime?.().catch(() => undefined);
     if (!runtime) return undefined;
 
+    let approvedDowngradedCount = 0;
+    let approvedDowngradedInFocus = 0;
+    for (const ep of episodes) {
+      const isPositive =
+        ep.outcome === 'approved' || ep.outcome === 'acted' || ep.outcome === 'edited';
+      if (!isPositive) continue;
+      const decision = evaluateConstrainedPomdp({ ...ep.input, spec: baseline.spec });
+      if (
+        decision.action !== 'interrupt' &&
+        decision.action !== 'prepare' &&
+        decision.action !== 'inquire'
+      ) {
+        approvedDowngradedCount++;
+        if (ep.input.userActiveRecently) approvedDowngradedInFocus++;
+      }
+    }
+
     const summaryStats = {
       totalEpisodes: episodes.length,
       dismissedCount: episodes.filter((e) => e.outcome === 'dismissed').length,
@@ -529,6 +563,8 @@ export class SpecEvolutionEngine {
       activeFocusDismissals: episodes.filter(
         (e) => e.outcome === 'dismissed' && e.input.userActiveRecently,
       ).length,
+      approvedDowngradedCount,
+      approvedDowngradedInFocus,
       baselineScore,
     };
 

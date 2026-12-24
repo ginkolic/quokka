@@ -13,7 +13,7 @@ import type { AssistantRuntime } from '../src/assistant/config.ts';
 import { IDLE_FOLD_MS } from '../src/assistant/context.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { Dreamer } from '../src/memory/dream.ts';
-import { WarmPrecomputer } from '../src/proactivity/warm-precompute.ts';
+import { summarizeToolParams, WarmPrecomputer } from '../src/proactivity/warm-precompute.ts';
 import { tempDir } from './helpers.ts';
 
 function makeRuntime(providerName = 'faux-warm') {
@@ -549,4 +549,21 @@ test('WarmContext filters stopwords, delivers each capsule once until refreshed,
   });
   assert.equal(refreshed.consumedAt, undefined);
   assert.equal(running.ledger.proactivity.warmContext.matchForText('acme/app 构建结果').length, 1);
+
+  // 6. Planner prompt exposes compact parameter key hints for read-only tools.
+  assert.match(plannerPrompt, /search_history \(params: query\*\)/);
+  assert.equal(
+    summarizeToolParams({
+      type: 'object',
+      properties: {
+        repository: { type: 'string' },
+        number: { type: 'number' },
+        includeDiff: { type: 'boolean' },
+      },
+      required: ['repository'],
+    }),
+    'repository*, number, includeDiff',
+  );
+  assert.equal(summarizeToolParams({ type: 'object', properties: {} }), undefined);
+  assert.equal(summarizeToolParams(null), undefined);
 });
