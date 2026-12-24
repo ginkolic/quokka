@@ -35,13 +35,21 @@ export type BuildManualMemoryUriResult =
         | 'settings.memory.addTargetRepoInvalid';
     };
 
+function trimSlashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start++;
+  while (end > start && value.charCodeAt(end - 1) === 47) end--;
+  return value.slice(start, end);
+}
+
 /** Convert a user-friendly category + target name from Settings into a validated canonical URI. */
 export function buildManualMemoryUri(
   kind: ManualMemoryKind,
   rawTarget: string,
 ): BuildManualMemoryUriResult {
   if (kind === 'user') return { ok: true, uri: 'user/profile' };
-  const trimmed = rawTarget.trim().replace(/^\/+|\/+$/g, '');
+  const trimmed = trimSlashes(rawTarget.trim());
   if (!trimmed) return { ok: false, errorKey: 'settings.memory.addTargetRequired' };
 
   if (kind === 'repo') {

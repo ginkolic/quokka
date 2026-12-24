@@ -1135,14 +1135,11 @@ export function parseRemoteRepoName(rawUrl: string | undefined): string | undefi
     }
   }
   if (!pathPart) return undefined;
-  const cleaned = pathPart
-    .replace(/^\/+|\/+$/g, '')
-    .replace(/\.git$/i, '')
-    .replace(/\/+$/g, '');
-  const parts = cleaned.split('/').filter(Boolean);
+  const parts = pathPart.split('/').filter(Boolean);
   if (parts.length < 2) return undefined;
   const owner = parts[parts.length - 2]!;
-  const name = parts[parts.length - 1]!;
+  const rawName = parts[parts.length - 1]!;
+  const name = rawName.toLowerCase().endsWith('.git') ? rawName.slice(0, -4) : rawName;
   if (
     owner === '.' ||
     owner === '..' ||
