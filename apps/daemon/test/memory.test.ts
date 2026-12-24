@@ -779,6 +779,8 @@ test('DREAM_PROMPT excludes scheduled routines, assistant-only echoes, and specu
   assert.match(DREAM_PROMPT, /appear ONLY in `assistant` replies/);
   assert.match(DREAM_PROMPT, /merge still-valid facts from <existing-memory>/);
   assert.match(DREAM_PROMPT, /Speculative inferences/);
+  assert.match(DREAM_PROMPT, /`upsert_loop_candidate`: use when the user’s own recent messages/);
+  assert.match(DREAM_PROMPT, /`open_loop`, never into long-term `memory_node`/);
 });
 
 test('gatherFirstPartySignals guarantees task/approval quotas under heavy chat and advances past oversized multi-turn tasks', (t) => {

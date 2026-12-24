@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from '@earendil-works/pi-ai';
+import {
+  createModels,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  type Context,
+} from '@earendil-works/pi-ai';
 import type { AssistantRuntime } from '../src/assistant/config.ts';
 import { startDaemon } from '../src/daemon.ts';
+import { EVOLUTION_PROPOSER_PROMPT } from '../src/proactivity/evolution.ts';
 import {
   buildReplayDataset,
   evaluateSpecOnReplay,
@@ -348,4 +355,57 @@ test('Boundary-expanding evolution never auto-adopts: raises Confirm-Floor defer
   assert.equal(listRes.status, 200);
   const runs = (await listRes.json()) as { outcome: string }[];
   assert.ok(runs.length >= 2);
+});
+
+test('SpecEvolutionEngine exposes anonymized approvedDowngradedInFocus stats and proposes focus-responsive candidate behind Confirm-Floor', async (t) => {
+  assert.match(EVOLUTION_PROPOSER_PROMPT, /approvedDowngradedCount > 0/);
+  assert.match(EVOLUTION_PROPOSER_PROMPT, /activeFocusPenalty/);
+
+  const model = makeRuntime('faux-evolve-focus-stats');
+  let capturedPrompt = '';
+  model.faux.setResponses([
+    (ctx: Context) => {
+      capturedPrompt = String(ctx.messages.at(-1)?.content ?? '');
+      return fauxAssistantMessage(fauxText(JSON.stringify({ patch: {}, rationale: 'keep' })));
+    },
+  ]);
+
+  const running = await startDaemon({
+    stateDir: tempDir(t),
+    port: 0,
+    assistantRuntime: async () => model.runtime,
+    createBrief: false,
+    skills: { externalDirs: [] },
+    evolution: { minEpisodes: 5 },
+  });
+  t.after(() => running.stop());
+
+  const now = Date.now();
+  for (let i = 0; i < 6; i++) {
+    running.ledger.proactivity.telemetry.record({
+      entityUri: `github:ginkolic/quokka:focus-${i}`,
+      changeHash: `hf-${i}`,
+      action: 'digest',
+      depth: 'D1',
+      outcome: 'approved',
+      context: makeReplayContext({
+        severity: 'high',
+        empirical: { positive: 0, negative: 0, total: 0 },
+        userActiveRecently: true,
+      }),
+      now: now - (i + 1) * 60_000,
+    });
+  }
+
+  const run = await running.specEvolution.runOnce(now);
+  assert.match(capturedPrompt, /"approvedDowngradedCount":6/);
+  assert.match(capturedPrompt, /"approvedDowngradedInFocus":6/);
+  // Even if the model returned keep, the offline focus-responsive heuristic proposes v2 strictly
+  // behind a Confirm-Floor approval card (never auto-adopted!).
+  assert.equal(run.outcome, 'awaiting_approval');
+  assert.equal(running.ledger.proactivity.specs.getActive().version, 1);
+  const cand = running.ledger.proactivity.specs.get(run.candidateVersion!)!;
+  assert.equal(cand.status, 'candidate');
+  assert.ok(cand.approvalId);
+  assert.ok(cand.spec.activeFocusPenalty < DEFAULT_PROACTIVE_SPEC.activeFocusPenalty);
 });

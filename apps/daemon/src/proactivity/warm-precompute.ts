@@ -130,6 +130,27 @@ function formatReadOnlyResult(value: unknown, maxChars: number): string {
   return clean.length > maxChars ? `${clean.slice(0, maxChars - 1)}…` : clean;
 }
 
+/** Extract compact parameter keys from a JSON Schema object (e.g. `repository*, number`) for the planner. */
+export function summarizeToolParams(parameters: unknown): string | undefined {
+  if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) return undefined;
+  const schema = parameters as { properties?: unknown; required?: unknown };
+  if (
+    !schema.properties ||
+    typeof schema.properties !== 'object' ||
+    Array.isArray(schema.properties)
+  ) {
+    return undefined;
+  }
+  const required = new Set(
+    Array.isArray(schema.required)
+      ? schema.required.filter((k): k is string => typeof k === 'string')
+      : [],
+  );
+  const keys = Object.keys(schema.properties).slice(0, 6);
+  if (keys.length === 0) return undefined;
+  return keys.map((k) => (required.has(k) ? `${k}*` : k)).join(', ');
+}
+
 export interface WarmPrecomputerOptions {
   ledger: Ledger;
   plugins?: PluginHost;
@@ -301,7 +322,10 @@ export class WarmPrecomputer {
         return { status: 'skipped', toolCallsRun: 0, rejectedNonReadOnly: 0 };
       }
       const toolsText = catalog
-        .map((entry) => `- ${entry.name}: ${entry.description.slice(0, 160)}`)
+        .map(
+          (entry) =>
+            `- ${entry.name}${entry.paramsHint ? ` (params: ${entry.paramsHint})` : ''}: ${entry.description.slice(0, 200)}`,
+        )
         .join('\n');
 
       const userPrompt = [
@@ -440,8 +464,12 @@ export class WarmPrecomputer {
     }
   }
 
-  private listAvailableReadOnlyTools(): { name: string; description: string }[] {
-    const out: { name: string; description: string }[] = [
+  private listAvailableReadOnlyTools(): {
+    name: string;
+    description: string;
+    paramsHint?: string;
+  }[] {
+    const out: { name: string; description: string; paramsHint?: string }[] = [
       { name: 'list_tasks', description: 'List recent tasks and their statuses (read-only).' },
       { name: 'list_needs_you', description: 'List open Needs you items (read-only).' },
       {
@@ -451,6 +479,7 @@ export class WarmPrecomputer {
       {
         name: 'search_history',
         description: 'Search local past chat and task history by query string (read-only).',
+        paramsHint: 'query*',
       },
     ];
     if (this.options.extraReadOnlyTools) {
@@ -463,7 +492,12 @@ export class WarmPrecomputer {
         // Omit clearly mutating tools from the planner catalog so call slots are not wasted;
         // `invokeStrictlyReadOnly` still hard-enforces `plan.op.effect === 'read-only'` at runtime.
         if (LIKELY_WRITE_TOOL_RE.test(tool.name)) continue;
-        out.push({ name: tool.name, description: tool.description });
+        const paramsHint = summarizeToolParams(tool.parameters);
+        out.push({
+          name: tool.name,
+          description: tool.description,
+          ...(paramsHint ? { paramsHint } : {}),
+        });
       }
     }
     return out;
