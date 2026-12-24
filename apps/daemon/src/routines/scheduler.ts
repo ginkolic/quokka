@@ -25,6 +25,10 @@ export type RoutineOutcome =
       error?: string;
       /** True when a quiet-when-OK check found nothing notable to alert the user about. */
       quiet?: boolean;
+      /** Compact state summary carried into the next run via `open_loop`. */
+      stateSummary?: string;
+      /** Non-empty when the check's `stopCondition` was satisfied and it should settle & stop. */
+      settledReason?: string;
     }
   | 'busy';
 
@@ -178,6 +182,18 @@ export class Scheduler {
         if (Number.isNaN(nextMs) || nextMs > now) {
           this.postponedSlots.delete(candidate.id);
           continue;
+        }
+        if (routine.expiresAt) {
+          const expMs = Date.parse(routine.expiresAt);
+          if (Number.isFinite(expMs) && expMs <= now) {
+            this.postponedSlots.delete(candidate.id);
+            this.options.ledger.atomic(() => {
+              const loop = this.options.ledger.proactivity.loops.getByRoutineId(routine.id);
+              if (loop) this.options.ledger.proactivity.loops.archive(loop.id, 'expired', now);
+              this.options.ledger.routines.update(routine.id, { enabled: false }, now);
+            });
+            continue;
+          }
         }
         const scheduledAt = this.resolveScheduledAt(routine.id, nextMs);
         if (!isWithinGraceWindow(routine, scheduledAt, now)) {

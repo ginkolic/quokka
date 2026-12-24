@@ -100,6 +100,22 @@ export function composeBrief(ledger: Ledger, since: number, now = Date.now()): B
       ].join('\n'),
     );
 
+  // Deterministically fold queued low-priority proactive digests (ARCHITECTURE 10, PRODUCT 3.3).
+  // Every title and summary passes through `plain()` so external text can never inject Markdown.
+  const digests = ledger.proactivity.outbox.listQueuedDigests(now, LIST_MAX);
+  if (digests.length > 0) {
+    ledger.proactivity.outbox.markDigested(
+      digests.map((d) => d.id),
+      now,
+    );
+    sections.push(
+      [
+        `**${t('routine.brief.proactiveDigest')}**`,
+        ...digests.map((d) => `- ${plain(d.title)} — ${plain(d.summary)}`),
+      ].join('\n'),
+    );
+  }
+
   const done = ended.filter((task) => task.status === 'done').length;
   const failedTasks = ended.filter((task) => task.status === 'failed').length;
   return {

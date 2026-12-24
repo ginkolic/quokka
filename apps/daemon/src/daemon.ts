@@ -62,6 +62,29 @@ import { normalizePiUsage } from './usage/store.ts';
 import { DevicesControl } from './devices/control.ts';
 import { CloudflareTunnel, ledgerStore, type CloudflaredCommand } from './devices/cloudflare.ts';
 import { TailscaleServe, type CheckReach, type RunTailscale } from './devices/tailscale.ts';
+import { InboxWorker } from './proactivity/inbox.ts';
+import { ToolDiffObserver } from './proactivity/observer.ts';
+import { OpenLoopEngine, type OpenLoopEngineOptions } from './proactivity/loops.ts';
+import { DeferredCallManager, registerBuiltinDeferredHandlers } from './proactivity/deferred.ts';
+import { WarmPrecomputer, type WarmPrecomputerOptions } from './proactivity/warm-precompute.ts';
+import { QuarantinedReader } from './proactivity/camel.ts';
+import {
+  ProactiveDecisionEngine,
+  type ProactiveDecisionEngineOptions,
+} from './proactivity/decision.ts';
+import { TrackBPreparer } from './proactivity/preparer.ts';
+import {
+  OutboxDispatcher,
+  PROACTIVE_NEEDS_YOU_SOURCE,
+  type OutboxDispatcherOptions,
+} from './proactivity/outbox.ts';
+import {
+  registerSpecActivationHandler,
+  SPEC_ACTIVATE_DEFERRED_TOOL,
+  SpecEvolutionEngine,
+  type SpecEvolutionEngineOptions,
+} from './proactivity/evolution.ts';
+import { ProactivityControl } from './proactivity/control.ts';
 
 export interface Daemon {
   readonly paths: StatePaths;
@@ -77,6 +100,16 @@ export interface Daemon {
   readonly dreamer: Dreamer;
   readonly watchdog: TaskWatchdog;
   readonly watchReconciler: TaskWatchReconciler;
+  readonly inboxWorker: InboxWorker;
+  readonly observer: ToolDiffObserver;
+  readonly openLoopEngine: OpenLoopEngine;
+  readonly deferredCalls: DeferredCallManager;
+  readonly warmPrecomputer: WarmPrecomputer;
+  readonly quarantinedReader: QuarantinedReader;
+  readonly decisionEngine: ProactiveDecisionEngine;
+  readonly trackBPreparer: TrackBPreparer;
+  readonly outboxDispatcher: OutboxDispatcher;
+  readonly specEvolution: SpecEvolutionEngine;
   /** Where the daemon listens, such as http://127.0.0.1:4747. The API is under /api. */
   readonly url: string;
   /** A link that signs a browser in to the web app, valid for ten minutes. */
@@ -143,6 +176,22 @@ export interface DaemonOptions {
   housekeepingFirstMs?: number;
   /** Overrides for background Dreaming schedule/thresholds (used in tests). */
   dream?: Omit<DreamerOptions, 'ledger' | 'runtime' | 'isBusy'>;
+  /** Overrides for the background Open Loop engine (used in tests). */
+  openLoops?: Omit<OpenLoopEngineOptions, 'ledger' | 'observer'>;
+  /** Overrides for Track A Warm Precomputer (used in tests). */
+  warmPrecompute?: Omit<
+    WarmPrecomputerOptions,
+    'ledger' | 'plugins' | 'fastRuntime' | 'runtime' | 'isBusy'
+  >;
+  /** Overrides for the Constrained POMDP decision engine (used in tests). */
+  decision?: Omit<
+    ProactiveDecisionEngineOptions,
+    'ledger' | 'reader' | 'outbox' | 'preparer' | 'isAssistantBusy'
+  >;
+  /** Overrides for the focus-protected Outbox dispatcher (used in tests). */
+  outbox?: Omit<OutboxDispatcherOptions, 'ledger' | 'isAssistantBusy'>;
+  /** Overrides for the weekly counterfactual Spec Evolution engine (used in tests). */
+  evolution?: Omit<SpecEvolutionEngineOptions, 'ledger' | 'gate' | 'runtime' | 'isBusy'>;
   /** Overrides for the background Task Watchdog schedule/thresholds (used in tests). */
   watchdog?: Omit<WatchdogOptions, 'ledger' | 'onAlert'>;
   /** Override daemon-side Closure Judge; null disables it in tests. */
@@ -432,10 +481,22 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       reposDir: paths.repos,
       provider: () => plugins.repositories(),
     });
-    const actions = new NeedsYouActions({ ledger, gate, plugins });
+    let outboxDispatcherRef: OutboxDispatcher | undefined;
+    const actions = new NeedsYouActions({
+      ledger,
+      gate,
+      plugins,
+      onDismiss: (item) => {
+        if (item.source === PROACTIVE_NEEDS_YOU_SOURCE) {
+          outboxDispatcherRef?.recordDismissal({ needsYouId: item.id });
+        }
+      },
+    });
     const attachments = new AttachmentStore(ledger, paths.attachments);
     const open = ledger;
     let schedulerRef: Scheduler | undefined;
+    let warmPrecomputerRef: WarmPrecomputer | undefined;
+    let openLoopEngineRef: OpenLoopEngine | undefined;
     const assistant = new MainAssistant({
       ledger,
       gate,
@@ -452,6 +513,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (!routine || !schedulerRef) return;
         void schedulerRef.runNow(id);
       },
+      onUserMessage: () => warmPrecomputerRef?.abortCurrent(),
       runtime: assistantRuntime,
       fastRuntime,
       label: () => readyLabel(open, paths.secrets),
@@ -463,8 +525,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const scheduler = new Scheduler({
       ledger,
       runCheck: (routine, context) => assistant.runRoutine(routine, context),
-      onRoutineRan: (routine, outcome, now) =>
-        watchReconcilerRef?.onRoutineRan(routine, outcome, now),
+      onRoutineRan: (routine, outcome, now) => {
+        openLoopEngineRef?.onRoutineRan(routine, outcome, now);
+        watchReconcilerRef?.onRoutineRan(routine, outcome, now);
+      },
       ...(options.routineIntervalMs === undefined ? {} : { intervalMs: options.routineIntervalMs }),
       ...(options.routineFirstMs === undefined ? {} : { firstMs: options.routineFirstMs }),
     });
@@ -510,6 +574,97 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       isBusy: () => assistant.isWorking(),
       ...options.dream,
     });
+    const observer = new ToolDiffObserver({ ledger, plugins });
+    const openLoopEngine = new OpenLoopEngine({
+      ledger,
+      observer,
+      ...options.openLoops,
+    });
+    openLoopEngineRef = openLoopEngine;
+    const deferredCalls = new DeferredCallManager({
+      ledger,
+      gate,
+      plugins,
+      onSettled: (approvalId, state) => {
+        if (state !== 'denied' && state !== 'expired' && state !== 'void') return;
+        const call = open.proactivity.deferred.get(approvalId);
+        if (call?.toolName === SPEC_ACTIVATE_DEFERRED_TOOL) {
+          const candidateVersion = Number(call.toolArgs['candidateVersion']);
+          if (Number.isInteger(candidateVersion)) {
+            open.proactivity.specs.reject(candidateVersion);
+          }
+        }
+      },
+    });
+    registerBuiltinDeferredHandlers(deferredCalls, { ledger, actions });
+    registerSpecActivationHandler(deferredCalls, ledger);
+    const warmPrecomputer = new WarmPrecomputer({
+      ledger,
+      plugins,
+      fastRuntime,
+      runtime: assistantRuntime,
+      isBusy: () => assistant.isWorking(),
+      ...options.warmPrecompute,
+    });
+    warmPrecomputerRef = warmPrecomputer;
+    const quarantinedReader = new QuarantinedReader({
+      ledger,
+      fastRuntime,
+      fallbackRuntime: assistantRuntime,
+      allowMainFallback: false,
+    });
+    const outboxDispatcher = new OutboxDispatcher({
+      ledger,
+      isAssistantBusy: () => assistant.isWorking(),
+      ...options.outbox,
+    });
+    outboxDispatcherRef = outboxDispatcher;
+    const trackBPreparer = new TrackBPreparer({
+      ledger,
+      gate,
+      plugins,
+      outbox: outboxDispatcher,
+      fastRuntime,
+      fallbackRuntime: assistantRuntime,
+      allowMainFallback: false,
+    });
+    const decisionEngine = new ProactiveDecisionEngine({
+      ledger,
+      reader: quarantinedReader,
+      outbox: outboxDispatcher,
+      preparer: trackBPreparer,
+      isAssistantBusy: () => assistant.isWorking(),
+      ...options.decision,
+    });
+    const specEvolution = new SpecEvolutionEngine({
+      ledger,
+      gate,
+      runtime: assistantRuntime,
+      isBusy: () => assistant.isWorking(),
+      ...options.evolution,
+    });
+    const inboxWorker = new InboxWorker({
+      inbox: ledger.inbox,
+      handlers: {
+        approval_resolved: (event) => deferredCalls.handleApprovalResolved(event),
+        observer_delta: async (event) => {
+          await decisionEngine.handleInboxEvent(event);
+        },
+        timer_due: async (event) => {
+          await decisionEngine.handleInboxEvent(event);
+        },
+        task_ended: () => {
+          outboxDispatcher.flushDue();
+        },
+      },
+    });
+    const proactivity = new ProactivityControl({
+      ledger,
+      gate,
+      outbox: outboxDispatcher,
+      evolution: specEvolution,
+      triageTier: () => decisionEngine.currentTier(),
+    });
     const memory = new MemoryControl({ ledger, gate, dreamer });
     const skillControl = new SkillControl({ registry: skills, gate, ledger });
     const mcpGateway = new QuokkaMcpGateway({
@@ -542,6 +697,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       routines: new RoutineControl({ ledger, gate, scheduler }),
       settings,
       memory,
+      proactivity,
       skills: skillControl,
       mcpGateway,
       devices,
@@ -599,15 +755,21 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const alive = setInterval(() => {}, 1 << 30);
     const stop = () =>
       (stopping ??= (async () => {
-        // Writers first, then readers, then the ledger they share.
+        // Writers first, then consumers/readers, then the ledger they share.
         await plugins.stop();
         mcpGateway.close();
         await watchReconciler.stop();
         stopWatchdogEvents();
         await watchdog.stop();
         await housekeeping.stop();
+        await specEvolution.stop();
+        await warmPrecomputer.stop();
         await dreamer.stop();
+        await openLoopEngine.stop();
         await scheduler.stop();
+        await inboxWorker.stop();
+        await outboxDispatcher.stop();
+        gate.closeTimers();
         settings.close();
         await assistant.close();
         await tasks.close();
@@ -620,11 +782,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       })());
     lock.setStopHandler(token, stop);
     plugins.start();
+    outboxDispatcher.start();
+    inboxWorker.start();
+    openLoopEngine.start();
     scheduler.start();
     housekeeping.start();
     watchdog.start();
     watchReconciler.start();
     dreamer.start();
+    warmPrecomputer.start();
+    specEvolution.start();
     const signInUrl = () => api.url + signInPath(apiToken);
     return {
       paths,
@@ -639,6 +806,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       dreamer,
       watchdog,
       watchReconciler,
+      inboxWorker,
+      observer,
+      openLoopEngine,
+      deferredCalls,
+      warmPrecomputer,
+      quarantinedReader,
+      decisionEngine,
+      trackBPreparer,
+      outboxDispatcher,
+      specEvolution,
       url: api.url,
       signInUrl,
       stopped,

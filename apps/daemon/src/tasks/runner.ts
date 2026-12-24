@@ -3954,7 +3954,8 @@ export class TaskRunner {
       options?.onSettled?.({
         status: 'not-pushed',
         branch,
-        reason: outcome.reason === 'revised' ? 'void' : outcome.reason,
+        reason:
+          outcome.reason === 'revised' || outcome.reason === 'deferred' ? 'void' : outcome.reason,
       });
       return;
     }
@@ -4139,7 +4140,8 @@ export class TaskRunner {
       options?.onSettled?.({
         status: 'not-pushed',
         branch,
-        reason: outcome.reason === 'revised' ? 'void' : outcome.reason,
+        reason:
+          outcome.reason === 'revised' || outcome.reason === 'deferred' ? 'void' : outcome.reason,
       });
       return;
     }

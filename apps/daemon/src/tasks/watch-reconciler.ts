@@ -11,6 +11,7 @@ import type { RepoProvider } from '@quokka/plugin-sdk';
 import type { Routine, TaskClosure } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
+import { fingerprintObservation } from '../proactivity/observer.ts';
 import type { RoutineOutcome } from '../routines/scheduler.ts';
 import { redact } from '../shared/redact.ts';
 import { REVIEW_ITEM_RANK, reviewItemId } from './closure.ts';
@@ -171,6 +172,40 @@ export class TaskWatchReconciler {
       }
       if (!status) continue;
 
+      const entityUri = `pr:${task.repoName}:${watch.url}`;
+      const { normalizedJson, fingerprint } = fingerprintObservation({
+        state: status.state,
+        checks: status.checks ?? null,
+        detail: status.detail ?? null,
+      });
+      const prevSnap = ledger.proactivity.snapshots.get(entityUri);
+      if (!prevSnap || prevSnap.fingerprint !== fingerprint) {
+        ledger.proactivity.snapshots.upsert({
+          entityUri,
+          observerKind: 'plugin_source',
+          fingerprint,
+          stateJson: normalizedJson.slice(0, 4096),
+          observedAt: now,
+          changedAt: now,
+        });
+      } else {
+        ledger.proactivity.snapshots.touchObserved(entityUri, now);
+      }
+      const existingLoop = ledger.proactivity.loops.getByTaskId(task.id);
+      const taskLoop =
+        existingLoop ??
+        ledger.proactivity.loops.create({
+          provenance: 'explicit',
+          status: 'active',
+          title: task.title,
+          intent: watch.summary,
+          autonomyCeiling: 'D1',
+          taskId: task.id,
+          activationCues: [{ entityUri, kind: 'event' }],
+          stopCondition: { kind: 'natural_language', summary: 'PR merged or closed' },
+          now,
+        });
+
       if (status.state === 'merged' || status.state === 'closed') {
         const headline = t(
           status.state === 'merged' ? 'task.closure.watchPrMerged' : 'task.closure.watchPrClosed',
@@ -207,6 +242,7 @@ export class TaskWatchReconciler {
             },
             now,
           );
+          ledger.proactivity.loops.settle(taskLoop.id, headline, now);
         });
         continue;
       }
@@ -236,6 +272,7 @@ export class TaskWatchReconciler {
           updatedAt: nowIso,
         };
         this.pullBackToPendingNext(task, closure, now);
+        ledger.proactivity.loops.mergeStateMemory(taskLoop.id, { lastStateSummary: headline }, now);
         continue;
       }
 
@@ -259,6 +296,11 @@ export class TaskWatchReconciler {
               updatedAt: nowIso,
             },
           },
+          now,
+        );
+        ledger.proactivity.loops.mergeStateMemory(
+          taskLoop.id,
+          { lastStateSummary: nextDetail },
           now,
         );
       }

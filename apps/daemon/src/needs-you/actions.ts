@@ -10,6 +10,7 @@ import type { ApprovalGate, Operation } from '../approvals/gate.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import type { PluginHost } from '../plugins/host.ts';
 import { ENDED, type TaskRecord } from '../tasks/store.ts';
+import type { NeedsYouEntry } from './store.ts';
 
 export class ActionError extends Error {
   readonly status: 404 | 409;
@@ -23,6 +24,8 @@ export interface ActionOptions {
   ledger: Ledger;
   gate: ApprovalGate;
   plugins: PluginHost;
+  /** Optional feedback hook invoked after an item is dismissed (e.g. proactivity trust valve). */
+  onDismiss?: (item: NeedsYouEntry) => void;
 }
 
 export class NeedsYouActions {
@@ -52,6 +55,7 @@ export class NeedsYouActions {
     const item = this.item(id);
     if (!item.source) throw new ActionError(409, t('needsYou.cannotDismiss'));
     this.options.ledger.needsYou.dismiss(id);
+    this.options.onDismiss?.(item);
   }
 
   /** Undo a recent dismissal so the item returns immediately on every device. */

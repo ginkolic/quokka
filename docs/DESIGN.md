@@ -35,7 +35,7 @@ The product is **Conversation-first** — removing permanent sidebar chrome, top
 | **Settings** (设置) | Reached by one quiet gear at the bottom left (`Cmd/Ctrl+,`) on desktop, or the `设置` row at the bottom of the Left Desk on the phone. Three groups: **core setup** (assistant, workers, projects, safety & approvals), **automation & extensions** (routines & reminders with their reports, plugins, skills, memory), **general & records** (general, which holds appearance, workspace cleanup and desktop preferences; devices & connections; records & usage). Old paths such as `/routines` and `/settings/appearance` keep working. |
 
 - **No permanent sidebar or tab bar.** New features live inside Conversation, the Living Quokka hub, a task's page, or Settings — never as extra persistent chrome.
-- **One count only.** Needs you, on the Living Quokka anchor, is the only count badge in the product. Nothing else shows a count badge. A status mark on the row it belongs to is fine.
+- **One count only.** Needs you, on the Living Quokka anchor, is the only count badge in the product. Nothing else shows a count badge. A status mark on the row it belongs to is fine. Idle read-only precomputation (warm context) is completely invisible on screen—no badge, no toast, no extra chrome—and can be inspected or cleared only inside Settings → Memory.
 - **Quiet connectivity.** Connection state is invisible while healthy (no permanent `已连接` indicator). It surfaces directly on the Living Quokka anchor (and inside the hub/desk) only when disconnected, reconnecting, or signed out; connection details live in Settings → Devices.
 - **One way back.** A page has one back link, in the top bar. On a phone, a settings page goes back to the settings list.
 - **No new settings by default.** Prefer a good automatic behavior. A new setting needs a reason in the PR: who needs it, and why a default can't serve them.
@@ -128,6 +128,7 @@ Approval cards are the product's most important component. They follow one anato
 ### Rules
 
 - A card never blocks the conversation.
+- A deferred approval card raised by an unattended routine check or follow-up uses this exact same anatomy and confirm-floor rules, survives restarts while within its expiration window, and executes only after explicit approval and a fresh state check.
 - Never stack more than one primary button. Deny is always visible and never hidden in a menu.
 - The same card answered on one device updates everywhere at once.
 - Event-source items (a review request, a CI failure) use the same row style as cards, with their own suggested action instead of approve and deny.

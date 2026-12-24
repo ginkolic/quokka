@@ -58,6 +58,7 @@ import { SkillError, type SkillControl } from '../skills/control.ts';
 import { MCP_GATEWAY_PATH, type QuokkaMcpGateway } from '../mcp/gateway.ts';
 import type { MemoryControl } from '../memory/control.ts';
 import { MemoryError } from '../memory/dream.ts';
+import { ProactivityError, type ProactivityControl } from '../proactivity/control.ts';
 import { sendCompressible } from './compress.ts';
 import { DEFAULT_WEB_ROOT, serveWebFile } from './web-files.ts';
 import { serveMobileUpdates, type MobileUpdatesSync } from './mobile-updates.ts';
@@ -112,6 +113,8 @@ export interface ApiOptions {
   settings?: SettingsControl;
   /** Long-term memory and Dreaming; without it, /memory is not found. */
   memory?: MemoryControl;
+  /** Anticipatory proactivity loops and warm context; without it, /proactivity is not found. */
+  proactivity?: ProactivityControl;
   /** Unified cross-agent skills; without it, /skills is not found. */
   skills?: SkillControl;
   /** Per-task loopback MCP Gateway for external workers; never exposed to remote connections. */
@@ -152,6 +155,7 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
     routines,
     settings,
     memory,
+    proactivity,
     skills,
     mcpGateway,
     devices,
@@ -399,6 +403,8 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
         return settingsRoutes(req, res, path, url.searchParams, settings, caller.device);
       if (memory && (path === '/memory' || path.startsWith('/memory/')))
         return memoryRoutes(req, res, path, memory);
+      if (proactivity && (path === '/proactivity' || path.startsWith('/proactivity/')))
+        return proactivityRoutes(req, res, path, proactivity);
       if (skills && (path === '/skills' || path.startsWith('/skills/')))
         return skillRoutes(req, res, path, skills);
       if (devices && (path === '/devices' || path.startsWith('/devices/')))
@@ -595,6 +601,97 @@ function memoryRoutes(
       return failed(err);
     }
   }
+  return problem(res, 404, t('api.notFound'));
+}
+
+function proactivityRoutes(
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+  proactivity: ProactivityControl,
+): void {
+  const { failed, answer, withBody } = createResponder(req, res, {
+    domainError: (err) => (err instanceof ProactivityError ? err : undefined),
+  });
+
+  if (req.method === 'GET' && path === '/proactivity/loops')
+    return answer(() => proactivity.listLoops());
+  const loopConfirm = path.match(/^\/proactivity\/loops\/([\w-]{1,64})\/confirm$/);
+  if (req.method === 'POST' && loopConfirm)
+    return answer(() => proactivity.confirmLoop(loopConfirm[1]!));
+  const loopItem = path.match(/^\/proactivity\/loops\/([\w-]{1,64})$/);
+  if (req.method === 'PATCH' && loopItem) {
+    return withBody((body) => {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new ProactivityError(400, t('proactivity.loop.badPatch'));
+      }
+      const raw = body as Record<string, unknown>;
+      return proactivity.updateLoop(loopItem[1]!, {
+        ...(typeof raw['autonomyCeiling'] === 'string'
+          ? { autonomyCeiling: raw['autonomyCeiling'] as 'D0' | 'D1' | 'D2' | 'D3' }
+          : {}),
+        ...(typeof raw['stopCondition'] === 'string'
+          ? { stopCondition: raw['stopCondition'] }
+          : {}),
+        ...(typeof raw['expiresAt'] === 'string' ? { expiresAt: raw['expiresAt'] } : {}),
+      });
+    });
+  }
+  if (req.method === 'DELETE' && loopItem) {
+    try {
+      proactivity.archiveLoop(loopItem[1]!);
+      return void res.writeHead(204).end();
+    } catch (err) {
+      return failed(err);
+    }
+  }
+
+  if (req.method === 'GET' && path === '/proactivity/warm-context')
+    return answer(() => proactivity.listWarmContext());
+  const warmDelete = path.match(/^\/proactivity\/warm-context\/([\w-]{1,64})$/);
+  if (req.method === 'DELETE' && warmDelete) {
+    try {
+      proactivity.removeWarmContext(warmDelete[1]!);
+      return void res.writeHead(204).end();
+    } catch (err) {
+      return failed(err);
+    }
+  }
+
+  if (req.method === 'GET' && path === '/proactivity/outbox')
+    return answer(() => proactivity.listOutbox());
+  const outboxDismiss = path.match(/^\/proactivity\/outbox\/([\w-]{1,64})\/dismiss$/);
+  if (req.method === 'POST' && outboxDismiss) {
+    try {
+      proactivity.dismissOutbox(outboxDismiss[1]!);
+      return void res.writeHead(204).end();
+    } catch (err) {
+      return failed(err);
+    }
+  }
+
+  if (req.method === 'GET' && path === '/proactivity/stats')
+    return answer(() => proactivity.stats());
+
+  if (req.method === 'GET' && path === '/proactivity/spec')
+    return answer(() => proactivity.getSpec());
+  if (req.method === 'POST' && path === '/proactivity/spec/rollback') {
+    return withBody((body) => {
+      const version =
+        body && typeof body === 'object' && !Array.isArray(body)
+          ? (body as Record<string, unknown>)['version']
+          : undefined;
+      if (version !== undefined && typeof version !== 'number') {
+        throw new ProactivityError(400, t('proactivity.spec.notFound'));
+      }
+      return proactivity.rollbackSpec(version);
+    });
+  }
+  if (req.method === 'GET' && path === '/proactivity/evolution')
+    return answer(() => proactivity.listEvolutionRuns());
+  if (req.method === 'POST' && path === '/proactivity/evolution/run')
+    return answer(() => proactivity.runEvolution());
+
   return problem(res, 404, t('api.notFound'));
 }
 

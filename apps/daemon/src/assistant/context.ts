@@ -67,7 +67,7 @@ interface StoredUserBody {
 }
 
 /** Escape closing wrapper tags inside untrusted data sections so external content cannot break out. */
-function escapeClosingTag(value: string, tag: string): string {
+export function escapeClosingTag(value: string, tag: string): string {
   return value.replace(new RegExp(`</${tag}>`, 'gi'), `&lt;/${tag}&gt;`);
 }
 
