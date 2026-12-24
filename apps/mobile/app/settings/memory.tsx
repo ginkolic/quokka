@@ -42,6 +42,7 @@ import {
   Switch,
   WorkingRing,
 } from '../../src/components/ui.tsx';
+import { MobileProactivitySection } from '../../src/components/proactivity-section.tsx';
 import { useNow, useQuokka } from '../../src/state/quokka.tsx';
 import { monoStyle, textStyle, useTheme } from '../../src/theme/index.tsx';
 
@@ -558,6 +559,7 @@ export default function MemorySettingsScreen() {
   const [dreamNotice, setDreamNotice] = useState<string | undefined>();
   const [togglingDream, setTogglingDream] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
+  const [proactivityTick, setProactivityTick] = useState(0);
   const reqSeq = useRef(0);
 
   const load = useCallback(async () => {
@@ -606,6 +608,7 @@ export default function MemorySettingsScreen() {
     if (res.value.summary) {
       setDreamNotice(t('settings.memory.dreamDoneHint', { summary: res.value.summary }));
     }
+    setProactivityTick((n) => n + 1);
     await load();
   };
 
@@ -655,6 +658,7 @@ export default function MemorySettingsScreen() {
             refreshing={refreshing}
             onRefresh={() => {
               setRefreshing(true);
+              setProactivityTick((n) => n + 1);
               void load();
             }}
             tintColor={theme.color.accent}
@@ -864,6 +868,8 @@ export default function MemorySettingsScreen() {
                 )}
               </View>
             )}
+
+            <MobileProactivitySection now={now} refreshKey={proactivityTick} />
 
             <View style={{ gap: theme.space['2'] }}>
               <Text

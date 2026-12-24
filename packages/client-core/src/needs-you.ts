@@ -26,6 +26,13 @@ import type {
   MemoryChange,
   MemoryNode,
   MemoryView,
+  OpenLoopPatch,
+  OpenLoopView,
+  ProactiveEvolutionRunView,
+  ProactiveSpecOverview,
+  ProactiveSpecVersionView,
+  ProactivityStats,
+  WarmContextItem,
   NewCustomMcpPlugin,
   NewLocalMount,
   UpdateLocalMount,
@@ -1086,6 +1093,62 @@ export const runMemoryDream = (options: Options = {}) =>
 export const setMemoryDreamConfig = (enabled: boolean, options: Options = {}) =>
   call<MemoryView>('/memory/dream/config', { method: 'PUT', body: { enabled } }, options);
 
+/** Active, candidate, waiting, dormant, and recent settled prospective open loops. */
+export const proactivityLoops = (options: Options = {}) =>
+  call<OpenLoopView[]>('/proactivity/loops', { method: 'GET' }, options);
+
+/** Confirm an inferred prospective open loop into an explicit active loop. */
+export const confirmProactivityLoop = (id: string, options: Options = {}) =>
+  call<OpenLoopView>(
+    `/proactivity/loops/${encodeURIComponent(id)}/confirm`,
+    { method: 'POST' },
+    options,
+  );
+
+/** Update an open loop's autonomy ceiling, stop condition, or expiration. */
+export const updateProactivityLoop = (id: string, patch: OpenLoopPatch, options: Options = {}) =>
+  call<OpenLoopView>(
+    `/proactivity/loops/${encodeURIComponent(id)}`,
+    { method: 'PATCH', body: patch },
+    options,
+  );
+
+/** Archive and stop tracking an open loop. */
+export const archiveProactivityLoop = (id: string, options: Options = {}) =>
+  call<void>(`/proactivity/loops/${encodeURIComponent(id)}`, { method: 'DELETE' }, options);
+
+/** Unexpired read-only warm context capsules staged while idle. */
+export const proactivityWarmContext = (options: Options = {}) =>
+  call<WarmContextItem[]>('/proactivity/warm-context', { method: 'GET' }, options);
+
+/** Clear one warm context capsule immediately. */
+export const removeProactivityWarmContext = (id: string, options: Options = {}) =>
+  call<void>(`/proactivity/warm-context/${encodeURIComponent(id)}`, { method: 'DELETE' }, options);
+
+/** Active Typed Proactive Spec and version history. */
+export const proactivitySpec = (options: Options = {}) =>
+  call<ProactiveSpecOverview>('/proactivity/spec', { method: 'GET' }, options);
+
+/** Roll back active Typed Proactive Spec to a specific version or the previous version. */
+export const rollbackProactivitySpec = (version?: number, options: Options = {}) =>
+  call<ProactiveSpecVersionView>(
+    '/proactivity/spec/rollback',
+    { method: 'POST', body: version !== undefined ? { version } : {} },
+    options,
+  );
+
+/** Recent offline counterfactual evolution runs. */
+export const proactivityEvolutionRuns = (options: Options = {}) =>
+  call<ProactiveEvolutionRunView[]>('/proactivity/evolution', { method: 'GET' }, options);
+
+/** Trigger one offline counterfactual replay and spec evaluation pass immediately. */
+export const runProactivityEvolution = (options: Options = {}) =>
+  call<ProactiveEvolutionRunView>('/proactivity/evolution/run', { method: 'POST' }, options);
+
+/** 7-day proactivity telemetry summary. */
+export const proactivityStats = (options: Options = {}) =>
+  call<ProactivityStats>('/proactivity/stats', { method: 'GET' }, options);
+
 /** All Quokka-managed and discovered read-only external skills. */
 export const skillsList = (options: Options = {}) =>
   call<SkillSummary[]>('/skills', { method: 'GET' }, options);
@@ -1697,6 +1760,20 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
     runMemoryDream: (o?: CallOptions) => runMemoryDream(opts(o)),
     setMemoryDreamConfig: (enabled: boolean, o?: CallOptions) =>
       setMemoryDreamConfig(enabled, opts(o)),
+    proactivityLoops: (o?: CallOptions) => proactivityLoops(opts(o)),
+    confirmProactivityLoop: (id: string, o?: CallOptions) => confirmProactivityLoop(id, opts(o)),
+    updateProactivityLoop: (id: string, patch: OpenLoopPatch, o?: CallOptions) =>
+      updateProactivityLoop(id, patch, opts(o)),
+    archiveProactivityLoop: (id: string, o?: CallOptions) => archiveProactivityLoop(id, opts(o)),
+    proactivityWarmContext: (o?: CallOptions) => proactivityWarmContext(opts(o)),
+    removeProactivityWarmContext: (id: string, o?: CallOptions) =>
+      removeProactivityWarmContext(id, opts(o)),
+    proactivitySpec: (o?: CallOptions) => proactivitySpec(opts(o)),
+    rollbackProactivitySpec: (version?: number, o?: CallOptions) =>
+      rollbackProactivitySpec(version, opts(o)),
+    proactivityEvolutionRuns: (o?: CallOptions) => proactivityEvolutionRuns(opts(o)),
+    runProactivityEvolution: (o?: CallOptions) => runProactivityEvolution(opts(o)),
+    proactivityStats: (o?: CallOptions) => proactivityStats(opts(o)),
     skillsList: (o?: CallOptions) => skillsList(opts(o)),
     skillDetail: (id: string, o?: CallOptions) => skillDetail(id, opts(o)),
     installSkill: (input: NewSkill, o?: CallOptions) => installSkill(input, opts(o)),
