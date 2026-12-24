@@ -3237,6 +3237,29 @@ export const zhCN = {
   'proactivity.outbox.inquireSuggestion': '告诉我需要深入准备还是先忽略',
   'proactivity.trustValve.downshifted': '连续忽略该主题，已自动下调跟进自主级别至 {ceiling}',
   'proactivity.camel.readOnlyRefused': '后台预备令牌仅允许只读操作，已拒绝写工具：{tool}',
+  'proactivity.spec.defaultRationale': '默认保守主动策略（v1）',
+  'proactivity.spec.notFound': '找不到对应版本的主动策略配置',
+  'proactivity.spec.noRollbackTarget': '没有可回滚的历史策略版本',
+  'proactivity.spec.opRollback': '回滚主动策略至 v{version}',
+  'proactivity.spec.opRunEvolution': '运行主动策略反事实回放评估',
+  'proactivity.spec.opActivate': '启用主动策略 v{version}（含边界放宽）',
+  'proactivity.spec.activateWhy':
+    '该策略修订放宽了打扰或后台预备边界，需由你确认差异与离线回放得分后才会生效',
+  'proactivity.spec.activated': '已启用主动策略 v{version}',
+  'proactivity.spec.activateStale': '当前生效策略已变化，候选策略 v{version} 已自动作废',
+  'proactivity.evolution.insufficientData':
+    '近 14 天可回放反馈样本不足（{count}/{min}），保持当前策略 v{version}',
+  'proactivity.evolution.noImprovement': '未发现优于当前策略 v{version} 的非退化修订，保持现状',
+  'proactivity.evolution.rejectedRegression':
+    '候选策略未通过反事实离线回归门禁（净效用或误打扰退化），已拒绝',
+  'proactivity.evolution.rejectedSafety': '候选策略触碰安全红线（越权或关键漏报升高），已拒绝',
+  'proactivity.evolution.adopted':
+    '已自动采纳更克制的主动策略 v{version}（净效用 {before} → {after}，越权 0%）',
+  'proactivity.evolution.awaitingApproval':
+    '候选策略 v{version} 通过了离线回放校验（净效用 {before} → {after}），因涉及边界放宽已生成确认卡等你批准',
+  'proactivity.evolution.heuristicQuiet': '根据近期忽略反馈自动收紧打扰门槛与专注保护窗口',
+  'proactivity.evolution.heuristicWait': '根据近期过早提醒反馈延长收敛等待窗口',
+  'proactivity.evolution.heuristicResponsive': '根据近期高批准率适度提升响应灵敏度（需人工确认）',
   'routine.brief.proactiveDigest': '后台关注的低优先级变化',
   'proactivity.blocked': '规则阻止了这项操作',
   'assistant.act.scheduleFollowup': '请求安排跟进「{title}」',

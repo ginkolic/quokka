@@ -42,7 +42,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 52;
+export const LEDGER_SCHEMA = 53;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1394,6 +1394,47 @@ const MIGRATIONS: Record<number, MigrationStep> = {
       ON proactive_outbox (needs_you_id)
       WHERE needs_you_id IS NOT NULL;
   `,
+  53: (db) => {
+    // Anticipatory Proactivity Kernel M3 (ARCHITECTURE 10):
+    // Versioned Typed Proactive Spec, counterfactual evolution audit log, and compact decision
+    // replay snapshots on `proactive_ledger`.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS proactive_spec (
+        version INTEGER PRIMARY KEY AUTOINCREMENT,
+        status TEXT NOT NULL CHECK (status IN (
+          'active', 'candidate', 'archived', 'rejected', 'rolled_back'
+        )),
+        spec_json TEXT NOT NULL,
+        parent_version INTEGER REFERENCES proactive_spec (version) ON DELETE SET NULL,
+        rationale TEXT NOT NULL,
+        replay_report_json TEXT,
+        proposed_by TEXT NOT NULL CHECK (proposed_by IN ('default', 'evolution', 'user')),
+        approval_id TEXT REFERENCES approval (id) ON DELETE SET NULL,
+        created_at INTEGER NOT NULL,
+        activated_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS proactive_spec_status
+        ON proactive_spec (status, version DESC);
+
+      CREATE TABLE IF NOT EXISTS proactive_evolution_run (
+        id TEXT PRIMARY KEY,
+        baseline_version INTEGER NOT NULL,
+        candidate_version INTEGER,
+        episodes_evaluated INTEGER NOT NULL DEFAULT 0,
+        outcome TEXT NOT NULL CHECK (outcome IN (
+          'adopted', 'awaiting_approval', 'rejected_regression', 'rejected_safety',
+          'skipped_insufficient_data', 'skipped_no_improvement', 'error'
+        )),
+        summary TEXT NOT NULL,
+        report_json TEXT NOT NULL DEFAULT '{}',
+        tokens_used INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS proactive_evolution_created
+        ON proactive_evolution_run (created_at DESC);
+    `);
+    addColumnIfMissing(db, 'proactive_ledger', 'context_json', 'TEXT');
+  },
 };
 
 let module: typeof import('node:sqlite') | undefined;

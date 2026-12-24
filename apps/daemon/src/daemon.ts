@@ -78,6 +78,12 @@ import {
   PROACTIVE_NEEDS_YOU_SOURCE,
   type OutboxDispatcherOptions,
 } from './proactivity/outbox.ts';
+import {
+  registerSpecActivationHandler,
+  SPEC_ACTIVATE_DEFERRED_TOOL,
+  SpecEvolutionEngine,
+  type SpecEvolutionEngineOptions,
+} from './proactivity/evolution.ts';
 import { ProactivityControl } from './proactivity/control.ts';
 
 export interface Daemon {
@@ -103,6 +109,7 @@ export interface Daemon {
   readonly decisionEngine: ProactiveDecisionEngine;
   readonly trackBPreparer: TrackBPreparer;
   readonly outboxDispatcher: OutboxDispatcher;
+  readonly specEvolution: SpecEvolutionEngine;
   /** Where the daemon listens, such as http://127.0.0.1:4747. The API is under /api. */
   readonly url: string;
   /** A link that signs a browser in to the web app, valid for ten minutes. */
@@ -183,6 +190,8 @@ export interface DaemonOptions {
   >;
   /** Overrides for the focus-protected Outbox dispatcher (used in tests). */
   outbox?: Omit<OutboxDispatcherOptions, 'ledger' | 'isAssistantBusy'>;
+  /** Overrides for the weekly counterfactual Spec Evolution engine (used in tests). */
+  evolution?: Omit<SpecEvolutionEngineOptions, 'ledger' | 'gate' | 'runtime' | 'isBusy'>;
   /** Overrides for the background Task Watchdog schedule/thresholds (used in tests). */
   watchdog?: Omit<WatchdogOptions, 'ledger' | 'onAlert'>;
   /** Override daemon-side Closure Judge; null disables it in tests. */
@@ -572,8 +581,23 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...options.openLoops,
     });
     openLoopEngineRef = openLoopEngine;
-    const deferredCalls = new DeferredCallManager({ ledger, gate, plugins });
+    const deferredCalls = new DeferredCallManager({
+      ledger,
+      gate,
+      plugins,
+      onSettled: (approvalId, state) => {
+        if (state !== 'denied' && state !== 'expired' && state !== 'void') return;
+        const call = open.proactivity.deferred.get(approvalId);
+        if (call?.toolName === SPEC_ACTIVATE_DEFERRED_TOOL) {
+          const candidateVersion = Number(call.toolArgs['candidateVersion']);
+          if (Number.isInteger(candidateVersion)) {
+            open.proactivity.specs.reject(candidateVersion);
+          }
+        }
+      },
+    });
     registerBuiltinDeferredHandlers(deferredCalls, { ledger, actions });
+    registerSpecActivationHandler(deferredCalls, ledger);
     const warmPrecomputer = new WarmPrecomputer({
       ledger,
       plugins,
@@ -612,6 +636,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       isAssistantBusy: () => assistant.isWorking(),
       ...options.decision,
     });
+    const specEvolution = new SpecEvolutionEngine({
+      ledger,
+      gate,
+      runtime: assistantRuntime,
+      isBusy: () => assistant.isWorking(),
+      ...options.evolution,
+    });
     const inboxWorker = new InboxWorker({
       inbox: ledger.inbox,
       handlers: {
@@ -631,6 +662,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ledger,
       gate,
       outbox: outboxDispatcher,
+      evolution: specEvolution,
       triageTier: () => decisionEngine.currentTier(),
     });
     const memory = new MemoryControl({ ledger, gate, dreamer });
@@ -730,6 +762,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         stopWatchdogEvents();
         await watchdog.stop();
         await housekeeping.stop();
+        await specEvolution.stop();
         await warmPrecomputer.stop();
         await dreamer.stop();
         await openLoopEngine.stop();
@@ -758,6 +791,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     watchReconciler.start();
     dreamer.start();
     warmPrecomputer.start();
+    specEvolution.start();
     const signInUrl = () => api.url + signInPath(apiToken);
     return {
       paths,
@@ -781,6 +815,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       decisionEngine,
       trackBPreparer,
       outboxDispatcher,
+      specEvolution,
       url: api.url,
       signInUrl,
       stopped,

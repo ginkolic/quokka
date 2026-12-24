@@ -673,6 +673,25 @@ function proactivityRoutes(
   if (req.method === 'GET' && path === '/proactivity/stats')
     return answer(() => proactivity.stats());
 
+  if (req.method === 'GET' && path === '/proactivity/spec')
+    return answer(() => proactivity.getSpec());
+  if (req.method === 'POST' && path === '/proactivity/spec/rollback') {
+    return withBody((body) => {
+      const version =
+        body && typeof body === 'object' && !Array.isArray(body)
+          ? (body as Record<string, unknown>)['version']
+          : undefined;
+      if (version !== undefined && typeof version !== 'number') {
+        throw new ProactivityError(400, t('proactivity.spec.notFound'));
+      }
+      return proactivity.rollbackSpec(version);
+    });
+  }
+  if (req.method === 'GET' && path === '/proactivity/evolution')
+    return answer(() => proactivity.listEvolutionRuns());
+  if (req.method === 'POST' && path === '/proactivity/evolution/run')
+    return answer(() => proactivity.runEvolution());
+
   return problem(res, 404, t('api.notFound'));
 }
 

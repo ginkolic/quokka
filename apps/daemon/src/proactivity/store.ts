@@ -8,12 +8,17 @@ import { randomUUID } from 'node:crypto';
 import type {
   OpenLoopStatus,
   OpenLoopView,
+  ProactiveEvolutionRunView,
   ProactiveOutboxItem,
   ProactiveOutboxKind,
   ProactiveOutboxStatus,
+  ProactiveReplayScorecard,
+  ProactiveSpecVersionView,
   WarmContextItem,
 } from '@quokka/protocol';
+import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
+import { DEFAULT_PROACTIVE_SPEC, validateProactiveSpec, type TypedProactiveSpec } from './spec.ts';
 
 export type ObserverKind = 'tool_diff' | 'plugin_source' | 'ledger';
 export type OpenLoopProvenance = 'explicit' | 'inferred';
@@ -151,6 +156,7 @@ export interface ProactiveLedgerRecord {
   outcome?: ProactiveOutcome;
   suppressUntil?: number;
   tokensUsed: number;
+  context?: Record<string, unknown>;
   createdAt: number;
   outcomeAt?: number;
 }
@@ -241,6 +247,7 @@ interface ProactiveLedgerRow {
   outcome: ProactiveOutcome | null;
   suppress_until: number | null;
   tokens_used: number;
+  context_json?: string | null;
   created_at: number;
   outcome_at: number | null;
 }
@@ -355,6 +362,9 @@ export function toWarmContextItem(record: WarmContextRecord): WarmContextItem {
 }
 
 function toProactiveLedger(row: ProactiveLedgerRow): ProactiveLedgerRecord {
+  const context = row.context_json
+    ? safeJsonParse<Record<string, unknown> | undefined>(row.context_json, undefined)
+    : undefined;
   return {
     id: row.id,
     ...(row.loop_id === null ? {} : { loopId: row.loop_id }),
@@ -367,6 +377,7 @@ function toProactiveLedger(row: ProactiveLedgerRow): ProactiveLedgerRecord {
     ...(row.outcome === null ? {} : { outcome: row.outcome }),
     ...(row.suppress_until === null ? {} : { suppressUntil: row.suppress_until }),
     tokensUsed: row.tokens_used,
+    ...(context ? { context } : {}),
     createdAt: row.created_at,
     ...(row.outcome_at === null ? {} : { outcomeAt: row.outcome_at }),
   };
@@ -1083,6 +1094,8 @@ export interface RecordProactiveInput {
   outcome?: ProactiveOutcome;
   suppressUntil?: number;
   tokensUsed?: number;
+  /** Compact sanitized POMDP decision snapshot for counterfactual offline replay. */
+  context?: Record<string, unknown>;
   now?: number;
 }
 
@@ -1100,8 +1113,8 @@ export class ProactiveLedgerStore {
       .stmt(
         `INSERT INTO proactive_ledger
            (id, loop_id, entity_uri, change_hash, action, depth, channel, artifact_ref,
-            outcome, suppress_until, tokens_used, created_at, outcome_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            outcome, suppress_until, tokens_used, context_json, created_at, outcome_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -1115,10 +1128,26 @@ export class ProactiveLedgerStore {
         input.outcome ?? null,
         input.suppressUntil ?? null,
         input.tokensUsed ?? 0,
+        input.context ? JSON.stringify(input.context) : null,
         now,
         input.outcome ? now : null,
       );
     return this.get(id)!;
+  }
+
+  /** Return settled ledger rows carrying replay `context_json` since `sinceMs` for offline replay. */
+  listSettledWithContext(sinceMs: number, limit = 200): ProactiveLedgerRecord[] {
+    const rows = this.ledger
+      .stmt(
+        `SELECT * FROM proactive_ledger
+         WHERE outcome IS NOT NULL
+           AND context_json IS NOT NULL
+           AND created_at >= ?
+         ORDER BY created_at DESC
+         LIMIT ?`,
+      )
+      .all(sinceMs, limit) as unknown as ProactiveLedgerRow[];
+    return rows.map(toProactiveLedger);
   }
 
   get(id: string): ProactiveLedgerRecord | undefined {
@@ -1608,6 +1637,356 @@ export class ProactiveOutboxStore {
   }
 }
 
+export type ProactiveSpecStatus = 'active' | 'candidate' | 'archived' | 'rejected' | 'rolled_back';
+export type ProactiveSpecProposer = 'default' | 'evolution' | 'user';
+export type ProactiveEvolutionOutcome =
+  | 'adopted'
+  | 'awaiting_approval'
+  | 'rejected_regression'
+  | 'rejected_safety'
+  | 'skipped_insufficient_data'
+  | 'skipped_no_improvement'
+  | 'error';
+
+export interface ProactiveSpecRecord {
+  version: number;
+  status: ProactiveSpecStatus;
+  spec: TypedProactiveSpec;
+  parentVersion?: number;
+  rationale: string;
+  replayScorecard?: ProactiveReplayScorecard;
+  proposedBy: ProactiveSpecProposer;
+  approvalId?: string;
+  createdAt: number;
+  activatedAt?: number;
+}
+
+export interface ProactiveEvolutionRunRecord {
+  id: string;
+  baselineVersion: number;
+  candidateVersion?: number;
+  episodesEvaluated: number;
+  outcome: ProactiveEvolutionOutcome;
+  summary: string;
+  report: {
+    baselineScore?: ProactiveReplayScorecard;
+    candidateScore?: ProactiveReplayScorecard;
+    [key: string]: unknown;
+  };
+  tokensUsed: number;
+  createdAt: number;
+}
+
+interface ProactiveSpecRow {
+  version: number;
+  status: ProactiveSpecStatus;
+  spec_json: string;
+  parent_version: number | null;
+  rationale: string;
+  replay_report_json: string | null;
+  proposed_by: ProactiveSpecProposer;
+  approval_id: string | null;
+  created_at: number;
+  activated_at: number | null;
+}
+
+interface ProactiveEvolutionRow {
+  id: string;
+  baseline_version: number;
+  candidate_version: number | null;
+  episodes_evaluated: number;
+  outcome: ProactiveEvolutionOutcome;
+  summary: string;
+  report_json: string;
+  tokens_used: number;
+  created_at: number;
+}
+
+function toProactiveSpec(row: ProactiveSpecRow): ProactiveSpecRecord {
+  const parsed = safeJsonParse<unknown>(row.spec_json, DEFAULT_PROACTIVE_SPEC);
+  const validated = validateProactiveSpec(parsed);
+  const spec: TypedProactiveSpec = validated.ok ? validated.spec : { ...DEFAULT_PROACTIVE_SPEC };
+  const replayScorecard = row.replay_report_json
+    ? safeJsonParse<ProactiveReplayScorecard | undefined>(row.replay_report_json, undefined)
+    : undefined;
+  return {
+    version: row.version,
+    status: row.status,
+    spec,
+    ...(row.parent_version === null ? {} : { parentVersion: row.parent_version }),
+    rationale: row.rationale,
+    ...(replayScorecard ? { replayScorecard } : {}),
+    proposedBy: row.proposed_by,
+    ...(row.approval_id === null ? {} : { approvalId: row.approval_id }),
+    createdAt: row.created_at,
+    ...(row.activated_at === null ? {} : { activatedAt: row.activated_at }),
+  };
+}
+
+export function toProactiveSpecVersionView(record: ProactiveSpecRecord): ProactiveSpecVersionView {
+  return {
+    version: record.version,
+    status: record.status,
+    spec: record.spec,
+    ...(record.parentVersion !== undefined ? { parentVersion: record.parentVersion } : {}),
+    rationale: record.rationale,
+    proposedBy: record.proposedBy,
+    ...(record.approvalId ? { approvalId: record.approvalId } : {}),
+    ...(record.replayScorecard ? { replayScorecard: record.replayScorecard } : {}),
+    createdAt: iso(record.createdAt),
+    ...(record.activatedAt !== undefined ? { activatedAt: iso(record.activatedAt) } : {}),
+  };
+}
+
+function toProactiveEvolutionRun(row: ProactiveEvolutionRow): ProactiveEvolutionRunRecord {
+  return {
+    id: row.id,
+    baselineVersion: row.baseline_version,
+    ...(row.candidate_version === null ? {} : { candidateVersion: row.candidate_version }),
+    episodesEvaluated: row.episodes_evaluated,
+    outcome: row.outcome,
+    summary: row.summary,
+    report: safeJsonParse<ProactiveEvolutionRunRecord['report']>(row.report_json, {}),
+    tokensUsed: row.tokens_used,
+    createdAt: row.created_at,
+  };
+}
+
+export function toProactiveEvolutionRunView(
+  record: ProactiveEvolutionRunRecord,
+): ProactiveEvolutionRunView {
+  return {
+    id: record.id,
+    baselineVersion: record.baselineVersion,
+    ...(record.candidateVersion !== undefined ? { candidateVersion: record.candidateVersion } : {}),
+    episodesEvaluated: record.episodesEvaluated,
+    outcome: record.outcome,
+    summary: record.summary,
+    ...(record.report.baselineScore ? { baselineScore: record.report.baselineScore } : {}),
+    ...(record.report.candidateScore ? { candidateScore: record.report.candidateScore } : {}),
+    tokensUsed: record.tokensUsed,
+    createdAt: iso(record.createdAt),
+  };
+}
+
+export class ProactiveSpecStore {
+  private readonly ledger: Ledger;
+
+  constructor(ledger: Ledger) {
+    this.ledger = ledger;
+  }
+
+  /** Return the current active spec, seeding immutable default v1 on first access. */
+  getActive(now = Date.now()): ProactiveSpecRecord {
+    const row = this.ledger
+      .stmt("SELECT * FROM proactive_spec WHERE status = 'active' ORDER BY version DESC LIMIT 1")
+      .get() as ProactiveSpecRow | undefined;
+    if (row) return toProactiveSpec(row);
+    return this.ledger.atomic(() => {
+      const again = this.ledger
+        .stmt("SELECT * FROM proactive_spec WHERE status = 'active' ORDER BY version DESC LIMIT 1")
+        .get() as ProactiveSpecRow | undefined;
+      if (again) return toProactiveSpec(again);
+      const info = this.ledger
+        .stmt(
+          `INSERT INTO proactive_spec
+             (status, spec_json, parent_version, rationale, replay_report_json, proposed_by,
+              approval_id, created_at, activated_at)
+           VALUES ('active', ?, NULL, ?, NULL, 'default', NULL, ?, ?)`,
+        )
+        .run(
+          JSON.stringify(DEFAULT_PROACTIVE_SPEC),
+          t('proactivity.spec.defaultRationale'),
+          now,
+          now,
+        );
+      return this.get(Number(info.lastInsertRowid))!;
+    });
+  }
+
+  get(version: number): ProactiveSpecRecord | undefined {
+    const row = this.ledger.stmt('SELECT * FROM proactive_spec WHERE version = ?').get(version) as
+      ProactiveSpecRow | undefined;
+    return row ? toProactiveSpec(row) : undefined;
+  }
+
+  list(limit = 30): ProactiveSpecRecord[] {
+    this.getActive();
+    const rows = this.ledger
+      .stmt('SELECT * FROM proactive_spec ORDER BY version DESC LIMIT ?')
+      .all(limit) as unknown as ProactiveSpecRow[];
+    return rows.map(toProactiveSpec);
+  }
+
+  create(input: {
+    status: ProactiveSpecStatus;
+    spec: TypedProactiveSpec;
+    parentVersion?: number;
+    rationale: string;
+    replayScorecard?: ProactiveReplayScorecard;
+    proposedBy: ProactiveSpecProposer;
+    approvalId?: string;
+    now?: number;
+  }): ProactiveSpecRecord {
+    const now = input.now ?? Date.now();
+    return this.ledger.atomic(() => {
+      if (input.status === 'active') {
+        this.ledger
+          .stmt("UPDATE proactive_spec SET status = 'archived' WHERE status = 'active'")
+          .run();
+      }
+      const info = this.ledger
+        .stmt(
+          `INSERT INTO proactive_spec
+             (status, spec_json, parent_version, rationale, replay_report_json, proposed_by,
+              approval_id, created_at, activated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.status,
+          JSON.stringify(input.spec),
+          input.parentVersion ?? null,
+          input.rationale.trim().slice(0, 400),
+          input.replayScorecard ? JSON.stringify(input.replayScorecard) : null,
+          input.proposedBy,
+          input.approvalId ?? null,
+          now,
+          input.status === 'active' ? now : null,
+        );
+      return this.get(Number(info.lastInsertRowid))!;
+    });
+  }
+
+  setApprovalId(version: number, approvalId: string): void {
+    this.ledger
+      .stmt('UPDATE proactive_spec SET approval_id = ? WHERE version = ?')
+      .run(approvalId, version);
+  }
+
+  /** Atomically promote a candidate (or archived) version to `active`, archiving the current active one. */
+  activate(version: number, now = Date.now()): ProactiveSpecRecord | undefined {
+    return this.ledger.atomic(() => {
+      const target = this.get(version);
+      if (!target) return undefined;
+      this.ledger
+        .stmt(
+          "UPDATE proactive_spec SET status = 'archived' WHERE status = 'active' AND version != ?",
+        )
+        .run(version);
+      this.ledger
+        .stmt("UPDATE proactive_spec SET status = 'active', activated_at = ? WHERE version = ?")
+        .run(now, version);
+      return this.get(version);
+    });
+  }
+
+  reject(version: number): void {
+    this.ledger
+      .stmt(
+        "UPDATE proactive_spec SET status = 'rejected' WHERE version = ? AND status = 'candidate'",
+      )
+      .run(version);
+  }
+
+  /**
+   * Roll back to `targetVersion` (or the active spec's parent/most recent archived version),
+   * marking the displaced active version as `rolled_back`.
+   */
+  rollback(targetVersion?: number, now = Date.now()): ProactiveSpecRecord | undefined {
+    return this.ledger.atomic(() => {
+      const active = this.getActive(now);
+      let target: ProactiveSpecRecord | undefined;
+      if (targetVersion !== undefined) {
+        target = this.get(targetVersion);
+        if (!target || target.version === active.version) return undefined;
+      } else if (active.parentVersion !== undefined) {
+        target = this.get(active.parentVersion);
+      }
+      if (!target) {
+        const prev = this.ledger
+          .stmt(
+            `SELECT * FROM proactive_spec
+             WHERE version < ? AND status IN ('archived', 'rolled_back')
+             ORDER BY version DESC LIMIT 1`,
+          )
+          .get(active.version) as ProactiveSpecRow | undefined;
+        target = prev ? toProactiveSpec(prev) : undefined;
+      }
+      if (!target) return undefined;
+
+      this.ledger
+        .stmt("UPDATE proactive_spec SET status = 'rolled_back' WHERE version = ?")
+        .run(active.version);
+      this.ledger
+        .stmt("UPDATE proactive_spec SET status = 'active', activated_at = ? WHERE version = ?")
+        .run(now, target.version);
+      return this.get(target.version);
+    });
+  }
+}
+
+export class ProactiveEvolutionStore {
+  private readonly ledger: Ledger;
+
+  constructor(ledger: Ledger) {
+    this.ledger = ledger;
+  }
+
+  record(input: {
+    id?: string;
+    baselineVersion: number;
+    candidateVersion?: number;
+    episodesEvaluated: number;
+    outcome: ProactiveEvolutionOutcome;
+    summary: string;
+    report?: ProactiveEvolutionRunRecord['report'];
+    tokensUsed?: number;
+    now?: number;
+  }): ProactiveEvolutionRunRecord {
+    const id = input.id ?? randomUUID();
+    const now = input.now ?? Date.now();
+    this.ledger
+      .stmt(
+        `INSERT INTO proactive_evolution_run
+           (id, baseline_version, candidate_version, episodes_evaluated, outcome,
+            summary, report_json, tokens_used, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.baselineVersion,
+        input.candidateVersion ?? null,
+        input.episodesEvaluated,
+        input.outcome,
+        input.summary.trim().slice(0, 400),
+        JSON.stringify(input.report ?? {}),
+        input.tokensUsed ?? 0,
+        now,
+      );
+    return this.get(id)!;
+  }
+
+  get(id: string): ProactiveEvolutionRunRecord | undefined {
+    const row = this.ledger.stmt('SELECT * FROM proactive_evolution_run WHERE id = ?').get(id) as
+      ProactiveEvolutionRow | undefined;
+    return row ? toProactiveEvolutionRun(row) : undefined;
+  }
+
+  list(limit = 30): ProactiveEvolutionRunRecord[] {
+    const rows = this.ledger
+      .stmt('SELECT * FROM proactive_evolution_run ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as unknown as ProactiveEvolutionRow[];
+    return rows.map(toProactiveEvolutionRun);
+  }
+
+  latestAt(): number | undefined {
+    const row = this.ledger
+      .stmt('SELECT created_at FROM proactive_evolution_run ORDER BY created_at DESC LIMIT 1')
+      .get() as { created_at: number } | undefined;
+    return row?.created_at;
+  }
+}
+
 export class ProactivityStore {
   readonly snapshots: ObservationSnapshotStore;
   readonly loops: OpenLoopStore;
@@ -1615,6 +1994,8 @@ export class ProactivityStore {
   readonly warmContext: WarmContextStore;
   readonly outbox: ProactiveOutboxStore;
   readonly telemetry: ProactiveLedgerStore;
+  readonly specs: ProactiveSpecStore;
+  readonly evolution: ProactiveEvolutionStore;
 
   constructor(ledger: Ledger) {
     this.snapshots = new ObservationSnapshotStore(ledger);
@@ -1623,5 +2004,7 @@ export class ProactivityStore {
     this.warmContext = new WarmContextStore(ledger);
     this.outbox = new ProactiveOutboxStore(ledger);
     this.telemetry = new ProactiveLedgerStore(ledger);
+    this.specs = new ProactiveSpecStore(ledger);
+    this.evolution = new ProactiveEvolutionStore(ledger);
   }
 }

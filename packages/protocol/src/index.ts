@@ -172,6 +172,12 @@ export type ProactiveOutboxKind = Schemas['ProactiveOutboxKind'];
 export type ProactiveOutboxStatus = Schemas['ProactiveOutboxStatus'];
 export type ProactiveOutboxItem = Schemas['ProactiveOutboxItem'];
 export type ProactivityStats = Schemas['ProactivityStats'];
+export type ProactiveSpecConfig = Schemas['ProactiveSpecConfig'];
+export type ProactiveReplayScorecard = Schemas['ProactiveReplayScorecard'];
+export type ProactiveSpecVersionView = Schemas['ProactiveSpecVersionView'];
+export type ProactiveSpecOverview = Schemas['ProactiveSpecOverview'];
+export type ProactiveSpecRollbackRequest = Schemas['ProactiveSpecRollbackRequest'];
+export type ProactiveEvolutionRunView = Schemas['ProactiveEvolutionRunView'];
 export type Event = Schemas['Event'];
 export type EventData = Schemas['EventData'];
 

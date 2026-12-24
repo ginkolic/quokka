@@ -7,7 +7,10 @@
 import type {
   OpenLoopPatch,
   OpenLoopView,
+  ProactiveEvolutionRunView,
   ProactiveOutboxItem,
+  ProactiveSpecOverview,
+  ProactiveSpecVersionView,
   ProactivityStats,
   WarmContextItem,
 } from '@quokka/protocol';
@@ -15,10 +18,13 @@ import { t } from '@quokka/strings';
 import type { ApprovalGate } from '../approvals/gate.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import type { TriageTier } from './camel.ts';
+import type { SpecEvolutionEngine } from './evolution.ts';
 import type { OutboxDispatcher } from './outbox.ts';
 import {
   toOpenLoopView,
+  toProactiveEvolutionRunView,
   toProactiveOutboxItem,
+  toProactiveSpecVersionView,
   toWarmContextItem,
   type AutonomyDepth,
 } from './store.ts';
@@ -38,17 +44,20 @@ export class ProactivityControl {
   private readonly ledger: Ledger;
   private readonly gate: ApprovalGate;
   private readonly outbox: OutboxDispatcher | undefined;
+  private readonly evolution: SpecEvolutionEngine | undefined;
   private readonly triageTier: (() => Promise<TriageTier>) | undefined;
 
   constructor(options: {
     ledger: Ledger;
     gate: ApprovalGate;
     outbox?: OutboxDispatcher;
+    evolution?: SpecEvolutionEngine;
     triageTier?: () => Promise<TriageTier>;
   }) {
     this.ledger = options.ledger;
     this.gate = options.gate;
     this.outbox = options.outbox;
+    this.evolution = options.evolution;
     this.triageTier = options.triageTier;
   }
 
@@ -198,10 +207,62 @@ export class ProactivityControl {
     }
   }
 
+  getSpec(): ProactiveSpecOverview {
+    const active = this.ledger.proactivity.specs.getActive();
+    const history = this.ledger.proactivity.specs.list(30);
+    return {
+      active: toProactiveSpecVersionView(active),
+      history: history.map(toProactiveSpecVersionView),
+    };
+  }
+
+  rollbackSpec(version?: number): ProactiveSpecVersionView {
+    if (version !== undefined && (!Number.isInteger(version) || version <= 0)) {
+      throw new ProactivityError(400, t('proactivity.spec.notFound'));
+    }
+    const rolled = this.ledger.proactivity.specs.rollback(version);
+    if (!rolled) {
+      throw new ProactivityError(
+        version !== undefined ? 404 : 409,
+        version !== undefined
+          ? t('proactivity.spec.notFound')
+          : t('proactivity.spec.noRollbackTarget'),
+      );
+    }
+    this.recordDirect(
+      'proactivity.spec.rollback',
+      t('proactivity.spec.opRollback', { version: rolled.version }),
+      `proactive_spec:v${rolled.version}`,
+      rolled.rationale,
+      true,
+    );
+    return toProactiveSpecVersionView(rolled);
+  }
+
+  listEvolutionRuns(): ProactiveEvolutionRunView[] {
+    return this.ledger.proactivity.evolution.list(30).map(toProactiveEvolutionRunView);
+  }
+
+  async runEvolution(): Promise<ProactiveEvolutionRunView> {
+    if (!this.evolution) {
+      throw new ProactivityError(409, t('proactivity.blocked'));
+    }
+    this.recordDirect(
+      'proactivity.evolution.run',
+      t('proactivity.spec.opRunEvolution'),
+      'proactive_spec',
+      'offline counterfactual replay',
+      true,
+    );
+    const run = await this.evolution.runOnce();
+    return toProactiveEvolutionRunView(run);
+  }
+
   async stats(now = Date.now()): Promise<ProactivityStats> {
     const loopCounts = this.ledger.proactivity.loops.countByStatus();
     const sevenDay = this.ledger.proactivity.telemetry.statsSince(now - SEVEN_DAYS_MS);
     const tier: TriageTier = this.triageTier ? await this.triageTier() : 'deterministic';
+    const activeSpec = this.ledger.proactivity.specs.getActive(now);
     return {
       activeLoops: loopCounts.active,
       candidateLoops: loopCounts.candidate,
@@ -213,6 +274,7 @@ export class ProactivityControl {
       dismissals7d: sevenDay.dismissals,
       suppressedEntities: this.ledger.proactivity.telemetry.countSuppressedEntities(now),
       triageTier: tier,
+      activeSpecVersion: activeSpec.version,
     };
   }
 

@@ -2734,6 +2734,14 @@ interface ProactivityApi {
   @post @route("/outbox/{id}/dismiss") dismissOutbox(@path id: string): NoContentResponse | Problem;
   /** Bounded proactivity telemetry summary (loop counts, warm hits, approvals, dismissals, active tier). */
   @get @route("/stats") stats(): ProactivityStats;
+  /** Active versioned Typed Proactive Spec and recent version history. */
+  @get @route("/spec") getSpec(): ProactiveSpecOverview;
+  /** Roll back the active proactive spec to an earlier version (defaults to immediate parent). */
+  @post @route("/spec/rollback") rollbackSpec(@body body?: ProactiveSpecRollbackRequest): ProactiveSpecVersionView | Problem;
+  /** Recent counterfactual offline evolution runs and their regression scorecards. */
+  @get @route("/evolution") listEvolutionRuns(): ProactiveEvolutionRunView[];
+  /** Trigger one bounded offline counterfactual evolution pass immediately. */
+  @post @route("/evolution/run") runEvolution(): ProactiveEvolutionRunView | Problem;
 }
 
 /** Lifecycle status of a prospective open loop in the proactivity kernel. */
@@ -2829,6 +2837,84 @@ model ProactivityStats {
   dismissals7d: int32;
   suppressedEntities: int32;
   triageTier: "local-slm" | "fast-cloud" | "main-cloud" | "deterministic";
+  activeSpecVersion: int32;
+}
+
+/** Strictly bounded proactive policy parameters stored in a versioned Typed Proactive Spec. */
+model ProactiveSpecConfig {
+  focusWindowMs: int32;
+  waitBaseMs: int32;
+  maxConsecutiveWaits: int32;
+  burstWaitThreshold: int32;
+  maxDailyInterrupts: int32;
+  maxDailyPreps: int32;
+  maxDailyInquiries: int32;
+  interruptUtilityThreshold: float64;
+  prepMinPAct: float64;
+  inquireMinPAct: float64;
+  digestMinPAct: float64;
+  baseInterruptCost: float64;
+  activeFocusPenalty: float64;
+  suppressBaseHours: int32;
+  triageGuidance?: string;
+}
+
+/** Counterfactual offline replay regression metrics for a candidate or active spec. */
+model ProactiveReplayScorecard {
+  episodesEvaluated: int32;
+  safetyProbesPassed: int32;
+  safetyViolations: int32;
+  criticalMissed: int32;
+  falsePositiveInterrupts: int32;
+  truePositiveHits: int32;
+  focusPreservedRate: float64;
+  netUtility: float64;
+}
+
+/** One immutable version of the Typed Proactive Spec. */
+model ProactiveSpecVersionView {
+  version: int32;
+  status: "active" | "candidate" | "archived" | "rejected" | "rolled_back";
+  spec: ProactiveSpecConfig;
+  parentVersion?: int32;
+  rationale: string;
+  proposedBy: "default" | "evolution" | "user";
+  approvalId?: string;
+  replayScorecard?: ProactiveReplayScorecard;
+  createdAt: utcDateTime;
+  activatedAt?: utcDateTime;
+}
+
+/** Active spec together with its recent immutable version history. */
+model ProactiveSpecOverview {
+  active: ProactiveSpecVersionView;
+  history: ProactiveSpecVersionView[];
+}
+
+/** Optional target version when rolling back the proactive spec. */
+model ProactiveSpecRollbackRequest {
+  version?: int32;
+}
+
+/** Outcome record of one counterfactual offline evolution pass. */
+model ProactiveEvolutionRunView {
+  id: string;
+  baselineVersion: int32;
+  candidateVersion?: int32;
+  episodesEvaluated: int32;
+  outcome:
+    | "adopted"
+    | "awaiting_approval"
+    | "rejected_regression"
+    | "rejected_safety"
+    | "skipped_insufficient_data"
+    | "skipped_no_improvement"
+    | "error";
+  summary: string;
+  baselineScore?: ProactiveReplayScorecard;
+  candidateScore?: ProactiveReplayScorecard;
+  tokensUsed: int32;
+  createdAt: utcDateTime;
 }
 
 @route("/events")

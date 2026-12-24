@@ -90,7 +90,10 @@ export class OutboxDispatcher implements OutboxEnqueuePort {
 
   /** Determine if the user is currently in an active focus window (chatting or awaiting reply). */
   focusEndAt(now = this.now()): number | undefined {
-    const windowMs = this.options.focusWindowMs ?? FOCUS_WINDOW_MS;
+    const windowMs =
+      this.options.focusWindowMs ??
+      this.options.ledger.proactivity.specs.getActive(now).spec.focusWindowMs ??
+      FOCUS_WINDOW_MS;
     if (this.options.isAssistantBusy?.()) {
       return now + windowMs;
     }
@@ -261,7 +264,10 @@ export class OutboxDispatcher implements OutboxEnqueuePort {
     const priorDismissals = record.entityUri
       ? ledger.proactivity.telemetry.countDismissalsForEntity(record.entityUri, now - SEVEN_DAYS_MS)
       : 0;
-    const suppressMs = Math.min(MAX_SUPPRESS_MS, BASE_SUPPRESS_MS * 2 ** priorDismissals);
+    const baseSuppressMs =
+      ledger.proactivity.specs.getActive(now).spec.suppressBaseHours * 60 * 60_000 ||
+      BASE_SUPPRESS_MS;
+    const suppressMs = Math.min(MAX_SUPPRESS_MS, baseSuppressMs * 2 ** priorDismissals);
     const suppressUntil = now + suppressMs;
 
     let downshifted: { loopId: string; previous: AutonomyDepth; next: AutonomyDepth } | undefined;

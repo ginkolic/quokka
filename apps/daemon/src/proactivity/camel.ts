@@ -70,6 +70,8 @@ export interface QuarantinedReadInput {
   /** First-party context provided ONLY as framing (never executed as instructions). */
   loopTitle?: string;
   stopCondition?: string;
+  /** Optional bounded calibration guidance from the active TypedProactiveSpec. */
+  triageGuidance?: string;
   signal?: AbortSignal;
 }
 
@@ -117,7 +119,7 @@ export function sanitizeUntrustedPlainText(raw: string, maxChars = SUMMARY_MAX):
 
 function escapeQuarantineXml(text: string): string {
   return text.replace(
-    /<\/?(?:loop-context|previous-state|current-state|stop-condition)\b[^>]*>/gi,
+    /<\/?(?:loop-context|previous-state|current-state|stop-condition|triage-guidance)\b[^>]*>/gi,
     (match) => match.replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
   );
 }
@@ -425,6 +427,13 @@ export class QuarantinedReader {
             '<stop-condition>',
             escapeQuarantineXml(sanitizeUntrustedPlainText(input.stopCondition, 240)),
             '</stop-condition>',
+          ]
+        : []),
+      ...(input.triageGuidance
+        ? [
+            '<triage-guidance>',
+            escapeQuarantineXml(sanitizeUntrustedPlainText(input.triageGuidance, 300)),
+            '</triage-guidance>',
           ]
         : []),
       '<previous-state>',

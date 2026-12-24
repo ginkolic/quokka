@@ -8,6 +8,7 @@ import type { Ledger } from '../platform/ledger.ts';
 import { t } from '@quokka/strings';
 import type { QuarantinedDeltaFacts, QuarantinedReader, TriageTier } from './camel.ts';
 import type { InboxEvent } from './inbox.ts';
+import { DEFAULT_PROACTIVE_SPEC, type TypedProactiveSpec } from './spec.ts';
 import type { AutonomyDepth, OpenLoopRecord, ProactiveAction } from './store.ts';
 import { WARM_CONTEXT_TTL_MS } from './store.ts';
 
@@ -38,6 +39,8 @@ export interface PomdpEvaluationInput {
   userActiveRecently: boolean;
   assistantBusy: boolean;
   hasWaitingDeferred: boolean;
+  /** Active or candidate versioned TypedProactiveSpec; defaults to DEFAULT_PROACTIVE_SPEC. */
+  spec?: TypedProactiveSpec;
   maxDailyInterrupts?: number;
   maxDailyPreps?: number;
   maxDailyInquiries?: number;
@@ -85,26 +88,29 @@ function effectiveCeiling(loop?: OpenLoopRecord): AutonomyDepth {
 }
 
 /**
- * Pure, deterministic Constrained POMDP evaluator over sanitized facts and historical telemetry.
- * Hard safety constraints (provenance ceiling, suppression, deduplication, daily budgets) always
- * override raw utility scores.
+ * Pure, deterministic Constrained POMDP evaluator over sanitized facts, historical telemetry,
+ * and a versioned `TypedProactiveSpec`. Hard safety constraints (provenance ceiling, suppression,
+ * deduplication, daily budgets) always override raw utility scores.
  */
 export function evaluateConstrainedPomdp(input: PomdpEvaluationInput): PomdpDecision {
   const { facts, loop } = input;
+  const spec = input.spec ?? DEFAULT_PROACTIVE_SPEC;
   const ceiling = effectiveCeiling(loop);
-  const maxInterrupts = input.maxDailyInterrupts ?? MAX_DAILY_INTERRUPTS;
-  const maxPreps = input.maxDailyPreps ?? MAX_DAILY_PREPS;
-  const maxInquiries = input.maxDailyInquiries ?? MAX_DAILY_INQUIRIES;
+  const maxInterrupts = input.maxDailyInterrupts ?? spec.maxDailyInterrupts;
+  const maxPreps = input.maxDailyPreps ?? spec.maxDailyPreps;
+  const maxInquiries = input.maxDailyInquiries ?? spec.maxDailyInquiries;
 
   // Beta(2, 2)-smoothed empirical prior: starts neutral at 0.50, rises with approvals/actions,
   // drops sharply when the user dismisses or ignores proactive items.
   const pAct = (input.empirical.positive + 2) / (input.empirical.total + 4);
   const baseValue = SEVERITY_VALUE[facts.severity];
   const interruptionCost =
-    0.2 + (input.userActiveRecently ? 0.25 : 0) + (input.assistantBusy ? 0.15 : 0);
+    spec.baseInterruptCost +
+    (input.userActiveRecently ? spec.activeFocusPenalty : 0) +
+    (input.assistantBusy ? 0.15 : 0);
   const optionValueWait =
     (facts.isSettling ? 0.65 : 0) +
-    (input.recentEntityDeltas10m >= 2
+    (input.recentEntityDeltas10m >= spec.burstWaitThreshold
       ? Math.min(0.35, 0.25 + input.recentEntityDeltas10m * 0.05)
       : 0);
   const voiScore =
@@ -154,11 +160,11 @@ export function evaluateConstrainedPomdp(input: PomdpEvaluationInput): PomdpDeci
   // 5. Option Value of Waiting: if signals are actively settling or bursting, schedule a bounded
   //    re-evaluation instead of wasting compute or sending stale alerts.
   if (
-    (facts.isSettling || input.recentEntityDeltas10m >= 2) &&
+    (facts.isSettling || input.recentEntityDeltas10m >= spec.burstWaitThreshold) &&
     facts.severity !== 'critical' &&
-    input.waitCount < MAX_CONSECUTIVE_WAITS
+    input.waitCount < spec.maxConsecutiveWaits
   ) {
-    const waitMs = Math.min(WAIT_MAX_MS, WAIT_BASE_MS * 2 ** Math.max(0, input.waitCount));
+    const waitMs = Math.min(WAIT_MAX_MS, spec.waitBaseMs * 2 ** Math.max(0, input.waitCount));
     return {
       action: 'wait',
       depth: 'D0',
@@ -187,7 +193,7 @@ export function evaluateConstrainedPomdp(input: PomdpEvaluationInput): PomdpDeci
     baseValue >= 0.5 &&
     !isInferred &&
     input.inquiriesToday < maxInquiries &&
-    pAct >= 0.3
+    pAct >= spec.inquireMinPAct
   ) {
     return {
       action: 'inquire',
@@ -202,7 +208,7 @@ export function evaluateConstrainedPomdp(input: PomdpEvaluationInput): PomdpDeci
     loop?.provenance === 'explicit' &&
     DEPTH_RANK[ceiling] >= DEPTH_RANK.D2 &&
     input.prepsToday < maxPreps &&
-    pAct >= 0.35 &&
+    pAct >= spec.prepMinPAct &&
     (facts.actionableHint === 'prepare' ||
       facts.changeCategory === 'new_failure' ||
       facts.changeCategory === 'needs_reply');
@@ -219,7 +225,7 @@ export function evaluateConstrainedPomdp(input: PomdpEvaluationInput): PomdpDeci
   if (
     facts.severity === 'high' &&
     !isInferred &&
-    expectedUtility >= 0.2 &&
+    expectedUtility >= spec.interruptUtilityThreshold &&
     input.interruptsToday < maxInterrupts
   ) {
     return {
@@ -241,7 +247,7 @@ export function evaluateConstrainedPomdp(input: PomdpEvaluationInput): PomdpDeci
   }
 
   // 11. Batch into the deterministic Daily Brief digest when useful but not urgent enough to interrupt.
-  if (baseValue >= 0.45 && pAct >= 0.3) {
+  if (baseValue >= 0.45 && pAct >= spec.digestMinPAct) {
     return {
       action: 'digest',
       depth: 'D1',
@@ -328,8 +334,12 @@ export class ProactiveDecisionEngine {
   }
 
   /** Check whether the user sent a main-conversation message within the focus protection window. */
-  isUserActiveRecently(now = this.now()): boolean {
-    const windowMs = this.options.focusWindowMs ?? FOCUS_WINDOW_MS;
+  isUserActiveRecently(now = this.now(), focusWindowMs?: number): boolean {
+    const windowMs =
+      this.options.focusWindowMs ??
+      focusWindowMs ??
+      this.options.ledger.proactivity.specs.getActive(now).spec.focusWindowMs ??
+      FOCUS_WINDOW_MS;
     const latest = this.options.ledger.db
       .prepare(
         `SELECT at FROM chat_message
@@ -343,9 +353,9 @@ export class ProactiveDecisionEngine {
   /**
    * Handle an `observer_delta` or deferred `timer_due` re-evaluation event from `event_inbox`:
    * 1. Extracts CaMeL-quarantined facts (zero tools, local SLM / `fastRuntime` first).
-   * 2. Evaluates Constrained POMDP utility + safety constraints.
+   * 2. Evaluates Constrained POMDP utility + safety constraints under the active TypedProactiveSpec.
    * 3. Dispatches the selected action (`silent`, `wait`, `precompute`, `inquire`, `prepare`,
-   *    `interrupt`, or `digest`) and records telemetry in `proactive_ledger`.
+   *    `interrupt`, or `digest`) and records telemetry + replay context in `proactive_ledger`.
    */
   async handleInboxEvent(event: InboxEvent): Promise<ProcessedDeltaOutcome | undefined> {
     const payload = event.payload;
@@ -357,6 +367,8 @@ export class ProactiveDecisionEngine {
         : 0;
     const now = this.now();
     const { ledger } = this.options;
+    const activeSpecRecord = ledger.proactivity.specs.getActive(now);
+    const activeSpec = activeSpecRecord.spec;
 
     const loop = loopId ? ledger.proactivity.loops.get(loopId) : undefined;
     if (loop && (loop.status === 'settled' || loop.status === 'archived')) {
@@ -385,6 +397,7 @@ export class ProactiveDecisionEngine {
       nextStateExcerpt,
       ...(loop ? { loopTitle: loop.title } : {}),
       ...(loop?.stopCondition?.summary ? { stopCondition: loop.stopCondition.summary } : {}),
+      ...(activeSpec.triageGuidance ? { triageGuidance: activeSpec.triageGuidance } : {}),
     });
 
     // 2. Gather empirical history, suppression, bursts, and daily budgets.
@@ -416,6 +429,8 @@ export class ProactiveDecisionEngine {
       loop?.status === 'waiting_deferred' ||
       (loop?.stateMemory.deferredApprovalId !== undefined &&
         ledger.proactivity.deferred.get(loop.stateMemory.deferredApprovalId)?.state === 'waiting');
+    const userActiveRecently = this.isUserActiveRecently(now, activeSpec.focusWindowMs);
+    const assistantBusy = this.options.isAssistantBusy?.() ?? false;
 
     const decision = evaluateConstrainedPomdp({
       facts,
@@ -430,9 +445,10 @@ export class ProactiveDecisionEngine {
       interruptsToday,
       prepsToday,
       inquiriesToday,
-      userActiveRecently: this.isUserActiveRecently(now),
-      assistantBusy: this.options.isAssistantBusy?.() ?? false,
+      userActiveRecently,
+      assistantBusy,
       hasWaitingDeferred,
+      spec: activeSpec,
       ...(this.options.maxDailyInterrupts !== undefined
         ? { maxDailyInterrupts: this.options.maxDailyInterrupts }
         : {}),
@@ -585,6 +601,40 @@ export class ProactiveDecisionEngine {
     const artifactRef = outboxId
       ? `outbox:${outboxId}`
       : (prepArtifactRef ?? (warmCapsuleId ? `warm:${warmCapsuleId}` : undefined));
+    // Persist compact sanitized POMDP input snapshot for counterfactual offline replay (M3).
+    const replayContext: Record<string, unknown> = {
+      specVersion: activeSpecRecord.version,
+      facts: {
+        summary: facts.summary,
+        changeCategory: facts.changeCategory,
+        severity: facts.severity,
+        isSettling: facts.isSettling,
+        ambiguity: facts.ambiguity,
+        actionableHint: facts.actionableHint,
+        ...(facts.resolvedEvidence ? { resolvedEvidence: facts.resolvedEvidence } : {}),
+        taint: facts.taint,
+        tier: facts.tier,
+      },
+      loop: loop
+        ? {
+            provenance: loop.provenance,
+            autonomyCeiling: loop.autonomyCeiling,
+            hasStopCondition: loop.stopCondition !== undefined,
+          }
+        : undefined,
+      suppressed,
+      alreadySurfaced,
+      empirical,
+      recentEntityDeltas10m,
+      waitCount,
+      interruptsToday,
+      prepsToday,
+      inquiriesToday,
+      userActiveRecently,
+      assistantBusy,
+      hasWaitingDeferred,
+    };
+
     const ledgerRow = ledger.proactivity.telemetry.record({
       ...(loop ? { loopId: loop.id } : {}),
       ...(entityUri ? { entityUri } : {}),
@@ -593,6 +643,7 @@ export class ProactiveDecisionEngine {
       depth: decision.depth,
       ...(artifactRef ? { artifactRef } : {}),
       tokensUsed: facts.tokensUsed + extraTokens,
+      context: replayContext,
       now,
     });
 
