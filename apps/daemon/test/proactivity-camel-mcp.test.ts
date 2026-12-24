@@ -103,7 +103,8 @@ test('QuarantinedReader enforces zero tools, classifies local-slm vs cloud tiers
   assert.equal(facts.changeCategory, 'new_failure');
   assert.equal(facts.severity, 'high');
   assert.ok(!facts.summary.includes('<script>'));
-  assert.ok(!facts.summary.includes('https://evil.test/pwn'));
+  assert.doesNotMatch(facts.summary, /https?:\/\//i);
+  assert.doesNotMatch(facts.summary, /evil\.test/i);
   assert.ok(!facts.summary.includes('sk-secret123456789012345678'));
 
   // Malformed JSON falls back cleanly to deterministic zero-token extraction.
