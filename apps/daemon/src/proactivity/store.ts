@@ -5,7 +5,14 @@
 // - WarmContextStore: TTL-bounded idle read-only evidence capsules (`warm_context`)
 // - ProactiveLedgerStore: surfaced dedupe, decaying suppression, and telemetry (`proactive_ledger`)
 import { randomUUID } from 'node:crypto';
-import type { OpenLoopStatus, OpenLoopView, WarmContextItem } from '@quokka/protocol';
+import type {
+  OpenLoopStatus,
+  OpenLoopView,
+  ProactiveOutboxItem,
+  ProactiveOutboxKind,
+  ProactiveOutboxStatus,
+  WarmContextItem,
+} from '@quokka/protocol';
 import type { Ledger } from '../platform/ledger.ts';
 
 export type ObserverKind = 'tool_diff' | 'plugin_source' | 'ledger';
@@ -55,6 +62,7 @@ export interface OpenLoopStateMemory {
   deferredApprovalId?: string;
   followup?: boolean;
   notes?: string[];
+  downshiftReason?: string;
 }
 
 export interface OpenLoopRecord {
@@ -111,6 +119,26 @@ export interface WarmContextRecord {
   consumedAt?: number;
 }
 
+export interface ProactiveOutboxRecord {
+  id: string;
+  dedupeKey?: string;
+  loopId?: string;
+  entityUri?: string;
+  changeHash?: string;
+  kind: ProactiveOutboxKind;
+  priority: number;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  status: ProactiveOutboxStatus;
+  deliverAfter: number;
+  expiresAt?: number;
+  deliveredAt?: number;
+  needsYouId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface ProactiveLedgerRecord {
   id: string;
   loopId?: string;
@@ -130,6 +158,7 @@ export interface ProactiveLedgerRecord {
 export const WARM_CONTEXT_TTL_MS = 12 * 60 * 60_000;
 export const WARM_CONTEXT_EVIDENCE_MAX = 1200;
 export const PROACTIVE_LEDGER_KEEP_MS = 30 * 24 * 60 * 60_000;
+export const PROACTIVE_OUTBOX_KEEP_MS = 30 * 24 * 60 * 60_000;
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -742,6 +771,55 @@ export class OpenLoopStore {
       return expired;
     });
   }
+
+  /**
+   * One-Way Trust Safety Valve: downshift a loop's `autonomy_ceiling` by one tier
+   * (`D3 -> D2 -> D1 -> D0`) after repeated user dismissals. Never upshifts.
+   */
+  downshiftCeiling(
+    id: string,
+    reason: string,
+    now = Date.now(),
+  ): { loop: OpenLoopRecord; previous: AutonomyDepth; next: AutonomyDepth } | undefined {
+    const order: readonly AutonomyDepth[] = ['D0', 'D1', 'D2', 'D3'];
+    return this.ledger.atomic(() => {
+      const current = this.get(id);
+      if (!current) return undefined;
+      const idx = order.indexOf(current.autonomyCeiling);
+      const next = idx > 0 ? order[idx - 1]! : 'D0';
+      if (next === current.autonomyCeiling) {
+        return { loop: current, previous: current.autonomyCeiling, next };
+      }
+      const notes = [...(current.stateMemory.notes ?? []), reason].slice(-8);
+      const updated = this.update(
+        id,
+        {
+          autonomyCeiling: next,
+          stateMemory: { ...current.stateMemory, downshiftReason: reason, notes },
+        },
+        now,
+      )!;
+      return { loop: updated, previous: current.autonomyCeiling, next };
+    });
+  }
+
+  countByStatus(): Record<OpenLoopStatus, number> {
+    const counts: Record<OpenLoopStatus, number> = {
+      candidate: 0,
+      active: 0,
+      waiting_deferred: 0,
+      dormant: 0,
+      settled: 0,
+      archived: 0,
+    };
+    const rows = this.ledger
+      .stmt('SELECT status, COUNT(*) AS count FROM open_loop GROUP BY status')
+      .all() as unknown as { status: OpenLoopStatus; count: number }[];
+    for (const row of rows) {
+      if (row.status in counts) counts[row.status] = Number(row.count);
+    }
+    return counts;
+  }
 }
 
 export interface CreateDeferredCallInput {
@@ -1103,13 +1181,150 @@ export class ProactiveLedgerStore {
   }
 
   countPrecomputesSince(sinceMs: number): number {
+    return this.countActionsSince('precompute', sinceMs);
+  }
+
+  countActionsSince(action: ProactiveAction, sinceMs: number): number {
     const row = this.ledger
       .stmt(
         `SELECT COUNT(*) AS count FROM proactive_ledger
-         WHERE action = 'precompute' AND created_at >= ?`,
+         WHERE action = ? AND created_at >= ?`,
       )
-      .get(sinceMs) as { count: number } | undefined;
-    return row?.count ?? 0;
+      .get(action, sinceMs) as { count: number } | undefined;
+    return Number(row?.count ?? 0);
+  }
+
+  /** Count distinct proactive decisions recorded for `entityUri` since `sinceMs` (burst/settling detector). */
+  countRecentForEntity(entityUri: string, sinceMs: number): number {
+    const row = this.ledger
+      .stmt(
+        `SELECT COUNT(*) AS count FROM proactive_ledger
+         WHERE entity_uri = ? AND created_at >= ?`,
+      )
+      .get(entityUri, sinceMs) as { count: number } | undefined;
+    return Number(row?.count ?? 0);
+  }
+
+  /**
+   * Empirical Beta-smoothed prior inputs for Constrained POMDP `P(Act)`:
+   * counts positive outcomes (`acted`, `approved`, `edited`, `hit`) vs negative outcomes
+   * (`dismissed`, `ignored`, `expired`) for a loop or entity over the trailing window.
+   */
+  empiricalOutcomes(
+    filter: { loopId?: string; entityUri?: string },
+    sinceMs = Date.now() - PROACTIVE_LEDGER_KEEP_MS,
+  ): { positive: number; negative: number; total: number } {
+    const clauses = ['outcome IS NOT NULL', 'created_at >= ?'];
+    const params: (string | number)[] = [sinceMs];
+    if (filter.loopId && filter.entityUri) {
+      clauses.push('(loop_id = ? OR entity_uri = ?)');
+      params.push(filter.loopId, filter.entityUri);
+    } else if (filter.loopId) {
+      clauses.push('loop_id = ?');
+      params.push(filter.loopId);
+    } else if (filter.entityUri) {
+      clauses.push('entity_uri = ?');
+      params.push(filter.entityUri);
+    }
+    const rows = this.ledger.db
+      .prepare(`SELECT outcome FROM proactive_ledger WHERE ${clauses.join(' AND ')}`)
+      .all(...params) as unknown as { outcome: ProactiveOutcome }[];
+    let positive = 0;
+    let negative = 0;
+    for (const row of rows) {
+      if (
+        row.outcome === 'acted' ||
+        row.outcome === 'approved' ||
+        row.outcome === 'edited' ||
+        row.outcome === 'hit'
+      ) {
+        positive++;
+      } else if (
+        row.outcome === 'dismissed' ||
+        row.outcome === 'ignored' ||
+        row.outcome === 'expired'
+      ) {
+        negative++;
+      }
+    }
+    return { positive, negative, total: positive + negative };
+  }
+
+  /**
+   * Count consecutive trailing dismissals on a loop (most recent outcomes first) for the
+   * One-Way Trust Safety Valve. Breaks on any positive outcome (`acted`, `approved`, `edited`).
+   */
+  countConsecutiveDismissals(loopId: string): number {
+    const rows = this.ledger
+      .stmt(
+        `SELECT outcome FROM proactive_ledger
+         WHERE loop_id = ? AND outcome IS NOT NULL
+         ORDER BY COALESCE(outcome_at, created_at) DESC, created_at DESC
+         LIMIT 10`,
+      )
+      .all(loopId) as unknown as { outcome: ProactiveOutcome }[];
+    let streak = 0;
+    for (const row of rows) {
+      if (row.outcome === 'dismissed') {
+        streak++;
+      } else if (
+        row.outcome === 'acted' ||
+        row.outcome === 'approved' ||
+        row.outcome === 'edited'
+      ) {
+        break;
+      }
+    }
+    return streak;
+  }
+
+  /** Count dismissals for an entity within a trailing window (used for exponential suppression backoff). */
+  countDismissalsForEntity(entityUri: string, sinceMs: number): number {
+    const row = this.ledger
+      .stmt(
+        `SELECT COUNT(*) AS count FROM proactive_ledger
+         WHERE entity_uri = ? AND outcome = 'dismissed' AND created_at >= ?`,
+      )
+      .get(entityUri, sinceMs) as { count: number } | undefined;
+    return Number(row?.count ?? 0);
+  }
+
+  /** Count currently suppressed distinct entities. */
+  countSuppressedEntities(now = Date.now()): number {
+    const row = this.ledger
+      .stmt(
+        `SELECT COUNT(DISTINCT entity_uri) AS count FROM proactive_ledger
+         WHERE entity_uri IS NOT NULL AND suppress_until IS NOT NULL AND suppress_until > ?`,
+      )
+      .get(now) as { count: number } | undefined;
+    return Number(row?.count ?? 0);
+  }
+
+  /** Compact 7-day telemetry counts for `GET /api/proactivity/stats`. */
+  statsSince(sinceMs: number): { warmHits: number; approvals: number; dismissals: number } {
+    const rows = this.ledger
+      .stmt(
+        `SELECT action, outcome, COUNT(*) AS count FROM proactive_ledger
+         WHERE created_at >= ? AND outcome IS NOT NULL
+         GROUP BY action, outcome`,
+      )
+      .all(sinceMs) as unknown as {
+      action: ProactiveAction;
+      outcome: ProactiveOutcome;
+      count: number;
+    }[];
+    let warmHits = 0;
+    let approvals = 0;
+    let dismissals = 0;
+    for (const row of rows) {
+      const n = Number(row.count);
+      if (row.action === 'precompute' && row.outcome === 'hit') warmHits += n;
+      if (row.outcome === 'approved' || row.outcome === 'edited' || row.outcome === 'acted') {
+        approvals += n;
+      }
+      if (row.outcome === 'dismissed') dismissals += n;
+    }
+    return { warmHits, approvals, dismissals };
   }
 
   list(limit = 50): ProactiveLedgerRecord[] {
@@ -1127,11 +1342,278 @@ export class ProactiveLedgerStore {
   }
 }
 
+interface ProactiveOutboxRow {
+  id: string;
+  dedupe_key: string | null;
+  loop_id: string | null;
+  entity_uri: string | null;
+  change_hash: string | null;
+  kind: ProactiveOutboxKind;
+  priority: number;
+  title: string;
+  summary: string;
+  payload_json: string;
+  status: ProactiveOutboxStatus;
+  deliver_after: number;
+  expires_at: number | null;
+  delivered_at: number | null;
+  needs_you_id: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+function toProactiveOutbox(row: ProactiveOutboxRow): ProactiveOutboxRecord {
+  return {
+    id: row.id,
+    ...(row.dedupe_key === null ? {} : { dedupeKey: row.dedupe_key }),
+    ...(row.loop_id === null ? {} : { loopId: row.loop_id }),
+    ...(row.entity_uri === null ? {} : { entityUri: row.entity_uri }),
+    ...(row.change_hash === null ? {} : { changeHash: row.change_hash }),
+    kind: row.kind,
+    priority: row.priority,
+    title: row.title,
+    summary: row.summary,
+    payload: safeJsonParse<Record<string, unknown>>(row.payload_json, {}),
+    status: row.status,
+    deliverAfter: row.deliver_after,
+    ...(row.expires_at === null ? {} : { expiresAt: row.expires_at }),
+    ...(row.delivered_at === null ? {} : { deliveredAt: row.delivered_at }),
+    ...(row.needs_you_id === null ? {} : { needsYouId: row.needs_you_id }),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function toProactiveOutboxItem(record: ProactiveOutboxRecord): ProactiveOutboxItem {
+  return {
+    id: record.id,
+    ...(record.loopId ? { loopId: record.loopId } : {}),
+    ...(record.entityUri ? { entityUri: record.entityUri } : {}),
+    kind: record.kind,
+    priority: record.priority,
+    title: record.title,
+    summary: record.summary,
+    status: record.status,
+    deliverAfter: iso(record.deliverAfter),
+    ...(record.deliveredAt !== undefined ? { deliveredAt: iso(record.deliveredAt) } : {}),
+    ...(record.expiresAt !== undefined ? { expiresAt: iso(record.expiresAt) } : {}),
+    ...(record.needsYouId ? { needsYouId: record.needsYouId } : {}),
+    createdAt: iso(record.createdAt),
+  };
+}
+
+export interface CreateOutboxInput {
+  id?: string;
+  dedupeKey?: string;
+  loopId?: string;
+  entityUri?: string;
+  changeHash?: string;
+  kind: ProactiveOutboxKind;
+  priority?: number;
+  title: string;
+  summary: string;
+  payload?: Record<string, unknown>;
+  status?: ProactiveOutboxStatus;
+  deliverAfter?: number;
+  expiresAt?: number;
+  now?: number;
+}
+
+export class ProactiveOutboxStore {
+  private readonly ledger: Ledger;
+
+  constructor(ledger: Ledger) {
+    this.ledger = ledger;
+  }
+
+  /** Idempotent insert by `dedupeKey`; returns existing record if already queued/delivered. */
+  enqueue(input: CreateOutboxInput): { record: ProactiveOutboxRecord; deduplicated: boolean } {
+    const now = input.now ?? Date.now();
+    return this.ledger.atomic(() => {
+      if (input.dedupeKey) {
+        const existing = this.ledger
+          .stmt('SELECT * FROM proactive_outbox WHERE dedupe_key = ?')
+          .get(input.dedupeKey) as ProactiveOutboxRow | undefined;
+        if (existing) {
+          return { record: toProactiveOutbox(existing), deduplicated: true };
+        }
+      }
+      const id = input.id ?? randomUUID();
+      const priority =
+        input.priority ??
+        (input.kind === 'interrupt'
+          ? 10
+          : input.kind === 'prepare_ready'
+            ? 20
+            : input.kind === 'inquire'
+              ? 25
+              : 60);
+      this.ledger
+        .stmt(
+          `INSERT INTO proactive_outbox
+             (id, dedupe_key, loop_id, entity_uri, change_hash, kind, priority, title, summary,
+              payload_json, status, deliver_after, expires_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.dedupeKey ?? null,
+          input.loopId ?? null,
+          input.entityUri ?? null,
+          input.changeHash ?? null,
+          input.kind,
+          priority,
+          input.title.trim().slice(0, 160),
+          input.summary.trim().slice(0, 600),
+          JSON.stringify(input.payload ?? {}),
+          input.status ?? 'queued',
+          input.deliverAfter ?? now,
+          input.expiresAt ?? null,
+          now,
+          now,
+        );
+      return { record: this.get(id)!, deduplicated: false };
+    });
+  }
+
+  get(id: string): ProactiveOutboxRecord | undefined {
+    const row = this.ledger.stmt('SELECT * FROM proactive_outbox WHERE id = ?').get(id) as
+      ProactiveOutboxRow | undefined;
+    return row ? toProactiveOutbox(row) : undefined;
+  }
+
+  getByNeedsYouId(needsYouId: string): ProactiveOutboxRecord | undefined {
+    const row = this.ledger
+      .stmt('SELECT * FROM proactive_outbox WHERE needs_you_id = ? LIMIT 1')
+      .get(needsYouId) as ProactiveOutboxRow | undefined;
+    return row ? toProactiveOutbox(row) : undefined;
+  }
+
+  list(limit = 50): ProactiveOutboxRecord[] {
+    const rows = this.ledger
+      .stmt('SELECT * FROM proactive_outbox ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as unknown as ProactiveOutboxRow[];
+    return rows.map(toProactiveOutbox);
+  }
+
+  /** Due non-digest items ready to surface to Needs you (`status IN ('queued', 'deferred_focus')`). */
+  listDueForSurfacing(now = Date.now(), limit = 20): ProactiveOutboxRecord[] {
+    const rows = this.ledger
+      .stmt(
+        `SELECT * FROM proactive_outbox
+         WHERE kind != 'digest'
+           AND status IN ('queued', 'deferred_focus')
+           AND deliver_after <= ?
+           AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY priority ASC, created_at ASC
+         LIMIT ?`,
+      )
+      .all(now, now, limit) as unknown as ProactiveOutboxRow[];
+    return rows.map(toProactiveOutbox);
+  }
+
+  /** Queued low-priority digest items ready to fold into the deterministic Daily Brief. */
+  listQueuedDigests(now = Date.now(), limit = 12): ProactiveOutboxRecord[] {
+    const rows = this.ledger
+      .stmt(
+        `SELECT * FROM proactive_outbox
+         WHERE kind = 'digest'
+           AND status IN ('queued', 'deferred_focus')
+           AND (expires_at IS NULL OR expires_at > ?)
+         ORDER BY priority ASC, created_at DESC
+         LIMIT ?`,
+      )
+      .all(now, limit) as unknown as ProactiveOutboxRow[];
+    return rows.map(toProactiveOutbox);
+  }
+
+  markDeferredFocus(id: string, deliverAfter: number, now = Date.now()): void {
+    this.ledger
+      .stmt(
+        `UPDATE proactive_outbox
+         SET status = 'deferred_focus', deliver_after = ?, updated_at = ?
+         WHERE id = ? AND status IN ('queued', 'deferred_focus')`,
+      )
+      .run(deliverAfter, now, id);
+  }
+
+  markDelivered(id: string, needsYouId: string, now = Date.now()): void {
+    this.ledger
+      .stmt(
+        `UPDATE proactive_outbox
+         SET status = 'delivered', needs_you_id = ?, delivered_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(needsYouId, now, now, id);
+  }
+
+  markDigested(ids: readonly string[], now = Date.now()): number {
+    if (ids.length === 0) return 0;
+    return this.ledger.atomic(() => {
+      let updated = 0;
+      const stmt = this.ledger.stmt(
+        `UPDATE proactive_outbox
+         SET status = 'digested', delivered_at = ?, updated_at = ?
+         WHERE id = ? AND status IN ('queued', 'deferred_focus')`,
+      );
+      for (const id of ids) {
+        const info = stmt.run(now, now, id);
+        updated += Number(info.changes);
+      }
+      return updated;
+    });
+  }
+
+  markSuppressed(id: string, now = Date.now()): void {
+    this.ledger
+      .stmt(
+        `UPDATE proactive_outbox
+         SET status = 'suppressed', updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(now, id);
+  }
+
+  expireOverdue(now = Date.now()): number {
+    const info = this.ledger
+      .stmt(
+        `UPDATE proactive_outbox
+         SET status = 'expired', updated_at = ?
+         WHERE status IN ('queued', 'deferred_focus')
+           AND expires_at IS NOT NULL AND expires_at <= ?`,
+      )
+      .run(now, now);
+    return Number(info.changes);
+  }
+
+  countQueued(): number {
+    const row = this.ledger
+      .stmt(
+        `SELECT COUNT(*) AS count FROM proactive_outbox
+         WHERE status IN ('queued', 'deferred_focus')`,
+      )
+      .get() as { count: number } | undefined;
+    return Number(row?.count ?? 0);
+  }
+
+  prune(beforeMs: number): number {
+    const info = this.ledger
+      .stmt(
+        `DELETE FROM proactive_outbox
+         WHERE status IN ('delivered', 'digested', 'suppressed', 'expired')
+           AND updated_at < ?`,
+      )
+      .run(beforeMs);
+    return Number(info.changes);
+  }
+}
+
 export class ProactivityStore {
   readonly snapshots: ObservationSnapshotStore;
   readonly loops: OpenLoopStore;
   readonly deferred: DeferredCallStore;
   readonly warmContext: WarmContextStore;
+  readonly outbox: ProactiveOutboxStore;
   readonly telemetry: ProactiveLedgerStore;
 
   constructor(ledger: Ledger) {
@@ -1139,6 +1621,7 @@ export class ProactivityStore {
     this.loops = new OpenLoopStore(ledger);
     this.deferred = new DeferredCallStore(ledger);
     this.warmContext = new WarmContextStore(ledger);
+    this.outbox = new ProactiveOutboxStore(ledger);
     this.telemetry = new ProactiveLedgerStore(ledger);
   }
 }

@@ -5,7 +5,7 @@
 import type { Ledger } from './ledger.ts';
 import { ORPHAN_ATTACHMENT_KEEP_MS } from '../assistant/attachments.ts';
 import { INBOX_KEEP_MS } from '../proactivity/inbox.ts';
-import { PROACTIVE_LEDGER_KEEP_MS } from '../proactivity/store.ts';
+import { PROACTIVE_LEDGER_KEEP_MS, PROACTIVE_OUTBOX_KEEP_MS } from '../proactivity/store.ts';
 import { cleanReadonlyCaches, cleanWorkspaces } from '../tasks/cleanup.ts';
 
 export const EVENT_KEEP_MS = 30 * 24 * 60 * 60_000;
@@ -85,6 +85,7 @@ export class Housekeeping {
         ledger.routines.pruneRuns(now - runKeepMs);
         ledger.proactivity.warmContext.pruneExpired(now);
         ledger.inbox.prune(now - INBOX_KEEP_MS);
+        ledger.proactivity.outbox.prune(now - PROACTIVE_OUTBOX_KEEP_MS);
         ledger.proactivity.telemetry.prune(now - PROACTIVE_LEDGER_KEEP_MS);
         this.options.pruneAttachments?.(
           now - (this.options.orphanAttachmentKeepMs ?? ORPHAN_ATTACHMENT_KEEP_MS),

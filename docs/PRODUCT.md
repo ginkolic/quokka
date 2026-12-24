@@ -207,7 +207,8 @@ The user can split one task between agents in plain language: "let claude draft 
 | One-off reminder | Always, once, with its original time when it is more than 10 minutes late |
 | Repeating reminder | Within 1 hour. Otherwise missed |
 
-- The brief is put together by the product from the ledger, not written by a model: it costs nothing, works before a model is set up, and no outside text can steer it. Titles from GitHub show as plain text in it.
+- The brief is put together by the product from the ledger, not written by a model: it costs nothing, works before a model is set up, and no outside text can steer it. Titles from GitHub and queued low-priority proactive digests show as escaped plain text in it.
+- **Quiet, focus-aware delivery and feedback.** Proactive findings from watched loops pass through a bounded decision layer before surfacing: bursts still settling wait briefly instead of interrupting early, high-ambiguity items ask a single clarifying question before heavy preparation, and non-urgent findings wait while the user is actively chatting or fold into the daily brief. Dismissing a proactive item suppresses that entity for a decaying window and automatically lowers that loop's autonomy ceiling after repeated dismissals.
 - Creating, changing, running or deleting a routine through the main assistant goes through the approval gate. In Settings → Routines (also reached by search or 全部例行 in the Quokka panel) the user changes the brief's time, pauses, resumes, runs or deletes any routine directly, without a card. A deleted daily brief does not come back on restart.
 
 **Done when:** the daily brief arrives on time every day, a reminder appears in Needs you and as a notification at the time it was set for, and a week of hourly checks adds no message to the conversation.
@@ -344,6 +345,7 @@ Sending messages on the user's behalf, payments, deleting cloud data (and other 
 - What is approved is an immutable prepared operation. Just before it runs, the current state is checked again; if it has changed, the card is void and a new one is raised.
 - A card the main assistant raises does not hold up its reply: the assistant says it asked, the conversation goes on, and the action runs once approved. A notice in the conversation then says what came of it (started, denied, failed or no longer valid), and the assistant reads it on its next reply.
 - In a conversation someone is watching, the card waits for an answer. In a task nobody is watching, a live worker card expires without acting; an unattended assistant check or follow-up raises a **deferred** card (kept for 24 hours by default, surviving restarts) that runs the exact approved operation only after explicit human confirmation and a fresh state check. Unanswered cards always expire without acting. Nothing is ever approved by default.
+- Unattended background preparation reads untrusted external data with zero tool privileges, runs with read-only MCP tokens that mechanically refuse any write tool before the gate, keeps credentials outside preparation sandboxes, never touches in-place folders, and still routes every confirm-floor action through a deferred confirmation card.
 
 ### Also
 

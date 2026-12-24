@@ -165,8 +165,13 @@ export type PluginSetup = Schemas['PluginSetup'];
 export type NewCustomMcpPlugin = Schemas['NewCustomMcpPlugin'];
 export type PairResult = Schemas['PairResult'];
 export type OpenLoopStatus = Schemas['OpenLoopStatus'];
+export type OpenLoopPatch = Schemas['OpenLoopPatch'];
 export type OpenLoopView = Schemas['OpenLoopView'];
 export type WarmContextItem = Schemas['WarmContextItem'];
+export type ProactiveOutboxKind = Schemas['ProactiveOutboxKind'];
+export type ProactiveOutboxStatus = Schemas['ProactiveOutboxStatus'];
+export type ProactiveOutboxItem = Schemas['ProactiveOutboxItem'];
+export type ProactivityStats = Schemas['ProactivityStats'];
 export type Event = Schemas['Event'];
 export type EventData = Schemas['EventData'];
 

@@ -573,7 +573,8 @@ export interface paths {
         delete: operations["ProactivityApi_archiveLoop"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** @description Update an explicit open loop's autonomy ceiling, stop condition, or expiration. */
+        patch: operations["ProactivityApi_updateLoop"];
         trace?: never;
     };
     "/proactivity/loops/{id}/confirm": {
@@ -587,6 +588,57 @@ export interface paths {
         put?: never;
         /** @description Confirm a Dreaming-inferred candidate open loop into active tracking. */
         post: operations["ProactivityApi_confirmLoop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proactivity/outbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Queued, focus-deferred, and recently delivered proactive outbox items. */
+        get: operations["ProactivityApi_listOutbox"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proactivity/outbox/{id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Dismiss a queued or delivered proactive outbox item, applying decaying suppression and trust calibration. */
+        post: operations["ProactivityApi_dismissOutbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proactivity/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Bounded proactivity telemetry summary (loop counts, warm hits, approvals, dismissals, active tier). */
+        get: operations["ProactivityApi_stats"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2490,6 +2542,14 @@ export interface components {
          * @enum {string}
          */
         NextActionExecutor: "worker" | "tool";
+        /** @description Allowed mutable fields when updating an open loop. */
+        OpenLoopPatch: {
+            /** @enum {string} */
+            autonomyCeiling?: "D0" | "D1" | "D2" | "D3";
+            stopCondition?: string;
+            /** Format: date-time */
+            expiresAt?: string;
+        };
         /**
          * @description Lifecycle status of a prospective open loop in the proactivity kernel.
          * @enum {string}
@@ -2651,6 +2711,60 @@ export interface components {
             setup?: components["schemas"]["PluginSetup"];
             /** @description True for a custom remote MCP plugin added by the user, which can be removed in Settings. */
             removable?: boolean;
+        };
+        /** @description One scheduled or delivered item in the focus-protected proactive outbox. */
+        ProactiveOutboxItem: {
+            id: string;
+            loopId?: string;
+            entityUri?: string;
+            kind: components["schemas"]["ProactiveOutboxKind"];
+            /** Format: int32 */
+            priority: number;
+            title: string;
+            summary: string;
+            status: components["schemas"]["ProactiveOutboxStatus"];
+            /** Format: date-time */
+            deliverAfter: string;
+            /** Format: date-time */
+            deliveredAt?: string;
+            /** Format: date-time */
+            expiresAt?: string;
+            needsYouId?: string;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        /**
+         * @description Delivery class for an item queued in the proactive outbox.
+         * @enum {string}
+         */
+        ProactiveOutboxKind: "interrupt" | "inquire" | "prepare_ready" | "digest";
+        /**
+         * @description Lifecycle state of a proactive outbox item.
+         * @enum {string}
+         */
+        ProactiveOutboxStatus: "queued" | "deferred_focus" | "delivered" | "digested" | "suppressed" | "expired";
+        /** @description Compact observability summary of the proactivity kernel over the past 7 days. */
+        ProactivityStats: {
+            /** Format: int32 */
+            activeLoops: number;
+            /** Format: int32 */
+            candidateLoops: number;
+            /** Format: int32 */
+            waitingDeferred: number;
+            /** Format: int32 */
+            warmCapsules: number;
+            /** Format: int32 */
+            queuedOutbox: number;
+            /** Format: int32 */
+            warmHits7d: number;
+            /** Format: int32 */
+            approvals7d: number;
+            /** Format: int32 */
+            dismissals7d: number;
+            /** Format: int32 */
+            suppressedEntities: number;
+            /** @enum {string} */
+            triageTier: "local-slm" | "fast-cloud" | "main-cloud" | "deterministic";
         };
         Problem: {
             /** @description For the user, from the string catalog. */
@@ -5538,6 +5652,77 @@ export interface operations {
             };
         };
     };
+    ProactivityApi_updateLoop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenLoopPatch"];
+            };
+        };
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenLoopView"];
+                };
+            };
+            /** @description The server could not understand the request due to invalid syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Access is unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server cannot find the requested resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state of the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Client error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     ProactivityApi_confirmLoop: {
         parameters: {
             query?: never;
@@ -5601,6 +5786,111 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    ProactivityApi_listOutbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProactiveOutboxItem"][];
+                };
+            };
+        };
+    };
+    ProactivityApi_dismissOutbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description There is no content to send for this request, but the headers may be useful. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The server could not understand the request due to invalid syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Access is unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server cannot find the requested resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state of the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Client error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    ProactivityApi_stats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProactivityStats"];
                 };
             };
         };

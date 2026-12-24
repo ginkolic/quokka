@@ -707,6 +707,34 @@ export class ApprovalGate {
     return { run: true, auditId: record('allowed', 'user'), decidedBy: 'user' };
   }
 
+  /**
+   * Record a deterministic capability-wall refusal (e.g. a CaMeL `read-only` MCP grant refusing a
+   * write tool) directly into the append-only audit trail without raising a card.
+   */
+  recordBlocked(op: Operation, detail?: string): number {
+    const scope = op.scope ?? `${op.tool}:${op.where}`;
+    const floor = onConfirmFloor(op);
+    const id = this.ledger.audit.record({
+      taskId: op.taskId,
+      actor: op.actor,
+      tool: op.tool,
+      effect: op.effect,
+      what: op.what,
+      target: op.where,
+      decision: 'denied',
+      decidedBy: 'rule',
+      scope,
+      approvalMode: this.mode(),
+      reversible: op.reversible,
+      confirmFloor: floor,
+      reasonCode: 'blocked_by_rule',
+    });
+    if (detail) {
+      this.ledger.audit.settle(id, 'failed', detail);
+    }
+    return id;
+  }
+
   async request(op: Operation, options: RequestOptions): Promise<Outcome> {
     const scope = op.scope ?? `${op.tool}:${op.where}`;
     const floor = onConfirmFloor(op);

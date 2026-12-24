@@ -11,6 +11,7 @@
 //    and settles into the unified `Audit` trail, respecting `confirmFloor` and MCP `toolAccess`.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { t } from '@quokka/strings';
 import type { ApprovalGate } from '../approvals/gate.ts';
 import type { PluginHost } from '../plugins/host.ts';
 import type { SkillRegistry } from '../skills/store.ts';
@@ -25,6 +26,12 @@ export interface GatewayTaskGrant {
   runtime: string;
   watched: boolean;
   signal: AbortSignal;
+  /**
+   * CaMeL capability tier for this MCP token (ARCHITECTURE 8 & 10):
+   * `'read-only'` mechanically refuses any plugin tool whose planned op is not `read-only`
+   * before reaching `ApprovalGate` (used for unattended Track B preparation).
+   */
+  capability?: 'standard' | 'read-only';
   onAsk?: (what: string) => void;
   onAskEnd?: () => void;
   onDeny?: (reason: 'denied' | 'expired' | 'blocked') => void;
@@ -287,6 +294,24 @@ export class QuokkaMcpGateway {
     if (!plan.op.tool.startsWith(`${plugin}.`)) {
       return {
         content: [{ type: 'text', text: `Plugin ${plugin} returned invalid tool id` }],
+        isError: true,
+      };
+    }
+
+    if (grant.capability === 'read-only' && (!('read' in plan) || plan.op.effect !== 'read-only')) {
+      const reason = t('proactivity.camel.readOnlyRefused', { tool: plan.op.tool });
+      this.gate.recordBlocked(
+        {
+          ...plan.op,
+          taskId: grant.taskId,
+          runtime: grant.runtime,
+          actor: `worker:${grant.runtime}`,
+        },
+        reason,
+      );
+      grant.onDeny?.('blocked');
+      return {
+        content: [{ type: 'text', text: reason }],
         isError: true,
       };
     }

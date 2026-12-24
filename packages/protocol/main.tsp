@@ -2717,12 +2717,23 @@ interface ProactivityApi {
   @get @route("/loops") listLoops(): OpenLoopView[];
   /** Confirm a Dreaming-inferred candidate open loop into active tracking. */
   @post @route("/loops/{id}/confirm") confirmLoop(@path id: string): OpenLoopView | Problem;
+  /** Update an explicit open loop's autonomy ceiling, stop condition, or expiration. */
+  @patch @route("/loops/{id}") updateLoop(
+    @path id: string,
+    @body patch: OpenLoopPatch,
+  ): OpenLoopView | Problem;
   /** Archive (cancel) an open loop so it no longer runs or surfaces. */
   @delete @route("/loops/{id}") archiveLoop(@path id: string): NoContentResponse | Problem;
   /** Non-expired idle precomputed read-only warm context capsules. */
   @get @route("/warm-context") listWarmContext(): WarmContextItem[];
   /** Immediately delete one precomputed warm context capsule. */
   @delete @route("/warm-context/{id}") removeWarmContext(@path id: string): NoContentResponse | Problem;
+  /** Queued, focus-deferred, and recently delivered proactive outbox items. */
+  @get @route("/outbox") listOutbox(): ProactiveOutboxItem[];
+  /** Dismiss a queued or delivered proactive outbox item, applying decaying suppression and trust calibration. */
+  @post @route("/outbox/{id}/dismiss") dismissOutbox(@path id: string): NoContentResponse | Problem;
+  /** Bounded proactivity telemetry summary (loop counts, warm hits, approvals, dismissals, active tier). */
+  @get @route("/stats") stats(): ProactivityStats;
 }
 
 /** Lifecycle status of a prospective open loop in the proactivity kernel. */
@@ -2733,6 +2744,13 @@ enum OpenLoopStatus {
   dormant: "dormant",
   settled: "settled",
   archived: "archived",
+}
+
+/** Allowed mutable fields when updating an open loop. */
+model OpenLoopPatch {
+  autonomyCeiling?: "D0" | "D1" | "D2" | "D3";
+  stopCondition?: string;
+  expiresAt?: utcDateTime;
 }
 
 /** Prospective memory / watch loop visible for inspection and management. */
@@ -2762,6 +2780,55 @@ model WarmContextItem {
   hitCount: int32;
   createdAt: utcDateTime;
   expiresAt: utcDateTime;
+}
+
+/** Delivery class for an item queued in the proactive outbox. */
+enum ProactiveOutboxKind {
+  interrupt: "interrupt",
+  inquire: "inquire",
+  prepareReady: "prepare_ready",
+  digest: "digest",
+}
+
+/** Lifecycle state of a proactive outbox item. */
+enum ProactiveOutboxStatus {
+  queued: "queued",
+  deferredFocus: "deferred_focus",
+  delivered: "delivered",
+  digested: "digested",
+  suppressed: "suppressed",
+  expired: "expired",
+}
+
+/** One scheduled or delivered item in the focus-protected proactive outbox. */
+model ProactiveOutboxItem {
+  id: string;
+  loopId?: string;
+  entityUri?: string;
+  kind: ProactiveOutboxKind;
+  priority: int32;
+  title: string;
+  summary: string;
+  status: ProactiveOutboxStatus;
+  deliverAfter: utcDateTime;
+  deliveredAt?: utcDateTime;
+  expiresAt?: utcDateTime;
+  needsYouId?: string;
+  createdAt: utcDateTime;
+}
+
+/** Compact observability summary of the proactivity kernel over the past 7 days. */
+model ProactivityStats {
+  activeLoops: int32;
+  candidateLoops: int32;
+  waitingDeferred: int32;
+  warmCapsules: int32;
+  queuedOutbox: int32;
+  warmHits7d: int32;
+  approvals7d: int32;
+  dismissals7d: int32;
+  suppressedEntities: int32;
+  triageTier: "local-slm" | "fast-cloud" | "main-cloud" | "deterministic";
 }
 
 @route("/events")

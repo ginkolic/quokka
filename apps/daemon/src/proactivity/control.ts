@@ -1,12 +1,30 @@
 // User-facing API controller for the Proactivity Kernel (ARCHITECTURE 10):
 // lists and manages prospective open loops (`GET /proactivity/loops`, `POST .../confirm`,
-// `DELETE .../loops/{id}`) and TTL-bounded warm context capsules (`GET/DELETE /proactivity/warm-context`).
+// `PATCH .../loops/{id}`, `DELETE .../loops/{id}`), TTL-bounded warm context capsules
+// (`GET/DELETE /proactivity/warm-context`), focus-protected outbox (`GET /proactivity/outbox`,
+// `POST .../dismiss`), and 7-day telemetry summary (`GET /proactivity/stats`).
 // Every user mutation passes through `gate.direct` into the append-only audit trail.
-import type { OpenLoopView, WarmContextItem } from '@quokka/protocol';
+import type {
+  OpenLoopPatch,
+  OpenLoopView,
+  ProactiveOutboxItem,
+  ProactivityStats,
+  WarmContextItem,
+} from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { ApprovalGate } from '../approvals/gate.ts';
 import type { Ledger } from '../platform/ledger.ts';
-import { toOpenLoopView, toWarmContextItem } from './store.ts';
+import type { TriageTier } from './camel.ts';
+import type { OutboxDispatcher } from './outbox.ts';
+import {
+  toOpenLoopView,
+  toProactiveOutboxItem,
+  toWarmContextItem,
+  type AutonomyDepth,
+} from './store.ts';
+
+const VALID_CEILINGS = new Set<AutonomyDepth>(['D0', 'D1', 'D2', 'D3']);
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60_000;
 
 export class ProactivityError extends Error {
   readonly status: 400 | 404 | 409;
@@ -19,10 +37,19 @@ export class ProactivityError extends Error {
 export class ProactivityControl {
   private readonly ledger: Ledger;
   private readonly gate: ApprovalGate;
+  private readonly outbox: OutboxDispatcher | undefined;
+  private readonly triageTier: (() => Promise<TriageTier>) | undefined;
 
-  constructor(options: { ledger: Ledger; gate: ApprovalGate }) {
+  constructor(options: {
+    ledger: Ledger;
+    gate: ApprovalGate;
+    outbox?: OutboxDispatcher;
+    triageTier?: () => Promise<TriageTier>;
+  }) {
     this.ledger = options.ledger;
     this.gate = options.gate;
+    this.outbox = options.outbox;
+    this.triageTier = options.triageTier;
   }
 
   listLoops(): OpenLoopView[] {
@@ -49,7 +76,66 @@ export class ProactivityControl {
     );
     const confirmed = this.ledger.proactivity.loops.confirmCandidate(id);
     if (!confirmed) throw new ProactivityError(409, t('proactivity.loop.notCandidate'));
+    this.ledger.proactivity.telemetry.record({
+      loopId: confirmed.id,
+      action: 'silent',
+      depth: confirmed.autonomyCeiling,
+      outcome: 'approved',
+    });
     return toOpenLoopView(confirmed);
+  }
+
+  updateLoop(id: string, patch: OpenLoopPatch): OpenLoopView {
+    const existing = this.ledger.proactivity.loops.get(id);
+    if (!existing) throw new ProactivityError(404, t('proactivity.loop.notFound'));
+
+    if (patch.autonomyCeiling !== undefined) {
+      if (!VALID_CEILINGS.has(patch.autonomyCeiling)) {
+        throw new ProactivityError(400, t('proactivity.loop.badPatch'));
+      }
+      if (
+        existing.provenance === 'inferred' &&
+        (patch.autonomyCeiling === 'D2' || patch.autonomyCeiling === 'D3')
+      ) {
+        throw new ProactivityError(409, t('proactivity.loop.inferredCeilingLocked'));
+      }
+    }
+
+    let expiresAtMs: number | null | undefined;
+    if (patch.expiresAt !== undefined) {
+      const trimmed = patch.expiresAt.trim();
+      if (!trimmed) {
+        expiresAtMs = null;
+      } else {
+        const parsed = Date.parse(trimmed);
+        if (!Number.isFinite(parsed)) {
+          throw new ProactivityError(400, t('proactivity.loop.badPatch'));
+        }
+        expiresAtMs = parsed;
+      }
+    }
+
+    this.recordDirect(
+      'proactivity.loop.update',
+      t('proactivity.op.updateLoop', { title: existing.title }),
+      existing.title,
+      JSON.stringify(patch),
+      true,
+    );
+
+    const updated = this.ledger.proactivity.loops.update(id, {
+      ...(patch.autonomyCeiling !== undefined ? { autonomyCeiling: patch.autonomyCeiling } : {}),
+      ...(patch.stopCondition !== undefined
+        ? {
+            stopCondition: patch.stopCondition.trim()
+              ? { kind: 'natural_language', summary: patch.stopCondition.trim() }
+              : null,
+          }
+        : {}),
+      ...(expiresAtMs !== undefined ? { expiresAt: expiresAtMs } : {}),
+    });
+    if (!updated) throw new ProactivityError(404, t('proactivity.loop.notFound'));
+    return toOpenLoopView(updated);
   }
 
   archiveLoop(id: string): void {
@@ -88,6 +174,46 @@ export class ProactivityControl {
       false,
     );
     this.ledger.proactivity.warmContext.remove(id);
+  }
+
+  listOutbox(): ProactiveOutboxItem[] {
+    return this.ledger.proactivity.outbox.list(50).map(toProactiveOutboxItem);
+  }
+
+  dismissOutbox(id: string): void {
+    const existing = this.ledger.proactivity.outbox.get(id);
+    if (!existing) throw new ProactivityError(404, t('proactivity.outbox.notFound'));
+    this.recordDirect(
+      'proactivity.outbox.dismiss',
+      t('proactivity.op.dismissOutbox', { title: existing.title }),
+      existing.title,
+      existing.summary,
+      true,
+    );
+    if (this.outbox) {
+      this.outbox.recordDismissal({ outboxId: id });
+    } else {
+      this.ledger.proactivity.outbox.markSuppressed(id);
+      if (existing.needsYouId) this.ledger.needsYou.remove(existing.needsYouId);
+    }
+  }
+
+  async stats(now = Date.now()): Promise<ProactivityStats> {
+    const loopCounts = this.ledger.proactivity.loops.countByStatus();
+    const sevenDay = this.ledger.proactivity.telemetry.statsSince(now - SEVEN_DAYS_MS);
+    const tier: TriageTier = this.triageTier ? await this.triageTier() : 'deterministic';
+    return {
+      activeLoops: loopCounts.active,
+      candidateLoops: loopCounts.candidate,
+      waitingDeferred: this.ledger.proactivity.deferred.listByState('waiting').length,
+      warmCapsules: this.ledger.proactivity.warmContext.listActive(now, 100).length,
+      queuedOutbox: this.ledger.proactivity.outbox.countQueued(),
+      warmHits7d: sevenDay.warmHits,
+      approvals7d: sevenDay.approvals,
+      dismissals7d: sevenDay.dismissals,
+      suppressedEntities: this.ledger.proactivity.telemetry.countSuppressedEntities(now),
+      triageTier: tier,
+    };
   }
 
   private recordDirect(

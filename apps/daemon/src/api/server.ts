@@ -610,7 +610,7 @@ function proactivityRoutes(
   path: string,
   proactivity: ProactivityControl,
 ): void {
-  const { failed, answer } = createResponder(req, res, {
+  const { failed, answer, withBody } = createResponder(req, res, {
     domainError: (err) => (err instanceof ProactivityError ? err : undefined),
   });
 
@@ -619,10 +619,27 @@ function proactivityRoutes(
   const loopConfirm = path.match(/^\/proactivity\/loops\/([\w-]{1,64})\/confirm$/);
   if (req.method === 'POST' && loopConfirm)
     return answer(() => proactivity.confirmLoop(loopConfirm[1]!));
-  const loopDelete = path.match(/^\/proactivity\/loops\/([\w-]{1,64})$/);
-  if (req.method === 'DELETE' && loopDelete) {
+  const loopItem = path.match(/^\/proactivity\/loops\/([\w-]{1,64})$/);
+  if (req.method === 'PATCH' && loopItem) {
+    return withBody((body) => {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new ProactivityError(400, t('proactivity.loop.badPatch'));
+      }
+      const raw = body as Record<string, unknown>;
+      return proactivity.updateLoop(loopItem[1]!, {
+        ...(typeof raw['autonomyCeiling'] === 'string'
+          ? { autonomyCeiling: raw['autonomyCeiling'] as 'D0' | 'D1' | 'D2' | 'D3' }
+          : {}),
+        ...(typeof raw['stopCondition'] === 'string'
+          ? { stopCondition: raw['stopCondition'] }
+          : {}),
+        ...(typeof raw['expiresAt'] === 'string' ? { expiresAt: raw['expiresAt'] } : {}),
+      });
+    });
+  }
+  if (req.method === 'DELETE' && loopItem) {
     try {
-      proactivity.archiveLoop(loopDelete[1]!);
+      proactivity.archiveLoop(loopItem[1]!);
       return void res.writeHead(204).end();
     } catch (err) {
       return failed(err);
@@ -640,6 +657,21 @@ function proactivityRoutes(
       return failed(err);
     }
   }
+
+  if (req.method === 'GET' && path === '/proactivity/outbox')
+    return answer(() => proactivity.listOutbox());
+  const outboxDismiss = path.match(/^\/proactivity\/outbox\/([\w-]{1,64})\/dismiss$/);
+  if (req.method === 'POST' && outboxDismiss) {
+    try {
+      proactivity.dismissOutbox(outboxDismiss[1]!);
+      return void res.writeHead(204).end();
+    } catch (err) {
+      return failed(err);
+    }
+  }
+
+  if (req.method === 'GET' && path === '/proactivity/stats')
+    return answer(() => proactivity.stats());
 
   return problem(res, 404, t('api.notFound'));
 }

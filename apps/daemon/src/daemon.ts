@@ -67,6 +67,17 @@ import { ToolDiffObserver } from './proactivity/observer.ts';
 import { OpenLoopEngine, type OpenLoopEngineOptions } from './proactivity/loops.ts';
 import { DeferredCallManager, registerBuiltinDeferredHandlers } from './proactivity/deferred.ts';
 import { WarmPrecomputer, type WarmPrecomputerOptions } from './proactivity/warm-precompute.ts';
+import { QuarantinedReader } from './proactivity/camel.ts';
+import {
+  ProactiveDecisionEngine,
+  type ProactiveDecisionEngineOptions,
+} from './proactivity/decision.ts';
+import { TrackBPreparer } from './proactivity/preparer.ts';
+import {
+  OutboxDispatcher,
+  PROACTIVE_NEEDS_YOU_SOURCE,
+  type OutboxDispatcherOptions,
+} from './proactivity/outbox.ts';
 import { ProactivityControl } from './proactivity/control.ts';
 
 export interface Daemon {
@@ -88,6 +99,10 @@ export interface Daemon {
   readonly openLoopEngine: OpenLoopEngine;
   readonly deferredCalls: DeferredCallManager;
   readonly warmPrecomputer: WarmPrecomputer;
+  readonly quarantinedReader: QuarantinedReader;
+  readonly decisionEngine: ProactiveDecisionEngine;
+  readonly trackBPreparer: TrackBPreparer;
+  readonly outboxDispatcher: OutboxDispatcher;
   /** Where the daemon listens, such as http://127.0.0.1:4747. The API is under /api. */
   readonly url: string;
   /** A link that signs a browser in to the web app, valid for ten minutes. */
@@ -161,6 +176,13 @@ export interface DaemonOptions {
     WarmPrecomputerOptions,
     'ledger' | 'plugins' | 'fastRuntime' | 'runtime' | 'isBusy'
   >;
+  /** Overrides for the Constrained POMDP decision engine (used in tests). */
+  decision?: Omit<
+    ProactiveDecisionEngineOptions,
+    'ledger' | 'reader' | 'outbox' | 'preparer' | 'isAssistantBusy'
+  >;
+  /** Overrides for the focus-protected Outbox dispatcher (used in tests). */
+  outbox?: Omit<OutboxDispatcherOptions, 'ledger' | 'isAssistantBusy'>;
   /** Overrides for the background Task Watchdog schedule/thresholds (used in tests). */
   watchdog?: Omit<WatchdogOptions, 'ledger' | 'onAlert'>;
   /** Override daemon-side Closure Judge; null disables it in tests. */
@@ -450,7 +472,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       reposDir: paths.repos,
       provider: () => plugins.repositories(),
     });
-    const actions = new NeedsYouActions({ ledger, gate, plugins });
+    let outboxDispatcherRef: OutboxDispatcher | undefined;
+    const actions = new NeedsYouActions({
+      ledger,
+      gate,
+      plugins,
+      onDismiss: (item) => {
+        if (item.source === PROACTIVE_NEEDS_YOU_SOURCE) {
+          outboxDispatcherRef?.recordDismissal({ needsYouId: item.id });
+        }
+      },
+    });
     const attachments = new AttachmentStore(ledger, paths.attachments);
     const open = ledger;
     let schedulerRef: Scheduler | undefined;
@@ -551,14 +583,56 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ...options.warmPrecompute,
     });
     warmPrecomputerRef = warmPrecomputer;
+    const quarantinedReader = new QuarantinedReader({
+      ledger,
+      fastRuntime,
+      fallbackRuntime: assistantRuntime,
+      allowMainFallback: false,
+    });
+    const outboxDispatcher = new OutboxDispatcher({
+      ledger,
+      isAssistantBusy: () => assistant.isWorking(),
+      ...options.outbox,
+    });
+    outboxDispatcherRef = outboxDispatcher;
+    const trackBPreparer = new TrackBPreparer({
+      ledger,
+      gate,
+      plugins,
+      outbox: outboxDispatcher,
+      fastRuntime,
+      fallbackRuntime: assistantRuntime,
+      allowMainFallback: false,
+    });
+    const decisionEngine = new ProactiveDecisionEngine({
+      ledger,
+      reader: quarantinedReader,
+      outbox: outboxDispatcher,
+      preparer: trackBPreparer,
+      isAssistantBusy: () => assistant.isWorking(),
+      ...options.decision,
+    });
     const inboxWorker = new InboxWorker({
       inbox: ledger.inbox,
       handlers: {
         approval_resolved: (event) => deferredCalls.handleApprovalResolved(event),
-        observer_delta: (event) => openLoopEngine.handleObserverDelta(event),
+        observer_delta: async (event) => {
+          await decisionEngine.handleInboxEvent(event);
+        },
+        timer_due: async (event) => {
+          await decisionEngine.handleInboxEvent(event);
+        },
+        task_ended: () => {
+          outboxDispatcher.flushDue();
+        },
       },
     });
-    const proactivity = new ProactivityControl({ ledger, gate });
+    const proactivity = new ProactivityControl({
+      ledger,
+      gate,
+      outbox: outboxDispatcher,
+      triageTier: () => decisionEngine.currentTier(),
+    });
     const memory = new MemoryControl({ ledger, gate, dreamer });
     const skillControl = new SkillControl({ registry: skills, gate, ledger });
     const mcpGateway = new QuokkaMcpGateway({
@@ -661,6 +735,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         await openLoopEngine.stop();
         await scheduler.stop();
         await inboxWorker.stop();
+        await outboxDispatcher.stop();
         gate.closeTimers();
         settings.close();
         await assistant.close();
@@ -674,6 +749,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       })());
     lock.setStopHandler(token, stop);
     plugins.start();
+    outboxDispatcher.start();
     inboxWorker.start();
     openLoopEngine.start();
     scheduler.start();
@@ -701,6 +777,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       openLoopEngine,
       deferredCalls,
       warmPrecomputer,
+      quarantinedReader,
+      decisionEngine,
+      trackBPreparer,
+      outboxDispatcher,
       url: api.url,
       signInUrl,
       stopped,

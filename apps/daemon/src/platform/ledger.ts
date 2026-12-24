@@ -42,7 +42,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 51;
+export const LEDGER_SCHEMA = 52;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1362,6 +1362,37 @@ const MIGRATIONS: Record<number, MigrationStep> = {
     CREATE INDEX IF NOT EXISTS proactive_ledger_suppress
       ON proactive_ledger (entity_uri, suppress_until)
       WHERE suppress_until IS NOT NULL;
+  `,
+  52: `
+    -- Anticipatory Proactivity Kernel M2 (ARCHITECTURE 10):
+    -- Focus-protected Proactive Outbox decoupling decision from delivery & digest folding.
+    CREATE TABLE IF NOT EXISTS proactive_outbox (
+      id TEXT PRIMARY KEY,
+      dedupe_key TEXT UNIQUE,
+      loop_id TEXT REFERENCES open_loop (id) ON DELETE SET NULL,
+      entity_uri TEXT,
+      change_hash TEXT,
+      kind TEXT NOT NULL CHECK (kind IN ('interrupt', 'inquire', 'prepare_ready', 'digest')),
+      priority INTEGER NOT NULL DEFAULT 50,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN (
+        'queued', 'deferred_focus', 'delivered', 'digested', 'suppressed', 'expired'
+      )),
+      deliver_after INTEGER NOT NULL,
+      expires_at INTEGER,
+      delivered_at INTEGER,
+      needs_you_id TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS proactive_outbox_due
+      ON proactive_outbox (status, deliver_after, priority, created_at)
+      WHERE status IN ('queued', 'deferred_focus');
+    CREATE INDEX IF NOT EXISTS proactive_outbox_needs_you
+      ON proactive_outbox (needs_you_id)
+      WHERE needs_you_id IS NOT NULL;
   `,
 };
 
