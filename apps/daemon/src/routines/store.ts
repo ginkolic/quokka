@@ -58,6 +58,9 @@ interface Row {
   last_status: 'done' | 'failed' | 'missed' | null;
   last_result: string | null;
   last_run_id?: string | null;
+  loop_stop_condition_json?: string | null;
+  loop_expires_at?: number | null;
+  loop_state_memory_json?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -77,6 +80,30 @@ interface RunRow {
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
+
+function parseLoopStopSummary(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as { summary?: unknown };
+    return typeof parsed?.summary === 'string' && parsed.summary.trim()
+      ? parsed.summary.trim()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseLoopStateSummary(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as { lastStateSummary?: unknown };
+    return typeof parsed?.lastStateSummary === 'string' && parsed.lastStateSummary.trim()
+      ? parsed.lastStateSummary.trim()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function toRunSummary(row: RunRow): RoutineRunSummary {
   const quiet = row.quiet === 1;
@@ -117,6 +144,14 @@ function toRoutine(row: Row, shown: RunRow | undefined, runningSince?: number): 
   const schedule = JSON.parse(row.schedule) as RoutineSchedule;
   const hasLatest = row.last_run_id !== undefined && row.last_run_id !== null;
   const report = shown && toReport(shown);
+  const stopCondition =
+    row.kind === 'check' ? parseLoopStopSummary(row.loop_stop_condition_json) : undefined;
+  const expiresAt =
+    row.kind === 'check' && row.loop_expires_at !== undefined && row.loop_expires_at !== null
+      ? iso(row.loop_expires_at)
+      : undefined;
+  const lastStateSummary =
+    row.kind === 'check' ? parseLoopStateSummary(row.loop_state_memory_json) : undefined;
   return {
     id: row.id,
     title: row.title,
@@ -136,14 +171,21 @@ function toRoutine(row: Row, shown: RunRow | undefined, runningSince?: number): 
     // A reminder is done once it is said: it goes to Needs you and has no report to read.
     ...(report && row.kind !== 'reminder' ? { report } : {}),
     ...(runningSince === undefined ? {} : { running: true, runningSince: iso(runningSince) }),
+    ...(stopCondition ? { stopCondition } : {}),
+    ...(expiresAt ? { expiresAt } : {}),
+    ...(lastStateSummary ? { lastStateSummary } : {}),
     createdAt: iso(row.created_at),
   };
 }
 
 const ROUTINE_SELECT = `
   SELECT r.*,
-    (SELECT rr.id FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_id
+    (SELECT rr.id FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_id,
+    ol.stop_condition_json AS loop_stop_condition_json,
+    ol.expires_at AS loop_expires_at,
+    ol.state_memory_json AS loop_state_memory_json
   FROM routine r
+  LEFT JOIN open_loop ol ON ol.legacy_routine_id = r.id
 `;
 
 export const BRIEF_CONFIRM_ID = 'routine:confirm-brief';
@@ -156,6 +198,8 @@ export interface NewRoutine {
   text: string;
   quietWhenOk?: boolean;
   confirmed?: boolean;
+  stopCondition?: string;
+  expiresAt?: number;
 }
 
 /** Hears each recorded run, after it is committed. */
@@ -238,6 +282,7 @@ export class RoutineStore {
   create(input: NewRoutine, now = Date.now()): Routine {
     const id = randomUUID();
     return this.ledger.atomic(() => {
+      const next = nextRun(input.schedule, now) ?? null;
       this.ledger.db
         .prepare(
           `INSERT INTO routine (id, title, kind, schedule, text, enabled, quiet_when_ok, confirmed,
@@ -252,10 +297,26 @@ export class RoutineStore {
           input.text,
           input.kind === 'check' && input.quietWhenOk === true ? 1 : 0,
           input.confirmed === false ? 0 : 1,
-          nextRun(input.schedule, now) ?? null,
+          next,
           now,
           now,
         );
+      if (input.kind === 'check') {
+        this.ledger.proactivity.loops.create({
+          provenance: 'explicit',
+          status: 'active',
+          title: input.title,
+          intent: input.text,
+          autonomyCeiling: 'D1',
+          legacyRoutineId: id,
+          ...(input.stopCondition?.trim()
+            ? { stopCondition: { kind: 'natural_language', summary: input.stopCondition.trim() } }
+            : {}),
+          ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+          ...(next === null ? {} : { nextEvalAt: next }),
+          now,
+        });
+      }
       return this.changed(id, now)!;
     });
   }
@@ -298,6 +359,8 @@ export class RoutineStore {
       confirmed?: boolean;
       title?: string;
       text?: string;
+      stopCondition?: string | null;
+      expiresAt?: number | null;
     },
     now = Date.now(),
   ): Routine | undefined {
@@ -338,6 +401,50 @@ export class RoutineStore {
           now,
           id,
         );
+      if (routine.kind === 'check') {
+        const loop = this.ledger.proactivity.loops.getByRoutineId(id);
+        const stopPatch =
+          change.stopCondition === undefined
+            ? undefined
+            : change.stopCondition === null || !change.stopCondition.trim()
+              ? null
+              : ({ kind: 'natural_language', summary: change.stopCondition.trim() } as const);
+        if (loop) {
+          this.ledger.proactivity.loops.update(
+            loop.id,
+            {
+              title,
+              intent: text,
+              status: enabled
+                ? loop.status === 'waiting_deferred'
+                  ? 'waiting_deferred'
+                  : 'active'
+                : loop.status === 'settled' || loop.status === 'archived'
+                  ? loop.status
+                  : 'dormant',
+              ...(stopPatch === undefined ? {} : { stopCondition: stopPatch }),
+              ...(change.expiresAt === undefined ? {} : { expiresAt: change.expiresAt }),
+              nextEvalAt: next,
+            },
+            now,
+          );
+        } else {
+          this.ledger.proactivity.loops.create({
+            provenance: 'explicit',
+            status: enabled ? 'active' : 'dormant',
+            title,
+            intent: text,
+            autonomyCeiling: 'D1',
+            legacyRoutineId: id,
+            ...(stopPatch ? { stopCondition: stopPatch } : {}),
+            ...(change.expiresAt !== undefined && change.expiresAt !== null
+              ? { expiresAt: change.expiresAt }
+              : {}),
+            ...(next === null ? {} : { nextEvalAt: next }),
+            now,
+          });
+        }
+      }
       this.bumpVersion(id);
       return this.changed(id, now);
     });

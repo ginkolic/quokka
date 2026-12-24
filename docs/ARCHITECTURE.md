@@ -53,12 +53,14 @@ Next actions are data (`DynamicNextAction`), one to three per task, dispatched t
 
 ## 5. Routines (PRODUCT 3.3)
 
-After a start, the scheduler waits 20 seconds before it looks for due routines, so plugins and connections can settle. A quiet check answers `[QUIET]`; its run is stored in `routine_run` as already read. A check is given both its scheduled time and the current time.
+After a start, the scheduler waits 20 seconds before it looks for due routines, so plugins and connections can settle. A quiet check answers `[QUIET]`; its run is stored in `routine_run` as already read. A check is given both its scheduled time and the current time, plus its previous state summary (`<previous-state>`) and optional `stopCondition` / `expiresAt` bridged through `open_loop`. Checks may optionally end with a `[STATE: ...]` line to update their remembered state summary and a `[SETTLED: ...]` line when their `stopCondition` is met, which settles the loop and disables the check automatically. The main assistant's `schedule_followup` tool creates a bounded one-off read-only follow-up (`expiresAt <= 7d`, `autonomy_ceiling = D1`, max 10 active follow-ups) through the approval gate.
 
 ## 6. Context and memory (PRODUCT 3.4)
 
 - The ledger keeps the whole record in SQLite. Every model request is budgeted against the model's context window: older large tool outputs are folded in the model's view only, and trimmed turns are summarized once, in the background, into append-only chunk summaries.
 - Memory nodes are scoped by path: `user/profile`; `repos/<owner>/<name>` (for a local repository, the name its `origin` gives, or `repos/local/<alias>`); `projects/<slug>` for conventions shared by a project's repositories; `topics/<slug>`.
+- Dreaming runs on first-party signals only and may also record tentative prospective intentions as `candidate` `open_loop` rows (`provenance = 'inferred'`, hard-locked to `D0–D1`).
+- Track A idle precomputation (`WarmPrecomputer`) waits for the conversation to stay idle past `IDLE_FOLD_MS` (6 minutes) and gathers strictly read-only evidence into TTL-bounded `warm_context` rows (12 hours). Matching capsules (at most 2, keyword/token overlap, zero extra model calls) are appended to the tail of the latest user turn as `[warm-context]` (escaped with `escapeClosingTag`), following the same pattern as `[reports]` so `systemPrompt` and earlier turns remain byte-identical for Prompt Caching.
 
 ## 7. Runtimes (PRODUCT 4)
 
@@ -101,3 +103,16 @@ Every worker sits behind one `WorkerRuntime` interface.
 The desktop app reaches a remote daemon through the system's `ssh` client, with the user's `~/.ssh/config` and `ssh-agent`, and stores no SSH keys or passwords. It checks that the daemon runs, gets a credential of its own with `quokka devices issue-ssh`, and forwards traffic through a loopback proxy, so the window keeps one origin when the tunnel reconnects.
 
 JSON answers and the web app's text files of 1 KB or more are sent with gzip when the client accepts it. Event streams never are, because compression would hold events back; images and archives are compressed already.
+
+## 10. Proactivity kernel (PRODUCT 3.3, 3.4, 5)
+
+Migration 51 adds six domain-agnostic tables to the SQLite ledger without altering `approval` or `audit` immutability triggers:
+
+- **`event_inbox`** (`EventInboxStore` + single-active `InboxWorker`): durable queue for `observer_delta`, `timer_due`, `approval_resolved`, `task_ended`, `idle_entered`, and `manual_trigger`. Supports idempotent `dedupe_key`, short-window burst merging via `coalesce_key` (15 s default), startup crash recovery (`processing -> pending`), exponential retry backoff, and `dead` lettering after max attempts.
+- **`observation_snapshot`** (`ToolDiffObserver`): deterministic JSON normalization (stripping volatile keys such as timestamps/request IDs and sorting keys) plus SHA-256 fingerprinting over any enabled plugin/product tool declaring `effect === 'read-only'`. Unchanged fingerprints consume zero tokens; changes atomically update the snapshot and enqueue `observer_delta`.
+- **`open_loop`** (`OpenLoopStore` + `OpenLoopEngine`): unified prospective-memory and watch state machine (`candidate`, `active`, `waiting_deferred`, `dormant`, `settled`, `archived`) bridging check routines (`legacy_routine_id`), task watches (`task_id`), `schedule_followup` one-offs, and first-party Dreaming candidates (`provenance = 'inferred'`, hard-locked to `D0–D1`).
+- **`deferred_call`** (`DeferredCallManager`): persists unattended tool calls that hit the approval gate alongside the immutable `approval` row (default 24 h TTL) and immediately releases the check lane. Waiting approvals backed by a non-expired `deferred_call` are preserved across daemon restarts (not voided by `voidLeftovers`; their expiry timers are re-armed on startup). Answering the card atomically enqueues `approval_resolved` into `event_inbox`; the consumer re-verifies `stillCurrent` (voiding via `gate.voidApproved` if stale), executes the exact approved or edited operation, settles audit, and appends a follow-up note to the routine run / open loop.
+- **`warm_context`** (`WarmPrecomputer`): idle read-only precomputation running after `IDLE_FOLD_MS` (6 minutes) with hard caps (max 8 runs / 24 h, max 4 strictly `read-only` tool calls per run, 30 s wall timeout, 12 h capsule TTL), preferring `fastRuntime` and aborting immediately on a new user message.
+- **`proactive_ledger`**: records precompute hits, deferred resolutions, surfaced items, and decaying suppression windows.
+- **Control endpoints:** `GET /api/proactivity/loops`, `POST /api/proactivity/loops/{id}/confirm`, `DELETE /api/proactivity/loops/{id}`, `GET /api/proactivity/warm-context`, and `DELETE /api/proactivity/warm-context/{id}`. Housekeeping prunes expired `warm_context` rows and aged `done`/`dead` `event_inbox` and `proactive_ledger` entries while never pruning `audit`.
+

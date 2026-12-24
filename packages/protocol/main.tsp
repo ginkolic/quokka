@@ -746,6 +746,8 @@ model Approval {
   proposal?: TaskProposal;
   /** The external comment or message this approval replies to, when applicable. */
   replyTo?: ApprovalReplyTo;
+  /** True when this card belongs to a suspended unattended run that resumes automatically upon decision. */
+  deferred?: boolean;
 }
 
 model ApprovalDecision {
@@ -1078,6 +1080,12 @@ model Routine {
   running?: boolean;
   /** When the current run started, while `running` is true. */
   runningSince?: utcDateTime;
+  /** Optional plain-language condition under which this check automatically settles and stops. */
+  stopCondition?: string;
+  /** Optional hard expiration timestamp after which this check archives itself. */
+  expiresAt?: utcDateTime;
+  /** Compact summary of the last observed world state (updated even on quiet runs). */
+  lastStateSummary?: string;
   createdAt: utcDateTime;
 }
 
@@ -1089,6 +1097,10 @@ model RoutineChange {
   quietWhenOk?: boolean;
   /** Keep the brief's time as it is. */
   confirmed?: boolean;
+  /** Optional plain-language stop condition for a check routine. */
+  stopCondition?: string;
+  /** Optional expiration timestamp for a check routine. */
+  expiresAt?: utcDateTime;
 }
 
 model RoutineUpdated {
@@ -2697,6 +2709,59 @@ interface UsageApi {
     @query range?: UsageRange,
     @query tzOffsetMinutes?: int32,
   ): UsageSummary;
+}
+
+@route("/proactivity")
+interface ProactivityApi {
+  /** Active, candidate, and recently settled prospective open loops. */
+  @get @route("/loops") listLoops(): OpenLoopView[];
+  /** Confirm a Dreaming-inferred candidate open loop into active tracking. */
+  @post @route("/loops/{id}/confirm") confirmLoop(@path id: string): OpenLoopView | Problem;
+  /** Archive (cancel) an open loop so it no longer runs or surfaces. */
+  @delete @route("/loops/{id}") archiveLoop(@path id: string): NoContentResponse | Problem;
+  /** Non-expired idle precomputed read-only warm context capsules. */
+  @get @route("/warm-context") listWarmContext(): WarmContextItem[];
+  /** Immediately delete one precomputed warm context capsule. */
+  @delete @route("/warm-context/{id}") removeWarmContext(@path id: string): NoContentResponse | Problem;
+}
+
+/** Lifecycle status of a prospective open loop in the proactivity kernel. */
+enum OpenLoopStatus {
+  candidate: "candidate",
+  active: "active",
+  waitingDeferred: "waiting_deferred",
+  dormant: "dormant",
+  settled: "settled",
+  archived: "archived",
+}
+
+/** Prospective memory / watch loop visible for inspection and management. */
+model OpenLoopView {
+  id: string;
+  provenance: "explicit" | "inferred";
+  status: OpenLoopStatus;
+  title: string;
+  intent: string;
+  autonomyCeiling: "D0" | "D1" | "D2" | "D3";
+  stopCondition?: string;
+  lastStateSummary?: string;
+  routineId?: string;
+  taskId?: string;
+  nextEvalAt?: utcDateTime;
+  expiresAt?: utcDateTime;
+  updatedAt: utcDateTime;
+}
+
+/** One TTL-bounded read-only reference capsule precomputed while the user was idle. */
+model WarmContextItem {
+  id: string;
+  topicKey: string;
+  predictedNeed: string;
+  evidenceSummary: string;
+  sources: string[];
+  hitCount: int32;
+  createdAt: utcDateTime;
+  expiresAt: utcDateTime;
 }
 
 @route("/events")

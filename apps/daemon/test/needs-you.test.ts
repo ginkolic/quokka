@@ -127,7 +127,7 @@ test('a version 1 ledger is brought up to the current schema and keeps its audit
     decidedBy: 'mode',
   });
   ledger.db.exec(
-    'DROP TABLE local_mount; DROP TABLE routine_run; DROP TABLE approval_ask_rule; DROP TABLE audit_undo; DROP TABLE audit_meta; DROP TABLE task_proposal; DROP TABLE dream_run; DROP TABLE memory_node; DROP TABLE history_fts; DROP TABLE chat_epoch; DROP TABLE chat_attachment; DROP TABLE task_message; DROP TABLE task_queue; DROP TABLE task_turn; DROP TABLE pairing; DROP TABLE device; DROP TABLE routine; DROP TABLE needs_you_dismissed; DROP TABLE chat_message; DROP TABLE task_step; DROP TABLE task; DROP TABLE approval_grant; DROP TABLE approval; DROP TABLE setting; DROP TABLE needs_you; DROP TABLE event; PRAGMA user_version = 1',
+    'DROP TABLE proactive_ledger; DROP TABLE warm_context; DROP TABLE deferred_call; DROP TABLE open_loop; DROP TABLE observation_snapshot; DROP TABLE event_inbox; DROP TABLE local_mount; DROP TABLE routine_run; DROP TABLE approval_ask_rule; DROP TABLE audit_undo; DROP TABLE audit_meta; DROP TABLE task_proposal; DROP TABLE dream_run; DROP TABLE memory_node; DROP TABLE history_fts; DROP TABLE chat_epoch; DROP TABLE chat_attachment; DROP TABLE task_message; DROP TABLE task_queue; DROP TABLE task_turn; DROP TABLE pairing; DROP TABLE device; DROP TABLE routine; DROP TABLE needs_you_dismissed; DROP TABLE chat_message; DROP TABLE task_step; DROP TABLE task; DROP TABLE approval_grant; DROP TABLE approval; DROP TABLE setting; DROP TABLE needs_you; DROP TABLE event; PRAGMA user_version = 1',
   );
   ledger.close();
   const reopened = Ledger.open(path);

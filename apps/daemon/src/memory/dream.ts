@@ -98,6 +98,13 @@ type ConsolidationOp =
       op: 'archive';
       uri: string;
       reason?: string;
+    }
+  | {
+      op: 'upsert_loop_candidate';
+      title: string;
+      intent: string;
+      stopCondition?: string;
+      expiresInDays?: number;
     };
 
 interface DreamPlan {
@@ -115,7 +122,8 @@ export const DREAM_PROMPT = [
   '    {"op": "upsert_active", "uri": "...", "abstract": "...", "overview": "...", "origin": "explicit|task|approval", "sourceRefs": [...]},',
   '    {"op": "promote", "uri": "..."},',
   '    {"op": "supersede", "uri": "...", "abstract": "...", "overview": "...", "sourceRefs": [...]},',
-  '    {"op": "archive", "uri": "...", "reason": "..."}',
+  '    {"op": "archive", "uri": "...", "reason": "..."},',
+  '    {"op": "upsert_loop_candidate", "title": "<=80 chars Chinese title>", "intent": "<=240 chars future intention explicitly stated by the user>", "stopCondition": "<optional plain-language completion condition>", "expiresInDays": 7}',
   '  ]',
   '}',
   '',
@@ -235,6 +243,29 @@ export function parseDreamPlan(rawText: string): DreamPlan | undefined {
     if (!rawOp || typeof rawOp !== 'object') continue;
     const o = rawOp as Record<string, unknown>;
     const opName = o['op'];
+    if (opName === 'upsert_loop_candidate') {
+      const title =
+        typeof o['title'] === 'string' ? o['title'].replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+      const intent =
+        typeof o['intent'] === 'string'
+          ? o['intent'].replace(/\s+/g, ' ').trim().slice(0, 240)
+          : '';
+      if (!title || !intent) continue;
+      const stopCondition =
+        typeof o['stopCondition'] === 'string' && o['stopCondition'].trim()
+          ? o['stopCondition'].trim().slice(0, 200)
+          : undefined;
+      const rawDays = typeof o['expiresInDays'] === 'number' ? Math.round(o['expiresInDays']) : 7;
+      const expiresInDays = Number.isFinite(rawDays) ? Math.max(1, Math.min(rawDays, 14)) : 7;
+      ops.push({
+        op: 'upsert_loop_candidate',
+        title,
+        intent,
+        ...(stopCondition ? { stopCondition } : {}),
+        expiresInDays,
+      });
+      continue;
+    }
     const uriRaw = typeof o['uri'] === 'string' ? o['uri'] : '';
     const uriParsed = parseMemoryUri(uriRaw);
     if (!uriParsed) continue;
@@ -770,6 +801,38 @@ export class Dreamer {
           } else if (op.op === 'archive') {
             const count = ledger.memory.archiveByUri(op.uri, finishMs);
             if (count > 0) applied.push({ op: 'archive', uri: op.uri, count });
+          } else if (op.op === 'upsert_loop_candidate') {
+            const DAY_MS = 24 * 60 * 60_000;
+            const expiresAt = finishMs + (op.expiresInDays ?? 7) * DAY_MS;
+            const existing = ledger.proactivity.loops.findInferredByTitle(op.title);
+            if (existing) {
+              ledger.proactivity.loops.update(
+                existing.id,
+                {
+                  intent: op.intent,
+                  ...(op.stopCondition
+                    ? { stopCondition: { kind: 'natural_language', summary: op.stopCondition } }
+                    : {}),
+                  expiresAt,
+                },
+                finishMs,
+              );
+              applied.push({ op: 'upsert_loop_candidate', id: existing.id, title: op.title });
+            } else {
+              const created = ledger.proactivity.loops.create({
+                provenance: 'inferred',
+                status: 'candidate',
+                title: op.title,
+                intent: op.intent,
+                autonomyCeiling: 'D1',
+                ...(op.stopCondition
+                  ? { stopCondition: { kind: 'natural_language', summary: op.stopCondition } }
+                  : {}),
+                expiresAt,
+                now: finishMs,
+              });
+              applied.push({ op: 'upsert_loop_candidate', id: created.id, title: op.title });
+            }
           }
         }
 

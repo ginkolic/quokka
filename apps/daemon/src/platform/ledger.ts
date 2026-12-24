@@ -12,6 +12,8 @@ import { DeviceStore } from '../devices/store.ts';
 import { HistorySearch } from '../memory/history.ts';
 import { MemoryStore } from '../memory/store.ts';
 import { UsageStore } from '../usage/store.ts';
+import { EventInboxStore } from '../proactivity/inbox.ts';
+import { ProactivityStore } from '../proactivity/store.ts';
 import { MountStore } from './mounts.ts';
 import { ProjectStore } from './projects.ts';
 import { randomUUID } from 'node:crypto';
@@ -40,7 +42,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 50;
+export const LEDGER_SCHEMA = 51;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1236,6 +1238,131 @@ const MIGRATIONS: Record<number, MigrationStep> = {
       DELETE FROM needs_you WHERE source = 'routine' AND kind = 'review';
     `);
   },
+  51: `
+    -- Anticipatory Proactivity Kernel M1 (ARCHITECTURE 10):
+    -- Durable event inbox, L0 observation snapshots, prospective open loops,
+    -- deferred tool call checkpoints, warm context capsules, and proactive telemetry.
+    CREATE TABLE IF NOT EXISTS event_inbox (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      dedupe_key TEXT UNIQUE,
+      coalesce_key TEXT,
+      kind TEXT NOT NULL CHECK (kind IN (
+        'observer_delta', 'timer_due', 'approval_resolved',
+        'task_ended', 'idle_entered', 'manual_trigger'
+      )),
+      trust_level TEXT NOT NULL CHECK (trust_level IN ('first_party', 'untrusted_external')),
+      payload_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'processing', 'done', 'dead')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      available_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      last_error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS event_inbox_ready
+      ON event_inbox (status, available_at, seq)
+      WHERE status IN ('pending', 'processing');
+    CREATE INDEX IF NOT EXISTS event_inbox_coalesce
+      ON event_inbox (coalesce_key, status)
+      WHERE coalesce_key IS NOT NULL AND status = 'pending';
+
+    CREATE TABLE IF NOT EXISTS observation_snapshot (
+      entity_uri TEXT PRIMARY KEY,
+      observer_kind TEXT NOT NULL CHECK (observer_kind IN ('tool_diff', 'plugin_source', 'ledger')),
+      fingerprint TEXT NOT NULL,
+      state_json TEXT NOT NULL,
+      observed_at INTEGER NOT NULL,
+      changed_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS open_loop (
+      id TEXT PRIMARY KEY,
+      provenance TEXT NOT NULL CHECK (provenance IN ('explicit', 'inferred')),
+      status TEXT NOT NULL CHECK (status IN (
+        'candidate', 'active', 'waiting_deferred', 'dormant', 'settled', 'archived'
+      )),
+      title TEXT NOT NULL,
+      intent TEXT NOT NULL,
+      autonomy_ceiling TEXT NOT NULL DEFAULT 'D1'
+        CHECK (autonomy_ceiling IN ('D0', 'D1', 'D2', 'D3')),
+      activation_cues_json TEXT NOT NULL DEFAULT '[]',
+      stop_condition_json TEXT,
+      state_memory_json TEXT NOT NULL DEFAULT '{}',
+      legacy_routine_id TEXT REFERENCES routine (id) ON DELETE CASCADE,
+      task_id TEXT REFERENCES task (id) ON DELETE CASCADE,
+      next_eval_at INTEGER,
+      expires_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      settled_at INTEGER,
+      settled_reason TEXT
+    );
+    CREATE INDEX IF NOT EXISTS open_loop_due
+      ON open_loop (status, next_eval_at)
+      WHERE status IN ('active', 'candidate') AND next_eval_at IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS open_loop_legacy_routine
+      ON open_loop (legacy_routine_id)
+      WHERE legacy_routine_id IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS deferred_call (
+      approval_id TEXT PRIMARY KEY REFERENCES approval (id) ON DELETE CASCADE,
+      loop_id TEXT REFERENCES open_loop (id) ON DELETE SET NULL,
+      routine_id TEXT REFERENCES routine (id) ON DELETE SET NULL,
+      run_started_at INTEGER,
+      actor TEXT NOT NULL,
+      tool_name TEXT NOT NULL,
+      tool_args_json TEXT NOT NULL,
+      session_checkpoint_json TEXT NOT NULL,
+      still_current_json TEXT,
+      state TEXT NOT NULL DEFAULT 'waiting'
+        CHECK (state IN ('waiting', 'resuming', 'resumed', 'denied', 'expired', 'void')),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS deferred_call_state ON deferred_call (state, created_at);
+
+    CREATE TABLE IF NOT EXISTS warm_context (
+      id TEXT PRIMARY KEY,
+      topic_key TEXT NOT NULL,
+      predicted_need TEXT NOT NULL,
+      evidence_md TEXT NOT NULL,
+      sources_json TEXT NOT NULL DEFAULT '[]',
+      source_chat_id INTEGER,
+      loop_id TEXT REFERENCES open_loop (id) ON DELETE SET NULL,
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      consumed_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS warm_context_active ON warm_context (expires_at, created_at);
+
+    CREATE TABLE IF NOT EXISTS proactive_ledger (
+      id TEXT PRIMARY KEY,
+      loop_id TEXT REFERENCES open_loop (id) ON DELETE SET NULL,
+      entity_uri TEXT,
+      change_hash TEXT,
+      action TEXT NOT NULL CHECK (action IN (
+        'silent', 'wait', 'precompute', 'inquire', 'prepare', 'interrupt', 'digest'
+      )),
+      depth TEXT NOT NULL CHECK (depth IN ('D0', 'D1', 'D2', 'D3')),
+      channel TEXT,
+      artifact_ref TEXT,
+      outcome TEXT CHECK (outcome IN (
+        'acted', 'approved', 'edited', 'snoozed', 'dismissed',
+        'resolved_elsewhere', 'ignored', 'hit', 'expired'
+      )),
+      suppress_until INTEGER,
+      tokens_used INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      outcome_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS proactive_ledger_surfaced
+      ON proactive_ledger (entity_uri, change_hash, created_at);
+    CREATE INDEX IF NOT EXISTS proactive_ledger_suppress
+      ON proactive_ledger (entity_uri, suppress_until)
+      WHERE suppress_until IS NOT NULL;
+  `,
 };
 
 let module: typeof import('node:sqlite') | undefined;
@@ -1274,6 +1401,8 @@ export class Ledger {
   readonly mounts: MountStore;
   readonly projects: ProjectStore;
   readonly usage: UsageStore;
+  readonly inbox: EventInboxStore;
+  readonly proactivity: ProactivityStore;
   private depth = 0;
   private committed: (() => void)[] = [];
   private readonly statements = new Map<string, StatementSync>();
@@ -1302,6 +1431,8 @@ export class Ledger {
     this.mounts = new MountStore(this);
     this.projects = new ProjectStore(this);
     this.usage = new UsageStore(this);
+    this.inbox = new EventInboxStore(this);
+    this.proactivity = new ProactivityStore(this);
   }
 
   /** A value from the setting table, or undefined. */

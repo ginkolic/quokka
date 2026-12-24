@@ -17,6 +17,13 @@ import type { ApprovalGate, Operation } from '../approvals/gate.ts';
 import { formatReasonForAssistant } from '../approvals/reason.ts';
 import type { NeedsYouActions } from '../needs-you/actions.ts';
 import type { Ledger } from '../platform/ledger.ts';
+import { pluginDeferredToolName } from '../proactivity/deferred.ts';
+import {
+  MAX_ACTIVE_FOLLOWUPS,
+  MAX_FOLLOWUP_HORIZON_DAYS,
+  MAX_FOLLOWUP_HORIZON_MS,
+} from '../proactivity/loops.ts';
+import type { StillCurrentSpec } from '../proactivity/store.ts';
 import { UserError } from '../shared/errors.ts';
 import type { RepoTasks } from '../tasks/repo-tasks.ts';
 import { resolveRepoSet, type RepoChoice } from '../tasks/repo-set.ts';
@@ -106,8 +113,10 @@ export interface ToolDeps {
   replySignal?: AbortSignal;
   /** Live progress callback for long-running tool calls. */
   onToolProgress?: (toolCallId: string, label: string) => void;
-  /** Someone is in the conversation; false for a routine, whose cards expire unanswered. */
+  /** Someone is in the conversation; false for a routine, whose cards defer or expire unanswered. */
   watched: boolean;
+  /** Present when running an unattended routine check, so deferred cards attach back to it. */
+  routineContext?: { routineId: string; runStartedAt: number; loopId?: string };
   /** True when this turn was triggered by pressing "改一下" on an earlier task proposal. */
   revisingProposal?: boolean;
   /** Main-conversation user message id that triggered this reply (for lossless `recentTurns` slicing). */
@@ -555,7 +564,9 @@ function autoStartCopy(
 
 /**
  * Ask the gate, run `perform` once allowed, and return what the model should know now. When a card
- * is raised, the model hears that it waits; the outcome arrives later as a notice.
+ * is raised, the model hears that it waits; the outcome arrives later as a notice. On unattended
+ * runs (`!deps.watched`), serializable tools pass `defer` so the card persists across restarts
+ * and executes via `DeferredCallManager` once approved without blocking the check lane.
  */
 async function gated(
   deps: ToolDeps,
@@ -566,6 +577,12 @@ async function gated(
    */
   perform: (content?: string, approvalId?: string) => Done | Promise<Done>,
   waitingTarget?: ChatActivityTarget,
+  defer?: {
+    toolName: string;
+    toolArgs: Record<string, unknown>;
+    stillCurrent?: StillCurrentSpec;
+    checkpoint?: Record<string, unknown>;
+  },
 ): Promise<AgentToolResult<unknown>> {
   let markAsked!: (id: string) => void;
   const asked = new Promise<string>((resolve) => (markAsked = resolve));
@@ -576,10 +593,29 @@ async function gated(
     actor: 'assistant',
     intent: deps.intent,
   };
+  const deferSpec =
+    !deps.watched && defer
+      ? {
+          toolName: defer.toolName,
+          toolArgs: defer.toolArgs,
+          checkpoint: {
+            ...(defer.checkpoint ?? {}),
+            intent: deps.intent,
+            what: op.what,
+            where: op.where,
+          },
+          ...(deps.routineContext?.routineId ? { routineId: deps.routineContext.routineId } : {}),
+          ...(deps.routineContext?.runStartedAt === undefined
+            ? {}
+            : { runStartedAt: deps.routineContext.runStartedAt }),
+          ...(deps.routineContext?.loopId ? { loopId: deps.routineContext.loopId } : {}),
+          ...(defer.stillCurrent ? { stillCurrent: defer.stillCurrent } : {}),
+        }
+      : undefined;
   const outcome = deps.gate.request(full, {
     watched: deps.watched,
     signal: deps.signal,
-    onAsk: (id) => markAsked(id),
+    ...(deferSpec ? { defer: deferSpec } : { onAsk: (id) => markAsked(id) }),
   });
   const finish = async (result: Awaited<typeof outcome>) => {
     if (!result.run) return { ran: false as const, reason: result.reason };
@@ -599,6 +635,21 @@ async function gated(
     asked.then((id) => ({ kind: 'asked' as const, id })),
   ]);
   if (first.kind === 'settled') {
+    if (!first.settled.run && first.settled.reason === 'deferred') {
+      const approvalId = first.settled.approvalId!;
+      deps.notice(t('proactivity.deferred.waitingNote', { what: op.what }));
+      return text(
+        `Deferred approval card ${approvalId} raised for "${op.what}" (valid 24 hours; resumes automatically once the user confirms). Do not retry this action in this run; report concisely what you prepared.`,
+        {
+          activity: {
+            status: 'waiting',
+            approvalId,
+            label: op.what,
+            ...(waitingTarget ? { target: waitingTarget } : {}),
+          },
+        },
+      );
+    }
     const result = await finish(first.settled);
     if (result.ran) {
       if (op.proposal && result.taskIds?.[0] && first.settled.run) {
@@ -920,6 +971,18 @@ const routineParams = obj({
         'For checks only: when true, stay quiet in Conversation and unread badges whenever nothing notable changed.',
     }),
   ),
+  stopCondition: opt(
+    str({
+      description:
+        'For checks only: optional plain-language condition under which this check automatically settles and stops.',
+    }),
+  ),
+  expiresAt: opt(
+    str({
+      description:
+        'For checks only: optional ISO 8601 expiration timestamp after which this check automatically stops.',
+    }),
+  ),
   at: opt(str({ description: 'Once, at this local date-time, ISO 8601 with offset.' })),
   daily: opt(str({ description: 'Every day at this local time, HH:MM.' })),
   weekdaysOnly: opt(bool({ description: 'With daily: Monday to Friday only.' })),
@@ -930,6 +993,26 @@ const routineParams = obj({
     }),
   ),
   everyMinutes: opt(int({ description: 'Every so many minutes, at least 15.' })),
+});
+const scheduleFollowupParams = obj({
+  title: str({ description: 'Short Chinese title for this one-off follow-up check.' }),
+  checkText: str({
+    description: 'Read-only check instruction to carry out at the scheduled follow-up time.',
+  }),
+  at: str({
+    description: 'When to run this one-off follow-up (local ISO 8601 with offset, within 7 days).',
+  }),
+  stopCondition: opt(
+    str({
+      description: 'Optional plain-language condition that marks this follow-up settled.',
+    }),
+  ),
+  expiresAt: opt(
+    str({
+      description:
+        'Optional hard expiration timestamp (ISO 8601 with offset, at most 7 days from now).',
+    }),
+  ),
 });
 const routineIdParams = obj({ id: str({ description: 'The routine id, from list_routines.' }) });
 /** A daily schedule from a tool call, checked by `parseSchedule`. */
@@ -951,6 +1034,18 @@ const updateRoutineParams = obj({
     bool({
       description:
         'For checks only: set true to stay quiet when nothing notable changed, or false to always report.',
+    }),
+  ),
+  stopCondition: opt(
+    str({
+      description:
+        'For checks only: optional plain-language stop condition (pass empty string to clear).',
+    }),
+  ),
+  expiresAt: opt(
+    str({
+      description:
+        'For checks only: optional ISO 8601 expiration timestamp (pass empty string to clear).',
     }),
   ),
   at: opt(str({ description: 'New one-off local date-time, ISO 8601 with offset.' })),
@@ -2273,6 +2368,8 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             await actions.markDone(id);
             return { said: t('assistant.notice.done', { title: found.title }) };
           },
+          undefined,
+          { toolName: 'mark_done', toolArgs: { itemId: id, title: found.title } },
         );
       },
     },
@@ -2303,6 +2400,8 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             actions.dismiss(id);
             return { said: t('assistant.notice.dismissed', { title: found.title }) };
           },
+          undefined,
+          { toolName: 'dismiss_item', toolArgs: { itemId: id, title: found.title } },
         );
       },
     },
@@ -2376,7 +2475,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'create_routine',
       label: 'create_routine',
       description:
-        'Set up a reminder or a check. Give exactly one of at, daily (with weekdaysOnly, or daysOfWeek for weekly ones) or everyMinutes. Asks the user first. Only when the user asked.',
+        'Set up a reminder or a check. Give exactly one of at, daily (with weekdaysOnly, or daysOfWeek for weekly ones) or everyMinutes. Checks may also include stopCondition and expiresAt so they settle automatically. Asks the user first. Only when the user asked.',
       parameters: routineParams,
       execute: async (_id, params) => {
         const p = params as {
@@ -2384,6 +2483,8 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           kind: 'reminder' | 'check';
           text: string;
           quietWhenOk?: boolean;
+          stopCondition?: string;
+          expiresAt?: string;
           at?: string;
           daily?: string;
           weekdaysOnly?: boolean;
@@ -2404,6 +2505,15 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         const title = cut(p.title, TITLE_MAX);
         const text = cut(p.text, TEXT_MAX);
         if (!title || !text) throw new Error(t('routine.badInput'));
+        const stopCondition =
+          p.kind === 'check' && p.stopCondition?.trim() ? cut(p.stopCondition, 240) : undefined;
+        let expiresAtMs: number | undefined;
+        if (p.kind === 'check' && p.expiresAt !== undefined && p.expiresAt.trim()) {
+          const parsedExp = Date.parse(p.expiresAt);
+          if (!Number.isFinite(parsedExp) || parsedExp <= Date.now())
+            throw new Error(t('routine.inThePast'));
+          expiresAtMs = parsedExp;
+        }
         const when = describeSchedule(schedule);
         const quietWhenOk = p.kind === 'check' && p.quietWhenOk === true;
         return gated(
@@ -2413,9 +2523,13 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             effect: 'local-write',
             what: t('routine.op.create', { title, when }),
             where: t(p.kind === 'check' ? 'routine.kind.check' : 'routine.kind.reminder'),
-            preview: quietWhenOk
-              ? `${when} · ${t('routines.quietWhenOk')}\n${text}`
-              : `${when}\n${text}`,
+            preview: [
+              quietWhenOk ? `${when} · ${t('routines.quietWhenOk')}` : when,
+              text,
+              ...(stopCondition
+                ? [t('proactivity.loop.stopConditionLine', { condition: stopCondition })]
+                : []),
+            ].join('\n'),
             reversible: true,
             why: t(p.kind === 'check' ? 'routine.why.check' : 'routine.why.reminder'),
             scope: `routine.create:${p.kind}`,
@@ -2427,8 +2541,102 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
               schedule,
               text,
               ...(quietWhenOk ? { quietWhenOk: true } : {}),
+              ...(stopCondition ? { stopCondition } : {}),
+              ...(expiresAtMs === undefined ? {} : { expiresAt: expiresAtMs }),
             });
             return { said: t('routine.notice.created', { title, when }) };
+          },
+          undefined,
+          {
+            toolName: 'create_routine',
+            toolArgs: {
+              title,
+              kind: p.kind,
+              schedule,
+              text,
+              ...(quietWhenOk ? { quietWhenOk: true } : {}),
+              ...(stopCondition ? { stopCondition } : {}),
+              ...(expiresAtMs === undefined ? {} : { expiresAt: expiresAtMs }),
+            },
+          },
+        );
+      },
+    },
+    {
+      name: 'schedule_followup',
+      label: 'schedule_followup',
+      description:
+        'Propose a bounded one-off read-only follow-up check (within 7 days, max 10 active) when current work is waiting on an external event or change. Goes through the approval gate and appears alongside Routines.',
+      parameters: scheduleFollowupParams,
+      execute: async (_id, params) => {
+        const p = params as {
+          title: string;
+          checkText: string;
+          at: string;
+          stopCondition?: string;
+          expiresAt?: string;
+        };
+        const now = Date.now();
+        const title = cut(p.title, TITLE_MAX);
+        const checkText = cut(p.checkText, TEXT_MAX);
+        if (!title || !checkText) throw new Error(t('proactivity.followup.badInput'));
+        const schedule = parseSchedule({ type: 'once', at: p.at });
+        if (schedule.type !== 'once') throw new Error(t('proactivity.followup.badInput'));
+        const atMs = Date.parse(schedule.at);
+        if (!Number.isFinite(atMs) || atMs <= now) throw new Error(t('routine.inThePast'));
+        const maxHorizon = now + MAX_FOLLOWUP_HORIZON_MS;
+        if (atMs > maxHorizon) {
+          throw new Error(
+            t('proactivity.followup.expiresTooFar', { days: MAX_FOLLOWUP_HORIZON_DAYS }),
+          );
+        }
+        let expiresAtMs = Math.min(maxHorizon, atMs + 24 * 60 * 60_000);
+        if (p.expiresAt !== undefined && p.expiresAt.trim()) {
+          const parsedExp = Date.parse(p.expiresAt);
+          if (!Number.isFinite(parsedExp) || parsedExp < atMs)
+            throw new Error(t('proactivity.followup.badInput'));
+          if (parsedExp > maxHorizon) {
+            throw new Error(
+              t('proactivity.followup.expiresTooFar', { days: MAX_FOLLOWUP_HORIZON_DAYS }),
+            );
+          }
+          expiresAtMs = parsedExp;
+        }
+        ledger.proactivity.loops.expireOverdue(now);
+        if (ledger.proactivity.loops.countActiveFollowups() >= MAX_ACTIVE_FOLLOWUPS) {
+          throw new Error(t('proactivity.followup.limitReached', { max: MAX_ACTIVE_FOLLOWUPS }));
+        }
+        const stopCondition = p.stopCondition?.trim() ? cut(p.stopCondition, 240) : undefined;
+        const when = describeSchedule(schedule);
+        return gated(
+          deps,
+          {
+            tool: 'routine.create',
+            effect: 'local-write',
+            what: t('proactivity.followup.opCreate', { title, when }),
+            where: t('routine.kind.check'),
+            preview: [when, checkText].join('\n'),
+            reversible: true,
+            why: t('proactivity.followup.why'),
+            scope: 'routine.create:followup',
+          },
+          () => {
+            ledger.atomic(() => {
+              const created = ledger.routines.create({
+                title,
+                kind: 'check',
+                schedule,
+                text: checkText,
+                quietWhenOk: true,
+                ...(stopCondition ? { stopCondition } : {}),
+                expiresAt: expiresAtMs,
+              });
+              const loop = ledger.proactivity.loops.getByRoutineId(created.id);
+              if (loop) {
+                ledger.proactivity.loops.mergeStateMemory(loop.id, { followup: true });
+              }
+            });
+            return { said: t('proactivity.followup.created', { title, when }) };
           },
         );
       },
@@ -2437,13 +2645,15 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'update_routine',
       label: 'update_routine',
       description:
-        'Update an existing routine: change its schedule (at, daily + weekdaysOnly or daysOfWeek, or everyMinutes), pause or resume it (enabled), or update its title/text (reminders and checks only). Goes through the approval gate. Only when the user asked.',
+        'Update an existing routine: change its schedule (at, daily + weekdaysOnly or daysOfWeek, or everyMinutes), pause or resume it (enabled), update stopCondition/expiresAt (checks only), or update its title/text (reminders and checks only). Goes through the approval gate. Only when the user asked.',
       parameters: updateRoutineParams,
       execute: async (_id, params) => {
         const p = params as {
           id: string;
           enabled?: boolean;
           quietWhenOk?: boolean;
+          stopCondition?: string;
+          expiresAt?: string;
           at?: string;
           daily?: string;
           weekdaysOnly?: boolean;
@@ -2472,18 +2682,41 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         if (p.enabled === true && !schedule) assertCanResume(routine.schedule);
         if (routine.kind === 'brief' && (p.title !== undefined || p.text !== undefined))
           throw new Error(t('routine.briefFixedContent'));
-        if (routine.kind !== 'check' && p.quietWhenOk !== undefined)
+        if (
+          routine.kind !== 'check' &&
+          (p.quietWhenOk !== undefined ||
+            p.stopCondition !== undefined ||
+            p.expiresAt !== undefined)
+        )
           throw new Error(t('api.badBody'));
         const title = p.title === undefined ? undefined : cut(p.title, TITLE_MAX);
         const text = p.text === undefined ? undefined : cut(p.text, TEXT_MAX);
         if ((p.title !== undefined && !title) || (p.text !== undefined && !text))
           throw new Error(t('routine.badInput'));
+        let expiresAtMs: number | null | undefined;
+        if (p.expiresAt !== undefined) {
+          if (!p.expiresAt.trim()) {
+            expiresAtMs = null;
+          } else {
+            const parsedExp = Date.parse(p.expiresAt);
+            if (!Number.isFinite(parsedExp)) throw new Error(t('api.badBody'));
+            expiresAtMs = parsedExp;
+          }
+        }
+        const stopCondition =
+          p.stopCondition === undefined
+            ? undefined
+            : p.stopCondition.trim()
+              ? cut(p.stopCondition, 240)
+              : null;
         if (
           p.enabled === undefined &&
           p.quietWhenOk === undefined &&
           schedule === undefined &&
           title === undefined &&
-          text === undefined
+          text === undefined &&
+          stopCondition === undefined &&
+          expiresAtMs === undefined
         )
           throw new Error(t('routine.noChanges'));
 
@@ -2495,6 +2728,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           changes.push(t(p.quietWhenOk ? 'routine.quiet.stateOn' : 'routine.quiet.stateOff'));
         if (title !== undefined) changes.push(title);
         if (text !== undefined) changes.push(text);
+        if (stopCondition !== undefined && stopCondition !== null) changes.push(stopCondition);
         const kindLabel = t(
           routine.kind === 'brief'
             ? 'routine.kind.brief'
@@ -2522,6 +2756,8 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                 ...(schedule ? { schedule } : {}),
                 ...(title === undefined ? {} : { title }),
                 ...(text === undefined ? {} : { text }),
+                ...(stopCondition === undefined ? {} : { stopCondition }),
+                ...(expiresAtMs === undefined ? {} : { expiresAt: expiresAtMs }),
               });
               if (next?.kind === 'brief' && next.confirmed)
                 ledger.needsYou.remove(BRIEF_CONFIRM_ID);
@@ -2529,6 +2765,18 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             });
             if (!updated) throw new UserError(t('routine.notFound'));
             return { said: t('routine.notice.updated', { title: updated.title }) };
+          },
+          undefined,
+          {
+            toolName: 'update_routine',
+            toolArgs: {
+              id,
+              ...(p.enabled === undefined ? {} : { enabled: p.enabled }),
+              ...(p.quietWhenOk === undefined ? {} : { quietWhenOk: p.quietWhenOk }),
+              ...(schedule ? { schedule } : {}),
+              ...(title === undefined ? {} : { title }),
+              ...(text === undefined ? {} : { text }),
+            },
           },
         );
       },
@@ -3074,8 +3322,15 @@ function pluginTool(deps: ToolDeps, plugin: string, tool: PluginTool): AgentTool
       if (!plan.op.tool.startsWith(`${plugin}.`))
         throw new Error(`plugin ${plugin}: ${plan.op.tool} is not its own`);
       if (!('read' in plan))
-        return gated(deps, plan.op, (content) =>
-          deps.plugins.guard(plugin, () => plan.run(content)),
+        return gated(
+          deps,
+          plan.op,
+          (content) => deps.plugins.guard(plugin, () => plan.run(content)),
+          undefined,
+          {
+            toolName: pluginDeferredToolName(plugin, tool.name),
+            toolArgs: (params ?? {}) as Record<string, unknown>,
+          },
         );
       const outcome = await deps.gate.request(
         {
@@ -3221,6 +3476,8 @@ export function runningActivity(
       return t('assistant.actRunning.readRoutineReport');
     case 'create_routine':
       return t('assistant.actRunning.createRoutine', { title: str(args['title']) });
+    case 'schedule_followup':
+      return t('assistant.actRunning.scheduleFollowup', { title: str(args['title']) });
     case 'update_routine': {
       const routine = typeof args['id'] === 'string' ? ledger.routines.get(args['id']) : undefined;
       return t('assistant.actRunning.updateRoutine', {
@@ -3385,6 +3642,11 @@ export function activity(
       return { tool: name, label: t('assistant.act.readRoutineReport') };
     case 'create_routine':
       return { tool: name, label: t('assistant.act.createRoutine', { title: str(args['title']) }) };
+    case 'schedule_followup':
+      return {
+        tool: name,
+        label: t('assistant.act.scheduleFollowup', { title: str(args['title']) }),
+      };
     case 'update_routine': {
       const routine = typeof args['id'] === 'string' ? ledger.routines.get(args['id']) : undefined;
       return {

@@ -41,13 +41,28 @@ export class RoutineControl {
     const enabled = change['enabled'];
     const quietWhenOk = change['quietWhenOk'];
     const confirmed = change['confirmed'];
+    const stopCondition = change['stopCondition'];
+    const rawExpiresAt = change['expiresAt'];
     if (
       (enabled !== undefined && typeof enabled !== 'boolean') ||
       (quietWhenOk !== undefined &&
         (typeof quietWhenOk !== 'boolean' || routine.kind !== 'check')) ||
-      (confirmed !== undefined && confirmed !== true)
+      (confirmed !== undefined && confirmed !== true) ||
+      (stopCondition !== undefined &&
+        (typeof stopCondition !== 'string' || routine.kind !== 'check')) ||
+      (rawExpiresAt !== undefined && (typeof rawExpiresAt !== 'string' || routine.kind !== 'check'))
     )
       throw new UserError(t('api.badBody'));
+    let expiresAtMs: number | null | undefined;
+    if (rawExpiresAt !== undefined) {
+      if (rawExpiresAt.trim() === '') {
+        expiresAtMs = null;
+      } else {
+        const parsed = Date.parse(rawExpiresAt);
+        if (!Number.isFinite(parsed)) throw new UserError(t('api.badBody'));
+        expiresAtMs = parsed;
+      }
+    }
     const schedule =
       change['schedule'] === undefined ? undefined : parseSchedule(change['schedule']);
     if (schedule?.type === 'once' && Date.parse(schedule.at) <= Date.now())
@@ -60,6 +75,8 @@ export class RoutineControl {
         ...(quietWhenOk === undefined ? {} : { quietWhenOk }),
         ...(schedule ? { schedule } : {}),
         ...(confirmed === true ? { confirmed: true } : {}),
+        ...(stopCondition === undefined ? {} : { stopCondition }),
+        ...(expiresAtMs === undefined ? {} : { expiresAt: expiresAtMs }),
       })!;
       if (updated.kind === 'brief' && updated.confirmed)
         this.ledger.needsYou.remove(BRIEF_CONFIRM_ID);

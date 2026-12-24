@@ -32,12 +32,28 @@ import {
   type TaskProposalRow,
 } from '../assistant/proposal.ts';
 import type { AuditDecider, Ledger } from '../platform/ledger.ts';
+import type { StillCurrentSpec } from '../proactivity/store.ts';
 import { ENDED } from '../tasks/store.ts';
 import { isFailedJudgement, type ApprovalJudge } from './judge.ts';
 import { classifyAskReason, isApprovalMode, isApprovalReasonCode } from './reason.ts';
 import { deriveUndoSpec, type AuditUndoSpec } from './undo.ts';
 
 export type ApprovalMode = 'ask' | 'auto' | 'full';
+
+/** Default expiry window for unattended deferred approval cards (24 hours, ARCHITECTURE 10). */
+export const DEFAULT_DEFERRED_EXPIRE_MS = 24 * 60 * 60_000;
+
+export interface DeferredRequestSpec {
+  loopId?: string;
+  routineId?: string;
+  runStartedAt?: number;
+  toolName: string;
+  toolArgs: Record<string, unknown>;
+  checkpoint: Record<string, unknown>;
+  stillCurrent?: StillCurrentSpec;
+  /** Override default 24h deferred expiry window in ms. */
+  ttlMs?: number;
+}
 
 /** What a worker or product tool asks to do: one prepared operation that runs exactly as shown. */
 export interface Operation {
@@ -129,6 +145,12 @@ export interface RequestOptions {
   signal?: AbortSignal;
   /** Called once the card is raised, so the task can say it needs the user. */
   onAsk?: (approvalId: string) => void;
+  /**
+   * When set on an unattended run (`!watched`), persists a durable `deferred_call` checkpoint
+   * alongside the approval card and returns `{ run: false, reason: 'deferred', approvalId }`
+   * immediately without blocking in memory.
+   */
+  defer?: DeferredRequestSpec;
 }
 
 export type Outcome =
@@ -142,8 +164,8 @@ export type Outcome =
     }
   | {
       run: false;
-      /** blocked by a rule, denied, revised (task proposal), expired, void (changed before running), or cancelled. */
-      reason: 'blocked' | 'denied' | 'revised' | 'expired' | 'void' | 'cancelled';
+      /** blocked by a rule, denied, revised (task proposal), expired, void (changed before running), cancelled, or deferred (persisted unattended card). */
+      reason: 'blocked' | 'denied' | 'revised' | 'expired' | 'void' | 'cancelled' | 'deferred';
       auditId?: number;
       approvalId?: string;
       /** User's revision feedback when `reason === 'revised'`. */
@@ -272,7 +294,7 @@ function parseReplyTo(raw: string | null): ApprovalReplyTo | undefined {
   }
 }
 
-function toApproval(row: Row, proposal?: TaskProposal): Approval {
+function toApproval(row: Row, proposal?: TaskProposal, deferred?: boolean): Approval {
   const floor = row.confirm_floor === 1;
   const onceOnly = row.once_only === 1;
   const replyTo = parseReplyTo(row.reply_to);
@@ -307,6 +329,7 @@ function toApproval(row: Row, proposal?: TaskProposal): Approval {
     ...(row.edited_content === null ? {} : { edited: true }),
     ...(proposal ? { proposal } : {}),
     ...(replyTo ? { replyTo } : {}),
+    ...(deferred ? { deferred: true } : {}),
   };
 }
 
@@ -314,6 +337,8 @@ export interface GateOptions {
   blockRules?: BlockRule[];
   /** How long a card in an unwatched task waits before it expires. */
   expireMs?: number;
+  /** Default TTL for durable deferred unattended approval cards (default 24h). */
+  deferredExpireMs?: number;
   /** The approval model for Auto; without one, Auto cannot be picked and counts as Ask. */
   judge?: ApprovalJudge;
 }
@@ -324,18 +349,52 @@ export class ApprovalGate {
   private readonly ledger: Ledger;
   private readonly blockRules: BlockRule[];
   private readonly expireMs: number;
+  private readonly deferredExpireMs: number;
   private readonly judge: ApprovalJudge | undefined;
   /** Requests waiting on a card, by approval id. */
   private readonly waiting = new Map<string, (settled: Settled) => void>();
   /** Post-decision settlement work for task proposals (creating task / forwarding revision). */
   private readonly settling = new Map<string, Promise<void>>();
+  /** Active expiry timers for durable deferred cards (cleared on settle or daemon stop). */
+  private readonly deferredTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(ledger: Ledger, options: GateOptions = {}) {
     this.ledger = ledger;
     this.blockRules = options.blockRules ?? [];
     this.expireMs = options.expireMs ?? 15 * 60_000;
+    this.deferredExpireMs = options.deferredExpireMs ?? DEFAULT_DEFERRED_EXPIRE_MS;
     this.judge = options.judge;
     this.voidLeftovers();
+  }
+
+  /** Clear background expiry timers for durable deferred cards on daemon shutdown. */
+  closeTimers(): void {
+    for (const timer of this.deferredTimers.values()) clearTimeout(timer);
+    this.deferredTimers.clear();
+  }
+
+  private armDeferredExpiry(id: string, delayMs: number): void {
+    const existing = this.deferredTimers.get(id);
+    if (existing) clearTimeout(existing);
+    // Cap setTimeout to Node's 32-bit signed max (~24.8 days) and re-arm if longer.
+    const MAX_TIMEOUT_MS = 2_147_483_647;
+    const bounded = Math.max(1, Math.min(delayMs, MAX_TIMEOUT_MS));
+    const timer = setTimeout(() => {
+      this.deferredTimers.delete(id);
+      const row = this.row(id);
+      if (!row || row.state !== 'waiting') return;
+      if (row.expires_at !== null && row.expires_at > Date.now()) {
+        this.armDeferredExpiry(id, row.expires_at - Date.now());
+        return;
+      }
+      this.expire(id);
+    }, bounded);
+    timer.unref?.();
+    this.deferredTimers.set(id, timer);
+  }
+
+  private toPublicApproval(row: Row): Approval {
+    return toApproval(row, this.proposal(row.id), this.ledger.proactivity.deferred.has(row.id));
   }
 
   /**
@@ -814,9 +873,16 @@ export class ApprovalGate {
 
     const id = randomUUID();
     const now = Date.now();
-    const expiresAt = options.watched ? null : now + this.expireMs;
+    const defer = !options.watched ? options.defer : undefined;
+    const expiresAt = defer
+      ? now + Math.max(1, defer.ttlMs ?? this.deferredExpireMs)
+      : options.watched
+        ? null
+        : now + this.expireMs;
     const replyTo = normalizeReplyTo(op.replyTo);
-    const settled = new Promise<Settled>((resolve) => this.waiting.set(id, resolve));
+    const settled = defer
+      ? undefined
+      : new Promise<Settled>((resolve) => this.waiting.set(id, resolve));
     this.ledger.atomic(() => {
       this.ledger.db
         .prepare(
@@ -916,7 +982,43 @@ export class ApprovalGate {
           now,
         );
       }
-      const proposal = this.proposal(id);
+      if (defer) {
+        this.ledger.proactivity.deferred.insert({
+          approvalId: id,
+          ...(defer.loopId ? { loopId: defer.loopId } : {}),
+          ...(defer.routineId ? { routineId: defer.routineId } : {}),
+          ...(defer.runStartedAt === undefined ? {} : { runStartedAt: defer.runStartedAt }),
+          actor: op.actor,
+          toolName: defer.toolName,
+          toolArgs: defer.toolArgs,
+          sessionCheckpoint: defer.checkpoint,
+          ...(defer.stillCurrent ? { stillCurrent: defer.stillCurrent } : {}),
+          now,
+        });
+        if (defer.loopId) {
+          const loop = this.ledger.proactivity.loops.get(defer.loopId);
+          if (loop) {
+            this.ledger.proactivity.loops.update(
+              loop.id,
+              {
+                status: 'waiting_deferred',
+                stateMemory: { ...loop.stateMemory, deferredApprovalId: id },
+              },
+              now,
+            );
+          }
+        }
+        this.ledger.proactivity.telemetry.record({
+          ...(defer.loopId ? { loopId: defer.loopId } : {}),
+          ...(defer.stillCurrent?.kind === 'entity_fingerprint'
+            ? { entityUri: defer.stillCurrent.entityUri }
+            : {}),
+          action: 'prepare',
+          depth: 'D2',
+          artifactRef: id,
+          now,
+        });
+      }
       this.ledger.needsYou.put(
         {
           id: `approval:${id}`,
@@ -932,17 +1034,21 @@ export class ApprovalGate {
         now,
       );
       this.ledger.events.append(
-        { type: 'approval.updated', approval: toApproval(row, proposal) },
+        { type: 'approval.updated', approval: this.toPublicApproval(row) },
         now,
       );
     });
 
     options.onAsk?.(id);
+    if (defer) {
+      if (expiresAt !== null) this.armDeferredExpiry(id, expiresAt - now);
+      return { run: false, reason: 'deferred', approvalId: id };
+    }
     const timer =
       expiresAt === null ? undefined : setTimeout(() => this.expire(id), expiresAt - now);
     const abort = () => this.close(id, 'void', 'cancelled');
     options.signal?.addEventListener('abort', abort, { once: true });
-    const { row, auditId, feedback } = await settled;
+    const { row, auditId, feedback } = await settled!;
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', abort);
 
@@ -1035,7 +1141,7 @@ export class ApprovalGate {
       if (update.state === 'void') {
         this.ledger.audit.setProposalOutcomeByApproval(approvalId, 'void');
       }
-      const approval = toApproval(row, this.proposal(approvalId));
+      const approval = this.toPublicApproval(row);
       this.ledger.events.append({ type: 'approval.updated', approval }, now);
       return approval;
     });
@@ -1070,7 +1176,7 @@ export class ApprovalGate {
       if (feedback.length > FEEDBACK_MAX)
         throw new ApprovalError(400, t('taskProposal.feedbackTooLong', { max: FEEDBACK_MAX }));
       const closed = this.close(id, 'void', 'user', 'revise', undefined, feedback)!;
-      return toApproval(closed, this.proposal(id));
+      return this.toPublicApproval(closed);
     }
     if (rawFeedback !== undefined) throw new ApprovalError(400, t('approval.badAnswer'));
     if ((row.confirm_floor === 1 || hasProposal) && (answer === 'task' || answer === 'always'))
@@ -1096,7 +1202,7 @@ export class ApprovalGate {
       answer,
       edited,
     )!;
-    return toApproval(closed, this.proposal(id));
+    return this.toPublicApproval(closed);
   }
 
   /**
@@ -1143,7 +1249,7 @@ export class ApprovalGate {
 
   read(id: string): Approval | undefined {
     const row = this.row(id);
-    return row && toApproval(row, this.proposal(id));
+    return row && this.toPublicApproval(row);
   }
 
   /** Waiting cards, oldest first. */
@@ -1152,7 +1258,7 @@ export class ApprovalGate {
       this.ledger.db
         .prepare("SELECT * FROM approval WHERE state = 'waiting' ORDER BY created_at, id")
         .all() as unknown as Row[]
-    ).map((row) => toApproval(row, this.proposal(row.id)));
+    ).map((row) => this.toPublicApproval(row));
   }
 
   /** Recent approval/denial history for a task (newest up to `limit`, returned chronologically). */
@@ -1362,12 +1468,33 @@ export class ApprovalGate {
             .run(nextProposalState, feedback ?? null, now, id);
         }
       }
+      const timer = this.deferredTimers.get(id);
+      if (timer) {
+        clearTimeout(timer);
+        this.deferredTimers.delete(id);
+      }
       this.ledger.needsYou.remove(`approval:${id}`, now);
       const row = this.row(id)!;
       this.ledger.events.append(
-        { type: 'approval.updated', approval: toApproval(row, this.proposal(id)) },
+        { type: 'approval.updated', approval: this.toPublicApproval(row) },
         now,
       );
+      if (this.ledger.proactivity.deferred.hasWaiting(id)) {
+        this.ledger.inbox.enqueue({
+          kind: 'approval_resolved',
+          trustLevel: 'first_party',
+          dedupeKey: `approval:${id}`,
+          payload: {
+            approvalId: id,
+            state,
+            answer: answer ?? null,
+            decidedBy,
+            auditId,
+            editedContent: content ?? null,
+          },
+          now,
+        });
+      }
       const resolve = this.waiting.get(id);
       this.waiting.delete(id);
       if (resolve)
@@ -1379,7 +1506,7 @@ export class ApprovalGate {
   }
 
   /** Approved, but the world changed before it ran: nothing runs, and a new card replaces it. */
-  private voidApproved(id: string, auditId: number): void {
+  voidApproved(id: string, auditId: number): void {
     const now = Date.now();
     this.ledger.atomic(() => {
       this.ledger.db
@@ -1401,17 +1528,40 @@ export class ApprovalGate {
       }
       this.ledger.audit.settle(auditId, 'failed', t('approval.voided'), now);
       this.ledger.events.append(
-        { type: 'approval.updated', approval: toApproval(this.row(id)!, this.proposal(id)) },
+        { type: 'approval.updated', approval: this.toPublicApproval(this.row(id)!) },
         now,
       );
     });
   }
 
-  /** Cards left from before a restart: the request that raised them is gone. */
+  /**
+   * Reconcile cards left waiting from before a restart:
+   * - Ephemeral in-memory cards have no waiting caller anymore and are voided immediately.
+   * - Durable `deferred_call` cards survive restarts: unexpired ones stay waiting with re-armed
+   *   expiry timers; overdue ones expire fail-closed.
+   * - Any `deferred_call` caught mid-execution (`resuming`) fails closed to `void` so an action
+   *   with unknown outcome is never silently re-run.
+   */
   private voidLeftovers(): void {
-    const ids = this.ledger.db
-      .prepare("SELECT id FROM approval WHERE state = 'waiting'")
-      .all() as unknown as { id: string }[];
-    for (const { id } of ids) this.close(id, 'void', 'restart');
+    const now = Date.now();
+    for (const stuck of this.ledger.proactivity.deferred.listByState('resuming')) {
+      this.ledger.proactivity.deferred.setState(stuck.approvalId, 'void', now);
+    }
+    const rows = this.ledger.db
+      .prepare("SELECT id, expires_at FROM approval WHERE state = 'waiting'")
+      .all() as unknown as { id: string; expires_at: number | null }[];
+    for (const { id, expires_at } of rows) {
+      if (!this.ledger.proactivity.deferred.hasWaiting(id)) {
+        this.close(id, 'void', 'restart');
+        continue;
+      }
+      if (expires_at !== null && expires_at <= now) {
+        this.close(id, 'expired', 'timeout');
+        continue;
+      }
+      if (expires_at !== null) {
+        this.armDeferredExpiry(id, expires_at - now);
+      }
+    }
   }
 }

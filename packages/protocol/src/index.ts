@@ -164,6 +164,9 @@ export type PluginConfigChange = Schemas['PluginConfigChange'];
 export type PluginSetup = Schemas['PluginSetup'];
 export type NewCustomMcpPlugin = Schemas['NewCustomMcpPlugin'];
 export type PairResult = Schemas['PairResult'];
+export type OpenLoopStatus = Schemas['OpenLoopStatus'];
+export type OpenLoopView = Schemas['OpenLoopView'];
+export type WarmContextItem = Schemas['WarmContextItem'];
 export type Event = Schemas['Event'];
 export type EventData = Schemas['EventData'];
 

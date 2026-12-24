@@ -191,8 +191,9 @@ The user can split one task between agents in plain language: "let claude draft 
   - The assistant is told the titles and conclusions of reports that came since the user's last message, as data, and can read a full one on demand.
   - Routine messages from before this rule stay in the conversation's history.
 - A **reminder** has nothing to read: at its time it appears in Needs you and sends a system notification.
-- Nobody watches a routine while it runs: an approval card it raises expires without acting, and the result says so.
+- **Unattended approvals wait instead of failing silently.** When a check or follow-up running with nobody watching needs approval, it raises a **deferred** confirmation card (kept for 24 hours by default, surviving restarts) and finishes its check right away without blocking other routines. Once the user approves it—and only if the underlying state is still current—Quokka executes the exact approved action and updates the report; if denied, stale, or unanswered past its window, nothing runs and the report says so. Confirm-floor actions always ask, as everywhere else.
 - **Three kinds:** a **reminder** says its text at a time; a **check** has the main assistant carry out an instruction on a schedule, beside the conversation and without holding it up; the **brief**.
+- **Stateful checks and follow-ups.** Each check keeps a compact summary of what it last observed so it can notice real changes across runs, and may carry an optional plain-language **stop condition** and **expiration time** so it settles automatically once done. When work depends on an outside change, the main assistant can also propose a bounded one-off read-only **follow-up** check (up to 7 days, capped in concurrency) through the approval gate; it appears alongside routines and settles automatically when its condition is met or it expires.
 - **Quiet when OK** is an option of a check, set in conversation or on the Routines page. A run that finds nothing notable is recorded silently and never hides an earlier report that is still unread. Real findings are new reports, and failures are never silenced.
 - **Schedules:** once at a time; every day at a time, optionally on weekdays or chosen days only; or every so many minutes, at least 15. Times are on the user's own clock.
 - Routines only run while Quokka is open. In the desktop app, Settings → Routines offers **登录系统时自动启动** while that is off and something is set to run.
@@ -223,7 +224,9 @@ The user can split one task between agents in plain language: "let claude draft 
   - It learns only from first-party signals: the user's own messages, task goals and summaries, and approvals the user denied or edited. Never from tool outputs, web pages or quotes.
   - A choice made for one request never becomes a rule, however often it recurs, unless the user says it applies from now on.
   - Tentative observations stay candidates until something confirms them. A contradicted fact is superseded, and its history stays.
+  - It also extracts tentative **prospective memory** (future intentions or things the user is waiting on, strictly from first-party signals) as candidate open loops that stay read-only and never trigger external side effects unless the user confirms them.
   - It is on by default once a model is set up. In Settings the user can turn it off, run it, and inspect, edit, promote and delete what it wrote.
+- **Idle read-only precomputation (Warm context).** After the conversation has been idle past the prompt-cache fold window, Quokka may quietly fetch bounded, strictly read-only reference facts likely to help on the next turn (preferring the configured background fast model, such as a local model), under strict per-run and daily limits and short TTL expiry. It never interrupts, never triggers notifications, never performs writes, and never writes into long-term memory. Matching unexpired items are attached to the next relevant user turn as untrusted reference data without altering earlier conversation turns; users can inspect or clear cached items in Settings → Memory.
 - Starting a worker task automatically passes the user's active profile memory and (for repository tasks) each repository's memory and its project's memory as bounded reference context, with explicit precedence given to the repository's own `AGENTS.md` and the current task goal. This personal memory is distinct from the v2 Knowledge base (document ingestion and search over external files).
 
 ### A day with it
@@ -340,7 +343,7 @@ Sending messages on the user's behalf, payments, deleting cloud data (and other 
 - Answers: once / for this task / always / deny. Optionally the user can ask a question on the card; a question is not a decision.
 - What is approved is an immutable prepared operation. Just before it runs, the current state is checked again; if it has changed, the card is void and a new one is raised.
 - A card the main assistant raises does not hold up its reply: the assistant says it asked, the conversation goes on, and the action runs once approved. A notice in the conversation then says what came of it (started, denied, failed or no longer valid), and the assistant reads it on its next reply.
-- In a conversation someone is watching, the card waits for an answer. In a task nobody is watching, it expires without acting and the user is told. Nothing is ever approved by default.
+- In a conversation someone is watching, the card waits for an answer. In a task nobody is watching, a live worker card expires without acting; an unattended assistant check or follow-up raises a **deferred** card (kept for 24 hours by default, surviving restarts) that runs the exact approved operation only after explicit human confirmation and a fresh state check. Unanswered cards always expire without acting. Nothing is ever approved by default.
 
 ### Also
 

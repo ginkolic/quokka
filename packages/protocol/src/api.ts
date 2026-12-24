@@ -542,6 +542,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/proactivity/loops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Active, candidate, and recently settled prospective open loops. */
+        get: operations["ProactivityApi_listLoops"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proactivity/loops/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Archive (cancel) an open loop so it no longer runs or surfaces. */
+        delete: operations["ProactivityApi_archiveLoop"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proactivity/loops/{id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Confirm a Dreaming-inferred candidate open loop into active tracking. */
+        post: operations["ProactivityApi_confirmLoop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proactivity/warm-context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Non-expired idle precomputed read-only warm context capsules. */
+        get: operations["ProactivityApi_listWarmContext"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proactivity/warm-context/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Immediately delete one precomputed warm context capsule. */
+        delete: operations["ProactivityApi_removeWarmContext"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/routines": {
         parameters: {
             query?: never;
@@ -1520,6 +1605,8 @@ export interface components {
             proposal?: components["schemas"]["TaskProposal"];
             /** @description The external comment or message this approval replies to, when applicable. */
             replyTo?: components["schemas"]["ApprovalReplyTo"];
+            /** @description True when this card belongs to a suspended unattended run that resumes automatically upon decision. */
+            deferred?: boolean;
         };
         /** @enum {string} */
         ApprovalAnswer: "once" | "task" | "always" | "deny" | "revise";
@@ -2403,6 +2490,32 @@ export interface components {
          * @enum {string}
          */
         NextActionExecutor: "worker" | "tool";
+        /**
+         * @description Lifecycle status of a prospective open loop in the proactivity kernel.
+         * @enum {string}
+         */
+        OpenLoopStatus: "candidate" | "active" | "waiting_deferred" | "dormant" | "settled" | "archived";
+        /** @description Prospective memory / watch loop visible for inspection and management. */
+        OpenLoopView: {
+            id: string;
+            /** @enum {string} */
+            provenance: "explicit" | "inferred";
+            status: components["schemas"]["OpenLoopStatus"];
+            title: string;
+            intent: string;
+            /** @enum {string} */
+            autonomyCeiling: "D0" | "D1" | "D2" | "D3";
+            stopCondition?: string;
+            lastStateSummary?: string;
+            routineId?: string;
+            taskId?: string;
+            /** Format: date-time */
+            nextEvalAt?: string;
+            /** Format: date-time */
+            expiresAt?: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
         /** @description Optional choice of remote connection when opening a pairing. */
         OpenPairingRequest: {
             /** @enum {string} */
@@ -2630,6 +2743,15 @@ export interface components {
              * @description When the current run started, while `running` is true.
              */
             runningSince?: string;
+            /** @description Optional plain-language condition under which this check automatically settles and stops. */
+            stopCondition?: string;
+            /**
+             * Format: date-time
+             * @description Optional hard expiration timestamp after which this check archives itself.
+             */
+            expiresAt?: string;
+            /** @description Compact summary of the last observed world state (updated even on quiet runs). */
+            lastStateSummary?: string;
             /** Format: date-time */
             createdAt: string;
         };
@@ -2641,6 +2763,13 @@ export interface components {
             quietWhenOk?: boolean;
             /** @description Keep the brief's time as it is. */
             confirmed?: boolean;
+            /** @description Optional plain-language stop condition for a check routine. */
+            stopCondition?: string;
+            /**
+             * Format: date-time
+             * @description Optional expiration timestamp for a check routine.
+             */
+            expiresAt?: string;
         };
         /** @enum {string} */
         RoutineKind: "brief" | "reminder" | "check";
@@ -3502,6 +3631,20 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             usage: components["schemas"]["TokenUsage"];
+        };
+        /** @description One TTL-bounded read-only reference capsule precomputed while the user was idle. */
+        WarmContextItem: {
+            id: string;
+            topicKey: string;
+            predictedNeed: string;
+            evidenceSummary: string;
+            sources: string[];
+            /** Format: int32 */
+            hitCount: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            expiresAt: string;
         };
         /** @description One native approval mode offered by an external worker runtime. */
         WorkerApprovalModeChoice: {
@@ -5262,6 +5405,243 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PairResult"];
                 };
+            };
+            /** @description The server could not understand the request due to invalid syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Access is unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server cannot find the requested resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state of the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Client error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    ProactivityApi_listLoops: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenLoopView"][];
+                };
+            };
+        };
+    };
+    ProactivityApi_archiveLoop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description There is no content to send for this request, but the headers may be useful. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The server could not understand the request due to invalid syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Access is unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server cannot find the requested resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state of the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Client error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    ProactivityApi_confirmLoop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenLoopView"];
+                };
+            };
+            /** @description The server could not understand the request due to invalid syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Access is unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server cannot find the requested resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state of the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Client error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    ProactivityApi_listWarmContext: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The request has succeeded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WarmContextItem"][];
+                };
+            };
+        };
+    };
+    ProactivityApi_removeWarmContext: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description There is no content to send for this request, but the headers may be useful. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description The server could not understand the request due to invalid syntax. */
             400: {

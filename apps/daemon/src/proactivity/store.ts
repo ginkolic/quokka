@@ -1,0 +1,1144 @@
+// SQLite persistence stores for the Proactivity Kernel (Migration 51, ARCHITECTURE 10):
+// - ObservationSnapshotStore: L0 deterministic fingerprint baselines (`observation_snapshot`)
+// - OpenLoopStore: unified prospective memory & stateful check/watch machine (`open_loop`)
+// - DeferredCallStore: durable suspend-and-resume checkpoints (`deferred_call`)
+// - WarmContextStore: TTL-bounded idle read-only evidence capsules (`warm_context`)
+// - ProactiveLedgerStore: surfaced dedupe, decaying suppression, and telemetry (`proactive_ledger`)
+import { randomUUID } from 'node:crypto';
+import type { OpenLoopStatus, OpenLoopView, WarmContextItem } from '@quokka/protocol';
+import type { Ledger } from '../platform/ledger.ts';
+
+export type ObserverKind = 'tool_diff' | 'plugin_source' | 'ledger';
+export type OpenLoopProvenance = 'explicit' | 'inferred';
+export type AutonomyDepth = 'D0' | 'D1' | 'D2' | 'D3';
+export type DeferredCallState = 'waiting' | 'resuming' | 'resumed' | 'denied' | 'expired' | 'void';
+export type ProactiveAction =
+  'silent' | 'wait' | 'precompute' | 'inquire' | 'prepare' | 'interrupt' | 'digest';
+export type ProactiveOutcome =
+  | 'acted'
+  | 'approved'
+  | 'edited'
+  | 'snoozed'
+  | 'dismissed'
+  | 'resolved_elsewhere'
+  | 'ignored'
+  | 'hit'
+  | 'expired';
+
+export interface ObservationSnapshot {
+  entityUri: string;
+  observerKind: ObserverKind;
+  fingerprint: string;
+  stateJson: string;
+  observedAt: number;
+  changedAt: number;
+}
+
+export interface ActivationCue {
+  entityUri: string;
+  kind: 'tool_diff' | 'timer' | 'event';
+  toolName?: string;
+  args?: Record<string, unknown>;
+  cadenceMs?: number;
+}
+
+export interface StopCondition {
+  kind: 'natural_language' | 'expression';
+  summary: string;
+  expression?: string;
+  resolutionEvidence?: string;
+}
+
+export interface OpenLoopStateMemory {
+  lastStateSummary?: string;
+  lastSurfacedHash?: string;
+  deferredApprovalId?: string;
+  followup?: boolean;
+  notes?: string[];
+}
+
+export interface OpenLoopRecord {
+  id: string;
+  provenance: OpenLoopProvenance;
+  status: OpenLoopStatus;
+  title: string;
+  intent: string;
+  autonomyCeiling: AutonomyDepth;
+  activationCues: ActivationCue[];
+  stopCondition?: StopCondition;
+  stateMemory: OpenLoopStateMemory;
+  legacyRoutineId?: string;
+  taskId?: string;
+  nextEvalAt?: number;
+  expiresAt?: number;
+  createdAt: number;
+  updatedAt: number;
+  settledAt?: number;
+  settledReason?: string;
+}
+
+export type StillCurrentSpec =
+  | { kind: 'entity_fingerprint'; entityUri: string; expected: string }
+  | { kind: 'push_fingerprint'; taskId: string }
+  | { kind: 'none' };
+
+export interface DeferredCallRecord {
+  approvalId: string;
+  loopId?: string;
+  routineId?: string;
+  runStartedAt?: number;
+  actor: string;
+  toolName: string;
+  toolArgs: Record<string, unknown>;
+  sessionCheckpoint: Record<string, unknown>;
+  stillCurrent?: StillCurrentSpec;
+  state: DeferredCallState;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WarmContextRecord {
+  id: string;
+  topicKey: string;
+  predictedNeed: string;
+  evidenceMd: string;
+  sources: string[];
+  sourceChatId?: number;
+  loopId?: string;
+  hitCount: number;
+  createdAt: number;
+  expiresAt: number;
+  consumedAt?: number;
+}
+
+export interface ProactiveLedgerRecord {
+  id: string;
+  loopId?: string;
+  entityUri?: string;
+  changeHash?: string;
+  action: ProactiveAction;
+  depth: AutonomyDepth;
+  channel?: string;
+  artifactRef?: string;
+  outcome?: ProactiveOutcome;
+  suppressUntil?: number;
+  tokensUsed: number;
+  createdAt: number;
+  outcomeAt?: number;
+}
+
+export const WARM_CONTEXT_TTL_MS = 12 * 60 * 60_000;
+export const WARM_CONTEXT_EVIDENCE_MAX = 1200;
+export const PROACTIVE_LEDGER_KEEP_MS = 30 * 24 * 60 * 60_000;
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+interface SnapshotRow {
+  entity_uri: string;
+  observer_kind: ObserverKind;
+  fingerprint: string;
+  state_json: string;
+  observed_at: number;
+  changed_at: number;
+}
+
+interface OpenLoopRow {
+  id: string;
+  provenance: OpenLoopProvenance;
+  status: OpenLoopStatus;
+  title: string;
+  intent: string;
+  autonomy_ceiling: AutonomyDepth;
+  activation_cues_json: string;
+  stop_condition_json: string | null;
+  state_memory_json: string;
+  legacy_routine_id: string | null;
+  task_id: string | null;
+  next_eval_at: number | null;
+  expires_at: number | null;
+  created_at: number;
+  updated_at: number;
+  settled_at: number | null;
+  settled_reason: string | null;
+}
+
+interface DeferredCallRow {
+  approval_id: string;
+  loop_id: string | null;
+  routine_id: string | null;
+  run_started_at: number | null;
+  actor: string;
+  tool_name: string;
+  tool_args_json: string;
+  session_checkpoint_json: string;
+  still_current_json: string | null;
+  state: DeferredCallState;
+  created_at: number;
+  updated_at: number;
+}
+
+interface WarmContextRow {
+  id: string;
+  topic_key: string;
+  predicted_need: string;
+  evidence_md: string;
+  sources_json: string;
+  source_chat_id: number | null;
+  loop_id: string | null;
+  hit_count: number;
+  created_at: number;
+  expires_at: number;
+  consumed_at: number | null;
+}
+
+interface ProactiveLedgerRow {
+  id: string;
+  loop_id: string | null;
+  entity_uri: string | null;
+  change_hash: string | null;
+  action: ProactiveAction;
+  depth: AutonomyDepth;
+  channel: string | null;
+  artifact_ref: string | null;
+  outcome: ProactiveOutcome | null;
+  suppress_until: number | null;
+  tokens_used: number;
+  created_at: number;
+  outcome_at: number | null;
+}
+
+function toSnapshot(row: SnapshotRow): ObservationSnapshot {
+  return {
+    entityUri: row.entity_uri,
+    observerKind: row.observer_kind,
+    fingerprint: row.fingerprint,
+    stateJson: row.state_json,
+    observedAt: row.observed_at,
+    changedAt: row.changed_at,
+  };
+}
+
+function toOpenLoop(row: OpenLoopRow): OpenLoopRecord {
+  const stopCondition = row.stop_condition_json
+    ? safeJsonParse<StopCondition | undefined>(row.stop_condition_json, undefined)
+    : undefined;
+  return {
+    id: row.id,
+    provenance: row.provenance,
+    status: row.status,
+    title: row.title,
+    intent: row.intent,
+    autonomyCeiling: row.autonomy_ceiling,
+    activationCues: safeJsonParse<ActivationCue[]>(row.activation_cues_json, []),
+    ...(stopCondition ? { stopCondition } : {}),
+    stateMemory: safeJsonParse<OpenLoopStateMemory>(row.state_memory_json, {}),
+    ...(row.legacy_routine_id === null ? {} : { legacyRoutineId: row.legacy_routine_id }),
+    ...(row.task_id === null ? {} : { taskId: row.task_id }),
+    ...(row.next_eval_at === null ? {} : { nextEvalAt: row.next_eval_at }),
+    ...(row.expires_at === null ? {} : { expiresAt: row.expires_at }),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    ...(row.settled_at === null ? {} : { settledAt: row.settled_at }),
+    ...(row.settled_reason === null ? {} : { settledReason: row.settled_reason }),
+  };
+}
+
+export function toOpenLoopView(loop: OpenLoopRecord): OpenLoopView {
+  return {
+    id: loop.id,
+    provenance: loop.provenance,
+    status: loop.status,
+    title: loop.title,
+    intent: loop.intent,
+    autonomyCeiling: loop.autonomyCeiling,
+    ...(loop.stopCondition?.summary ? { stopCondition: loop.stopCondition.summary } : {}),
+    ...(loop.stateMemory.lastStateSummary
+      ? { lastStateSummary: loop.stateMemory.lastStateSummary }
+      : {}),
+    ...(loop.legacyRoutineId ? { routineId: loop.legacyRoutineId } : {}),
+    ...(loop.taskId ? { taskId: loop.taskId } : {}),
+    ...(loop.nextEvalAt === undefined ? {} : { nextEvalAt: iso(loop.nextEvalAt) }),
+    ...(loop.expiresAt === undefined ? {} : { expiresAt: iso(loop.expiresAt) }),
+    updatedAt: iso(loop.updatedAt),
+  };
+}
+
+function toDeferredCall(row: DeferredCallRow): DeferredCallRecord {
+  const stillCurrent = row.still_current_json
+    ? safeJsonParse<StillCurrentSpec | undefined>(row.still_current_json, undefined)
+    : undefined;
+  return {
+    approvalId: row.approval_id,
+    ...(row.loop_id === null ? {} : { loopId: row.loop_id }),
+    ...(row.routine_id === null ? {} : { routineId: row.routine_id }),
+    ...(row.run_started_at === null ? {} : { runStartedAt: row.run_started_at }),
+    actor: row.actor,
+    toolName: row.tool_name,
+    toolArgs: safeJsonParse<Record<string, unknown>>(row.tool_args_json, {}),
+    sessionCheckpoint: safeJsonParse<Record<string, unknown>>(row.session_checkpoint_json, {}),
+    ...(stillCurrent ? { stillCurrent } : {}),
+    state: row.state,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toWarmContext(row: WarmContextRow): WarmContextRecord {
+  const parsedSources = safeJsonParse<unknown>(row.sources_json, []);
+  const sources = Array.isArray(parsedSources)
+    ? parsedSources.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    : [];
+  return {
+    id: row.id,
+    topicKey: row.topic_key,
+    predictedNeed: row.predicted_need,
+    evidenceMd: row.evidence_md,
+    sources,
+    ...(row.source_chat_id === null ? {} : { sourceChatId: row.source_chat_id }),
+    ...(row.loop_id === null ? {} : { loopId: row.loop_id }),
+    hitCount: row.hit_count,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    ...(row.consumed_at === null ? {} : { consumedAt: row.consumed_at }),
+  };
+}
+
+export function toWarmContextItem(record: WarmContextRecord): WarmContextItem {
+  return {
+    id: record.id,
+    topicKey: record.topicKey,
+    predictedNeed: record.predictedNeed,
+    evidenceSummary: record.evidenceMd,
+    sources: record.sources,
+    hitCount: record.hitCount,
+    createdAt: iso(record.createdAt),
+    expiresAt: iso(record.expiresAt),
+  };
+}
+
+function toProactiveLedger(row: ProactiveLedgerRow): ProactiveLedgerRecord {
+  return {
+    id: row.id,
+    ...(row.loop_id === null ? {} : { loopId: row.loop_id }),
+    ...(row.entity_uri === null ? {} : { entityUri: row.entity_uri }),
+    ...(row.change_hash === null ? {} : { changeHash: row.change_hash }),
+    action: row.action,
+    depth: row.depth,
+    ...(row.channel === null ? {} : { channel: row.channel }),
+    ...(row.artifact_ref === null ? {} : { artifactRef: row.artifact_ref }),
+    ...(row.outcome === null ? {} : { outcome: row.outcome }),
+    ...(row.suppress_until === null ? {} : { suppressUntil: row.suppress_until }),
+    tokensUsed: row.tokens_used,
+    createdAt: row.created_at,
+    ...(row.outcome_at === null ? {} : { outcomeAt: row.outcome_at }),
+  };
+}
+
+/** Extract normalized search tokens (Latin words/identifiers + CJK bigrams) for zero-model overlap scoring. */
+export function extractMatchTokens(text: string): Set<string> {
+  const lower = text.toLowerCase();
+  const tokens = new Set<string>();
+  const latin = lower.match(/[a-z0-9][a-z0-9._/#-]{1,}/g);
+  if (latin) {
+    for (const tok of latin) {
+      if (tok.length >= 2) tokens.add(tok);
+      // Also index split segments of owner/repo or dotted paths so partial mentions match.
+      if (tok.includes('/') || tok.includes('-') || tok.includes('_')) {
+        for (const part of tok.split(/[/_.-]+/)) {
+          if (part.length >= 2) tokens.add(part);
+        }
+      }
+    }
+  }
+  const cjkRuns = lower.match(/[\u4e00-\u9fff]{2,}/g);
+  if (cjkRuns) {
+    for (const run of cjkRuns) {
+      for (let i = 0; i <= run.length - 2; i++) {
+        tokens.add(run.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
+export class ObservationSnapshotStore {
+  private readonly ledger: Ledger;
+
+  constructor(ledger: Ledger) {
+    this.ledger = ledger;
+  }
+
+  get(entityUri: string): ObservationSnapshot | undefined {
+    const row = this.ledger
+      .stmt('SELECT * FROM observation_snapshot WHERE entity_uri = ?')
+      .get(entityUri) as SnapshotRow | undefined;
+    return row ? toSnapshot(row) : undefined;
+  }
+
+  upsert(input: ObservationSnapshot): ObservationSnapshot {
+    this.ledger
+      .stmt(
+        `INSERT INTO observation_snapshot
+           (entity_uri, observer_kind, fingerprint, state_json, observed_at, changed_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (entity_uri) DO UPDATE SET
+           observer_kind = excluded.observer_kind,
+           fingerprint = excluded.fingerprint,
+           state_json = excluded.state_json,
+           observed_at = excluded.observed_at,
+           changed_at = excluded.changed_at`,
+      )
+      .run(
+        input.entityUri,
+        input.observerKind,
+        input.fingerprint,
+        input.stateJson,
+        input.observedAt,
+        input.changedAt,
+      );
+    return input;
+  }
+
+  touchObserved(entityUri: string, observedAt = Date.now()): void {
+    this.ledger
+      .stmt('UPDATE observation_snapshot SET observed_at = ? WHERE entity_uri = ?')
+      .run(observedAt, entityUri);
+  }
+
+  list(limit = 100): ObservationSnapshot[] {
+    const rows = this.ledger
+      .stmt('SELECT * FROM observation_snapshot ORDER BY observed_at DESC LIMIT ?')
+      .all(limit) as unknown as SnapshotRow[];
+    return rows.map(toSnapshot);
+  }
+
+  delete(entityUri: string): boolean {
+    const info = this.ledger
+      .stmt('DELETE FROM observation_snapshot WHERE entity_uri = ?')
+      .run(entityUri);
+    return Number(info.changes) > 0;
+  }
+}
+
+export interface CreateOpenLoopInput {
+  id?: string;
+  provenance: OpenLoopProvenance;
+  status: OpenLoopStatus;
+  title: string;
+  intent: string;
+  autonomyCeiling?: AutonomyDepth;
+  activationCues?: ActivationCue[];
+  stopCondition?: StopCondition;
+  stateMemory?: OpenLoopStateMemory;
+  legacyRoutineId?: string;
+  taskId?: string;
+  nextEvalAt?: number;
+  expiresAt?: number;
+  now?: number;
+}
+
+export class OpenLoopStore {
+  private readonly ledger: Ledger;
+
+  constructor(ledger: Ledger) {
+    this.ledger = ledger;
+  }
+
+  create(input: CreateOpenLoopInput): OpenLoopRecord {
+    const now = input.now ?? Date.now();
+    const id = input.id ?? randomUUID();
+    // Inferred loops are strictly capped at D0-D1 (ARCHITECTURE 10).
+    const requestedCeiling = input.autonomyCeiling ?? 'D1';
+    const ceiling: AutonomyDepth =
+      input.provenance === 'inferred' && (requestedCeiling === 'D2' || requestedCeiling === 'D3')
+        ? 'D1'
+        : requestedCeiling;
+    this.ledger
+      .stmt(
+        `INSERT INTO open_loop
+           (id, provenance, status, title, intent, autonomy_ceiling, activation_cues_json,
+            stop_condition_json, state_memory_json, legacy_routine_id, task_id,
+            next_eval_at, expires_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.provenance,
+        input.status,
+        input.title.trim(),
+        input.intent.trim(),
+        ceiling,
+        JSON.stringify(input.activationCues ?? []),
+        input.stopCondition ? JSON.stringify(input.stopCondition) : null,
+        JSON.stringify(input.stateMemory ?? {}),
+        input.legacyRoutineId ?? null,
+        input.taskId ?? null,
+        input.nextEvalAt ?? null,
+        input.expiresAt ?? null,
+        now,
+        now,
+      );
+    return this.get(id)!;
+  }
+
+  get(id: string): OpenLoopRecord | undefined {
+    const row = this.ledger.stmt('SELECT * FROM open_loop WHERE id = ?').get(id) as
+      OpenLoopRow | undefined;
+    return row ? toOpenLoop(row) : undefined;
+  }
+
+  getByRoutineId(routineId: string): OpenLoopRecord | undefined {
+    const row = this.ledger
+      .stmt('SELECT * FROM open_loop WHERE legacy_routine_id = ?')
+      .get(routineId) as OpenLoopRow | undefined;
+    return row ? toOpenLoop(row) : undefined;
+  }
+
+  getByTaskId(taskId: string): OpenLoopRecord | undefined {
+    const row = this.ledger
+      .stmt('SELECT * FROM open_loop WHERE task_id = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(taskId) as OpenLoopRow | undefined;
+    return row ? toOpenLoop(row) : undefined;
+  }
+
+  /** Find an active or candidate inferred loop with the same normalized title to avoid duplicates. */
+  findInferredByTitle(title: string): OpenLoopRecord | undefined {
+    const normalized = title.trim().toLowerCase();
+    const rows = this.ledger
+      .stmt(
+        `SELECT * FROM open_loop
+         WHERE provenance = 'inferred' AND status IN ('candidate', 'active')`,
+      )
+      .all() as unknown as OpenLoopRow[];
+    const match = rows.find((r) => r.title.trim().toLowerCase() === normalized);
+    return match ? toOpenLoop(match) : undefined;
+  }
+
+  list(options: { statuses?: readonly OpenLoopStatus[]; limit?: number } = {}): OpenLoopRecord[] {
+    const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
+    if (options.statuses && options.statuses.length > 0) {
+      const placeholders = options.statuses.map(() => '?').join(', ');
+      const rows = this.ledger.db
+        .prepare(
+          `SELECT * FROM open_loop
+           WHERE status IN (${placeholders})
+           ORDER BY updated_at DESC
+           LIMIT ?`,
+        )
+        .all(...options.statuses, limit) as unknown as OpenLoopRow[];
+      return rows.map(toOpenLoop);
+    }
+    const rows = this.ledger.db
+      .prepare('SELECT * FROM open_loop ORDER BY updated_at DESC LIMIT ?')
+      .all(limit) as unknown as OpenLoopRow[];
+    return rows.map(toOpenLoop);
+  }
+
+  /** Active loops whose `next_eval_at <= now` and have not expired. */
+  due(now = Date.now(), limit = 50): OpenLoopRecord[] {
+    const rows = this.ledger
+      .stmt(
+        `SELECT * FROM open_loop
+         WHERE status = 'active' AND next_eval_at IS NOT NULL AND next_eval_at <= ?
+         ORDER BY next_eval_at ASC
+         LIMIT ?`,
+      )
+      .all(now, limit) as unknown as OpenLoopRow[];
+    return rows.map(toOpenLoop);
+  }
+
+  /** Count active/waiting explicit assistant-scheduled follow-ups (`stateMemory.followup === true`). */
+  countActiveFollowups(): number {
+    const rows = this.ledger
+      .stmt(
+        `SELECT state_memory_json FROM open_loop
+         WHERE status IN ('active', 'waiting_deferred')`,
+      )
+      .all() as unknown as { state_memory_json: string }[];
+    let count = 0;
+    for (const row of rows) {
+      const mem = safeJsonParse<OpenLoopStateMemory>(row.state_memory_json, {});
+      if (mem.followup === true) count++;
+    }
+    return count;
+  }
+
+  update(
+    id: string,
+    patch: {
+      status?: OpenLoopStatus;
+      title?: string;
+      intent?: string;
+      autonomyCeiling?: AutonomyDepth;
+      activationCues?: ActivationCue[];
+      stopCondition?: StopCondition | null;
+      stateMemory?: OpenLoopStateMemory;
+      nextEvalAt?: number | null;
+      expiresAt?: number | null;
+      settledAt?: number | null;
+      settledReason?: string | null;
+    },
+    now = Date.now(),
+  ): OpenLoopRecord | undefined {
+    return this.ledger.atomic(() => {
+      const current = this.get(id);
+      if (!current) return undefined;
+      const requestedCeiling = patch.autonomyCeiling ?? current.autonomyCeiling;
+      const ceiling: AutonomyDepth =
+        current.provenance === 'inferred' &&
+        (requestedCeiling === 'D2' || requestedCeiling === 'D3')
+          ? 'D1'
+          : requestedCeiling;
+      const stopCondition =
+        patch.stopCondition === undefined
+          ? current.stopCondition
+          : patch.stopCondition === null
+            ? undefined
+            : patch.stopCondition;
+      const stateMemory = patch.stateMemory ?? current.stateMemory;
+      const nextEvalAt =
+        patch.nextEvalAt === undefined
+          ? current.nextEvalAt
+          : patch.nextEvalAt === null
+            ? undefined
+            : patch.nextEvalAt;
+      const expiresAt =
+        patch.expiresAt === undefined
+          ? current.expiresAt
+          : patch.expiresAt === null
+            ? undefined
+            : patch.expiresAt;
+      const settledAt =
+        patch.settledAt === undefined
+          ? current.settledAt
+          : patch.settledAt === null
+            ? undefined
+            : patch.settledAt;
+      const settledReason =
+        patch.settledReason === undefined
+          ? current.settledReason
+          : patch.settledReason === null
+            ? undefined
+            : patch.settledReason;
+
+      this.ledger
+        .stmt(
+          `UPDATE open_loop
+           SET status = ?, title = ?, intent = ?, autonomy_ceiling = ?,
+               activation_cues_json = ?, stop_condition_json = ?, state_memory_json = ?,
+               next_eval_at = ?, expires_at = ?, settled_at = ?, settled_reason = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          patch.status ?? current.status,
+          (patch.title ?? current.title).trim(),
+          (patch.intent ?? current.intent).trim(),
+          ceiling,
+          JSON.stringify(patch.activationCues ?? current.activationCues),
+          stopCondition ? JSON.stringify(stopCondition) : null,
+          JSON.stringify(stateMemory),
+          nextEvalAt ?? null,
+          expiresAt ?? null,
+          settledAt ?? null,
+          settledReason ?? null,
+          now,
+          id,
+        );
+      return this.get(id);
+    });
+  }
+
+  mergeStateMemory(
+    id: string,
+    delta: Partial<OpenLoopStateMemory>,
+    now = Date.now(),
+  ): OpenLoopRecord | undefined {
+    return this.ledger.atomic(() => {
+      const current = this.get(id);
+      if (!current) return undefined;
+      const merged: OpenLoopStateMemory = {
+        ...current.stateMemory,
+        ...delta,
+      };
+      return this.update(id, { stateMemory: merged }, now);
+    });
+  }
+
+  confirmCandidate(id: string, now = Date.now()): OpenLoopRecord | undefined {
+    return this.ledger.atomic(() => {
+      const current = this.get(id);
+      if (!current || current.status !== 'candidate') return undefined;
+      // Once explicitly confirmed by the user, promote provenance to explicit and activate.
+      this.ledger
+        .stmt(
+          `UPDATE open_loop
+           SET provenance = 'explicit', status = 'active', updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(now, id);
+      return this.get(id);
+    });
+  }
+
+  settle(id: string, reason: string, now = Date.now()): OpenLoopRecord | undefined {
+    return this.update(
+      id,
+      {
+        status: 'settled',
+        nextEvalAt: null,
+        settledAt: now,
+        settledReason: reason.trim().slice(0, 300),
+      },
+      now,
+    );
+  }
+
+  archive(id: string, reason?: string, now = Date.now()): OpenLoopRecord | undefined {
+    return this.update(
+      id,
+      {
+        status: 'archived',
+        nextEvalAt: null,
+        settledAt: now,
+        ...(reason ? { settledReason: reason.trim().slice(0, 300) } : {}),
+      },
+      now,
+    );
+  }
+
+  /** Expire any active/candidate loops whose `expires_at <= now`. Returns expired records. */
+  expireOverdue(now = Date.now()): OpenLoopRecord[] {
+    return this.ledger.atomic(() => {
+      const rows = this.ledger
+        .stmt(
+          `SELECT * FROM open_loop
+           WHERE status IN ('candidate', 'active', 'dormant')
+             AND expires_at IS NOT NULL AND expires_at <= ?`,
+        )
+        .all(now) as unknown as OpenLoopRow[];
+      const expired: OpenLoopRecord[] = [];
+      for (const row of rows) {
+        this.ledger
+          .stmt(
+            `UPDATE open_loop
+             SET status = 'archived', next_eval_at = NULL, settled_at = ?,
+                 settled_reason = 'expired', updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(now, now, row.id);
+        const updated = this.get(row.id);
+        if (updated) expired.push(updated);
+      }
+      return expired;
+    });
+  }
+}
+
+export interface CreateDeferredCallInput {
+  approvalId: string;
+  loopId?: string;
+  routineId?: string;
+  runStartedAt?: number;
+  actor: string;
+  toolName: string;
+  toolArgs: Record<string, unknown>;
+  sessionCheckpoint: Record<string, unknown>;
+  stillCurrent?: StillCurrentSpec;
+  now?: number;
+}
+
+export class DeferredCallStore {
+  private readonly ledger: Ledger;
+
+  constructor(ledger: Ledger) {
+    this.ledger = ledger;
+  }
+
+  insert(input: CreateDeferredCallInput): DeferredCallRecord {
+    const now = input.now ?? Date.now();
+    this.ledger
+      .stmt(
+        `INSERT INTO deferred_call
+           (approval_id, loop_id, routine_id, run_started_at, actor, tool_name,
+            tool_args_json, session_checkpoint_json, still_current_json, state,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?)`,
+      )
+      .run(
+        input.approvalId,
+        input.loopId ?? null,
+        input.routineId ?? null,
+        input.runStartedAt ?? null,
+        input.actor,
+        input.toolName,
+        JSON.stringify(input.toolArgs),
+        JSON.stringify(input.sessionCheckpoint),
+        input.stillCurrent ? JSON.stringify(input.stillCurrent) : null,
+        now,
+        now,
+      );
+    return this.get(input.approvalId)!;
+  }
+
+  get(approvalId: string): DeferredCallRecord | undefined {
+    const row = this.ledger
+      .stmt('SELECT * FROM deferred_call WHERE approval_id = ?')
+      .get(approvalId) as DeferredCallRow | undefined;
+    return row ? toDeferredCall(row) : undefined;
+  }
+
+  has(approvalId: string): boolean {
+    const row = this.ledger
+      .stmt('SELECT 1 AS ok FROM deferred_call WHERE approval_id = ?')
+      .get(approvalId) as { ok: number } | undefined;
+    return row !== undefined;
+  }
+
+  hasWaiting(approvalId: string): boolean {
+    const row = this.ledger
+      .stmt("SELECT 1 AS ok FROM deferred_call WHERE approval_id = ? AND state = 'waiting'")
+      .get(approvalId) as { ok: number } | undefined;
+    return row !== undefined;
+  }
+
+  listByState(state: DeferredCallState): DeferredCallRecord[] {
+    const rows = this.ledger
+      .stmt('SELECT * FROM deferred_call WHERE state = ? ORDER BY created_at ASC')
+      .all(state) as unknown as DeferredCallRow[];
+    return rows.map(toDeferredCall);
+  }
+
+  /** Atomically claim a waiting deferred call for resumption (`waiting -> resuming`). */
+  markResuming(approvalId: string, now = Date.now()): boolean {
+    const info = this.ledger
+      .stmt(
+        `UPDATE deferred_call
+         SET state = 'resuming', updated_at = ?
+         WHERE approval_id = ? AND state = 'waiting'`,
+      )
+      .run(now, approvalId);
+    return Number(info.changes) > 0;
+  }
+
+  setState(approvalId: string, state: DeferredCallState, now = Date.now()): void {
+    this.ledger
+      .stmt('UPDATE deferred_call SET state = ?, updated_at = ? WHERE approval_id = ?')
+      .run(state, now, approvalId);
+  }
+}
+
+export interface CreateWarmContextInput {
+  id?: string;
+  topicKey: string;
+  predictedNeed: string;
+  evidenceMd: string;
+  sources?: string[];
+  sourceChatId?: number;
+  loopId?: string;
+  ttlMs?: number;
+  now?: number;
+}
+
+export class WarmContextStore {
+  private readonly ledger: Ledger;
+
+  constructor(ledger: Ledger) {
+    this.ledger = ledger;
+  }
+
+  upsert(input: CreateWarmContextInput): WarmContextRecord {
+    const now = input.now ?? Date.now();
+    const ttlMs = Math.max(60_000, input.ttlMs ?? WARM_CONTEXT_TTL_MS);
+    const topicKey = input.topicKey.trim().slice(0, 120);
+    const predictedNeed = input.predictedNeed.trim().slice(0, 240);
+    const evidenceMd = input.evidenceMd.trim().slice(0, WARM_CONTEXT_EVIDENCE_MAX);
+    const sources = (input.sources ?? [])
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 8);
+
+    return this.ledger.atomic(() => {
+      // Replace any existing unexpired capsule with the exact same topicKey so capsules stay concise.
+      const existing = this.ledger
+        .stmt(
+          `SELECT id FROM warm_context
+           WHERE topic_key = ? AND expires_at > ?
+           ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(topicKey, now) as { id: string } | undefined;
+      if (existing) {
+        this.ledger
+          .stmt(
+            `UPDATE warm_context
+             SET predicted_need = ?, evidence_md = ?, sources_json = ?,
+                 source_chat_id = ?, loop_id = ?, created_at = ?, expires_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            predictedNeed,
+            evidenceMd,
+            JSON.stringify(sources),
+            input.sourceChatId ?? null,
+            input.loopId ?? null,
+            now,
+            now + ttlMs,
+            existing.id,
+          );
+        return this.get(existing.id)!;
+      }
+
+      const id = input.id ?? randomUUID();
+      this.ledger
+        .stmt(
+          `INSERT INTO warm_context
+             (id, topic_key, predicted_need, evidence_md, sources_json,
+              source_chat_id, loop_id, hit_count, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        )
+        .run(
+          id,
+          topicKey,
+          predictedNeed,
+          evidenceMd,
+          JSON.stringify(sources),
+          input.sourceChatId ?? null,
+          input.loopId ?? null,
+          now,
+          now + ttlMs,
+        );
+      return this.get(id)!;
+    });
+  }
+
+  get(id: string): WarmContextRecord | undefined {
+    const row = this.ledger.stmt('SELECT * FROM warm_context WHERE id = ?').get(id) as
+      WarmContextRow | undefined;
+    return row ? toWarmContext(row) : undefined;
+  }
+
+  listActive(now = Date.now(), limit = 50): WarmContextRecord[] {
+    const rows = this.ledger
+      .stmt(
+        `SELECT * FROM warm_context
+         WHERE expires_at > ?
+         ORDER BY created_at DESC
+         LIMIT ?`,
+      )
+      .all(now, limit) as unknown as WarmContextRow[];
+    return rows.map(toWarmContext);
+  }
+
+  /**
+   * Retrieve at most `limit` unexpired capsules relevant to `queryText` via deterministic token
+   * overlap (zero extra model calls).
+   */
+  matchForText(queryText: string, now = Date.now(), limit = 2): WarmContextRecord[] {
+    const active = this.listActive(now, 40);
+    if (active.length === 0) return [];
+    const queryTokens = extractMatchTokens(queryText);
+    if (queryTokens.size === 0) return [];
+
+    const scored: { record: WarmContextRecord; score: number }[] = [];
+    for (const record of active) {
+      const targetTokens = extractMatchTokens(
+        `${record.topicKey} ${record.predictedNeed} ${record.sources.join(' ')}`,
+      );
+      let overlap = 0;
+      for (const tok of queryTokens) {
+        if (targetTokens.has(tok)) overlap++;
+      }
+      if (overlap === 0) {
+        // Also check evidence_md at a lower weight for direct entity mentions (e.g. PR numbers / repos).
+        const bodyTokens = extractMatchTokens(record.evidenceMd.slice(0, 400));
+        let bodyOverlap = 0;
+        for (const tok of queryTokens) {
+          if (bodyTokens.has(tok)) bodyOverlap++;
+        }
+        if (bodyOverlap >= 2) {
+          scored.push({ record, score: bodyOverlap * 0.5 });
+        }
+      } else {
+        scored.push({ record, score: overlap });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score || b.record.createdAt - a.record.createdAt);
+    return scored.slice(0, limit).map((s) => s.record);
+  }
+
+  recordHit(id: string, now = Date.now()): void {
+    this.ledger
+      .stmt('UPDATE warm_context SET hit_count = hit_count + 1, consumed_at = ? WHERE id = ?')
+      .run(now, id);
+  }
+
+  remove(id: string): boolean {
+    const info = this.ledger.stmt('DELETE FROM warm_context WHERE id = ?').run(id);
+    return Number(info.changes) > 0;
+  }
+
+  pruneExpired(now = Date.now()): number {
+    const info = this.ledger.stmt('DELETE FROM warm_context WHERE expires_at <= ?').run(now);
+    return Number(info.changes);
+  }
+}
+
+export interface RecordProactiveInput {
+  id?: string;
+  loopId?: string;
+  entityUri?: string;
+  changeHash?: string;
+  action: ProactiveAction;
+  depth: AutonomyDepth;
+  channel?: string;
+  artifactRef?: string;
+  outcome?: ProactiveOutcome;
+  suppressUntil?: number;
+  tokensUsed?: number;
+  now?: number;
+}
+
+export class ProactiveLedgerStore {
+  private readonly ledger: Ledger;
+
+  constructor(ledger: Ledger) {
+    this.ledger = ledger;
+  }
+
+  record(input: RecordProactiveInput): ProactiveLedgerRecord {
+    const now = input.now ?? Date.now();
+    const id = input.id ?? randomUUID();
+    this.ledger
+      .stmt(
+        `INSERT INTO proactive_ledger
+           (id, loop_id, entity_uri, change_hash, action, depth, channel, artifact_ref,
+            outcome, suppress_until, tokens_used, created_at, outcome_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.loopId ?? null,
+        input.entityUri ?? null,
+        input.changeHash ?? null,
+        input.action,
+        input.depth,
+        input.channel ?? null,
+        input.artifactRef ?? null,
+        input.outcome ?? null,
+        input.suppressUntil ?? null,
+        input.tokensUsed ?? 0,
+        now,
+        input.outcome ? now : null,
+      );
+    return this.get(id)!;
+  }
+
+  get(id: string): ProactiveLedgerRecord | undefined {
+    const row = this.ledger.stmt('SELECT * FROM proactive_ledger WHERE id = ?').get(id) as
+      ProactiveLedgerRow | undefined;
+    return row ? toProactiveLedger(row) : undefined;
+  }
+
+  setOutcome(
+    id: string,
+    outcome: ProactiveOutcome,
+    now = Date.now(),
+    suppressUntil?: number,
+  ): void {
+    this.ledger
+      .stmt(
+        `UPDATE proactive_ledger
+         SET outcome = ?, outcome_at = ?, suppress_until = COALESCE(?, suppress_until)
+         WHERE id = ?`,
+      )
+      .run(outcome, now, suppressUntil ?? null, id);
+  }
+
+  setOutcomeByArtifactRef(
+    artifactRef: string,
+    outcome: ProactiveOutcome,
+    now = Date.now(),
+    suppressUntil?: number,
+  ): number {
+    const info = this.ledger
+      .stmt(
+        `UPDATE proactive_ledger
+         SET outcome = ?, outcome_at = ?, suppress_until = COALESCE(?, suppress_until)
+         WHERE artifact_ref = ? AND outcome IS NULL`,
+      )
+      .run(outcome, now, suppressUntil ?? null, artifactRef);
+    return Number(info.changes);
+  }
+
+  isSuppressed(entityUri: string, now = Date.now()): boolean {
+    const row = this.ledger
+      .stmt(
+        `SELECT 1 AS ok FROM proactive_ledger
+         WHERE entity_uri = ? AND suppress_until IS NOT NULL AND suppress_until > ?
+         LIMIT 1`,
+      )
+      .get(entityUri, now) as { ok: number } | undefined;
+    return row !== undefined;
+  }
+
+  hasSurfaced(entityUri: string, changeHash: string, sinceMs: number): boolean {
+    const row = this.ledger
+      .stmt(
+        `SELECT 1 AS ok FROM proactive_ledger
+         WHERE entity_uri = ? AND change_hash = ? AND created_at >= ?
+         LIMIT 1`,
+      )
+      .get(entityUri, changeHash, sinceMs) as { ok: number } | undefined;
+    return row !== undefined;
+  }
+
+  countPrecomputesSince(sinceMs: number): number {
+    const row = this.ledger
+      .stmt(
+        `SELECT COUNT(*) AS count FROM proactive_ledger
+         WHERE action = 'precompute' AND created_at >= ?`,
+      )
+      .get(sinceMs) as { count: number } | undefined;
+    return row?.count ?? 0;
+  }
+
+  list(limit = 50): ProactiveLedgerRecord[] {
+    const rows = this.ledger
+      .stmt('SELECT * FROM proactive_ledger ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as unknown as ProactiveLedgerRow[];
+    return rows.map(toProactiveLedger);
+  }
+
+  prune(beforeMs: number): number {
+    const info = this.ledger
+      .stmt('DELETE FROM proactive_ledger WHERE created_at < ?')
+      .run(beforeMs);
+    return Number(info.changes);
+  }
+}
+
+export class ProactivityStore {
+  readonly snapshots: ObservationSnapshotStore;
+  readonly loops: OpenLoopStore;
+  readonly deferred: DeferredCallStore;
+  readonly warmContext: WarmContextStore;
+  readonly telemetry: ProactiveLedgerStore;
+
+  constructor(ledger: Ledger) {
+    this.snapshots = new ObservationSnapshotStore(ledger);
+    this.loops = new OpenLoopStore(ledger);
+    this.deferred = new DeferredCallStore(ledger);
+    this.warmContext = new WarmContextStore(ledger);
+    this.telemetry = new ProactiveLedgerStore(ledger);
+  }
+}
