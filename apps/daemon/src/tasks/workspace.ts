@@ -1104,6 +1104,60 @@ export async function listChangedReposFiles(
 export const remoteUrl = (path: string) =>
   git(path, ['remote', 'get-url', 'origin']).catch(() => undefined);
 
+const REMOTE_REPO_SEGMENT = /^[a-zA-Z0-9._-]{1,100}$/;
+
+/**
+ * Extract `owner/name` from a hosted git remote URL (`https://`, `http://`, `ssh://`, `git://`, or
+ * SCP-style `git@host:owner/name.git`). Returns undefined for local filesystem paths or `file://`.
+ */
+export function parseRemoteRepoName(rawUrl: string | undefined): string | undefined {
+  if (!rawUrl) return undefined;
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('file://') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('.')
+  )
+    return undefined;
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return undefined;
+  let pathPart: string | undefined;
+  const scp = trimmed.match(/^(?:[^@\s/]+@)?([^:\s/]+):(.+)$/);
+  if (scp && !trimmed.includes('://')) {
+    pathPart = scp[2];
+  } else {
+    try {
+      const parsed = new URL(trimmed);
+      if (!parsed.hostname) return undefined;
+      pathPart = parsed.pathname;
+    } catch {
+      return undefined;
+    }
+  }
+  if (!pathPart) return undefined;
+  const parts = pathPart.split('/').filter(Boolean);
+  if (parts.length < 2) return undefined;
+  const owner = parts[parts.length - 2]!;
+  const rawName = parts[parts.length - 1]!;
+  const name = rawName.toLowerCase().endsWith('.git') ? rawName.slice(0, -4) : rawName;
+  if (
+    owner === '.' ||
+    owner === '..' ||
+    name === '.' ||
+    name === '..' ||
+    !REMOTE_REPO_SEGMENT.test(owner) ||
+    !REMOTE_REPO_SEGMENT.test(name)
+  ) {
+    return undefined;
+  }
+  return `${owner}/${name}`;
+}
+
+/** Resolve a local git checkout's `origin` remote URL to canonical `owner/name`, if hosted. */
+export async function originRepoName(path: string): Promise<string | undefined> {
+  return parseRemoteRepoName(await remoteUrl(path));
+}
+
 /**
  * Query `origin` for `refs/heads/<branch>` via `git ls-remote`.
  * Resolves to the remote commit SHA when the branch exists, or `null` when it does not exist on

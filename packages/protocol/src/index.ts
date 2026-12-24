@@ -138,6 +138,7 @@ export type MemoryStatus = Schemas['MemoryStatus'];
 export type MemoryOrigin = Schemas['MemoryOrigin'];
 export type MemorySourceRef = Schemas['MemorySourceRef'];
 export type MemoryNode = Schemas['MemoryNode'];
+export type MemoryCreate = Schemas['MemoryCreate'];
 export type MemoryChange = Schemas['MemoryChange'];
 export type DreamRun = Schemas['DreamRun'];
 export type MemoryDreamConfig = Schemas['MemoryDreamConfig'];

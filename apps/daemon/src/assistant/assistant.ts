@@ -466,16 +466,7 @@ export class MainAssistant {
     const channelNote = channelName
       ? `[channel: ${channelName}] Added by the product: this message arrived from the ${channelName} chat channel.`
       : undefined;
-    const content = [
-      text,
-      channelNote,
-      resolvedRefs?.forModel,
-      this.newReports(),
-      this.warmContextBlock(text),
-      context?.forModel,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+    const baseParts = [text, channelNote, resolvedRefs?.forModel, this.newReports()];
     const { message } = await this.begin(
       (runtime) => {
         if (ids.length > 0) {
@@ -491,6 +482,11 @@ export class MainAssistant {
           if (hasImage && !runtime.model.input.includes('image'))
             throw new AssistantError(400, t('assistant.visionUnsupported'));
         }
+        // Match and consume warm_context only after concurrency, runtime, and attachment checks
+        // pass so rejected requests never record false hits or consume capsules prematurely.
+        const content = [...baseParts, this.warmContextBlock(text), context?.forModel]
+          .filter(Boolean)
+          .join('\n\n');
         const body: StoredUserBody = {
           role: 'user',
           content,

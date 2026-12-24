@@ -362,3 +362,191 @@ test('Dreaming extracts first-party prospective memory as candidate D1 open_loop
   assert.equal(loops[0]!.stopCondition?.summary, 'v3.0 发版公告已发布');
   assert.ok(loops[0]!.expiresAt !== undefined);
 });
+
+test('WarmContext filters stopwords, delivers each capsule once until refreshed, ignores rejected sends, decouples from Dreaming, and attributes warm-precompute usage', async (t) => {
+  let plannerPrompt = '';
+  const plugin: Plugin = {
+    manifest: {
+      id: 'warmfilter',
+      name: 'WarmFilter',
+      summary: 'Read + write tools for planner prompt filter test',
+      programs: [],
+      services: ['warmfilter.local'],
+      effects: ['read-only', 'external-write'],
+    },
+    activate() {
+      return {
+        tools: [
+          {
+            name: 'warmfilter_status',
+            description: 'Read build status',
+            parameters: obj({}),
+            activity: () => '查看状态',
+            plan() {
+              return {
+                op: {
+                  tool: 'warmfilter.status',
+                  effect: 'read-only',
+                  what: '查看状态',
+                  where: 'acme/app',
+                  preview: '',
+                  reversible: true,
+                },
+                async read() {
+                  return { ok: true };
+                },
+              };
+            },
+          },
+          {
+            name: 'warmfilter_delete_branch',
+            description: 'Delete remote branch',
+            parameters: obj({}),
+            activity: () => '删除分支',
+            plan() {
+              return {
+                op: {
+                  tool: 'warmfilter.delete',
+                  effect: 'external-write',
+                  what: '删除分支',
+                  where: 'acme/app',
+                  preview: '',
+                  reversible: false,
+                },
+                run() {
+                  return { said: 'deleted' };
+                },
+              };
+            },
+          },
+        ],
+      };
+    },
+  };
+
+  const mainModel = makeRuntime('faux-warm-main2');
+  const fastModel = makeRuntime('faux-warm-fast2');
+  const running = await startDaemon({
+    stateDir: tempDir(t),
+    port: 0,
+    plugins: [plugin],
+    pluginsOn: ['warmfilter'],
+    assistantRuntime: async () => mainModel.runtime,
+    fastRuntime: async () => fastModel.runtime,
+    createBrief: false,
+    skills: { externalDirs: [] },
+  });
+  t.after(() => running.stop());
+
+  // 1. Decoupled from Dreaming toggle: disabling Dreaming still allows WarmPrecomputer.
+  running.ledger.memory.setDreamEnabled(false);
+  const t0 = Date.now();
+  running.ledger.chat.append(
+    {
+      role: 'user',
+      body: { role: 'user', content: '看看 acme/app 的构建进度', timestamp: t0 },
+      text: '看看 acme/app 的构建进度',
+    },
+    t0,
+  );
+  const fakeNow = t0 + IDLE_FOLD_MS + 10_000;
+  const precomputer = new WarmPrecomputer({
+    ledger: running.ledger,
+    plugins: running.plugins,
+    fastRuntime: async () => fastModel.runtime,
+    runtime: async () => mainModel.runtime,
+    isBusy: () => false,
+    now: () => fakeNow,
+  });
+  assert.equal(
+    precomputer.shouldRun(fakeNow),
+    true,
+    'warm precompute must not be gated by Dreaming toggle',
+  );
+
+  fastModel.faux.setResponses([
+    (ctx: Context) => {
+      plannerPrompt = JSON.stringify(ctx.messages);
+      return fauxAssistantMessage([
+        fauxText(
+          JSON.stringify({
+            skip: false,
+            topicKey: 'acme-build-42',
+            predictedNeed: '用户下次大概率追问 acme/app PR #42 的构建状态与结果',
+            calls: [{ tool: 'warmfilter_status', args: {} }],
+          }),
+        ),
+      ]);
+    },
+  ]);
+
+  const res = await precomputer.runOnce(fakeNow);
+  assert.equal(res.status, 'stored');
+  assert.match(plannerPrompt, /warmfilter_status/);
+  assert.doesNotMatch(
+    plannerPrompt,
+    /warmfilter_delete_branch/,
+    'mutating tools should be filtered out of planner available-read-only-tools prompt',
+  );
+
+  // Usage attributed to 'warm-precompute' rather than 'dreaming'.
+  const usageRows = running.ledger.db.prepare('SELECT source FROM token_usage').all() as {
+    source: string;
+  }[];
+  assert.ok(
+    usageRows.some((r) => r.source === 'warm-precompute'),
+    'warm precompute usage should be recorded under warm-precompute',
+  );
+  assert.ok(!usageRows.some((r) => r.source === 'dreaming'));
+
+  // 2. Stopword-only generic queries must NOT false-match the capsule.
+  assert.deepEqual(
+    running.ledger.proactivity.warmContext.matchForText(
+      '帮我看看最近任务的状态和结果',
+      fakeNow + 1000,
+    ),
+    [],
+    'generic stopwords like 状态/结果/任务 must not false-match',
+  );
+
+  // 3. Rejected send() (unknown attachment) must NOT consume the capsule.
+  await assert.rejects(() =>
+    running.assistant.send('看看 acme/app 构建怎么样了', undefined, ['missing-att-id']),
+  );
+  const afterRejected = running.ledger.proactivity.warmContext.get(res.capsule!.id)!;
+  assert.equal(afterRejected.hitCount, 0);
+  assert.equal(afterRejected.consumedAt, undefined);
+
+  // 4. First valid matching turn consumes the capsule; second matching turn does NOT re-inject it.
+  const seenMsgs: string[] = [];
+  mainModel.faux.setResponses([
+    (ctx: Context) => {
+      seenMsgs.push(JSON.stringify(ctx.messages.at(-1)));
+      return fauxAssistantMessage([fauxText('构建通过了。')]);
+    },
+    (ctx: Context) => {
+      seenMsgs.push(JSON.stringify(ctx.messages.at(-1)));
+      return fauxAssistantMessage([fauxText('还是通过的。')]);
+    },
+  ]);
+  await running.assistant.send('顺便查一下 acme/app 构建怎么样了');
+  await running.assistant.whenIdle();
+  await running.assistant.send('再确认下 acme/app 构建结果');
+  await running.assistant.whenIdle();
+  assert.match(seenMsgs[0]!, /\[warm-context\]/);
+  assert.doesNotMatch(
+    seenMsgs[1]!,
+    /\[warm-context\]/,
+    'already consumed capsule must not be re-injected on subsequent turns',
+  );
+
+  // 5. Refreshing the same topicKey via upsert resets consumedAt so it can deliver once again.
+  const refreshed = running.ledger.proactivity.warmContext.upsert({
+    topicKey: 'acme-build-42',
+    predictedNeed: '用户会再次确认 acme/app 构建结果',
+    evidenceMd: '最新构建 #43 已通过。',
+    sources: ['warmfilter.status'],
+  });
+  assert.equal(refreshed.consumedAt, undefined);
+  assert.equal(running.ledger.proactivity.warmContext.matchForText('acme/app 构建结果').length, 1);
+});

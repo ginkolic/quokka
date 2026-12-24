@@ -84,6 +84,7 @@ export {
   askNextTimeAuditEntry,
   usageSummary,
   memoryView,
+  createMemory,
   updateMemory,
   deleteMemory,
   runMemoryDream,
@@ -401,3 +402,9 @@ export {
 } from './mcp-config.ts';
 
 export { onChatJump, requestChatJump, takeChatJump } from './chat-jump.ts';
+export {
+  buildManualMemoryUri,
+  memoryDisplayLabel,
+  type BuildManualMemoryUriResult,
+  type ManualMemoryKind,
+} from './memory.ts';

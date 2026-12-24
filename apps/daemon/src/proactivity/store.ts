@@ -383,6 +383,131 @@ function toProactiveLedger(row: ProactiveLedgerRow): ProactiveLedgerRecord {
   };
 }
 
+const MATCH_STOPWORDS = new Set([
+  // Common Chinese conversational / filler bigrams that otherwise cause false warm-context hits.
+  '用户',
+  '下次',
+  '可能',
+  '大概',
+  '概率',
+  '追问',
+  '询问',
+  '查看',
+  '看看',
+  '看下',
+  '一下',
+  '状态',
+  '情况',
+  '进展',
+  '结果',
+  '内容',
+  '信息',
+  '问题',
+  '任务',
+  '最近',
+  '现在',
+  '目前',
+  '今天',
+  '这个',
+  '那个',
+  '什么',
+  '怎么',
+  '怎样',
+  '如何',
+  '可以',
+  '帮我',
+  '顺便',
+  '确认',
+  '了解',
+  '继续',
+  '如果',
+  '需要',
+  '是否',
+  '已经',
+  '还是',
+  '以及',
+  '关于',
+  '一个',
+  '相关',
+  '或者',
+  '之后',
+  '之前',
+  '时候',
+  '进行',
+  '完成',
+  '处理',
+  '准备',
+  '安排',
+  '计划',
+  '关注',
+  '检查',
+  '更新',
+  '最新',
+  '没有',
+  '不是',
+  '就是',
+  '因为',
+  '所以',
+  '但是',
+  '然后',
+  '还有',
+  '这里',
+  '那里',
+  '一些',
+  '所有',
+  // Common English stopwords and generic tool verbs.
+  'the',
+  'for',
+  'and',
+  'with',
+  'this',
+  'that',
+  'from',
+  'have',
+  'will',
+  'what',
+  'when',
+  'where',
+  'which',
+  'how',
+  'can',
+  'are',
+  'was',
+  'were',
+  'been',
+  'has',
+  'had',
+  'not',
+  'but',
+  'all',
+  'any',
+  'user',
+  'next',
+  'check',
+  'status',
+  'task',
+  'tasks',
+  'list',
+  'read',
+  'get',
+  'run',
+  'info',
+  'update',
+  'latest',
+  'recent',
+  'about',
+  'need',
+  'needs',
+  'help',
+  'show',
+  'view',
+  'look',
+]);
+
+function isHighSpecificityToken(tok: string): boolean {
+  return /[\d/#.-]/.test(tok) || /^[a-z]{4,}$/.test(tok);
+}
+
 /** Extract normalized search tokens (Latin words/identifiers + CJK bigrams) for zero-model overlap scoring. */
 export function extractMatchTokens(text: string): Set<string> {
   const lower = text.toLowerCase();
@@ -390,11 +515,11 @@ export function extractMatchTokens(text: string): Set<string> {
   const latin = lower.match(/[a-z0-9][a-z0-9._/#-]{1,}/g);
   if (latin) {
     for (const tok of latin) {
-      if (tok.length >= 2) tokens.add(tok);
+      if (tok.length >= 2 && !MATCH_STOPWORDS.has(tok)) tokens.add(tok);
       // Also index split segments of owner/repo or dotted paths so partial mentions match.
       if (tok.includes('/') || tok.includes('-') || tok.includes('_')) {
         for (const part of tok.split(/[/_.-]+/)) {
-          if (part.length >= 2) tokens.add(part);
+          if (part.length >= 2 && !MATCH_STOPWORDS.has(part)) tokens.add(part);
         }
       }
     }
@@ -403,7 +528,8 @@ export function extractMatchTokens(text: string): Set<string> {
   if (cjkRuns) {
     for (const run of cjkRuns) {
       for (let i = 0; i <= run.length - 2; i++) {
-        tokens.add(run.slice(i, i + 2));
+        const gram = run.slice(i, i + 2);
+        if (!MATCH_STOPWORDS.has(gram)) tokens.add(gram);
       }
     }
   }
@@ -970,7 +1096,8 @@ export class WarmContextStore {
           .stmt(
             `UPDATE warm_context
              SET predicted_need = ?, evidence_md = ?, sources_json = ?,
-                 source_chat_id = ?, loop_id = ?, created_at = ?, expires_at = ?
+                 source_chat_id = ?, loop_id = ?, created_at = ?, expires_at = ?,
+                 consumed_at = NULL
              WHERE id = ?`,
           )
           .run(
@@ -1028,25 +1155,38 @@ export class WarmContextStore {
   }
 
   /**
-   * Retrieve at most `limit` unexpired capsules relevant to `queryText` via deterministic token
-   * overlap (zero extra model calls).
+   * Retrieve at most `limit` unexpired, unconsumed capsules relevant to `queryText` via
+   * deterministic token overlap (zero extra model calls).
    */
   matchForText(queryText: string, now = Date.now(), limit = 2): WarmContextRecord[] {
-    const active = this.listActive(now, 40);
+    const active = this.listActive(now, 40).filter((record) => record.consumedAt === undefined);
     if (active.length === 0) return [];
     const queryTokens = extractMatchTokens(queryText);
     if (queryTokens.size === 0) return [];
 
     const scored: { record: WarmContextRecord; score: number }[] = [];
     for (const record of active) {
-      const targetTokens = extractMatchTokens(
-        `${record.topicKey} ${record.predictedNeed} ${record.sources.join(' ')}`,
-      );
-      let overlap = 0;
+      const topicTokens = extractMatchTokens(record.topicKey);
+      let topicOverlap = 0;
       for (const tok of queryTokens) {
-        if (targetTokens.has(tok)) overlap++;
+        if (topicTokens.has(tok)) topicOverlap++;
       }
-      if (overlap === 0) {
+
+      const needTokens = extractMatchTokens(record.predictedNeed);
+      let needOverlap = 0;
+      let hasHighSpecificityNeedHit = false;
+      for (const tok of queryTokens) {
+        if (needTokens.has(tok)) {
+          needOverlap++;
+          if (isHighSpecificityToken(tok)) hasHighSpecificityNeedHit = true;
+        }
+      }
+
+      if (topicOverlap >= 1) {
+        scored.push({ record, score: topicOverlap * 2 + needOverlap });
+      } else if (needOverlap >= 2 || (needOverlap === 1 && hasHighSpecificityNeedHit)) {
+        scored.push({ record, score: needOverlap });
+      } else {
         // Also check evidence_md at a lower weight for direct entity mentions (e.g. PR numbers / repos).
         const bodyTokens = extractMatchTokens(record.evidenceMd.slice(0, 400));
         let bodyOverlap = 0;
@@ -1056,8 +1196,6 @@ export class WarmContextStore {
         if (bodyOverlap >= 2) {
           scored.push({ record, score: bodyOverlap * 0.5 });
         }
-      } else {
-        scored.push({ record, score: overlap });
       }
     }
 

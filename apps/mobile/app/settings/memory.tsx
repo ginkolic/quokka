@@ -1,7 +1,13 @@
 // Settings → Memory (DESIGN 1.1, 2, 5, 6, 7, 8, 9, 10, 12, 13, 15): view path-scoped L0/L1
 // long-term memory, inspect source refs, edit inline, promote candidates, delete nodes, toggle
 // automatic Dreaming, and trigger manual consolidation.
-import { dayAndTime, requestChatJump } from '@quokka/client-core';
+import {
+  buildManualMemoryUri,
+  dayAndTime,
+  memoryDisplayLabel,
+  requestChatJump,
+  type ManualMemoryKind,
+} from '@quokka/client-core';
 import type { MemoryNode, MemoryView } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { Stack, useRouter } from 'expo-router';
@@ -14,6 +20,7 @@ import {
   CheckCircle,
   Clock,
   PencilSimple,
+  Plus,
   Sparkle,
   Trash,
   XCircle,
@@ -68,17 +75,28 @@ const RUN_STATUS_KEYS = {
   failed: 'settings.memory.runStatus.failed',
 } as const;
 
+const ADD_KINDS: readonly ManualMemoryKind[] = ['user', 'repo', 'project', 'topic'];
+
+const ADD_KIND_LABELS = {
+  user: 'settings.memory.addKind.user',
+  repo: 'settings.memory.addKind.repo',
+  project: 'settings.memory.addKind.project',
+  topic: 'settings.memory.addKind.topic',
+} as const;
+
 function MemoryRow({
   node,
   first,
   now,
   onUpdated,
+  onArchived,
   onDeleted,
 }: {
   node: MemoryNode;
   first: boolean;
   now: number;
   onUpdated: (next: MemoryNode) => void;
+  onArchived?: ((node: MemoryNode) => void) | undefined;
   onDeleted: (id: string) => void;
 }) {
   const theme = useTheme();
@@ -114,10 +132,28 @@ function MemoryRow({
     return true;
   };
 
+  const displayLabel = memoryDisplayLabel(node);
+
+  const confirmRestoreSuperseded = () => {
+    NativeAlert.alert(
+      t('settings.memory.restoreConfirmTitle'),
+      t('settings.memory.restoreConfirmBody'),
+      [
+        { text: t('settings.memory.cancel'), style: 'cancel' },
+        {
+          text: t('settings.memory.restoreSuperseded'),
+          onPress: () => {
+            void runUpdate({ status: 'active' });
+          },
+        },
+      ],
+    );
+  };
+
   const confirmDelete = () => {
     NativeAlert.alert(
       t('settings.memory.deleteTitle'),
-      t('settings.memory.deleteBody', { uri: node.uri }),
+      t('settings.memory.deleteBody', { uri: displayLabel ?? node.abstract }),
       [
         { text: t('settings.memory.cancel'), style: 'cancel' },
         {
@@ -161,7 +197,7 @@ function MemoryRow({
         accessibilityState={{ expanded }}
         accessibilityLabel={t(
           expanded ? 'settings.memory.collapseLabel' : 'settings.memory.expandLabel',
-          { uri: node.uri },
+          { uri: displayLabel ?? node.abstract },
         )}
         onPress={() => setExpanded((open) => !open)}
         style={({ pressed }) => [
@@ -175,68 +211,72 @@ function MemoryRow({
         ]}
       >
         <View style={[styles.flex1, { gap: theme.space['1'] }]}>
-          <View style={[styles.wrapRow, { gap: theme.space['2'] }]}>
-            <Text
-              numberOfLines={expanded ? undefined : 1}
-              ellipsizeMode="middle"
-              style={[
-                monoStyle(theme, 'caption'),
-                { flexShrink: 1, color: theme.color['text.muted'] },
-              ]}
-            >
-              {node.uri}
-            </Text>
-            {isCandidate && (
-              <View
-                style={[
-                  styles.badge,
-                  {
-                    backgroundColor: theme.color['status.needsYou.soft'],
-                    borderRadius: theme.radius.mark,
-                    paddingHorizontal: theme.space['2'],
-                    gap: theme.space['1'],
-                  },
-                ]}
-              >
-                <Clock size={16} color={theme.color['status.needsYou']} />
+          {(displayLabel || isCandidate || isArchived || isSuperseded) && (
+            <View style={[styles.wrapRow, { gap: theme.space['2'] }]}>
+              {displayLabel && (
                 <Text
+                  numberOfLines={expanded ? undefined : 1}
+                  ellipsizeMode="middle"
                   style={[
-                    textStyle(theme, 'caption', 'medium'),
-                    { color: theme.color['status.needsYou'] },
+                    monoStyle(theme, 'caption'),
+                    { flexShrink: 1, color: theme.color['text.muted'] },
                   ]}
                 >
-                  {t('settings.memory.status.candidate')}
+                  {displayLabel}
                 </Text>
-              </View>
-            )}
-            {(isArchived || isSuperseded) && (
-              <View
-                style={[
-                  styles.badge,
-                  {
-                    backgroundColor: theme.color['surface.sunken'],
-                    borderRadius: theme.radius.mark,
-                    paddingHorizontal: theme.space['2'],
-                    gap: theme.space['1'],
-                  },
-                ]}
-              >
-                <Archive size={16} color={theme.color['text.muted']} />
-                <Text
+              )}
+              {isCandidate && (
+                <View
                   style={[
-                    textStyle(theme, 'caption', 'regular'),
-                    { color: theme.color['text.muted'] },
+                    styles.badge,
+                    {
+                      backgroundColor: theme.color['status.needsYou.soft'],
+                      borderRadius: theme.radius.mark,
+                      paddingHorizontal: theme.space['2'],
+                      gap: theme.space['1'],
+                    },
                   ]}
                 >
-                  {t(
-                    isSuperseded
-                      ? 'settings.memory.status.superseded'
-                      : 'settings.memory.status.archived',
-                  )}
-                </Text>
-              </View>
-            )}
-          </View>
+                  <Clock size={16} color={theme.color['status.needsYou']} />
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'medium'),
+                      { color: theme.color['status.needsYou'] },
+                    ]}
+                  >
+                    {t('settings.memory.status.candidate')}
+                  </Text>
+                </View>
+              )}
+              {(isArchived || isSuperseded) && (
+                <View
+                  style={[
+                    styles.badge,
+                    {
+                      backgroundColor: theme.color['surface.sunken'],
+                      borderRadius: theme.radius.mark,
+                      paddingHorizontal: theme.space['2'],
+                      gap: theme.space['1'],
+                    },
+                  ]}
+                >
+                  <Archive size={16} color={theme.color['text.muted']} />
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'regular'),
+                      { color: theme.color['text.muted'] },
+                    ]}
+                  >
+                    {t(
+                      isSuperseded
+                        ? 'settings.memory.status.superseded'
+                        : 'settings.memory.status.archived',
+                    )}
+                  </Text>
+                </View>
+              )}
+            </View>
+          )}
           <Text
             numberOfLines={expanded ? undefined : 2}
             style={[textStyle(theme, 'body', 'medium'), { color: theme.color['text.primary'] }]}
@@ -405,9 +445,11 @@ function MemoryRow({
                           }
                         }}
                         style={{
+                          minHeight: theme.size.touch,
+                          justifyContent: 'center',
                           backgroundColor: theme.color['surface.sunken'],
                           borderRadius: theme.radius.mark,
-                          paddingHorizontal: theme.space['2'],
+                          paddingHorizontal: theme.space['3'],
                           paddingVertical: theme.space['1'],
                         }}
                       >
@@ -444,7 +486,10 @@ function MemoryRow({
                   <Button
                     variant="secondary"
                     disabled={busy}
-                    onPress={() => void runUpdate({ status: 'active' })}
+                    onPress={() => {
+                      if (isSuperseded) confirmRestoreSuperseded();
+                      else void runUpdate({ status: 'active' });
+                    }}
                   >
                     <ArrowCounterClockwise size={16} color={theme.color['text.primary']} />
                     <Text
@@ -453,7 +498,11 @@ function MemoryRow({
                         { color: theme.color['text.primary'] },
                       ]}
                     >
-                      {t('settings.memory.restore')}
+                      {t(
+                        isSuperseded
+                          ? 'settings.memory.restoreSuperseded'
+                          : 'settings.memory.restore',
+                      )}
                     </Text>
                   </Button>
                 )}
@@ -479,7 +528,11 @@ function MemoryRow({
                   <Button
                     variant="ghost"
                     disabled={busy}
-                    onPress={() => void runUpdate({ status: 'archived' })}
+                    onPress={() =>
+                      void runUpdate({ status: 'archived' }).then((ok) => {
+                        if (ok) onArchived?.(node);
+                      })
+                    }
                   >
                     <Archive size={16} color={theme.color['text.secondary']} />
                     <Text
@@ -512,17 +565,261 @@ function MemoryRow({
   );
 }
 
+function AddMemoryCard({
+  onCreated,
+  onCancel,
+}: {
+  onCreated: () => Promise<void>;
+  onCancel: () => void;
+}) {
+  const theme = useTheme();
+  const { client } = useQuokka();
+  const [kind, setKind] = useState<ManualMemoryKind>('user');
+  const [target, setTarget] = useState('');
+  const [abstract, setAbstract] = useState('');
+  const [overview, setOverview] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+
+  const targetLabel =
+    kind === 'repo'
+      ? t('settings.memory.addTargetRepoLabel')
+      : kind === 'project'
+        ? t('settings.memory.addTargetProjectLabel')
+        : t('settings.memory.addTargetTopicLabel');
+  const targetPlaceholder =
+    kind === 'repo'
+      ? t('settings.memory.addTargetRepoPlaceholder')
+      : kind === 'project'
+        ? t('settings.memory.addTargetProjectPlaceholder')
+        : t('settings.memory.addTargetTopicPlaceholder');
+
+  const handleCreate = async () => {
+    if (!client) return;
+    setError(undefined);
+    const built = buildManualMemoryUri(kind, target);
+    if (!built.ok) {
+      setError(t(built.errorKey));
+      return;
+    }
+    const trimmedAbstract = abstract.trim();
+    const trimmedOverview = overview.trim();
+    if (!trimmedAbstract || !trimmedOverview) {
+      setError(t('memory.badContent'));
+      return;
+    }
+    setBusy(true);
+    const res = await client.createMemory({
+      uri: built.uri,
+      abstract: trimmedAbstract,
+      overview: trimmedOverview,
+    });
+    setBusy(false);
+    if (!res.ok) {
+      setError(errorOf(res));
+      return;
+    }
+    await onCreated();
+  };
+
+  return (
+    <Card style={[styles.borderlessCard, { padding: theme.space['4'], gap: theme.space['3'] }]}>
+      <Text style={[textStyle(theme, 'body', 'semibold'), { color: theme.color['text.primary'] }]}>
+        {t('settings.memory.addTitle')}
+      </Text>
+      <View style={{ gap: theme.space['1'] }}>
+        <Text
+          style={[textStyle(theme, 'caption', 'medium'), { color: theme.color['text.secondary'] }]}
+        >
+          {t('settings.memory.addKindLabel')}
+        </Text>
+        <View accessibilityRole="radiogroup" style={[styles.wrapRow, { gap: theme.space['2'] }]}>
+          {ADD_KINDS.map((option) => {
+            const checked = kind === option;
+            return (
+              <Pressable
+                key={option}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: checked }}
+                disabled={busy}
+                onPress={() => {
+                  setKind(option);
+                  setTarget('');
+                  setError(undefined);
+                }}
+                style={{
+                  minHeight: theme.size.touch,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: theme.space['1'],
+                  paddingHorizontal: theme.space['3'],
+                  borderRadius: theme.radius.button,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: checked ? theme.color.accent : theme.color.line,
+                  backgroundColor: checked
+                    ? theme.color['accent.soft']
+                    : theme.color['surface.page'],
+                }}
+              >
+                {checked && <Check size={14} color={theme.color.accent} />}
+                <Text
+                  style={[
+                    textStyle(theme, 'secondary', 'medium'),
+                    { color: checked ? theme.color.accent : theme.color['text.secondary'] },
+                  ]}
+                >
+                  {t(ADD_KIND_LABELS[option])}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+
+      {kind === 'user' ? (
+        <Text
+          style={[textStyle(theme, 'secondary', 'regular'), { color: theme.color['text.muted'] }]}
+        >
+          {t('settings.memory.addUserHint')}
+        </Text>
+      ) : (
+        <View style={{ gap: theme.space['1'] }}>
+          <Text
+            style={[
+              textStyle(theme, 'caption', 'medium'),
+              { color: theme.color['text.secondary'] },
+            ]}
+          >
+            {targetLabel}
+          </Text>
+          <TextInput
+            value={target}
+            onChangeText={(next) => {
+              setTarget(next);
+              if (error) setError(undefined);
+            }}
+            placeholder={targetPlaceholder}
+            placeholderTextColor={theme.color['text.muted']}
+            autoCapitalize="none"
+            autoCorrect={false}
+            editable={!busy}
+            style={[
+              textStyle(theme, 'secondary', 'regular'),
+              {
+                minHeight: theme.size.touch,
+                color: theme.color['text.primary'],
+                backgroundColor: theme.color['surface.page'],
+                borderColor: theme.color.line,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderRadius: theme.radius.button,
+                paddingHorizontal: theme.space['3'],
+                paddingVertical: theme.space['2'],
+              },
+            ]}
+          />
+        </View>
+      )}
+
+      <View style={{ gap: theme.space['1'] }}>
+        <Text
+          style={[textStyle(theme, 'caption', 'medium'), { color: theme.color['text.secondary'] }]}
+        >
+          {t('settings.memory.abstractLabel')}
+        </Text>
+        <TextInput
+          value={abstract}
+          onChangeText={(next) => {
+            setAbstract(next);
+            if (error) setError(undefined);
+          }}
+          placeholder={t('settings.memory.addAbstractPlaceholder')}
+          placeholderTextColor={theme.color['text.muted']}
+          maxLength={160}
+          editable={!busy}
+          style={[
+            textStyle(theme, 'secondary', 'regular'),
+            {
+              minHeight: theme.size.touch,
+              color: theme.color['text.primary'],
+              backgroundColor: theme.color['surface.page'],
+              borderColor: theme.color.line,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderRadius: theme.radius.button,
+              paddingHorizontal: theme.space['3'],
+              paddingVertical: theme.space['2'],
+            },
+          ]}
+        />
+      </View>
+
+      <View style={{ gap: theme.space['1'] }}>
+        <Text
+          style={[textStyle(theme, 'caption', 'medium'), { color: theme.color['text.secondary'] }]}
+        >
+          {t('settings.memory.overviewLabel')}
+        </Text>
+        <TextInput
+          value={overview}
+          onChangeText={(next) => {
+            setOverview(next);
+            if (error) setError(undefined);
+          }}
+          placeholder={t('settings.memory.addOverviewPlaceholder')}
+          placeholderTextColor={theme.color['text.muted']}
+          maxLength={2000}
+          multiline
+          textAlignVertical="top"
+          editable={!busy}
+          style={[
+            textStyle(theme, 'secondary', 'regular'),
+            {
+              minHeight: 112,
+              maxHeight: 220,
+              color: theme.color['text.primary'],
+              backgroundColor: theme.color['surface.page'],
+              borderColor: theme.color.line,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderRadius: theme.radius.button,
+              paddingHorizontal: theme.space['3'],
+              paddingVertical: theme.space['3'],
+            },
+          ]}
+        />
+      </View>
+
+      <Alert message={error} />
+
+      <View style={[styles.wrapRow, { gap: theme.space['2'] }]}>
+        <Button
+          variant="primary"
+          disabled={busy}
+          onPress={() => {
+            void handleCreate();
+          }}
+        >
+          {busy ? t('settings.memory.saving') : t('settings.memory.save')}
+        </Button>
+        <Button variant="secondary" disabled={busy} onPress={onCancel}>
+          {t('settings.memory.cancel')}
+        </Button>
+      </View>
+    </Card>
+  );
+}
+
 function MemoryGroup({
   title,
   nodes,
   now,
   onUpdated,
+  onArchived,
   onDeleted,
 }: {
   title: string;
   nodes: MemoryNode[];
   now: number;
   onUpdated: (next: MemoryNode) => void;
+  onArchived?: ((node: MemoryNode) => void) | undefined;
   onDeleted: (id: string) => void;
 }) {
   const theme = useTheme();
@@ -545,6 +842,7 @@ function MemoryGroup({
             first={idx === 0}
             now={now}
             onUpdated={onUpdated}
+            onArchived={onArchived}
             onDeleted={onDeleted}
           />
         ))}
@@ -564,8 +862,10 @@ export default function MemorySettingsScreen() {
   const [error, setError] = useState<string | undefined>();
   const [dreaming, setDreaming] = useState(false);
   const [dreamNotice, setDreamNotice] = useState<string | undefined>();
+  const [archivedUndoId, setArchivedUndoId] = useState<string | undefined>();
   const [togglingDream, setTogglingDream] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [proactivityTick, setProactivityTick] = useState(0);
   const reqSeq = useRef(0);
 
@@ -751,6 +1051,17 @@ export default function MemorySettingsScreen() {
                     {t('settings.memory.dreamNow')}
                   </Text>
                 </Button>
+                <Button variant="secondary" onPress={() => setAdding((open) => !open)}>
+                  <Plus size={16} color={theme.color['text.primary']} />
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'medium'),
+                      { color: theme.color['text.primary'] },
+                    ]}
+                  >
+                    {t('settings.memory.addButton')}
+                  </Text>
+                </Button>
                 {isDreaming && (
                   <LiveElapsed
                     since={view.runs.find((r) => r.status === 'running')?.startedAt}
@@ -771,6 +1082,54 @@ export default function MemorySettingsScreen() {
               )}
               <Alert message={error} />
             </Card>
+
+            {adding && (
+              <AddMemoryCard
+                onCreated={async () => {
+                  setAdding(false);
+                  await load();
+                }}
+                onCancel={() => setAdding(false)}
+              />
+            )}
+
+            {archivedUndoId && (
+              <Card
+                style={[
+                  styles.borderlessCard,
+                  styles.rowCenter,
+                  {
+                    paddingHorizontal: theme.space['4'],
+                    paddingVertical: theme.space['3'],
+                    gap: theme.space['2'],
+                    justifyContent: 'space-between',
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.flex1,
+                    textStyle(theme, 'secondary', 'regular'),
+                    { color: theme.color['text.secondary'] },
+                  ]}
+                >
+                  {t('settings.memory.archivedFeedback')}
+                </Text>
+                <Button
+                  variant="ghost"
+                  onPress={() => {
+                    if (!client) return;
+                    const id = archivedUndoId;
+                    setArchivedUndoId(undefined);
+                    void client.updateMemory(id, { status: 'active' }).then((res) => {
+                      if (res.ok) handleUpdated(res.value);
+                    });
+                  }}
+                >
+                  {t('settings.memory.undoArchive')}
+                </Button>
+              </Card>
+            )}
 
             {!hasVisible ? (
               <Card
@@ -804,6 +1163,7 @@ export default function MemorySettingsScreen() {
                   nodes={userNodes}
                   now={now}
                   onUpdated={handleUpdated}
+                  onArchived={(n) => setArchivedUndoId(n.id)}
                   onDeleted={handleDeleted}
                 />
                 <MemoryGroup
@@ -811,6 +1171,7 @@ export default function MemorySettingsScreen() {
                   nodes={repoNodes}
                   now={now}
                   onUpdated={handleUpdated}
+                  onArchived={(n) => setArchivedUndoId(n.id)}
                   onDeleted={handleDeleted}
                 />
                 <MemoryGroup
@@ -818,6 +1179,7 @@ export default function MemorySettingsScreen() {
                   nodes={topicNodes}
                   now={now}
                   onUpdated={handleUpdated}
+                  onArchived={(n) => setArchivedUndoId(n.id)}
                   onDeleted={handleDeleted}
                 />
                 <MemoryGroup
@@ -899,6 +1261,7 @@ export default function MemorySettingsScreen() {
               ) : (
                 <Card style={styles.borderlessCard}>
                   {view.runs.slice(0, 8).map((run, idx) => {
+                    const running = run.status === 'running';
                     const Icon =
                       run.status === 'done'
                         ? CheckCircle
@@ -924,7 +1287,7 @@ export default function MemorySettingsScreen() {
                           },
                         ]}
                       >
-                        {run.status === 'running' ? (
+                        {running ? (
                           <WorkingRing
                             size={12}
                             borderWidth={2}
@@ -952,7 +1315,11 @@ export default function MemorySettingsScreen() {
                                   : 'settings.memory.runTrigger.auto',
                               ),
                               t(RUN_STATUS_KEYS[run.status]),
-                              dayAndTime(run.finishedAt ?? run.startedAt, now),
+                              running ? (
+                                <LiveElapsed since={run.startedAt} thresholdSec={0} />
+                              ) : (
+                                dayAndTime(run.finishedAt ?? run.startedAt, now)
+                              ),
                             ]}
                           />
                         </View>

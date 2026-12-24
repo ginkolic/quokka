@@ -128,6 +128,7 @@ import {
   listStagedWorkspaceFiles,
   listStagedWorkspaceImages,
   listWorkspaceFiles,
+  originRepoName,
   prepareReadonlyWorkspace,
   prepareStandaloneWorkspace,
   prepareWorkspace,
@@ -3523,7 +3524,31 @@ export class TaskRunner {
     const earlierEndIdx = stage?.start ?? part?.idx ?? 0;
     const immediateStartIdx =
       part && earlierEndIdx > 0 ? stageAround(current.assignments!, earlierEndIdx - 1).start : 0;
-    const memoryBlock = ledger.memory.workerMemory(current.repoName, current.project);
+    const memoryRepoNames: string[] = [];
+    if (current.repos && current.repos.length > 0) {
+      for (const repo of current.repos) {
+        if (repo.source === 'provider') {
+          memoryRepoNames.push(repo.name);
+        } else {
+          if (repo.repositoryPath && existsSync(repo.repositoryPath)) {
+            const origin = await originRepoName(repo.repositoryPath);
+            if (origin) memoryRepoNames.push(origin);
+          }
+          memoryRepoNames.push(`mount:${repo.name}`);
+        }
+      }
+    } else if (current.repoName) {
+      if (
+        current.repoName.startsWith('mount:') &&
+        current.repositoryPath &&
+        existsSync(current.repositoryPath)
+      ) {
+        const origin = await originRepoName(current.repositoryPath);
+        if (origin) memoryRepoNames.push(origin);
+      }
+      memoryRepoNames.push(current.repoName);
+    }
+    const memoryBlock = ledger.memory.workerMemory(memoryRepoNames, current.project);
     const referencedTasks = this.collectReferencedTasks(contextTaskIds, stagedContextFiles);
     const inPlace = !workspace.repos && this.worksInPlace(current);
     const instructionRecords = tasks.instructionRecords(taskId);

@@ -1993,6 +1993,13 @@ model MemoryChange {
   status?: "active" | "archived";
 }
 
+/** User-created memory node submitted directly from Settings. */
+model MemoryCreate {
+  uri: string;
+  abstract: string;
+  overview: string;
+}
+
 /** One background or manual Dreaming consolidation run. */
 model DreamRun {
   id: string;
@@ -2525,6 +2532,8 @@ interface AuditTrail {
 interface MemoryApi {
   /** All active, candidate and recent archived memory nodes plus recent Dreaming runs. */
   @get list(): MemoryView;
+  /** Manually create or replace an active explicit memory node. */
+  @post create(@body input: MemoryCreate): MemoryNode | Problem;
   /** Edit a memory node inline, promote a candidate to active, or archive it. */
   @patch(#{ implicitOptionality: false }) update(
     @path id: string,
@@ -2625,6 +2634,7 @@ enum UsageSource {
   approvalJudge: "approval-judge",
   epochSummary: "epoch-summary",
   dreaming: "dreaming",
+  warmPrecompute: "warm-precompute",
 }
 
 /** Top-level attribution bucket shown on the Usage screen. */

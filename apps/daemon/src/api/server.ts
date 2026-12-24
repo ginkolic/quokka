@@ -585,6 +585,7 @@ function memoryRoutes(
   });
 
   if (req.method === 'GET' && path === '/memory') return answer(() => memory.view());
+  if (req.method === 'POST' && path === '/memory') return withBody((body) => memory.create(body));
   if (req.method === 'POST' && path === '/memory/dream') return answer(() => memory.dreamNow());
   if (req.method === 'PUT' && path === '/memory/dream/config')
     return withBody((body) => memory.setDreamConfig(body));

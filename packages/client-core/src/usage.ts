@@ -132,6 +132,8 @@ export function usageSourceLabel(source: UsageSource): string {
       return t('settings.usage.source.epochSummary');
     case 'dreaming':
       return t('settings.usage.source.dreaming');
+    case 'warm-precompute':
+      return t('settings.usage.source.warmPrecompute');
   }
 }
 

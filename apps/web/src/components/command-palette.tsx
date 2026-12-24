@@ -3,7 +3,8 @@
 // Shows the latest item of each category (tasks, chat, reports, routines) when empty and filters
 // across real daemon data when typing.
 import { Dialog } from '@base-ui/react/dialog';
-import type { ChatMessage, Routine, Task } from '@quokka/protocol';
+import { memoryView } from '@quokka/client-core';
+import type { ChatMessage, MemoryNode, Routine, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { MagnifyingGlass } from '@phosphor-icons/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -20,6 +21,7 @@ export function CommandPalette({
   tasks,
   routines,
   messages,
+  memories,
   now,
   currentPlace,
   loading = false,
@@ -29,11 +31,13 @@ export function CommandPalette({
   tasks: readonly Task[];
   routines: readonly Routine[];
   messages: readonly ChatMessage[];
+  memories?: readonly MemoryNode[];
   now: number;
   currentPlace: Place;
   loading?: boolean;
 }) {
   const [query, setQuery] = useState('');
+  const [loadedMemories, setLoadedMemories] = useState<MemoryNode[]>([]);
   useDesktopOverlayScrim(open);
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -57,9 +61,25 @@ export function CommandPalette({
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!open || memories !== undefined) return;
+    let cancelled = false;
+    void memoryView().then((res) => {
+      if (!cancelled && res.ok) setLoadedMemories(res.value.nodes);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, memories]);
+
+  const effectiveMemories = memories ?? loadedMemories;
+
   const groups = useMemo(
-    () => (open ? buildSearchGroups({ tasks, routines, messages, query, now }) : []),
-    [open, tasks, routines, messages, query, now],
+    () =>
+      open
+        ? buildSearchGroups({ tasks, routines, messages, memories: effectiveMemories, query, now })
+        : [],
+    [open, tasks, routines, messages, effectiveMemories, query, now],
   );
 
   const flatItems = useMemo<SearchItem[]>(() => groups.flatMap((group) => group.items), [groups]);

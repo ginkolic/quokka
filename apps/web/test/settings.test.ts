@@ -809,4 +809,147 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.ok(html.includes('Playwright 浏览器'));
     assert.ok(html.includes('npx -y @playwright/mcp@latest'));
   });
+
+  test('memoryDisplayLabel hides internal URIs, formats projects & local repos, and buildManualMemoryUri validates inputs', async () => {
+    const { buildManualMemoryUri, memoryDisplayLabel } = await import('@quokka/client-core');
+    assert.equal(memoryDisplayLabel({ uri: 'user/profile' }), undefined);
+    assert.equal(memoryDisplayLabel({ uri: 'topics/发版' }), undefined);
+    assert.equal(memoryDisplayLabel({ uri: 'repos/acme/app' }), 'acme/app');
+    assert.equal(
+      memoryDisplayLabel({ uri: 'repos/local/quokka' }),
+      t('settings.memory.localRepoLabel', { name: 'quokka' }),
+    );
+    assert.equal(
+      memoryDisplayLabel({ uri: 'projects/桌面端重构' }),
+      t('settings.memory.projectLabel', { name: '桌面端重构' }),
+    );
+
+    assert.deepEqual(buildManualMemoryUri('user', ''), { ok: true, uri: 'user/profile' });
+    assert.deepEqual(buildManualMemoryUri('repo', 'acme/app'), { ok: true, uri: 'repos/acme/app' });
+    assert.deepEqual(buildManualMemoryUri('repo', 'quokka'), {
+      ok: true,
+      uri: 'repos/local/quokka',
+    });
+    assert.deepEqual(buildManualMemoryUri('project', '桌面端 重构'), {
+      ok: true,
+      uri: 'projects/桌面端-重构',
+    });
+    assert.deepEqual(buildManualMemoryUri('topic', '发版检查'), {
+      ok: true,
+      uri: 'topics/发版检查',
+    });
+    assert.deepEqual(buildManualMemoryUri('repo', ''), {
+      ok: false,
+      errorKey: 'settings.memory.addTargetRequired',
+    });
+    assert.deepEqual(buildManualMemoryUri('repo', 'a/b/c'), {
+      ok: false,
+      errorKey: 'settings.memory.addTargetRepoInvalid',
+    });
+    assert.deepEqual(buildManualMemoryUri('project', '../bad'), {
+      ok: false,
+      errorKey: 'settings.memory.addTargetInvalid',
+    });
+  });
+
+  test('global search includes active and candidate long-term memory without exposing internal URIs', async () => {
+    const { buildSearchGroups } = await import('../src/lib/search.ts');
+    const now = Date.UTC(2026, 11, 20, 12, 0, 0);
+    const iso = new Date(now - 60_000).toISOString();
+    const memories = [
+      {
+        id: 'm1',
+        uri: 'user/profile',
+        scope: 'user' as const,
+        abstract: '回复尽量简洁并用中文',
+        overview: '不要加感叹号，优先给结论。',
+        status: 'active' as const,
+        origin: 'explicit' as const,
+        evidenceCount: 1,
+        firstSeenAt: iso,
+        lastSeenAt: iso,
+        validFrom: iso,
+        sourceRefs: [],
+        createdAt: iso,
+        updatedAt: iso,
+      },
+      {
+        id: 'm2',
+        uri: 'projects/桌面端重构',
+        scope: 'repo' as const,
+        abstract: '桌面端统一使用 pnpm check',
+        overview: '提交前必须跑完格式化与测试。',
+        status: 'active' as const,
+        origin: 'explicit' as const,
+        evidenceCount: 1,
+        firstSeenAt: iso,
+        lastSeenAt: iso,
+        validFrom: iso,
+        sourceRefs: [],
+        createdAt: iso,
+        updatedAt: iso,
+      },
+      {
+        id: 'm3',
+        uri: 'topics/old',
+        scope: 'topic' as const,
+        abstract: '已归档的 pnpm 旧规则',
+        overview: '过期内容',
+        status: 'archived' as const,
+        origin: 'dream' as const,
+        evidenceCount: 1,
+        firstSeenAt: iso,
+        lastSeenAt: iso,
+        validFrom: iso,
+        sourceRefs: [],
+        createdAt: iso,
+        updatedAt: iso,
+      },
+    ];
+
+    // Empty query keeps activity-only recents (memory is query-only).
+    const empty = buildSearchGroups({
+      tasks: [],
+      routines: [],
+      messages: [],
+      memories,
+      query: '',
+      now,
+    });
+    assert.equal(
+      empty.some((g) => g.kind === 'memory'),
+      false,
+    );
+
+    // Matching query surfaces active memory, excludes archived, and never exposes raw URIs.
+    const hits = buildSearchGroups({
+      tasks: [],
+      routines: [],
+      messages: [],
+      memories,
+      query: 'pnpm',
+      now,
+    });
+    const memGroup = hits.find((g) => g.kind === 'memory');
+    assert.ok(memGroup);
+    assert.equal(memGroup.items.length, 1);
+    assert.equal(memGroup.items[0]!.targetPath, '/settings/memory');
+    assert.ok(
+      memGroup.items[0]!.detail.includes(t('settings.memory.projectLabel', { name: '桌面端重构' })),
+    );
+    assert.equal(memGroup.items[0]!.detail.includes('projects/'), false);
+
+    const profileHits = buildSearchGroups({
+      tasks: [],
+      routines: [],
+      messages: [],
+      memories,
+      query: '感叹号',
+      now,
+    });
+    const profileGroup = profileHits.find((g) => g.kind === 'memory');
+    assert.ok(profileGroup);
+    assert.equal(profileGroup.items[0]!.detail, t('settings.memory.group.user'));
+    assert.equal(profileGroup.items[0]!.detail.includes('user/profile'), false);
+  });
 });

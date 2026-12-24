@@ -98,3 +98,50 @@ test('grants listed for Settings carry the note when the profile names their pro
   });
   assert.equal(git.memoryNote, undefined);
 });
+
+test('withMemoryNotes falls back to active repo/project memory when user/profile does not mention the program', (t) => {
+  const ledger = Ledger.open(join(tempDir(t), 'ledger.sqlite'));
+  t.after(() => ledger.close());
+  const now = Date.now();
+  const task = ledger.tasks.create({ title: 'x', goal: 'y', runtime: 'agy', repository: '/r' });
+  ledger.db
+    .prepare(
+      `INSERT INTO approval (id, task_id, runtime, actor, tool, effect, what, target, preview, why,
+         reversible, confirm_floor, scope, state, answer, decided_by, created_at, decided_at)
+       VALUES ('a_npm', ?, 'agy', 'worker:agy', 'acp.execute', 'external-write', '运行 npm', 'ws',
+         'npm install foo', 'why', 0, 0, 'acp.execute:npm install foo', 'approved', 'always', 'user', ?, ?)`,
+    )
+    .run(task.id, now, now);
+  const info = ledger.db
+    .prepare('INSERT INTO approval_grant (approval_id, scope, created_at) VALUES (?, ?, ?)')
+    .run('a_npm', 'acp.execute:npm install foo', now);
+  const grantId = Number(info.lastInsertRowid);
+  ledger.memory.upsert({
+    uri: 'user/profile',
+    abstract: '偏好简洁回复',
+    overview: '尽量用中文回答。',
+    status: 'active',
+    origin: 'explicit',
+  });
+  ledger.memory.upsert({
+    uri: 'repos/acme/app',
+    abstract: '只用 pnpm',
+    overview: '这个仓库统一用 pnpm，不要运行 npm install。',
+    status: 'active',
+    origin: 'explicit',
+  });
+
+  const [annotated] = withMemoryNotes(ledger, [
+    {
+      id: grantId,
+      what: '运行 npm',
+      where: 'ws',
+      createdAt: new Date(now).toISOString(),
+    },
+  ]);
+  assert.deepEqual(annotated!.memoryNote, {
+    program: 'npm',
+    text: '这个仓库统一用 pnpm，不要运行 npm install',
+    uri: 'repos/acme/app',
+  });
+});

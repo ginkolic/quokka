@@ -127,6 +127,12 @@ export interface Operation {
    * approval model, or standing grants, and the card offers only `once` and `deny`.
    */
   nativeApproval?: boolean;
+  /**
+   * When true, skip standing grant matching and render any raised card as once-only (`once` /
+   * `deny`) so a standing `always` or `task` grant can never bypass Auto's intent check (e.g.
+   * memory writes). Unlike `nativeApproval`, Auto mode's approval model still evaluates the request.
+   */
+  noStandingGrant?: boolean;
   /** Optional explicit undo handler spec for reversible auto-allowed operations. */
   undo?: AuditUndoSpec;
   /**
@@ -801,6 +807,7 @@ export class ApprovalGate {
     // (askRule -> mode / approval model) unless `alwaysAsk` explicitly requests a card (e.g. after "改一下").
     const unwatchedProposal = isProposal && !options.watched;
     const onceOnly = op.nativeApproval === true;
+    const cardOnceOnly = onceOnly || op.noStandingGrant === true;
     let matchedAskRule = false;
     let judgeDeclined: { reason: string; failed?: boolean } | undefined;
     let autoMissingIntent = false;
@@ -831,17 +838,19 @@ export class ApprovalGate {
               }),
               decidedBy: 'mode',
             };
-          const grantId = this.matchingGrantId(scope, op.taskId);
-          if (grantId !== undefined)
-            return {
-              run: true,
-              auditId: record('allowed', 'grant', {
-                reason: 'grant',
-                reasonCode: 'auto_allowed_grant',
-                grantId,
-              }),
-              decidedBy: 'grant',
-            };
+          if (!op.noStandingGrant) {
+            const grantId = this.matchingGrantId(scope, op.taskId);
+            if (grantId !== undefined)
+              return {
+                run: true,
+                auditId: record('allowed', 'grant', {
+                  reason: 'grant',
+                  reasonCode: 'auto_allowed_grant',
+                  grantId,
+                }),
+                decidedBy: 'grant',
+              };
+          }
         }
         if (approvalMode === 'full')
           return {
@@ -951,7 +960,7 @@ export class ApprovalGate {
           replyTo ? JSON.stringify(replyTo) : null,
           reasonCode,
           approvalMode,
-          onceOnly ? 1 : 0,
+          cardOnceOnly ? 1 : 0,
           op.routineId ?? null,
           op.routineTitle ?? null,
         );
@@ -1225,7 +1234,10 @@ export class ApprovalGate {
     if ((row.confirm_floor === 1 || hasProposal) && (answer === 'task' || answer === 'always'))
       throw new ApprovalError(400, t('approval.floorOnce'));
     if (row.once_only === 1 && (answer === 'task' || answer === 'always'))
-      throw new ApprovalError(400, t('approval.onceOnly'));
+      throw new ApprovalError(
+        400,
+        t(row.actor.startsWith('worker:') ? 'approval.onceOnly' : 'approval.noStandingGrant'),
+      );
     let edited: string | undefined;
     if (content !== undefined) {
       if (answer !== 'once' || row.edit_max === null)

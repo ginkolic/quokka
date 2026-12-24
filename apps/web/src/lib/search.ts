@@ -5,12 +5,13 @@ import {
   finishedRoutineLabel,
   groupTasks,
   isFinishedRoutine,
+  memoryDisplayLabel,
   requestChatJump,
   routinePreview,
   taskLine,
   taskRowTime,
 } from '@quokka/client-core';
-import type { ChatMessage, Routine, Task } from '@quokka/protocol';
+import type { ChatMessage, MemoryNode, Routine, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
   navigateTo,
@@ -23,7 +24,7 @@ import {
 } from './router.ts';
 import { dayAndTime, relativeTime } from './time.ts';
 
-export type SearchGroupKind = 'tasks' | 'chat' | 'reports' | 'routines' | 'settings';
+export type SearchGroupKind = 'tasks' | 'chat' | 'reports' | 'routines' | 'memory' | 'settings';
 
 export interface SearchItem {
   id: string;
@@ -293,19 +294,54 @@ function buildSettingsItems(): SearchItem[] {
   }));
 }
 
+function buildMemoryItems(memories: readonly MemoryNode[], now: number): SearchItem[] {
+  return [...memories]
+    .filter((node) => node.status === 'active' || node.status === 'candidate')
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    })
+    .map((node) => {
+      const displayLabel = memoryDisplayLabel(node);
+      const groupLabel =
+        node.status === 'candidate'
+          ? t('settings.memory.group.candidate')
+          : t(
+              node.scope === 'user'
+                ? 'settings.memory.group.user'
+                : node.scope === 'repo'
+                  ? 'settings.memory.group.repo'
+                  : 'settings.memory.group.topic',
+            );
+      const detail = displayLabel ? `${groupLabel} · ${displayLabel}` : groupLabel;
+      return {
+        id: `memory:${node.id}`,
+        kind: 'memory',
+        title: stripTrailingPeriod(node.abstract),
+        detail,
+        when: dayAndTime(node.updatedAt, now),
+        targetPath: settingsPath('memory'),
+        searchText: [node.abstract, node.overview, displayLabel ?? '', groupLabel]
+          .filter(Boolean)
+          .join(' '),
+      };
+    });
+}
+
 /**
- * Build the search groups (tasks, chat, reports, routines, and settings when typing):
+ * Build the search groups (tasks, chat, reports, routines, and memory/settings when typing):
  * - Empty query: latest 1 item of each non-empty activity category, prefixed with "最近的…".
- * - Non-empty query: case-insensitive filter across each category plus quick Settings navigation.
+ * - Non-empty query: case-insensitive filter across each category plus long-term memory and Settings.
  */
 export function buildSearchGroups(params: {
   tasks: readonly Task[];
   routines: readonly Routine[];
   messages: readonly ChatMessage[];
+  memories?: readonly MemoryNode[];
   query: string;
   now: number;
 }): SearchGroup[] {
-  const { tasks, routines, messages, query, now } = params;
+  const { tasks, routines, messages, memories, query, now } = params;
   const wanted = query.trim().toLowerCase();
 
   const buckets: {
@@ -338,6 +374,13 @@ export function buildSearchGroups(params: {
       recentLabel: t('command.recentRoutines'),
       matchLabel: t('command.routines'),
       items: buildRoutineItems(routines, now),
+    },
+    {
+      kind: 'memory',
+      recentLabel: t('command.memory'),
+      matchLabel: t('command.memory'),
+      items: wanted && memories && memories.length > 0 ? buildMemoryItems(memories, now) : [],
+      queryOnly: true,
     },
     {
       kind: 'settings',

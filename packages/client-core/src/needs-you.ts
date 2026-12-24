@@ -24,6 +24,7 @@ import type {
   DirectoryBrowseResult,
   DreamRun,
   MemoryChange,
+  MemoryCreate,
   MemoryNode,
   MemoryView,
   OpenLoopPatch,
@@ -1077,6 +1078,10 @@ export const devicesSetup = (options: Options = {}) =>
 export const memoryView = (options: Options = {}) =>
   call<MemoryView>('/memory', { method: 'GET' }, options);
 
+/** Manually create or replace an active explicit memory node. */
+export const createMemory = (input: MemoryCreate, options: Options = {}) =>
+  call<MemoryNode>('/memory', { method: 'POST', body: input }, options);
+
 /** Edit a memory node inline, promote a candidate to active, or archive it. */
 export const updateMemory = (id: string, change: MemoryChange, options: Options = {}) =>
   call<MemoryNode>(`/memory/${encodeURIComponent(id)}`, { method: 'PATCH', body: change }, options);
@@ -1754,6 +1759,7 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
     askNextTimeAuditEntry: (id: number, o?: CallOptions) => askNextTimeAuditEntry(id, opts(o)),
     usageSummary: (query?: UsageQuery, o?: CallOptions) => usageSummary(query, opts(o)),
     memoryView: (o?: CallOptions) => memoryView(opts(o)),
+    createMemory: (input: MemoryCreate, o?: CallOptions) => createMemory(input, opts(o)),
     updateMemory: (id: string, change: MemoryChange, o?: CallOptions) =>
       updateMemory(id, change, opts(o)),
     deleteMemory: (id: string, o?: CallOptions) => deleteMemory(id, opts(o)),

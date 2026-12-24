@@ -11,15 +11,17 @@ import {
   hasNewReport,
   isConversationApproval,
   isNoticeItem,
+  memoryView,
   routineReports,
   taskLine,
   taskRowTime,
 } from '@quokka/client-core';
 import type { NeedsYouState, RoutineWithReport } from '@quokka/client-core';
-import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
+import type { Approval, MemoryNode, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
   ArrowLeft,
+  Brain,
   CaretRight,
   ChatCircle,
   FileText,
@@ -84,8 +86,28 @@ const SEARCH_GROUP_ICON: Record<SearchGroupKind, typeof ListChecks> = {
   chat: ChatCircle,
   reports: FileText,
   routines: Repeat,
+  memory: Brain,
   settings: GearSix,
 };
+
+function useSearchMemories(
+  active: boolean,
+  connection: NeedsYouState['connection'],
+  settings: NeedsYouState['settings'],
+): MemoryNode[] {
+  const [memories, setMemories] = useState<MemoryNode[]>([]);
+  useEffect(() => {
+    if (!active || connection !== 'live') return;
+    let cancelled = false;
+    void memoryView().then((res) => {
+      if (!cancelled && res.ok) setMemories(res.value.nodes);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [active, connection, settings]);
+  return memories;
+}
 
 function anchorAriaLabel(
   state: NeedsYouState,
@@ -754,6 +776,8 @@ export function QuokkaTopBar({
     onHubModeChange('closed');
   }, [clearTimers, onHubModeChange]);
 
+  const searchMemories = useSearchMemories(hubMode === 'full', state.connection, state.settings);
+
   const groups = useMemo(
     () =>
       query.trim().length > 0
@@ -761,11 +785,12 @@ export function QuokkaTopBar({
             tasks: state.tasks,
             routines: state.routines ?? [],
             messages: state.assistant?.messages ?? [],
+            memories: searchMemories,
             query,
             now,
           })
         : [],
-    [state.tasks, state.routines, state.assistant?.messages, query, now],
+    [state.tasks, state.routines, state.assistant?.messages, searchMemories, query, now],
   );
   const flatItems = useMemo(() => groups.flatMap((g) => g.items), [groups]);
 
@@ -1165,6 +1190,8 @@ export function PhoneLeftDesk({
     if (!open) setQuery('');
   }, [open]);
 
+  const searchMemories = useSearchMemories(open, state.connection, state.settings);
+
   const groups = useMemo(
     () =>
       query.trim().length > 0
@@ -1172,11 +1199,12 @@ export function PhoneLeftDesk({
             tasks: state.tasks,
             routines: state.routines ?? [],
             messages: state.assistant?.messages ?? [],
+            memories: searchMemories,
             query,
             now,
           })
         : [],
-    [state.tasks, state.routines, state.assistant?.messages, query, now],
+    [state.tasks, state.routines, state.assistant?.messages, searchMemories, query, now],
   );
   const flatItems = useMemo(() => groups.flatMap((g) => g.items), [groups]);
 
