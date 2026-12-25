@@ -118,7 +118,7 @@ describe('Issue #119 polish regressions', () => {
       'utf8',
     );
     assert.match(mobileMarkdown, /width:\s*'100%',\s*minWidth:\s*0,\s*overflow:\s*'hidden'/);
-    assert.match(mobileMarkdown, /fontSize:\s*theme\.text\.body\.size/);
+    assert.match(mobileMarkdown, /fontSize:\s*theme\.text\.secondary\.size/);
   });
 
   test('3. Keyboard focus ring, icon-button names/tooltips, and non-token-spamming polite live regions', () => {

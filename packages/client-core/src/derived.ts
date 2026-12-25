@@ -1303,16 +1303,21 @@ const GENERIC_REPORT_HEADINGS = new Set([
 const REPORT_TABLE_OR_RULE_RE = /^(?:\||(?:[-*_]\s*){3,}$)/;
 const REPORT_HEADING_RE = /^#{1,6}\s+/;
 
+function trimTrailingChars(text: string, chars: string): string {
+  let end = text.length;
+  while (end > 0 && chars.includes(text[end - 1]!)) {
+    end -= 1;
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
+
 /** Strip trailing Chinese period ("。") on single-line titles/conclusions; keep body paragraphs intact. */
 export function stripTrailingPeriod(text: string): string {
-  return text.trim().replace(/\u3002+$/u, '');
+  return trimTrailingChars(text.trim(), '\u3002');
 }
 
 function isGenericReportHeading(rawLine: string, cleaned: string): boolean {
-  const normalized = cleaned
-    .trim()
-    .replace(/[:：\u3002.\uff01!]+$/u, '')
-    .toLowerCase();
+  const normalized = trimTrailingChars(cleaned.trim(), ':：\u3002.\uff01!').toLowerCase();
   if (!normalized) return false;
   if (GENERIC_REPORT_HEADINGS.has(normalized)) return true;
   if (REPORT_HEADING_RE.test(rawLine)) {
