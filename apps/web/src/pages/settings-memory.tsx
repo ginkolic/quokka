@@ -49,12 +49,8 @@ import { dayAndTime } from '../lib/time.ts';
 import { ProactivitySection } from './settings-proactivity.tsx';
 
 type ApiResult = { ok: true } | { ok: false; status: number; message?: string };
-const errorOf = (res: ApiResult) =>
-  res.ok
-    ? undefined
-    : res.status === 0
-      ? t('needsYou.actOffline')
-      : (res.message ?? t('settings.failed'));
+const errorOf = (res: ApiResult, fallback: string = t('settings.failed')) =>
+  res.ok ? undefined : res.status === 0 ? t('needsYou.actOffline') : (res.message ?? fallback);
 
 const ORIGIN_KEYS = {
   explicit: 'settings.memory.origin.explicit',
@@ -156,6 +152,14 @@ function MemoryRow({
   };
 
   const handleSave = async () => {
+    if (!abstract.trim()) {
+      setError(t('settings.form.requiredField', { field: t('settings.memory.abstractLabel') }));
+      return;
+    }
+    if (!overview.trim()) {
+      setError(t('settings.form.requiredField', { field: t('settings.memory.overviewLabel') }));
+      return;
+    }
     const ok = await runUpdate({ abstract: abstract.trim(), overview: overview.trim() });
     if (ok) setEditing(false);
   };
@@ -245,6 +249,7 @@ function MemoryRow({
         <div className="flex flex-col gap-4 border-t border-line bg-surface-page px-4 py-4">
           {editing ? (
             <form
+              noValidate
               className="flex flex-col gap-3"
               onSubmit={(event) => {
                 event.preventDefault();
@@ -789,7 +794,7 @@ export function MemorySection({ now, settings }: { now: number; settings?: unkno
     if (seq !== reqSeq.current) return;
     setLoading(false);
     if (!res.ok) {
-      setError(errorOf(res));
+      setError(errorOf(res, t('settings.loadFailed')));
       return;
     }
     setView(res.value);
@@ -854,7 +859,7 @@ export function MemorySection({ now, settings }: { now: number; settings?: unkno
   if (!view) {
     return (
       <div className={`${cardClass} flex flex-col items-start gap-3 p-4`}>
-        <Alert message={error ?? t('settings.failed')} />
+        <Alert message={error ?? t('settings.loadFailed')} />
         <Button
           variant="secondary"
           onClick={() => {

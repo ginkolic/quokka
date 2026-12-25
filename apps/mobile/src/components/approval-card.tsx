@@ -5,16 +5,25 @@
 // phone Decision page protects the Today composer's Send button for 500ms.
 import {
   approvalAnswerLabel,
+  approvalDisplayPreview,
   approvalPreviewMeta,
   approvalReplyToView,
+  approvalRuntimeLabel,
+  approvalSubmitContent,
+  beginApprovalEdit,
+  cancelApprovalEdit,
   canAskAssistant,
   cardQuestionThread,
   duration,
+  finishApprovalEdit,
+  INITIAL_APPROVAL_EDIT,
+  isApprovalEdited,
   relativeTime,
+  type ApprovalEditState,
   type ConversationState,
   parsePushPreview,
   parsePushRepos,
-  approvalRuntimeLabel,
+  updateApprovalEdit,
 } from '@quokka/client-core';
 import type { Approval, ApprovalAnswer } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -591,21 +600,31 @@ export function ApprovalCard({
   const [error, setError] = useState<string | undefined>();
   const [moreOpen, setMoreOpen] = useState(false);
   const [asking, setAsking] = useState(false);
-  const [draft, setDraft] = useState<string | undefined>();
+  const [editState, setEditState] = useState<ApprovalEditState>(INITIAL_APPROVAL_EDIT);
+  const [draftEmpty, setDraftEmpty] = useState(false);
+
+  useEffect(() => {
+    setEditState(INITIAL_APPROVAL_EDIT);
+    setDraftEmpty(false);
+  }, [approval.id]);
 
   const answer = async (choice: ApprovalAnswer) => {
     if (!client) return;
+    let payload: { content?: string } = {};
+    if (choice === 'once') {
+      const submitted = approvalSubmitContent(editState, approval.preview);
+      if (submitted.empty) {
+        setDraftEmpty(true);
+        return;
+      }
+      if (submitted.content !== undefined) payload = { content: submitted.content };
+    }
     setMoreOpen(false);
     setSending(choice);
     setError(undefined);
     markMobileDecisionSettled();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    const changed = choice === 'once' && draft !== undefined && draft.trim() !== approval.preview;
-    const result = await client.decideApproval(
-      approval.id,
-      choice,
-      changed ? { content: draft.trim() } : {},
-    );
+    const result = await client.decideApproval(approval.id, choice, payload);
     if (!result.ok) {
       setSending(undefined);
       setError(result.status === 0 ? t('approval.offline') : result.message);
@@ -620,10 +639,32 @@ export function ApprovalCard({
       { moves: true },
     );
 
+  const toggleEdit = () => {
+    if (!editState.editing) {
+      setEditState((prev) => beginApprovalEdit(prev, approval.preview));
+      setDraftEmpty(false);
+      return;
+    }
+    const done = finishApprovalEdit(editState, approval.preview);
+    if (!done.ok) {
+      setDraftEmpty(true);
+      return;
+    }
+    setEditState(done.state);
+    setDraftEmpty(false);
+  };
+
+  const cancelEdit = () => {
+    setEditState((prev) => cancelApprovalEdit(prev));
+    setDraftEmpty(false);
+  };
+
   const offers = (choice: ApprovalAnswer) => approval.answers.includes(choice);
   const busy = sending !== undefined;
   const hasMoreWays = offers('task') || offers('always');
   const canEdit = approval.editable && approval.confirmFloor;
+  const displayPreview = approvalDisplayPreview(editState, approval.preview);
+  const edited = isApprovalEdited(editState, approval.preview);
   const runtimeLabel = approvalRuntimeLabel(approval);
   const push = !approval.editable ? parsePushPreview(approval.preview) : undefined;
   const pushRepos = approval.editable ? [] : parsePushRepos(approval.preview);
@@ -637,7 +678,7 @@ export function ApprovalCard({
       variant="primary"
       loading={sending === 'once'}
       loadingLabel={t('approval.submitting')}
-      disabled={busy || (draft !== undefined && !draft.trim())}
+      disabled={busy || (editState.editing && !(editState.input ?? '').trim())}
       onPress={triggerAnswer('once')}
       style={canEdit ? undefined : styles.flex2}
     >
@@ -730,20 +771,44 @@ export function ApprovalCard({
                 />
               </View>
             )}
-            {draft !== undefined ? (
+            {editState.editing ? (
               <>
-                <Text
-                  style={[
-                    textStyle(theme, 'caption', 'regular'),
-                    { color: theme.color['text.muted'] },
-                  ]}
-                >
-                  {t('approval.editLabel')}
-                </Text>
+                <View style={[styles.actionRow, { justifyContent: 'space-between' }]}>
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'regular'),
+                      { color: theme.color['text.muted'] },
+                    ]}
+                  >
+                    {t('approval.editLabel')}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={busy}
+                    onPress={cancelEdit}
+                    style={{
+                      minHeight: theme.size.touch,
+                      justifyContent: 'center',
+                      paddingHorizontal: theme.space['2'],
+                    }}
+                  >
+                    <Text
+                      style={[
+                        textStyle(theme, 'secondary', 'medium'),
+                        { color: theme.color['text.secondary'] },
+                      ]}
+                    >
+                      {t('approval.cancelEdit')}
+                    </Text>
+                  </Pressable>
+                </View>
                 <TextInput
                   accessibilityLabel={t('approval.editLabel')}
-                  value={draft}
-                  onChangeText={setDraft}
+                  value={editState.input ?? ''}
+                  onChangeText={(next) => {
+                    setEditState((prev) => updateApprovalEdit(prev, next));
+                    setDraftEmpty(false);
+                  }}
                   editable={!busy}
                   multiline
                   style={[
@@ -761,6 +826,7 @@ export function ApprovalCard({
                     },
                   ]}
                 />
+                {draftEmpty && <Alert message={t('approval.editEmpty')} />}
               </>
             ) : push ? (
               <View
@@ -940,12 +1006,24 @@ export function ApprovalCard({
                 />
               </View>
             ) : (
-              <ApprovalPreviewContent
-                text={approval.preview}
-                tone={approval.editable ? 'prose' : 'code'}
-                accessibilityLabel={`${t('approval.previewLabel')} ${approval.preview}`}
-                resetKey={approval.id}
-              />
+              <View style={{ gap: theme.space['1'] }}>
+                {edited && (
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'medium'),
+                      { color: theme.color['status.needsYou'] },
+                    ]}
+                  >
+                    {t('approval.editedMark')}
+                  </Text>
+                )}
+                <ApprovalPreviewContent
+                  text={displayPreview}
+                  tone={approval.editable ? 'prose' : 'code'}
+                  accessibilityLabel={`${t('approval.previewLabel')} ${displayPreview}`}
+                  resetKey={`${approval.id}:${displayPreview}`}
+                />
+              </View>
             )}
           </View>
 
@@ -1015,10 +1093,10 @@ export function ApprovalCard({
                   <Button
                     variant="secondary"
                     disabled={busy}
-                    onPress={() => setDraft(draft === undefined ? approval.preview : undefined)}
+                    onPress={toggleEdit}
                     style={styles.flex1}
                   >
-                    {draft === undefined ? t('approval.edit') : t('today.approvalEditDone')}
+                    {editState.editing ? t('today.approvalEditDone') : t('approval.edit')}
                   </Button>
                 )}
                 <Button

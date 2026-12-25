@@ -3,16 +3,25 @@
 // answers guarded by useSettle so rapid clicks never trigger a newly revealed action.
 import {
   approvalAnswerLabel,
+  approvalDisplayPreview,
   approvalPreviewMeta,
   approvalReplyToView,
+  approvalRuntimeLabel,
+  approvalSubmitContent,
+  beginApprovalEdit,
+  cancelApprovalEdit,
   cardQuestionThread,
   decideApproval,
   duration,
+  finishApprovalEdit,
+  INITIAL_APPROVAL_EDIT,
+  isApprovalEdited,
+  type ApprovalEditState,
   type ConversationState,
   parsePushPreview,
   parsePushRepos,
   type PushPreview,
-  approvalRuntimeLabel,
+  updateApprovalEdit,
 } from '@quokka/client-core';
 import type { Approval, ApprovalAnswer } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -351,25 +360,31 @@ export function ApprovalCard({
   const [error, setError] = useState<string | undefined>();
   const [more, setMore] = useState(false);
   const [asking, setAsking] = useState(false);
-  // An editable confirm-floor card: the text being changed, or undefined while not editing.
-  const [draft, setDraft] = useState<string | undefined>();
+  // An editable confirm-floor card: keeps editing mode separate from committed edits so "改好了"
+  // preserves user changes instead of reverting to approval.preview.
+  const [editState, setEditState] = useState<ApprovalEditState>(INITIAL_APPROVAL_EDIT);
   const [draftEmpty, setDraftEmpty] = useState(false);
   const moreId = useId();
   const editId = useId();
 
+  useEffect(() => {
+    setEditState(INITIAL_APPROVAL_EDIT);
+    setDraftEmpty(false);
+  }, [approval.id]);
+
   const answer = async (choice: ApprovalAnswer) => {
-    if (choice === 'once' && draft !== undefined && !draft.trim()) {
-      setDraftEmpty(true);
-      return;
+    let payload: { content?: string } = {};
+    if (choice === 'once') {
+      const submitted = approvalSubmitContent(editState, approval.preview);
+      if (submitted.empty) {
+        setDraftEmpty(true);
+        return;
+      }
+      if (submitted.content !== undefined) payload = { content: submitted.content };
     }
     setSending(choice);
     setError(undefined);
-    const changed = choice === 'once' && draft !== undefined && draft.trim() !== approval.preview;
-    const result = await decideApproval(
-      approval.id,
-      choice,
-      changed ? { content: draft.trim() } : {},
-    );
+    const result = await decideApproval(approval.id, choice, payload);
     // On success the card leaves Needs you through the event stream, on every device at once.
     if (!result.ok) {
       setSending(undefined);
@@ -388,16 +403,22 @@ export function ApprovalCard({
     );
 
   const toggleEdit = () => {
-    if (draft === undefined) {
-      setDraft(approval.preview);
+    if (!editState.editing) {
+      setEditState((prev) => beginApprovalEdit(prev, approval.preview));
       setDraftEmpty(false);
       return;
     }
-    if (!draft.trim()) {
+    const done = finishApprovalEdit(editState, approval.preview);
+    if (!done.ok) {
       setDraftEmpty(true);
       return;
     }
-    setDraft(undefined);
+    setEditState(done.state);
+    setDraftEmpty(false);
+  };
+
+  const cancelEdit = () => {
+    setEditState((prev) => cancelApprovalEdit(prev));
     setDraftEmpty(false);
   };
 
@@ -405,6 +426,8 @@ export function ApprovalCard({
   const busy = sending !== undefined;
   const hasMoreWays = offers('task') || offers('always');
   const canEdit = approval.editable && approval.confirmFloor;
+  const displayPreview = approvalDisplayPreview(editState, approval.preview);
+  const edited = isApprovalEdited(editState, approval.preview);
   const runtimeLabel = approvalRuntimeLabel(approval);
   const age = approvalAgeLabel(approval.createdAt, now);
   const push = !approval.editable ? parsePushPreview(approval.preview) : undefined;
@@ -472,20 +495,30 @@ export function ApprovalCard({
               </div>
             )}
 
-            {draft !== undefined ? (
+            {editState.editing ? (
               <div className="flex flex-col gap-2">
-                <label htmlFor={editId} className="text-secondary text-text-secondary">
-                  {t('approval.editLabel')}
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor={editId} className="text-secondary text-text-secondary">
+                    {t('approval.editLabel')}
+                  </label>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={cancelEdit}
+                    className="inline-flex min-h-11 items-center rounded-row px-2 text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-50"
+                  >
+                    {t('approval.cancelEdit')}
+                  </button>
+                </div>
                 {/* What is confirmed here is exactly what runs. */}
                 <textarea
                   id={editId}
                   autoFocus
-                  value={draft}
+                  value={editState.input ?? ''}
                   disabled={busy}
                   rows={3}
                   onChange={(event) => {
-                    setDraft(event.target.value);
+                    setEditState((prev) => updateApprovalEdit(prev, event.target.value));
                     setDraftEmpty(false);
                   }}
                   className="min-h-28 w-full resize-y rounded-row border border-text-muted bg-surface-card px-4 py-3 text-body text-text-primary focus:-outline-offset-2 disabled:opacity-60"
@@ -495,15 +528,22 @@ export function ApprovalCard({
             ) : push ? (
               <PushPreviewView push={push} />
             ) : replyTo && approval.confirmFloor ? (
-              <div className="flex flex-col">
-                <span className="text-caption text-text-muted">
-                  {t('today.approvalPreviewTarget')}
-                </span>
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-caption text-text-muted">
+                    {t('today.approvalPreviewTarget')}
+                  </span>
+                  {edited && (
+                    <span className="rounded-mark bg-status-needs-you-soft px-1.5 py-0.5 text-caption font-medium text-status-needs-you">
+                      {t('approval.editedMark')}
+                    </span>
+                  )}
+                </div>
                 <ApprovalPreviewContent
-                  text={approval.preview}
+                  text={displayPreview}
                   tone="reading"
                   ariaLabel={t('approval.previewLabel')}
-                  resetKey={approval.id}
+                  resetKey={`${approval.id}:${displayPreview}`}
                 />
               </div>
             ) : pushRepos.length > 1 ? (
@@ -535,12 +575,19 @@ export function ApprovalCard({
             ) : (
               /* Compact by default when long; one click expands the complete exact content.
                  Editable content reads as prose (body face); the rest reads as code. */
-              <ApprovalPreviewContent
-                text={approval.preview}
-                tone={approval.editable ? 'reading' : 'code'}
-                ariaLabel={t('approval.previewLabel')}
-                resetKey={approval.id}
-              />
+              <div className="flex flex-col gap-1">
+                {edited && (
+                  <span className="self-start rounded-mark bg-status-needs-you-soft px-1.5 py-0.5 text-caption font-medium text-status-needs-you">
+                    {t('approval.editedMark')}
+                  </span>
+                )}
+                <ApprovalPreviewContent
+                  text={displayPreview}
+                  tone={approval.editable ? 'reading' : 'code'}
+                  ariaLabel={t('approval.previewLabel')}
+                  resetKey={`${approval.id}:${displayPreview}`}
+                />
+              </div>
             )}
 
             <p className="text-caption break-words text-text-muted [overflow-wrap:anywhere]">
@@ -597,7 +644,7 @@ export function ApprovalCard({
                   variant="primary"
                   loading={sending === 'once'}
                   loadingLabel={t('approval.submitting')}
-                  disabled={busy || (draft !== undefined && !draft.trim())}
+                  disabled={busy || (editState.editing && !(editState.input ?? '').trim())}
                   onClick={triggerAnswer('once')}
                   className={
                     (canEdit ? 'w-full tablet:w-auto' : 'flex-2 tablet:flex-none') +
@@ -610,11 +657,11 @@ export function ApprovalCard({
                   <Button
                     variant="secondary"
                     disabled={busy}
-                    aria-pressed={draft !== undefined}
+                    aria-pressed={editState.editing}
                     onClick={toggleEdit}
                     className="flex-1 tablet:min-w-24 tablet:flex-none"
                   >
-                    {draft === undefined ? t('approval.edit') : t('today.approvalEditDone')}
+                    {editState.editing ? t('today.approvalEditDone') : t('approval.edit')}
                   </Button>
                 )}
                 <Button

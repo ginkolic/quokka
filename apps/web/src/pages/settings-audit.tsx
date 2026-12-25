@@ -59,12 +59,15 @@ import { useNow } from '../lib/use-now.ts';
 
 export type ApiResult<T> = { ok: true; value: T } | { ok: false; status: number; message?: string };
 
-const problem = (result: { ok: boolean; status?: number; message?: string }) =>
+const problem = (
+  result: { ok: boolean; status?: number; message?: string },
+  fallback: string = t('settings.failed'),
+) =>
   result.ok
     ? undefined
     : result.status === 0
       ? t('needsYou.actOffline')
-      : (result.message ?? t('settings.failed'));
+      : (result.message ?? fallback);
 
 const CONFIRM_FLOOR_EFFECTS = new Set<EffectKind>([
   'sends-as-user',
@@ -140,6 +143,7 @@ export function formatActorLabel(actor: string): string {
   if (actor === 'assistant') return t('settings.audit.actorAssistant');
   if (actor === 'user') return t('settings.audit.actorUser');
   if (actor === 'routine') return t('settings.audit.actorRoutine');
+  if (actor === 'watchdog') return t('settings.audit.actorWatchdog');
   if (actor.startsWith('worker:')) return actor.slice('worker:'.length);
   if (actor.startsWith('tool:')) {
     const name = actor.slice('tool:'.length);
@@ -755,7 +759,7 @@ export function AuditTrail({
       }).then((res) => {
         if (seq !== requestRef.current) return;
         setLoading(false);
-        setError(problem(res));
+        setError(problem(res, t('settings.loadFailed')));
         if (!res.ok) return;
         const incoming = res.value.groups ?? [];
         if (before !== undefined) {
@@ -870,9 +874,11 @@ export function AuditTrail({
       )}
 
       {groups === undefined ? (
-        <div aria-busy className={`${cardClass} overflow-hidden`}>
-          <SkeletonRows />
-        </div>
+        error && !loading ? null : (
+          <div aria-busy className={`${cardClass} overflow-hidden`}>
+            <SkeletonRows />
+          </div>
+        )
       ) : groups.length === 0 ? (
         <p className="text-secondary text-text-secondary">
           {filtered ? t('settings.audit.filterEmpty') : t('settings.audit.empty')}

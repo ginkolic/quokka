@@ -461,8 +461,17 @@ export function extractOutlinePreview(source: string, maxLen = 180): string {
     }
     if (fence || !line) continue;
     if (/^[-*_]{3,}$/.test(line) || /^\|?[\s:|-]+\|?$/.test(line)) continue;
+    const normalizedLine =
+      line.startsWith('|') && line.endsWith('|')
+        ? line
+            .slice(1, -1)
+            .split('|')
+            .map((cell) => cell.trim())
+            .filter(Boolean)
+            .join(' · ')
+        : line;
     const cleaned = stripInlineMarkdown(
-      line
+      normalizedLine
         .replace(/^#{1,6}\s+/, '')
         .replace(/^>\s*/, '')
         .replace(/^(?:[-*+]|\d+\.)\s+/, ''),

@@ -18,6 +18,7 @@ import {
   navigateTo,
   normalizePlace,
   parseDetailPanel,
+  pathMatchesPlace,
   PATHS,
   placeOf,
   railPlaceOf,
@@ -978,5 +979,95 @@ describe('desktop rail, BackLink, and search overlay', () => {
     );
     assert.match(standalone, /href="\/settings\/routines"/);
     assert.doesNotMatch(inShell, /href="\/settings\/routines"/);
+  });
+
+  test('pathMatchesPlace distinguishes Conversation from tasks and settings subpages (P1-1)', () => {
+    assert.equal(pathMatchesPlace('/', 'chat'), true);
+    assert.equal(pathMatchesPlace('/chat', 'chat'), true);
+    assert.equal(pathMatchesPlace('/tasks/abc', 'chat'), false);
+    assert.equal(pathMatchesPlace('/settings/assistant', 'chat'), false);
+    assert.equal(pathMatchesPlace('/today', 'today'), true);
+    assert.equal(pathMatchesPlace('/settings', 'settings'), true);
+    assert.equal(pathMatchesPlace('/settings/assistant', 'settings'), false);
+  });
+
+  test('Hub search matches Chinese settings queries and strips raw Markdown from chat previews (P2)', async () => {
+    const groups = buildSearchGroups({
+      tasks: [],
+      routines: [],
+      messages: [
+        {
+          id: 1,
+          role: 'user',
+          at: '2026-12-25T09:00:00Z',
+          text: '## 帮我看看检查表',
+        },
+        {
+          id: 2,
+          role: 'assistant',
+          at: '2026-12-25T09:00:05Z',
+          text: '| 仓库 | 状态 |\n|---|---|\n| acme/web | 通过 |',
+        },
+      ],
+      query: '设置',
+      now: Date.parse('2026-12-25T10:00:00Z'),
+    });
+    const settingsGroup = groups.find((g) => g.kind === 'settings');
+    assert.ok(settingsGroup && settingsGroup.items.length >= 5, 'searching 设置 finds settings');
+
+    const darkGroups = buildSearchGroups({
+      tasks: [],
+      routines: [],
+      messages: [],
+      query: '深色',
+      now: Date.parse('2026-12-25T10:00:00Z'),
+    });
+    assert.ok(
+      darkGroups.some(
+        (g) => g.kind === 'settings' && g.items.some((i) => i.id === 'settings:general'),
+      ),
+      'searching 深色 finds general/appearance settings',
+    );
+
+    const chatGroups = buildSearchGroups({
+      tasks: [],
+      routines: [],
+      messages: [
+        {
+          id: 1,
+          role: 'user',
+          at: '2026-12-25T09:00:00Z',
+          text: '## 帮我看看检查表',
+        },
+        {
+          id: 2,
+          role: 'assistant',
+          at: '2026-12-25T09:00:05Z',
+          text: '| 仓库 | 状态 |\n|---|---|\n| acme/web | 通过 |',
+        },
+      ],
+      query: '检查表',
+      now: Date.parse('2026-12-25T10:00:00Z'),
+    });
+    const chatItem = chatGroups.find((g) => g.kind === 'chat')?.items[0];
+    assert.ok(chatItem);
+    assert.equal(chatItem.title, '帮我看看检查表');
+    assert.doesNotMatch(chatItem.detail, /\|---/);
+
+    const richTextMod = await loadWebModule<typeof import('../src/components/rich-text.tsx')>(
+      '/src/components/rich-text.tsx',
+    );
+    const fallback = richTextMod.plainMarkdownFallback(
+      '## 标题\n```ts\nconst x = 1;\n```\n| a | b |\n|---|---|\n**加粗**',
+    );
+    assert.doesNotMatch(fallback, /^##/m);
+    assert.doesNotMatch(fallback, /```/);
+    assert.doesNotMatch(fallback, /\|---/);
+    assert.match(fallback, /加粗/);
+
+    const auditMod = await loadWebModule<typeof import('../src/pages/settings-audit.tsx')>(
+      '/src/pages/settings-audit.tsx',
+    );
+    assert.equal(auditMod.formatActorLabel('watchdog'), t('settings.audit.actorWatchdog'));
   });
 });

@@ -62,15 +62,15 @@ test('the assistant is set up from Settings; the key is kept but never returned 
   const lowest = models[0]!.thinking[0]!;
   assert.ok(lowest);
   assert.equal((await call('/settings/models?provider=nope')).status, 400);
-  // No key yet, so one must be given.
+  // No key yet, so one must be given; invalid submissions are rejected before writing audit rows.
   const noKey = await call('/settings/assistant', 'PUT', { provider: 'deepseek', model });
   assert.equal(noKey.status, 400);
-  assert.equal(running.ledger.audit.list({})[0]!.outcome, 'failed');
   assert.equal(
     (await call('/settings/assistant', 'PUT', { provider: 'deepseek', model: 'nope', key: 'k' }))
       .status,
     400,
   );
+  assert.equal(running.ledger.audit.list({}).length, 0);
   const secret = 'sk-test-0123456789abcdef';
   const saved = await call('/settings/assistant', 'PUT', {
     provider: 'deepseek',

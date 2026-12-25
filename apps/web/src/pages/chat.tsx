@@ -31,6 +31,7 @@ import {
   resolveLiveReplyPhase,
   parseReportRef,
   routineMessageKind,
+  selectVisibleAssistantSegments,
   sendMessage,
   stopReply,
   taskLineSaysStatus,
@@ -424,7 +425,7 @@ function MessageActions({
   if (!text && !onReply) return null;
 
   return (
-    <div className={'qk-message-actions -ml-2 flex items-center' + (tightTop ? ' -mt-3' : '')}>
+    <div className={'qk-message-actions -ml-3 flex items-center' + (tightTop ? ' -mt-3' : '')}>
       {text && (
         <CopyButton
           text={text}
@@ -432,7 +433,7 @@ function MessageActions({
           copiedLabel={t('assistant.copied')}
           iconSize={16}
           iconOnly
-          className="qk-message-action size-8"
+          className="qk-message-action size-11"
         />
       )}
       {onReply && (
@@ -441,7 +442,7 @@ function MessageActions({
           onClick={onReply}
           aria-label={t('assistant.reply')}
           title={t('assistant.reply')}
-          className="qk-message-action inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-row text-text-muted transition-[color,background-color,scale,transform] active:scale-[0.97] hover:bg-surface-sunken hover:text-text-primary motion-reduce:transition-colors motion-reduce:active:scale-100"
+          className="qk-message-action inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-row text-text-muted transition-[color,background-color,scale,transform] active:scale-[0.97] hover:bg-surface-sunken hover:text-text-primary motion-reduce:transition-colors motion-reduce:active:scale-100"
         >
           <ArrowBendUpLeft aria-hidden size={16} className="shrink-0" />
         </button>
@@ -1161,6 +1162,17 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
     },
     [entry.id, onRegisterEl],
   );
+  const segments = useMemo(
+    () => selectVisibleAssistantSegments(entry.segments, { settled: !streaming }),
+    [entry.segments, streaming],
+  );
+  const displayText = useMemo(() => {
+    const joined = segments
+      .map((seg) => seg.text)
+      .filter((part) => part.trim().length > 0)
+      .join('\n\n');
+    return joined || entry.text;
+  }, [segments, entry.text]);
   const onReply = useMemo(
     () =>
       onReplyMessage
@@ -1168,17 +1180,16 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
             onReplyMessage({
               id: entry.id,
               role: 'assistant',
-              ...(entry.text ? { text: entry.text } : {}),
+              ...(displayText ? { text: displayText } : {}),
             })
         : undefined,
-    [entry.id, entry.text, onReplyMessage],
+    [entry.id, displayText, onReplyMessage],
   );
   const onRetry = useMemo(
     () => (onRetryEntry && entry.error ? () => onRetryEntry(entryIndex) : undefined),
     [entry.error, entryIndex, onRetryEntry],
   );
-  const segments = entry.segments;
-  const hasText = Boolean(entry.text.trim());
+  const hasText = Boolean(displayText.trim());
   const segmentOffsets = useMemo(() => {
     if (segments.length <= 1) return [0];
     const offsets: number[] = [];
@@ -1235,13 +1246,13 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
   const visibleAttachments = useMemo(() => {
     const all = entry.attachments ?? [];
     if (all.length === 0) return all;
-    const embeddedIds = extractMarkdownImageTargets(entry.text).attachmentIds;
+    const embeddedIds = extractMarkdownImageTargets(displayText).attachmentIds;
     return all.filter((att) => !embeddedIds.has(att.id));
-  }, [entry.attachments, entry.text]);
+  }, [entry.attachments, displayText]);
   if (
     leadingActivity.length === 0 &&
     !hasVisibleSegments &&
-    !entry.text &&
+    !displayText &&
     visibleAttachments.length === 0 &&
     trailingActivity.length === 0 &&
     !entry.error &&
@@ -1280,10 +1291,10 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
         ))
       ) : (
         <>
-          {entry.text && (
+          {displayText && (
             <div className={deferBody ? 'qk-chat-body-deferred min-w-0' : 'min-w-0'}>
               <RichText reading sectionPrefix={`a-${entry.id}`}>
-                {entry.text}
+                {displayText}
               </RichText>
             </div>
           )}
@@ -1330,7 +1341,7 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
         {...(onContinueTask ? { onContinueTask } : {})}
       />
       {!streaming && hasText && (
-        <MessageActions tightTop text={entry.text} {...(onReply ? { onReply } : {})} />
+        <MessageActions tightTop text={displayText} {...(onReply ? { onReply } : {})} />
       )}
     </li>
   );
@@ -1763,7 +1774,7 @@ const Conversation = memo(
     draftStore?: DraftStore;
     active?: boolean;
   }) {
-    const { scrollRef, taskPanelOpen, panelTaskId, setTopBarSlot } = useShell();
+    const { scrollRef, taskPanelOpen, panelTaskId, setTopBarSlot, reconcile } = useShell();
     const now = useNow(30_000, active);
     const settle = useSettle();
     const [initialPrefill] = useState(takeAssistantPrefill);
@@ -1933,6 +1944,19 @@ const Conversation = memo(
       () => filterPendingOutgoing(outgoing, messages),
       [outgoing, messages],
     );
+
+    // P1-3: If POST /api/assistant/messages succeeded yet SSE has not echoed the message back
+    // within 5s (e.g. silent proxy/NAT stall), quietly trigger a single state reconcile.
+    const pendingConfirmedId = visibleOutgoing.find(
+      (item) => item.confirmedId !== undefined,
+    )?.confirmedId;
+    useEffect(() => {
+      if (pendingConfirmedId === undefined || offline || !reconcile) return;
+      const timer = setTimeout(() => {
+        reconcile();
+      }, 5000);
+      return () => clearTimeout(timer);
+    }, [pendingConfirmedId, offline, reconcile]);
 
     useEffect(() => {
       if (outgoing.length === 0) return;
@@ -3255,8 +3279,9 @@ const Conversation = memo(
           resultCardTaskIds: taskCards.resultCardTaskIds,
         }).length > 0);
 
+    const RootTag = active ? 'main' : 'div';
     return (
-      <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <RootTag className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* Compact outline bar on phone/tablet (<1024px); on desktop split view the outline
             drawer opens from the quiet ListBullets icon in QuokkaTopBar's right slot (DESIGN 2). */}
         {outlineGroups.length > 0 && (
@@ -3708,7 +3733,7 @@ const Conversation = memo(
                       : 'max-w-[calc(var(--qk-reading-width)+48px)] desktop:max-w-[calc(var(--qk-reading-width)+160px)] desktop:px-20')
                   }
                 >
-                  <div className="flex min-w-0 max-w-(--qk-reading-width) flex-1 justify-center">
+                  <div className="flex min-w-0 max-w-(--qk-reading-width) flex-1 justify-end tablet:justify-center">
                     <ScrollToBottomButton visible onClick={scrollToBottom} floating={false} />
                   </div>
                 </div>
@@ -3827,7 +3852,11 @@ const Conversation = memo(
                                   : '',
                               })}
                       </span>
-                      <Button variant="link" onClick={jumpToApprovalCard}>
+                      <Button
+                        variant="link"
+                        onClick={jumpToApprovalCard}
+                        className="inline-flex min-h-11 items-center px-2"
+                      >
                         {t('chat.approval.backToCard')}
                       </Button>
                     </div>
@@ -3998,7 +4027,7 @@ const Conversation = memo(
             onClose={() => setPreviewSrc(undefined)}
           />
         </MarkdownMediaProvider>
-      </main>
+      </RootTag>
     );
   },
   (prev, next) =>
@@ -4018,6 +4047,7 @@ export function ChatPage({
   draftStore?: DraftStore;
   active?: boolean;
 }) {
+  const MainTag = active ? 'main' : 'div';
   const { assistant: conversation, connection } = state;
   const [setupDismissed, setSetupDismissed] = useState(
     () => readLocalFlag(TODAY_SETUP_DONE_KEY) === '1',
@@ -4030,9 +4060,9 @@ export function ChatPage({
   if (connection === 'signedOut') {
     return (
       <div className="qk-gutter relative flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <main className="mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+96px)] tablet:px-8 tablet:pt-6 tablet:pb-8">
+        <MainTag className="mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+96px)] tablet:px-8 tablet:pt-6 tablet:pb-8">
           <SignedOut />
-        </main>
+        </MainTag>
       </div>
     );
   }
@@ -4046,11 +4076,11 @@ export function ChatPage({
   ) {
     return (
       <div className="qk-gutter relative flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <main className="mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+96px)] tablet:px-8 tablet:pt-6 tablet:pb-8">
+        <MainTag className="mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+96px)] tablet:px-8 tablet:pt-6 tablet:pb-8">
           <div aria-busy className={`${cardClass} overflow-hidden`}>
             <SkeletonRows />
           </div>
-        </main>
+        </MainTag>
       </div>
     );
   }
@@ -4058,7 +4088,7 @@ export function ChatPage({
   if (firstRun && resolveTodayMode(state, setupDismissed) === 'setup') {
     return (
       <div className="qk-gutter relative flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <main className="mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pb-[calc(env(safe-area-inset-bottom)+96px)] tablet:px-8 tablet:pb-8">
+        <MainTag className="mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pb-[calc(env(safe-area-inset-bottom)+96px)] tablet:px-8 tablet:pb-8">
           {connection === 'reconnecting' && <OfflineBanner message={t('assistant.offline')} />}
           <SetupView
             state={state}
@@ -4068,35 +4098,60 @@ export function ChatPage({
               setSetupDismissed(true);
             }}
           />
-        </main>
+        </MainTag>
       </div>
     );
   }
 
   if (conversation.runtime === undefined && conversation.messages.length === 0) {
+    const cliCommand = t('assistant.notSetCommand');
     return (
       <div className="qk-gutter relative flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <main className="mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+96px)] tablet:px-8 tablet:pt-6 tablet:pb-8">
+        <MainTag className="mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+96px)] tablet:px-8 tablet:pt-6 tablet:pb-8">
           {connection === 'reconnecting' && <OfflineBanner message={t('assistant.offline')} />}
           <EmptyState icon={ChatCircle} title={t('assistant.notSetTitle')}>
             <p className="max-w-110 text-secondary text-text-secondary">
               {t('assistant.notSetBody')}
             </p>
-            <LinkButton
-              href={settingsPath('assistant')}
-              onClick={onLinkClick(settingsPath('assistant'), 'chat')}
-              primary
-            >
-              {t('assistant.openSettings')}
-            </LinkButton>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <LinkButton
+                href={`${settingsPath('assistant')}?auth=key`}
+                onClick={onLinkClick(`${settingsPath('assistant')}?auth=key`, 'chat')}
+                primary
+              >
+                {t('today.noModelApiKey')}
+              </LinkButton>
+              <LinkButton
+                href={`${settingsPath('assistant')}?auth=gateway`}
+                onClick={onLinkClick(`${settingsPath('assistant')}?auth=gateway`, 'chat')}
+              >
+                {t('today.noModelLocal')}
+              </LinkButton>
+              <LinkButton
+                href={`${settingsPath('assistant')}?auth=subscription`}
+                onClick={onLinkClick(`${settingsPath('assistant')}?auth=subscription`, 'chat')}
+              >
+                {t('today.noModelSub')}
+              </LinkButton>
+            </div>
             <div className="mt-4 flex max-w-full flex-col items-center gap-2">
               <p className="text-caption text-text-muted">{t('assistant.notSetCliHint')}</p>
-              <code className="max-w-full rounded-mark bg-surface-sunken px-3 py-2 text-left font-mono text-caption break-words">
-                {t('assistant.notSetCommand')}
-              </code>
+              <div className="flex max-w-full items-center gap-1 rounded-mark bg-surface-sunken py-1 pr-1 pl-3">
+                <code className="min-w-0 flex-1 text-left font-mono text-caption break-words">
+                  {cliCommand}
+                </code>
+                <CopyButton
+                  text={cliCommand}
+                  label={t('assistant.copyFull')}
+                  copiedLabel={t('assistant.copied')}
+                  iconSize={16}
+                  iconOnly
+                  className="size-11 shrink-0"
+                />
+              </div>
             </div>
           </EmptyState>
-        </main>
+        </MainTag>
       </div>
     );
   }

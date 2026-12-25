@@ -48,6 +48,7 @@ import { floorKind } from './approval-card.tsx';
 import { BrandMark, QuokkaEatingMark } from './brand-mark.tsx';
 import { StatusMark } from './task-parts.tsx';
 import { Alert, Button, WorkingRing } from './ui.tsx';
+import { useAppearance } from '../lib/appearance.ts';
 import { preloadRoute } from '../lib/page-loaders.ts';
 import {
   backLinkTarget,
@@ -55,11 +56,13 @@ import {
   onBackLinkClick,
   onLinkClick,
   openedFrom,
+  pathMatchesPlace,
   PATHS,
   PLACE_LABEL_KEYS,
   routineReportPath,
   settingsPath,
   taskPath,
+  type PagePlace,
   type Place,
   type Route,
 } from '../lib/router.ts';
@@ -71,7 +74,7 @@ import {
 } from '../lib/search.ts';
 import { useShell, type TopBarSlot } from '../lib/shell-context.ts';
 import { resolveQuokkaAnchorState, shortcutLabel } from '../lib/shell-nav.ts';
-import { stripTrailingPeriod } from '../pages/report.tsx';
+import { stripTrailingPeriod } from '../lib/report-helpers.ts';
 import { relativeTime } from '../lib/time.ts';
 
 export type HubMode = 'closed' | 'peek' | 'full';
@@ -731,10 +734,13 @@ export function QuokkaTopBar({
   needsYouBadge: ReactNode;
 }) {
   const { openTaskPanel, openReport } = useShell();
+  const { readingWidth } = useAppearance();
+  const wideReading = readingWidth === 'wide';
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const anchorBtnRef = useRef<HTMLButtonElement>(null);
+  const hubResultsRef = useRef<HTMLDivElement>(null);
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -820,8 +826,26 @@ export function QuokkaTopBar({
   const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
       event.preventDefault();
+      if (query) {
+        setQuery('');
+        return;
+      }
       closeHub();
       anchorBtnRef.current?.focus();
+      return;
+    }
+    if (query.trim().length === 0) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const container = hubResultsRef.current;
+        const targets = container
+          ? Array.from(container.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]'))
+          : [];
+        if (targets.length > 0) {
+          event.preventDefault();
+          const target = event.key === 'ArrowDown' ? targets[0] : targets[targets.length - 1];
+          target?.focus();
+        }
+      }
       return;
     }
     if (flatItems.length === 0) return;
@@ -837,6 +861,34 @@ export function QuokkaTopBar({
         event.preventDefault();
         selectSearchItem(picked);
       }
+    }
+  };
+
+  const handleHubResultsKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (query.trim().length > 0) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeHub();
+      anchorBtnRef.current?.focus();
+      return;
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const container = hubResultsRef.current;
+    if (!container) return;
+    const targets = Array.from(
+      container.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]'),
+    );
+    if (targets.length === 0) return;
+    const activeEl = document.activeElement as HTMLElement | null;
+    const currentIdx = activeEl ? targets.indexOf(activeEl) : -1;
+    if (currentIdx === -1) return;
+    event.preventDefault();
+    if (event.key === 'ArrowDown') {
+      targets[(currentIdx + 1) % targets.length]?.focus();
+    } else if (currentIdx === 0) {
+      inputRef.current?.focus();
+    } else {
+      targets[currentIdx - 1]?.focus();
     }
   };
 
@@ -881,7 +933,7 @@ export function QuokkaTopBar({
 
   const isSecondary = route.place !== 'chat';
   const explicitBack = backLinkTarget(route);
-  const backPlace: Place = explicitBack ?? 'chat';
+  const backPlace: PagePlace = explicitBack ?? 'chat';
   const backLabel = t(PLACE_LABEL_KEYS[backPlace]);
   // On a phone, settings is a list with pages under it, so a page goes back to the list.
   const settingsSubpage =
@@ -966,6 +1018,18 @@ export function QuokkaTopBar({
           </div>
         )}
 
+        {/* Soft fade curtain beneath the scrolled top bar so scrolled lines dissolve instead of hard-slicing. */}
+        {topBar?.scrolled && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 top-full h-4 bg-surface-page"
+            style={{
+              maskImage: 'linear-gradient(to bottom, currentColor, transparent)',
+              WebkitMaskImage: 'linear-gradient(to bottom, currentColor, transparent)',
+            }}
+          />
+        )}
+
         {/* The bar sits above the page's scrim so the hub can hang from it, so it dims itself. */}
         {hubMode === 'full' && (
           <div
@@ -995,7 +1059,9 @@ export function QuokkaTopBar({
               )}
               <a
                 href={PATHS[backPlace]}
-                onClick={onBackLinkClick(backPlace)}
+                onClick={onBackLinkClick(backPlace, {
+                  matchPrevPath: (prev) => pathMatchesPlace(prev, backPlace),
+                })}
                 aria-label={t('nav.backTo', { place: backLabel })}
                 title={t('nav.backTo', { place: backLabel })}
                 className={
@@ -1017,7 +1083,10 @@ export function QuokkaTopBar({
               onClick={onLinkClick('settings', 'chat')}
               aria-label={t('nav.settings')}
               title={t('nav.settingsTitle', { keys: shortcutLabel(',') })}
-              className="hidden size-11 items-center justify-center rounded-row text-text-muted transition-colors hover:bg-surface-sunken hover:text-text-primary tablet:flex desktop:hidden"
+              className={
+                'hidden size-11 items-center justify-center rounded-row text-text-muted transition-colors hover:bg-surface-sunken hover:text-text-primary tablet:flex ' +
+                (wideReading ? 'min-[1160px]:hidden' : 'desktop:hidden')
+              }
             >
               <GearSix aria-hidden size={20} />
             </a>
@@ -1039,7 +1108,7 @@ export function QuokkaTopBar({
             aria-label={anchorAriaLabel(state, anchor)}
             title={t('shell.hub.hoverHint')}
             className={
-              'inline-flex min-h-10 max-w-[calc(100vw-96px)] cursor-pointer items-center gap-2 rounded-full py-1.5 transition-colors hover:bg-surface-sunken ' +
+              'inline-flex min-h-11 max-w-[calc(100vw-96px)] cursor-pointer items-center gap-2 rounded-full py-1.5 transition-colors hover:bg-surface-sunken ' +
               (hasInlineTitle && anchor.kind === 'idle' ? 'px-2 ' : 'px-3 ') +
               (hubMode !== 'closed' ? 'bg-surface-sunken' : 'bg-transparent')
             }
@@ -1061,11 +1130,12 @@ export function QuokkaTopBar({
               }
             >
               {hubMode === 'full' && (
-                <div className="flex items-center gap-2 border-b border-line px-4 py-2">
+                <div className="flex items-center gap-2 border-b border-line py-1.5 pr-1.5 pl-4">
                   <MagnifyingGlass aria-hidden size={18} className="shrink-0 text-text-muted" />
                   <input
                     ref={inputRef}
-                    type="search"
+                    type="text"
+                    inputMode="search"
                     role="combobox"
                     aria-expanded={flatItems.length > 0}
                     aria-controls="qk-hub-results"
@@ -1077,17 +1147,22 @@ export function QuokkaTopBar({
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                     onKeyDown={handleInputKeyDown}
-                    className="min-h-10 min-w-0 flex-1 bg-transparent text-body text-text-primary placeholder:text-text-muted focus:outline-none"
+                    className="min-h-11 min-w-0 flex-1 bg-transparent text-body text-text-primary placeholder:text-text-muted focus:outline-none"
                   />
                   <button
                     type="button"
                     onClick={() => {
+                      if (query) {
+                        setQuery('');
+                        inputRef.current?.focus();
+                        return;
+                      }
                       closeHub();
                       anchorBtnRef.current?.focus();
                     }}
-                    aria-label={t('command.closeSearch')}
-                    title={t('command.closeSearch')}
-                    className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-row text-text-muted transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                    aria-label={query ? t('a11y.clearSearch') : t('command.closeSearch')}
+                    title={query ? t('a11y.clearSearch') : t('command.closeSearch')}
+                    className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-row text-text-muted transition-colors hover:bg-surface-sunken hover:text-text-primary"
                   >
                     <X aria-hidden size={16} />
                   </button>
@@ -1095,8 +1170,10 @@ export function QuokkaTopBar({
               )}
 
               <div
+                ref={hubResultsRef}
                 id="qk-hub-results"
-                className="max-h-[min(64dvh,480px)] overflow-y-auto overscroll-contain p-3"
+                onKeyDown={handleHubResultsKeyDown}
+                className="max-h-[min(64dvh,480px)] overflow-y-auto overscroll-contain p-3 [&_a:focus-visible]:bg-surface-sunken [&_button:focus-visible]:bg-surface-sunken"
               >
                 {hubMode === 'full' && query.trim().length > 0 ? (
                   <HubSearchResults
@@ -1144,6 +1221,8 @@ export function BottomLeftSettingsButton({
   dimmed: boolean;
   from: Place;
 }) {
+  const { readingWidth } = useAppearance();
+  const wideReading = readingWidth === 'wide';
   if (!visible) return null;
   return (
     <a
@@ -1155,7 +1234,8 @@ export function BottomLeftSettingsButton({
       title={t('nav.settingsTitle', { keys: shortcutLabel(',') })}
       data-bottom-left-settings=""
       className={
-        'fixed bottom-5 left-5 z-20 hidden size-11 items-center justify-center rounded-row text-text-muted transition-[opacity,color,background-color] hover:bg-surface-sunken hover:text-text-primary hover:opacity-100 focus-visible:opacity-100 motion-reduce:transition-none desktop:flex ' +
+        'fixed bottom-5 left-5 z-20 hidden size-11 items-center justify-center rounded-row text-text-muted transition-[opacity,color,background-color] hover:bg-surface-sunken hover:text-text-primary hover:opacity-100 focus-visible:opacity-100 motion-reduce:transition-none ' +
+        (wideReading ? 'min-[1160px]:flex ' : 'desktop:flex ') +
         (dimmed ? 'opacity-30' : 'opacity-80')
       }
     >
@@ -1248,26 +1328,30 @@ export function PhoneLeftDesk({
       </div>
 
       <div className="shrink-0 px-4 pb-3">
-        <div className="flex min-h-11 items-center gap-2 rounded-full bg-surface-sunken px-3.5 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent">
+        <div className="flex min-h-11 items-center gap-2 rounded-full bg-surface-sunken pr-1 pl-3.5 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent">
           <MagnifyingGlass aria-hidden size={18} className="shrink-0 text-text-muted" />
           <input
             ref={searchRef}
-            type="search"
+            type="text"
+            inputMode="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t('shell.hub.searchPlaceholder')}
             aria-label={t('shell.hub.searchPlaceholder')}
-            className="min-h-10 min-w-0 flex-1 bg-transparent text-secondary text-text-primary placeholder:text-text-muted focus:outline-none"
+            className="min-h-11 min-w-0 flex-1 bg-transparent text-secondary text-text-primary placeholder:text-text-muted focus:outline-none"
           />
           {query && (
             <button
               type="button"
-              onClick={() => setQuery('')}
+              onClick={() => {
+                setQuery('');
+                searchRef.current?.focus();
+              }}
               aria-label={t('a11y.clearSearch')}
               title={t('a11y.clearSearch')}
-              className="flex size-8 items-center justify-center rounded-full text-text-muted"
+              className="flex size-11 shrink-0 items-center justify-center rounded-full text-text-muted"
             >
-              <X aria-hidden size={14} />
+              <X aria-hidden size={16} />
             </button>
           )}
         </div>
@@ -1302,7 +1386,9 @@ export function PhoneLeftDesk({
           onFocus={() => preloadRoute(PATHS.settings)}
           onClick={(event) => {
             onClose();
-            onLinkClick('settings', currentPlace)(event);
+            const origin =
+              currentPlace === 'routines' || currentPlace === 'settings' ? 'chat' : currentPlace;
+            onLinkClick('settings', origin)(event);
           }}
           className="flex min-h-12 items-center gap-3 rounded-row px-3 text-body font-medium text-text-primary transition-colors hover:bg-surface-sunken"
         >

@@ -173,6 +173,7 @@ const CLOUDFLARE_STATUS = {
  */
 function CloudflareRow({ connector }: { connector: Connector }) {
   const { busy, error, run } = useAction();
+  const [validationError, setValidationError] = useState<string | undefined>();
   const [hostname, setHostname] = useState(connector.hostname ?? '');
   const [token, setToken] = useState('');
   const turnedOn = connector.public;
@@ -284,9 +285,19 @@ function CloudflareRow({ connector }: { connector: Connector }) {
           )}
           {canConfigure && (
             <form
+              noValidate
               className="flex flex-col gap-3"
               onSubmit={(event) => {
                 event.preventDefault();
+                if (!hostname.trim()) {
+                  setValidationError(
+                    t('settings.form.requiredField', {
+                      field: t('settings.devices.cloudflare.hostname'),
+                    }),
+                  );
+                  return;
+                }
+                setValidationError(undefined);
                 run(
                   () =>
                     setConnection(connector.name, true, {
@@ -310,7 +321,10 @@ function CloudflareRow({ connector }: { connector: Connector }) {
                   spellCheck={false}
                   autoCapitalize="off"
                   autoComplete="off"
-                  onChange={(event) => setHostname(event.target.value)}
+                  onChange={(event) => {
+                    setHostname(event.target.value);
+                    if (validationError) setValidationError(undefined);
+                  }}
                   className={`${fieldClass} font-mono`}
                 />
               </div>
@@ -358,7 +372,7 @@ function CloudflareRow({ connector }: { connector: Connector }) {
           )}
         </>
       )}
-      <Alert message={error} />
+      <Alert message={validationError ?? error} />
     </div>
   );
 }
@@ -763,8 +777,17 @@ function DesktopConnectionCard() {
             </div>
             {method === 'link' ? (
               <form
+                noValidate
                 onSubmit={(event) => {
                   event.preventDefault();
+                  if (!rawUrl.trim()) {
+                    setError(
+                      t('settings.form.requiredField', {
+                        field: t('desktop.connection.linkLabel'),
+                      }),
+                    );
+                    return;
+                  }
                   setBusy(true);
                   setError(undefined);
                   void desktop.pairRemote(rawUrl, deviceName).then((result) => {
@@ -836,8 +859,17 @@ function DesktopConnectionCard() {
               </form>
             ) : (
               <form
+                noValidate
                 onSubmit={(event) => {
                   event.preventDefault();
+                  if (!sshHost.trim()) {
+                    setError(
+                      t('settings.form.requiredField', {
+                        field: t('desktop.connection.sshHostLabel'),
+                      }),
+                    );
+                    return;
+                  }
                   const parsedRemotePort = Number(sshRemotePort.trim() || '4747');
                   const parsedSshPort = sshPort.trim() ? Number(sshPort.trim()) : undefined;
                   if (

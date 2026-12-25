@@ -467,13 +467,15 @@ export function NeedsYouRow({
     <li
       className={
         compact
-          ? 'flex min-h-20 items-center gap-3 py-3 pr-4 pl-5'
+          ? 'flex min-h-20 flex-wrap items-center gap-x-3 gap-y-2 py-3 pr-4 pl-5'
           : 'flex min-h-17 flex-wrap items-center gap-x-3 gap-y-2 py-3'
       }
     >
       <div
         className={
-          compact ? 'flex min-w-0 flex-1 flex-col' : 'flex min-w-0 basis-48 flex-1 flex-col'
+          compact
+            ? 'flex min-w-0 basis-44 flex-1 flex-col'
+            : 'flex min-w-0 basis-48 flex-1 flex-col'
         }
       >
         {item.url?.startsWith('/') ? (
@@ -481,7 +483,7 @@ export function NeedsYouRow({
           <a
             href={item.url}
             onClick={onLinkClick(item.url, 'today')}
-            className={`max-w-full self-start font-semibold [overflow-wrap:anywhere] text-text-primary hover:underline ${compact ? 'truncate' : 'line-clamp-2'} ${touchAreaClass}`}
+            className={`max-w-full self-start font-semibold [overflow-wrap:anywhere] text-text-primary hover:underline line-clamp-2 ${touchAreaClass}`}
           >
             {item.title}
           </a>
@@ -493,18 +495,12 @@ export function NeedsYouRow({
             title={openLabel}
             className={`group inline-flex max-w-full items-center gap-1.5 self-start font-semibold [overflow-wrap:anywhere] text-text-primary hover:underline ${touchAreaClass}`}
           >
-            <span
-              className={`min-w-0 [overflow-wrap:anywhere] ${compact ? 'truncate' : 'line-clamp-2'}`}
-            >
-              {item.title}
-            </span>
+            <span className="min-w-0 line-clamp-2 [overflow-wrap:anywhere]">{item.title}</span>
             <ArrowSquareOut aria-hidden size={16} className="shrink-0 text-text-muted" />
             <span className="sr-only">{openLabel}</span>
           </a>
         ) : (
-          <span
-            className={`max-w-full font-semibold [overflow-wrap:anywhere] text-text-primary ${compact ? 'truncate' : 'line-clamp-2'}`}
-          >
+          <span className="max-w-full font-semibold line-clamp-2 [overflow-wrap:anywhere] text-text-primary">
             {item.title}
           </span>
         )}

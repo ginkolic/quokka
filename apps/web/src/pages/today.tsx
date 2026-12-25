@@ -10,8 +10,17 @@
 import { Menu } from '@base-ui/react/menu';
 import {
   approvalAnswerLabel,
+  approvalDisplayPreview,
   approvalReplyToView,
   approvalSourceLabel,
+  approvalSubmitContent,
+  beginApprovalEdit,
+  cancelApprovalEdit,
+  finishApprovalEdit,
+  INITIAL_APPROVAL_EDIT,
+  isApprovalEdited,
+  type ApprovalEditState,
+  updateApprovalEdit,
   parsePushPreview,
   batchNeedsYou,
   BRIEF_CONFIRM_ID,
@@ -148,7 +157,7 @@ import {
 } from '../lib/since-left-seen.ts';
 import { useNow } from '../lib/use-now.ts';
 import { useTimesDropped } from '../lib/use-times-dropped.ts';
-import { useRoutineReadMap } from './report.tsx';
+import { useRoutineReadMap } from '../lib/report-helpers.ts';
 
 export {
   readLocalFlag,
@@ -939,7 +948,11 @@ function TodayResultsSection({ entries }: { entries: readonly TodayResultEntry[]
               {entry.prUrl && (
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-6 pt-0 pb-3 text-caption text-text-secondary">
                   {metaLine && <span>{metaLine}</span>}
-                  {metaLine && <span aria-hidden>·</span>}
+                  {metaLine && (
+                    <span aria-hidden className="mx-1">
+                      ·
+                    </span>
+                  )}
                   <a
                     href={entry.prUrl}
                     target="_blank"
@@ -1155,13 +1168,15 @@ function PhoneWebDecisionView({
   const [error, setError] = useState<string | undefined>();
   const [moreOpen, setMoreOpen] = useState(false);
   const [asking, setAsking] = useState(false);
-  const [draft, setDraft] = useState<string | undefined>();
+  const [editState, setEditState] = useState<ApprovalEditState>(INITIAL_APPROVAL_EDIT);
   const [draftEmpty, setDraftEmpty] = useState(false);
   const editId = useId();
 
   // Arm the 500ms settle guard whenever the full-screen decision view opens (including from
   // /today?approval=<id>) so fixed bottom confirm buttons cannot be misclicked immediately (§4.4.2).
   useEffect(() => {
+    setEditState(INITIAL_APPROVAL_EDIT);
+    setDraftEmpty(false);
     settle.moved();
   }, [approval.id, settle]);
 
@@ -1169,20 +1184,26 @@ function PhoneWebDecisionView({
   const busy = sending !== undefined;
   const hasMoreWays = offers('task') || offers('always');
   const canEdit = approval.editable && approval.confirmFloor;
+  const displayPreview = approvalDisplayPreview(editState, approval.preview);
+  const edited = isApprovalEdited(editState, approval.preview);
   const runtimeLabel = approvalRuntimeLabel(approval);
   const age = approvalAgeLabel(approval.createdAt, now);
   const push = !approval.editable ? parsePushPreview(approval.preview) : undefined;
   const replyTo = approvalReplyToView(approval);
 
   const answer = async (choice: ApprovalAnswer) => {
-    if (choice === 'once' && draft !== undefined && !draft.trim()) {
-      setDraftEmpty(true);
-      return;
+    let payload: { content?: string } = {};
+    if (choice === 'once') {
+      const submitted = approvalSubmitContent(editState, approval.preview);
+      if (submitted.empty) {
+        setDraftEmpty(true);
+        return;
+      }
+      if (submitted.content !== undefined) payload = { content: submitted.content };
     }
     setSending(choice);
     setError(undefined);
-    const changed = choice === 'once' && draft !== undefined && draft.trim() !== approval.preview;
-    const res = await decideApproval(approval.id, choice, changed ? { content: draft.trim() } : {});
+    const res = await decideApproval(approval.id, choice, payload);
     if (!res.ok) {
       setSending(undefined);
       setError(res.status === 0 ? t('approval.offline') : res.message);
@@ -1200,16 +1221,22 @@ function PhoneWebDecisionView({
     );
 
   const toggleEdit = () => {
-    if (draft === undefined) {
-      setDraft(approval.preview);
+    if (!editState.editing) {
+      setEditState((prev) => beginApprovalEdit(prev, approval.preview));
       setDraftEmpty(false);
       return;
     }
-    if (!draft.trim()) {
+    const done = finishApprovalEdit(editState, approval.preview);
+    if (!done.ok) {
       setDraftEmpty(true);
       return;
     }
-    setDraft(undefined);
+    setEditState(done.state);
+    setDraftEmpty(false);
+  };
+
+  const cancelEdit = () => {
+    setEditState((prev) => cancelApprovalEdit(prev));
     setDraftEmpty(false);
   };
 
@@ -1229,7 +1256,7 @@ function PhoneWebDecisionView({
       <header className="flex shrink-0 items-center px-3 pt-3 pb-1">
         <button
           type="button"
-          onClick={settle.guard(onClose, { moves: true })}
+          onClick={onClose}
           aria-label={t('today.backToToday')}
           title={t('today.backToToday')}
           className="flex size-11 items-center justify-center rounded-full text-text-primary hover:bg-surface-sunken"
@@ -1331,18 +1358,28 @@ function PhoneWebDecisionView({
                   />
                 </div>
               )}
-              {draft !== undefined ? (
+              {editState.editing ? (
                 <div className="flex flex-col gap-1">
-                  <label htmlFor={editId} className="pl-1 text-caption text-text-secondary">
-                    {t('approval.editLabel')}
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor={editId} className="pl-1 text-caption text-text-secondary">
+                      {t('approval.editLabel')}
+                    </label>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={cancelEdit}
+                      className="inline-flex min-h-11 items-center rounded-row px-2 text-secondary font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-50"
+                    >
+                      {t('approval.cancelEdit')}
+                    </button>
+                  </div>
                   <textarea
                     id={editId}
                     rows={4}
-                    value={draft}
+                    value={editState.input ?? ''}
                     disabled={busy}
                     onChange={(event) => {
-                      setDraft(event.target.value);
+                      setEditState((prev) => updateApprovalEdit(prev, event.target.value));
                       setDraftEmpty(false);
                     }}
                     className="w-full resize-none rounded-sheet border border-text-muted bg-surface-card px-4 py-3 text-body text-text-primary focus:-outline-offset-2"
@@ -1350,14 +1387,21 @@ function PhoneWebDecisionView({
                 </div>
               ) : (
                 <div className="flex max-w-[92%] flex-col items-end gap-1 self-end">
-                  <span className="pr-1 text-caption text-text-secondary">
-                    {t('today.approvalPreviewTarget')}
-                  </span>
+                  <div className="flex items-center gap-2 pr-1">
+                    {edited && (
+                      <span className="rounded-mark bg-status-needs-you-soft px-1.5 py-0.5 text-caption font-medium text-status-needs-you">
+                        {t('approval.editedMark')}
+                      </span>
+                    )}
+                    <span className="text-caption text-text-secondary">
+                      {t('today.approvalPreviewTarget')}
+                    </span>
+                  </div>
                   <ApprovalPreviewContent
-                    text={approval.preview}
+                    text={displayPreview}
                     tone="bubble-accent"
                     ariaLabel={t('approval.previewLabel')}
-                    resetKey={approval.id}
+                    resetKey={`${approval.id}:${displayPreview}`}
                   />
                 </div>
               )}
@@ -1475,7 +1519,7 @@ function PhoneWebDecisionView({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={busy || (draft !== undefined && !draft.trim())}
+              disabled={busy || (editState.editing && !(editState.input ?? '').trim())}
               aria-busy={sending === 'once' || undefined}
               onClick={triggerAnswer('once')}
               className="inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-full bg-accent text-heading font-semibold text-accent-on transition-opacity hover:opacity-90 disabled:opacity-50"
@@ -1489,7 +1533,7 @@ function PhoneWebDecisionView({
               onClick={toggleEdit}
               className="min-h-13 flex-1 rounded-full bg-surface-card text-body font-medium text-text-primary transition-colors hover:bg-surface-sunken disabled:opacity-50"
             >
-              {draft === undefined ? t('approval.edit') : t('today.approvalEditDone')}
+              {editState.editing ? t('today.approvalEditDone') : t('approval.edit')}
             </button>
             <button
               type="button"
@@ -1546,15 +1590,24 @@ function EventCleanupMenu({
   onError: (msg: string | undefined) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
   const dismissible = items.filter((i) => !i.approvalId && Boolean(i.source));
   const doneableItems = dismissible.filter((i) => canMarkItemDone(i));
   const ciItems = dismissible.filter((i) => i.source === 'github' && i.action === 'fix-ci');
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const closeOnScroll = () => setOpen(false);
+    window.addEventListener('scroll', closeOnScroll, true);
+    return () => window.removeEventListener('scroll', closeOnScroll, true);
+  }, [open]);
 
   if (dismissible.length < 2) return null;
 
   const runBatch = (action: 'dismiss' | 'done', target: readonly NeedsYouItem[]) => {
     const ids = target.map((i) => i.id);
     if (ids.length === 0 || busy || offline) return;
+    setOpen(false);
     setBusy(true);
     onError(undefined);
     settle.moved();
@@ -1571,7 +1624,7 @@ function EventCleanupMenu({
   };
 
   return (
-    <Menu.Root>
+    <Menu.Root open={open} onOpenChange={setOpen}>
       <Menu.Trigger
         disabled={offline || busy}
         aria-busy={busy || undefined}
@@ -1581,7 +1634,12 @@ function EventCleanupMenu({
         {t(busy ? 'needsYou.cleaning' : 'needsYou.cleanup')}
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Positioner align="end" sideOffset={4} className="z-50">
+        <Menu.Positioner
+          align="end"
+          sideOffset={4}
+          collisionPadding={{ top: 64, bottom: 16, left: 16, right: 16 }}
+          className="z-50"
+        >
           <Menu.Popup className={menuPopupClass}>
             {ciItems.length > 0 && ciItems.length < dismissible.length && (
               <Menu.Item onClick={() => runBatch('dismiss', ciItems)} className={menuItemClass}>
@@ -2299,9 +2357,7 @@ export function TodayPage({
                     </div>
                     <button
                       type="button"
-                      onClick={settle.guard(() => openPhoneDecision(phoneHeroApproval.id), {
-                        moves: true,
-                      })}
+                      onClick={() => openPhoneDecision(phoneHeroApproval.id)}
                       className="min-h-13 w-full rounded-full bg-accent text-heading font-semibold text-accent-on transition-opacity hover:opacity-90"
                     >
                       {t('today.viewAndDecide')}
@@ -2317,7 +2373,7 @@ export function TodayPage({
                   <button
                     key={approval.id}
                     type="button"
-                    onClick={settle.guard(() => openPhoneDecision(approval.id), { moves: true })}
+                    onClick={() => openPhoneDecision(approval.id)}
                     className="flex min-h-18 w-full items-center gap-3 py-3 pr-4 pl-5 text-left"
                   >
                     <span className="flex min-w-0 flex-1 flex-col">
@@ -2472,13 +2528,11 @@ export function TodayPage({
                             ? approvalSourceLabel(expandedApproval)
                             : taskOfApproval(expandedApproval)?.title
                         }
-                        workerSummary={
-                          expandedApproval.confirmFloor
-                            ? undefined
-                            : taskOfApproval(expandedApproval)?.summary
-                              ? taskLine(taskOfApproval(expandedApproval)!)
-                              : undefined
-                        }
+                        workerSummary={(() => {
+                          if (expandedApproval.confirmFloor) return undefined;
+                          const summary = taskOfApproval(expandedApproval)?.summary?.trim();
+                          return summary && summary !== expandedApproval.what ? summary : undefined;
+                        })()}
                         conversation={state.assistant}
                         offline={offline}
                         settle={settle}
@@ -2754,13 +2808,11 @@ export function TodayPage({
               ? approvalSourceLabel(activePhoneDecision)
               : taskOfApproval(activePhoneDecision)?.title
           }
-          workerSummary={
-            activePhoneDecision.confirmFloor
-              ? undefined
-              : taskOfApproval(activePhoneDecision)?.summary
-                ? taskLine(taskOfApproval(activePhoneDecision)!)
-                : undefined
-          }
+          workerSummary={(() => {
+            if (activePhoneDecision.confirmFloor) return undefined;
+            const summary = taskOfApproval(activePhoneDecision)?.summary?.trim();
+            return summary && summary !== activePhoneDecision.what ? summary : undefined;
+          })()}
           conversation={state.assistant}
           offline={offline}
           now={now}

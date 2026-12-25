@@ -442,9 +442,9 @@ function workerApprovalPolicy(
     ...(configuredMode ? { configuredApprovalMode: configuredMode } : {}),
     standingGrantsApplicable: false,
     quokkaGlobalModeApplies: false,
-    configSurface: 'Settings → Workers',
+    configSurface: '设置 → 执行器',
     note: hasNativeModes
-      ? `${runtime.name} follows its own native sandbox and approval mode in Settings → Workers; Quokka's global approval mode and standing grants do not govern ${runtime.name}'s native tools, and any permission request it emits surfaces as a once-only card (once/deny).`
+      ? `${runtime.name} follows its own native sandbox and approval mode in 设置 → 执行器; Quokka's global approval mode and standing grants do not govern ${runtime.name}'s native tools, and any permission request it emits surfaces as a once-only card (once/deny).`
       : `${runtime.name} has no built-in native approval mode and executes its own tools directly; bridged Quokka plugin/MCP tools still follow Quokka's global approval mode and confirm floor.`,
   };
 }
@@ -1350,8 +1350,8 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             externalWorkersGovernedSeparately: true,
             standingGrantsApplyToExternalWorkers: false,
             configSurface: {
-              globalAndGrants: 'Settings → Approvals',
-              externalWorkers: 'Settings → Workers',
+              globalAndGrants: '设置 → 审批权限',
+              externalWorkers: '设置 → 执行器',
             },
           },
           pendingApprovals,

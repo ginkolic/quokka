@@ -674,7 +674,9 @@ const PHONE_EVENT_PREVIEW_MAX = 3;
  *   approval if any, else first event item).
  * - With only event items (no waiting approvals): up to 3 event items directly on Today so the
  *   screen is never reduced to a lone "查看全部 N 件" link.
- * - Shows "查看全部 N 件" whenever more items remain hidden behind the preview.
+ * - Shows "查看全部 N 件" whenever more items remain hidden behind the preview, or when
+ *   event-feed items (kind === 'event', e.g. GitHub) are present so Done/Dismiss/cleanup stay
+ *   reachable (#190) while lone self-contained questions (like brief-confirm) stay clean.
  */
 export function selectPhoneNeedsPreview(
   waitingApprovals: readonly Approval[],
@@ -689,11 +691,12 @@ export function selectPhoneNeedsPreview(
       : []
     : eventItems.slice(0, PHONE_EVENT_PREVIEW_MAX);
   const shownCount = (heroApproval ? 1 : 0) + secondaryApprovals.length + previewEvents.length;
+  const hasFeedEvent = eventItems.some((item) => item.kind === 'event');
   return {
     heroApproval,
     secondaryApprovals,
     previewEvents,
-    showViewAll: totalCount > shownCount || eventItems.length > 0,
+    showViewAll: totalCount > shownCount || hasFeedEvent,
   };
 }
 
@@ -999,6 +1002,107 @@ export function groupConversation(messages: ChatMessage[], replying = false): Gr
   return { entries, livePrefixActivity: [], livePrefixTaskIds: [] };
 }
 
+/**
+ * Filter out superseded pre-tool intermediate narration segments once a settled final reply exists
+ * (matching DESIGN 4 for Task turns):
+ * - While the assistant is still replying, or when there is only one segment, or when no text
+ *   segment follows the last tool-calling segment, all segments stay visible so live progress and
+ *   partial findings are never lost.
+ * - Once a settled reply has trailing text after its last tool-calling segment, return only those
+ *   concluding segment(s) so pre-tool promises never contradict the final outcome.
+ */
+export function selectVisibleAssistantSegments(
+  segments: readonly AssistantSegment[],
+  options: { settled?: boolean } = {},
+): readonly AssistantSegment[] {
+  if (!options.settled || segments.length <= 1) return segments;
+  let lastToolIndex = -1;
+  for (let i = 0; i < segments.length; i++) {
+    if ((segments[i]?.activity.length ?? 0) > 0) lastToolIndex = i;
+  }
+  if (lastToolIndex < 0) return segments;
+  const trailing = segments.slice(lastToolIndex + 1).filter((seg) => seg.text.trim().length > 0);
+  return trailing.length > 0 ? trailing : segments;
+}
+
+/**
+ * Shared state machine for editable confirm-floor approval cards across web and mobile.
+ * Separates editing mode (`editing`) from committed user edits (`saved`) so clicking "改好了"
+ * preserves the edited content instead of reverting to the original draft.
+ */
+export interface ApprovalEditState {
+  readonly editing: boolean;
+  /** Latest confirmed edit (undefined when still identical to `approval.preview`). */
+  readonly saved: string | undefined;
+  /** Active textarea text while `editing` is true. */
+  readonly input: string | undefined;
+}
+
+export const INITIAL_APPROVAL_EDIT: ApprovalEditState = {
+  editing: false,
+  saved: undefined,
+  input: undefined,
+};
+
+export function beginApprovalEdit(state: ApprovalEditState, preview: string): ApprovalEditState {
+  return {
+    editing: true,
+    saved: state.saved,
+    input: state.saved ?? preview,
+  };
+}
+
+export function updateApprovalEdit(state: ApprovalEditState, nextInput: string): ApprovalEditState {
+  return {
+    ...state,
+    input: nextInput,
+  };
+}
+
+export function finishApprovalEdit(
+  state: ApprovalEditState,
+  preview: string,
+): { ok: true; state: ApprovalEditState } | { ok: false; state: ApprovalEditState } {
+  const trimmed = (state.input ?? '').trim();
+  if (!trimmed) return { ok: false, state };
+  return {
+    ok: true,
+    state: {
+      editing: false,
+      saved: trimmed === preview ? undefined : trimmed,
+      input: undefined,
+    },
+  };
+}
+
+export function cancelApprovalEdit(state: ApprovalEditState): ApprovalEditState {
+  return {
+    editing: false,
+    saved: state.saved,
+    input: undefined,
+  };
+}
+
+export function approvalDisplayPreview(state: ApprovalEditState, preview: string): string {
+  return state.saved ?? preview;
+}
+
+export function isApprovalEdited(state: ApprovalEditState, preview: string): boolean {
+  return state.saved !== undefined && state.saved !== preview;
+}
+
+export function approvalSubmitContent(
+  state: ApprovalEditState,
+  preview: string,
+): { empty: true } | { empty: false; content?: string } {
+  const raw = state.editing ? (state.input ?? '') : (state.saved ?? preview);
+  const trimmed = raw.trim();
+  if ((state.editing || state.saved !== undefined) && !trimmed) {
+    return { empty: true };
+  }
+  return trimmed !== preview ? { empty: false, content: trimmed } : { empty: false };
+}
+
 const LOW_SIGNAL_TOOLS = new Set(['list_tasks', 'list_needs_you', 'list_routines']);
 
 export interface ActivitySummary {
@@ -1268,6 +1372,15 @@ export function routinePreview(raw: string | undefined): string | undefined {
         .replace(/^```[^\n]*\n?/, '')
         .replace(/\n?```$/, '')
         .trim(),
+    )
+    .replace(/^\s*\|?[\s:|-]+\|\s*$/gm, '')
+    .replace(/^\s*(?:[-*_]\s*){3,}$/gm, '')
+    .replace(/^\s*\|(.+)\|\s*$/gm, (_match, row: string) =>
+      row
+        .split('|')
+        .map((cell) => cell.trim())
+        .filter(Boolean)
+        .join(' · '),
     )
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')

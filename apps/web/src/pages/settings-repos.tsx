@@ -151,9 +151,15 @@ function ProjectEditRow({
 
   return (
     <form
+      noValidate
       onSubmit={(event) => {
         event.preventDefault();
-        if (saving || !trimmedName || folders.length === 0) return;
+        if (saving) return;
+        if (!trimmedName) {
+          setError(t('settings.form.requiredField', { field: t('settings.projects.nameLabel') }));
+          return;
+        }
+        if (folders.length === 0) return;
         setSaving(true);
         setError(undefined);
         const repositories: ProjectRepositoryChange[] = folders.map((f) => ({

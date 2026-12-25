@@ -51,8 +51,46 @@ export const PROVIDERS: Record<string, Factory> = {
   anthropic: async () =>
     (await import('@earendil-works/pi-ai/providers/anthropic')).anthropicProvider(),
   google: async () => (await import('@earendil-works/pi-ai/providers/google')).googleProvider(),
-  deepseek: async () =>
-    (await import('@earendil-works/pi-ai/providers/deepseek')).deepseekProvider(),
+  deepseek: async () => {
+    const base = (await import('@earendil-works/pi-ai/providers/deepseek')).deepseekProvider();
+    const existing = base.getModels() as Model<'openai-completions'>[];
+    const template = existing[0];
+    if (!template) return base;
+    const ids = new Set(existing.map((m) => m.id));
+    const extras: Model<'openai-completions'>[] = [];
+    if (!ids.has('deepseek-chat')) {
+      extras.push({
+        ...template,
+        id: 'deepseek-chat',
+        name: 'DeepSeek Chat',
+        reasoning: false,
+        input: ['text'],
+        contextWindow: 128_000,
+        maxTokens: 8_192,
+      });
+    }
+    if (!ids.has('deepseek-reasoner')) {
+      extras.push({
+        ...template,
+        id: 'deepseek-reasoner',
+        name: 'DeepSeek Reasoner',
+        reasoning: true,
+        input: ['text'],
+        contextWindow: 128_000,
+        maxTokens: 64_000,
+      });
+    }
+    if (extras.length === 0) return base;
+    return createProvider({
+      id: base.id,
+      name: base.name,
+      ...(base.baseUrl ? { baseUrl: base.baseUrl } : {}),
+      ...(base.headers ? { headers: base.headers } : {}),
+      auth: base.auth,
+      models: [...existing, ...extras],
+      api: openAICompletionsApi(),
+    });
+  },
   moonshotai: async () =>
     (await import('@earendil-works/pi-ai/providers/moonshotai')).moonshotaiProvider(),
   zai: async () => (await import('@earendil-works/pi-ai/providers/zai')).zaiProvider(),
@@ -1045,6 +1083,69 @@ export async function loadSavedRuntime(
   return active;
 }
 
+export interface ConfigureAssistantOptions {
+  provider: string;
+  model: string;
+  key?: string;
+  thinking?: ThinkingLevel;
+  auth?: AuthKind;
+  baseUrl?: string;
+  clearKey?: boolean;
+}
+
+/**
+ * Validate provider, model, key/sign-in, gateway URL, and saved-model capacity without mutating
+ * state or writing secrets. Used before recording an audit entry so rejected inputs never pollute
+ * the immutable audit trail.
+ */
+export async function validateAssistantOptions(
+  ledger: Ledger,
+  secrets: string,
+  options: ConfigureAssistantOptions,
+): Promise<void> {
+  const auth = kind(options);
+  const modelId = options.model.trim();
+  const saved = savedModels(ledger);
+  const before = saved.find((entry) =>
+    same(entry, { provider: options.provider, model: modelId, auth }),
+  );
+  if (!before && saved.length >= SAVED_MAX)
+    throw new UserError(t('assistant.tooMany', { max: SAVED_MAX }));
+
+  const key = options.key?.trim();
+
+  if (auth === 'gateway') {
+    gatewayPresetFor(options.provider);
+    if (!modelId || modelId.length > MODEL_ID_MAX || /[\r\n\0]/.test(modelId))
+      throw new UserError(t('assistant.badModel'));
+    if (options.clearKey && key !== undefined) throw new UserError(t('api.badBody'));
+    const resolvedBaseUrl =
+      options.baseUrl !== undefined && options.baseUrl.trim() !== ''
+        ? normalizeGatewayBaseUrl(options.baseUrl, options.provider)
+        : gatewayBaseUrl(ledger, options.provider);
+    if (!resolvedBaseUrl)
+      throw new UserError(t('assistant.gatewayUrlNeeded', { provider: options.provider }));
+    if (key !== undefined && (key.length === 0 || /\s/.test(key)))
+      throw new UserError(t('assistant.badKey'));
+    return;
+  }
+
+  if (options.baseUrl !== undefined || options.clearKey !== undefined)
+    throw new UserError(t('api.badBody'));
+
+  await findModel(options.provider, modelId, auth);
+  if (auth === 'subscription') {
+    if (key !== undefined) throw new UserError(t('api.badBody'));
+    if (!signedIn(secrets, options.provider))
+      throw new UserError(t('assistant.notSignedIn', { provider: options.provider }));
+  } else {
+    if (key !== undefined && (key.length === 0 || /\s/.test(key)))
+      throw new UserError(t('assistant.badKey'));
+    if (key === undefined && !readKey(ledger, secrets, options.provider))
+      throw new UserError(t('assistant.noKey', { provider: options.provider }));
+  }
+}
+
 /**
  * Set the provider and model, and the key, gateway URL and thinking level when given, and save the
  * model to switch back to later. Checks the model exists (for built-in providers) or is a valid ID
@@ -1055,15 +1156,7 @@ export async function loadSavedRuntime(
 export async function configureAssistant(
   ledger: Ledger,
   secrets: string,
-  options: {
-    provider: string;
-    model: string;
-    key?: string;
-    thinking?: ThinkingLevel;
-    auth?: AuthKind;
-    baseUrl?: string;
-    clearKey?: boolean;
-  },
+  options: ConfigureAssistantOptions,
 ): Promise<ThinkingLevel> {
   const auth = kind(options);
   const modelId = options.model.trim();

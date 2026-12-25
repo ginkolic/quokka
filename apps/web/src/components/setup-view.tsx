@@ -135,7 +135,9 @@ export function SetupView({
         <BrandMark size={72} />
         <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-display font-semibold text-text-primary">{t('today.setupTitle')}</h1>
-          <p className="text-body text-text-secondary">{t('today.setupSubtitle')}</p>
+          <p className="text-body text-text-secondary">
+            {t(hasModel || Boolean(workers) ? 'today.setupSubtitle' : 'today.setupSubtitleEmpty')}
+          </p>
         </div>
       </header>
 

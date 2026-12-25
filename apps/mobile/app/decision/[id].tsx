@@ -6,13 +6,22 @@
 //   500ms settle guard protecting both these buttons and Today's bottom composer Send button.
 import {
   approvalAnswerLabel,
+  approvalDisplayPreview,
   approvalReplyToView,
   approvalRuntimeLabel,
   approvalSourceLabel,
+  approvalSubmitContent,
+  beginApprovalEdit,
+  cancelApprovalEdit,
   canAskAssistant,
+  finishApprovalEdit,
+  INITIAL_APPROVAL_EDIT,
+  isApprovalEdited,
   isConversationApproval,
   parsePushPreview,
   taskLine,
+  type ApprovalEditState,
+  updateApprovalEdit,
 } from '@quokka/client-core';
 import type { ApprovalAnswer } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -61,11 +70,13 @@ export default function DecisionScreen() {
   const [error, setError] = useState<string | undefined>();
   const [moreOpen, setMoreOpen] = useState(false);
   const [asking, setAsking] = useState(false);
-  const [draft, setDraft] = useState<string | undefined>();
+  const [editState, setEditState] = useState<ApprovalEditState>(INITIAL_APPROVAL_EDIT);
   const [draftEmpty, setDraftEmpty] = useState(false);
 
   // Arm the 500ms settle guard on arrival so the fixed bottom confirm button cannot be misclicked.
   useEffect(() => {
+    setEditState(INITIAL_APPROVAL_EDIT);
+    setDraftEmpty(false);
     if (approvalId) settle.moved();
   }, [approvalId, settle]);
 
@@ -90,7 +101,7 @@ export default function DecisionScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t('today.backToToday')}
-            onPress={settle.guard(goBack, { moves: true })}
+            onPress={goBack}
             style={[styles.backBtn, { width: theme.size.touch, height: theme.size.touch }]}
           >
             <CaretLeft size={24} color={theme.color['text.primary']} />
@@ -120,31 +131,34 @@ export default function DecisionScreen() {
       : state.tasks.find((item) => item.id === approval.taskId);
   const runtimeLabel = approvalRuntimeLabel(approval);
   const age = approvalAgeLabel(approval.createdAt, now);
-  const workerSummary = !approval.confirmFloor && task?.summary ? taskLine(task) : undefined;
+  const rawSummary = !approval.confirmFloor ? task?.summary?.trim() : undefined;
+  const workerSummary = rawSummary && rawSummary !== approval.what ? rawSummary : undefined;
   const offers = (choice: ApprovalAnswer) => approval.answers.includes(choice);
   const hasMoreWays = offers('task') || offers('always');
   const canEdit = approval.editable && approval.confirmFloor;
+  const displayPreview = approvalDisplayPreview(editState, approval.preview);
+  const edited = isApprovalEdited(editState, approval.preview);
   const busy = sending !== undefined;
   const push = !approval.editable ? parsePushPreview(approval.preview) : undefined;
   const replyTo = approvalReplyToView(approval);
 
   const answer = async (choice: ApprovalAnswer) => {
     if (!client) return;
-    if (choice === 'once' && draft !== undefined && !draft.trim()) {
-      setDraftEmpty(true);
-      return;
+    let payload: { content?: string } = {};
+    if (choice === 'once') {
+      const submitted = approvalSubmitContent(editState, approval.preview);
+      if (submitted.empty) {
+        setDraftEmpty(true);
+        return;
+      }
+      if (submitted.content !== undefined) payload = { content: submitted.content };
     }
     setMoreOpen(false);
     setSending(choice);
     setError(undefined);
     markMobileDecisionSettled();
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    const changed = choice === 'once' && draft !== undefined && draft.trim() !== approval.preview;
-    const res = await client.decideApproval(
-      approval.id,
-      choice,
-      changed ? { content: draft.trim() } : {},
-    );
+    const res = await client.decideApproval(approval.id, choice, payload);
     if (!res.ok) {
       setSending(undefined);
       setError(res.status === 0 ? t('approval.offline') : res.message);
@@ -163,16 +177,22 @@ export default function DecisionScreen() {
     );
 
   const toggleEdit = () => {
-    if (draft === undefined) {
-      setDraft(approval.preview);
+    if (!editState.editing) {
+      setEditState((prev) => beginApprovalEdit(prev, approval.preview));
       setDraftEmpty(false);
       return;
     }
-    if (!draft.trim()) {
+    const done = finishApprovalEdit(editState, approval.preview);
+    if (!done.ok) {
       setDraftEmpty(true);
       return;
     }
-    setDraft(undefined);
+    setEditState(done.state);
+    setDraftEmpty(false);
+  };
+
+  const cancelEdit = () => {
+    setEditState((prev) => cancelApprovalEdit(prev));
     setDraftEmpty(false);
   };
 
@@ -376,21 +396,42 @@ export default function DecisionScreen() {
                   />
                 </View>
               )}
-              {draft !== undefined ? (
+              {editState.editing ? (
                 <View style={{ gap: theme.space['1'] }}>
-                  <Text
-                    style={[
-                      textStyle(theme, 'caption', 'regular'),
-                      { paddingLeft: theme.space['1'], color: theme.color['text.secondary'] },
-                    ]}
-                  >
-                    {t('approval.editLabel')}
-                  </Text>
+                  <View style={[styles.inlineRow, { justifyContent: 'space-between' }]}>
+                    <Text
+                      style={[
+                        textStyle(theme, 'caption', 'regular'),
+                        { paddingLeft: theme.space['1'], color: theme.color['text.secondary'] },
+                      ]}
+                    >
+                      {t('approval.editLabel')}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={cancelEdit}
+                      style={{
+                        minHeight: theme.size.touch,
+                        justifyContent: 'center',
+                        paddingHorizontal: theme.space['2'],
+                      }}
+                    >
+                      <Text
+                        style={[
+                          textStyle(theme, 'secondary', 'medium'),
+                          { color: theme.color['text.secondary'] },
+                        ]}
+                      >
+                        {t('approval.cancelEdit')}
+                      </Text>
+                    </Pressable>
+                  </View>
                   <TextInput
                     accessibilityLabel={t('approval.editLabel')}
-                    value={draft}
+                    value={editState.input ?? ''}
                     onChangeText={(next) => {
-                      setDraft(next);
+                      setEditState((prev) => updateApprovalEdit(prev, next));
                       setDraftEmpty(false);
                     }}
                     editable={!busy}
@@ -421,19 +462,31 @@ export default function DecisionScreen() {
                     gap: theme.space['1'],
                   }}
                 >
-                  <Text
-                    style={[
-                      textStyle(theme, 'caption', 'regular'),
-                      { paddingRight: theme.space['1'], color: theme.color['text.secondary'] },
-                    ]}
-                  >
-                    {t('today.approvalPreviewTarget')}
-                  </Text>
+                  <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
+                    {edited && (
+                      <Text
+                        style={[
+                          textStyle(theme, 'caption', 'medium'),
+                          { color: theme.color['status.needsYou'] },
+                        ]}
+                      >
+                        {t('approval.editedMark')}
+                      </Text>
+                    )}
+                    <Text
+                      style={[
+                        textStyle(theme, 'caption', 'regular'),
+                        { paddingRight: theme.space['1'], color: theme.color['text.secondary'] },
+                      ]}
+                    >
+                      {t('today.approvalPreviewTarget')}
+                    </Text>
+                  </View>
                   <ApprovalPreviewContent
-                    text={approval.preview}
+                    text={displayPreview}
                     tone="bubble-accent"
-                    accessibilityLabel={`${t('approval.previewLabel')} ${approval.preview}`}
-                    resetKey={approval.id}
+                    accessibilityLabel={`${t('approval.previewLabel')} ${displayPreview}`}
+                    resetKey={`${approval.id}:${displayPreview}`}
                   />
                 </View>
               )}
@@ -660,10 +713,10 @@ export default function DecisionScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityState={{
-                disabled: busy || (draft !== undefined && !draft.trim()),
+                disabled: busy || (editState.editing && !(editState.input ?? '').trim()),
                 busy: sending === 'once',
               }}
-              disabled={busy || (draft !== undefined && !draft.trim())}
+              disabled={busy || (editState.editing && !(editState.input ?? '').trim())}
               onPress={triggerAnswer('once')}
               style={({ pressed }) => [
                 styles.decisionBtn,
@@ -674,7 +727,11 @@ export default function DecisionScreen() {
                   borderRadius: theme.radius.full,
                   backgroundColor: theme.color.accent,
                   opacity:
-                    busy || (draft !== undefined && !draft.trim()) ? 0.55 : pressed ? 0.85 : 1,
+                    busy || (editState.editing && !(editState.input ?? '').trim())
+                      ? 0.55
+                      : pressed
+                        ? 0.85
+                        : 1,
                 },
               ]}
             >
@@ -712,7 +769,7 @@ export default function DecisionScreen() {
                     { color: theme.color['text.primary'] },
                   ]}
                 >
-                  {draft === undefined ? t('approval.edit') : t('today.approvalEditDone')}
+                  {editState.editing ? t('today.approvalEditDone') : t('approval.edit')}
                 </Text>
               </Pressable>
               <Pressable

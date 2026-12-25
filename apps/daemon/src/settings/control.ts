@@ -47,6 +47,7 @@ import {
   savedModels,
   setFastModelSetting,
   signedInProviders,
+  validateAssistantOptions,
 } from '../assistant/config.ts';
 import { SubscriptionSignIn } from '../assistant/signin.ts';
 import type { AuditRow, Ledger } from '../platform/ledger.ts';
@@ -1125,6 +1126,18 @@ export class SettingsControl {
       : newKey === undefined
         ? basePreview
         : t('settings.op.withKey', { runtime: basePreview });
+    const configOptions = {
+      provider,
+      model: trimmedModel,
+      ...(newKey === undefined ? {} : { key: newKey }),
+      ...(thinking === undefined ? {} : { thinking }),
+      ...(auth === undefined ? {} : { auth }),
+      ...(rawBaseUrl === undefined ? {} : { baseUrl: rawBaseUrl }),
+      ...(clearKey === true ? { clearKey: true } : {}),
+    };
+    // Validate inputs (provider, model, credentials, gateway URL) before writing an audit entry so
+    // rejected inputs never pollute the immutable audit trail.
+    await validateAssistantOptions(this.ledger, this.secrets, configOptions);
     // The key is never part of what is recorded.
     await this.record(
       {
@@ -1134,15 +1147,7 @@ export class SettingsControl {
         preview,
       },
       async () => {
-        await configureAssistant(this.ledger, this.secrets, {
-          provider,
-          model: trimmedModel,
-          ...(newKey === undefined ? {} : { key: newKey }),
-          ...(thinking === undefined ? {} : { thinking }),
-          ...(auth === undefined ? {} : { auth }),
-          ...(rawBaseUrl === undefined ? {} : { baseUrl: rawBaseUrl }),
-          ...(clearKey === true ? { clearKey: true } : {}),
-        });
+        await configureAssistant(this.ledger, this.secrets, configOptions);
         this.ledger.events.append({ type: 'settings.changed' });
       },
     );

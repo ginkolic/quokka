@@ -16,11 +16,15 @@ import type {
 } from '@quokka/protocol';
 import {
   applyLiveSteps,
+  approvalDisplayPreview,
   approvalPreviewMeta,
   approvalReplyToView,
   approvalSourceLabel,
+  approvalSubmitContent,
   auditPage,
+  beginApprovalEdit,
   buildTaskCardSummary,
+  cancelApprovalEdit,
   canContinueTaskResult,
   canMarkItemDone,
   cardQuestionThread,
@@ -43,13 +47,17 @@ import {
   ended,
   entryAt,
   filterVisibleProposals,
+  finishApprovalEdit,
   formatActivityDuration,
   formatTaskStartedAt,
   groupConversation,
   groupRoutines,
   groupTasks,
   hasExpandableRoutineContent,
+  INITIAL_APPROVAL_EDIT,
+  inferTaskStepCategory,
   isAfterSinceLeftCutoff,
+  isApprovalEdited,
   isConversationApproval,
   isGithubRepo,
   isGithubThread,
@@ -75,11 +83,13 @@ import {
   routinePreview,
   safeSourceExternalUrl,
   selectOutsideConversationNeedsYouItem,
+  selectPhoneNeedsPreview,
   selectRunningTaskTimeline,
   selectTaskPlanWindow,
   selectTaskProgressWindow,
   selectTaskSourcesWindow,
   selectTaskWatchdogAlert,
+  selectVisibleAssistantSegments,
   selectVisibleTaskSteps,
   selectWorkspaceFilesWindow,
   taskBoundaryMessage,
@@ -102,6 +112,7 @@ import {
   taskLineSaysStatus,
   taskOriginMessage,
   taskRowTime,
+  updateApprovalEdit,
   type EventSourceLike,
   type NeedsYouState,
 } from '../src/index.ts';
@@ -3218,4 +3229,163 @@ test('routine internal task proposals are never treated as conversation orphans 
     })?.id,
     routineApprovalItem.id,
   );
+});
+
+test('ApprovalEditState preserves user edits after clicking done and supports cancel (P0-1)', () => {
+  const original = '谢谢反馈，这个问题已在 v2.3 修复。';
+  let state = INITIAL_APPROVAL_EDIT;
+  assert.equal(approvalDisplayPreview(state, original), original);
+  assert.equal(isApprovalEdited(state, original), false);
+  assert.deepEqual(approvalSubmitContent(state, original), { empty: false });
+
+  // Open editor and modify text.
+  state = beginApprovalEdit(state, original);
+  state = updateApprovalEdit(state, '谢谢反馈，已在 v2.3.1 修复。');
+  // Clicking "改好了" commits the edit and exits editing mode without reverting.
+  const finished = finishApprovalEdit(state, original);
+  assert.equal(finished.ok, true);
+  state = finished.state;
+  assert.equal(state.editing, false);
+  assert.equal(isApprovalEdited(state, original), true);
+  assert.equal(approvalDisplayPreview(state, original), '谢谢反馈，已在 v2.3.1 修复。');
+  assert.deepEqual(approvalSubmitContent(state, original), {
+    empty: false,
+    content: '谢谢反馈，已在 v2.3.1 修复。',
+  });
+
+  // Re-opening editor and cancelling keeps previously confirmed edit intact.
+  state = beginApprovalEdit(state, original);
+  assert.equal(state.input, '谢谢反馈，已在 v2.3.1 修复。');
+  state = updateApprovalEdit(state, '误删一半');
+  state = cancelApprovalEdit(state);
+  assert.equal(state.editing, false);
+  assert.equal(approvalDisplayPreview(state, original), '谢谢反馈，已在 v2.3.1 修复。');
+
+  // Empty edit is rejected by finishApprovalEdit and approvalSubmitContent.
+  state = beginApprovalEdit(state, original);
+  state = updateApprovalEdit(state, '   ');
+  assert.equal(finishApprovalEdit(state, original).ok, false);
+  assert.deepEqual(approvalSubmitContent(state, original), { empty: true });
+});
+
+test('selectVisibleAssistantSegments hides superseded pre-tool narration once settled (P0-2)', () => {
+  const a1: ChatActivity = { tool: 'start_task', label: '创建任务', status: 'failed' };
+  const segments = [
+    { id: 10, text: '我已经创建任务，执行器启动前会先请你确认。', activity: [a1] },
+    { id: 12, text: '当前未能创建任务：本机还没有可用的执行器。', activity: [] },
+  ];
+  // While still streaming, intermediate narration stays visible.
+  assert.equal(selectVisibleAssistantSegments(segments, { settled: false }).length, 2);
+  // Once settled with a trailing conclusion, superseded pre-tool narration leaves the stream.
+  const settled = selectVisibleAssistantSegments(segments, { settled: true });
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0]?.id, 12);
+
+  // If no trailing reply exists after the tool call, never drop the only text.
+  const toolOnly = [segments[0]!];
+  assert.equal(selectVisibleAssistantSegments(toolOnly, { settled: true }).length, 1);
+});
+
+test('selectPhoneNeedsPreview hides showViewAll for lone self-contained question items (P1-5)', () => {
+  const briefConfirm: NeedsYouItem = {
+    id: 'brief-confirm',
+    kind: 'question',
+    source: 'routine',
+    title: '早报会在工作日 09:00 送到',
+    why: '确认这个时间',
+    createdAt: '2026-12-25T09:00:00Z',
+  };
+  const one = selectPhoneNeedsPreview([], [briefConfirm]);
+  assert.equal(one.previewEvents.length, 1);
+  assert.equal(one.showViewAll, false);
+
+  const githubEvent: NeedsYouItem = {
+    ...briefConfirm,
+    id: 'github:issue:1',
+    kind: 'event',
+    source: 'github',
+  };
+  const withEvent = selectPhoneNeedsPreview([], [githubEvent]);
+  assert.equal(withEvent.showViewAll, true);
+
+  const fourQuestions = Array.from({ length: 4 }, (_, i) => ({
+    ...briefConfirm,
+    id: `q-${i}`,
+  }));
+  const many = selectPhoneNeedsPreview([], fourQuestions);
+  assert.equal(many.previewEvents.length, 3);
+  assert.equal(many.showViewAll, true);
+});
+
+test('createWatcher heartbeat watchdog resyncs a silent EventSource unless ping resets it (P1-3)', async () => {
+  let syncCalls = 0;
+  let openSources = 0;
+  const listenersBySource: Map<string, Set<(ev: { data: string }) => void>>[] = [];
+  class SilentEventSource implements EventSourceLike {
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    private map = new Map<string, Set<(ev: { data: string }) => void>>();
+    constructor(_url: string) {
+      openSources++;
+      listenersBySource.push(this.map);
+      queueMicrotask(() => this.onopen?.());
+    }
+    addEventListener(type: string, listener: (event: { data: string }) => void) {
+      let set = this.map.get(type);
+      if (!set) {
+        set = new Set();
+        this.map.set(type, set);
+      }
+      set.add(listener);
+    }
+    close() {
+      this.readyState = 2;
+    }
+  }
+  const fakeFetch = async (url: string) => {
+    if (url.endsWith('/needs-you')) syncCalls++;
+    const body = url.endsWith('/assistant')
+      ? { messages: [], replying: false }
+      : url.endsWith('/settings')
+        ? {}
+        : [];
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (k: string) => (k === 'Event-Seq' ? '1' : null) },
+      json: async () => body,
+    };
+  };
+  const watcher = createWatcher({
+    fetch: fakeFetch,
+    EventSource: SilentEventSource,
+    heartbeatTimeoutMs: 40,
+    retryMs: 20,
+    onChange: () => {},
+  });
+  try {
+    await new Promise((r) => setTimeout(r, 95));
+    assert.ok(
+      syncCalls >= 2,
+      `expected watchdog to resync silent stream, got syncCalls=${syncCalls}`,
+    );
+    assert.ok(
+      openSources >= 2,
+      `expected watchdog to reopen stream, got openSources=${openSources}`,
+    );
+  } finally {
+    watcher.stop();
+  }
+});
+
+test('routinePreview strips Markdown table rules and cell pipes cleanly (P2)', () => {
+  const md = ['## 检查结果', '| 仓库 | 状态 |', '|---|---|', '| acme/web | 通过 |'].join('\n');
+  const preview = routinePreview(md);
+  assert.ok(preview);
+  assert.doesNotMatch(preview, /\|---/);
+  assert.doesNotMatch(preview, /^##/);
+  assert.match(preview, /检查结果/);
+  assert.match(preview, /acme\/web · 通过/);
 });

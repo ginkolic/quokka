@@ -70,7 +70,7 @@ import {
   reportDetailPreview,
   splitReportResult,
   useRoutineReadMap,
-} from './report.tsx';
+} from '../lib/report-helpers.ts';
 
 const PHONE_MEDIA_QUERY = '(max-width: 639px)';
 

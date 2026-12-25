@@ -136,12 +136,12 @@ import { UsageSection } from './settings-usage.tsx';
 import { RoutinesPage } from '../lib/page-loaders.ts';
 
 type Result = { ok: true } | { ok: false; status: number; message?: string };
-const problem = (result: Result) =>
+const problem = (result: Result, fallback: string = t('settings.failed')) =>
   result.ok
     ? undefined
     : result.status === 0
       ? t('needsYou.actOffline')
-      : (result.message ?? t('settings.failed'));
+      : (result.message ?? fallback);
 
 function Section({
   id,
@@ -196,6 +196,38 @@ function subscriptionName(provider: string): string {
 function gatewayName(provider: string): string {
   const key = GATEWAY_NAMES[provider];
   return key ? t(key) : provider;
+}
+
+const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
+  openrouter: 'OpenRouter',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  deepseek: 'DeepSeek',
+  moonshotai: 'Moonshot AI',
+  'kimi-coding': 'Kimi Coding',
+  zai: 'Z.ai',
+  xai: 'xAI',
+  groq: 'Groq',
+  mistral: 'Mistral',
+  minimax: 'MiniMax',
+  qwen: 'Qwen',
+  volcengine: 'Volcengine',
+  cerebras: 'Cerebras',
+  together: 'Together AI',
+  fireworks: 'Fireworks AI',
+  perplexity: 'Perplexity',
+  bedrock: 'Amazon Bedrock',
+  'amazon-bedrock': 'Amazon Bedrock',
+  vertex: 'Google Vertex',
+  'google-vertex': 'Google Vertex',
+  'github-copilot': 'GitHub Copilot',
+  siliconflow: 'SiliconFlow',
+  dashscope: 'DashScope',
+};
+
+function providerDisplayName(provider: string): string {
+  return PROVIDER_DISPLAY_NAMES[provider] ?? provider;
 }
 
 function gatewayUrlFor(setup: Settings['assistant'], provider: string): string {
@@ -767,7 +799,11 @@ function AssistantForm({
       providers.map((p) => ({
         value: p,
         label:
-          auth === 'subscription' ? subscriptionName(p) : auth === 'gateway' ? gatewayName(p) : p,
+          auth === 'subscription'
+            ? subscriptionName(p)
+            : auth === 'gateway'
+              ? gatewayName(p)
+              : providerDisplayName(p),
       })),
     [auth, providers],
   );
@@ -820,7 +856,7 @@ function AssistantForm({
           setChoices(result.value);
           setModelsError(undefined);
         } else {
-          setModelsError(problem(result));
+          setModelsError(problem(result, t('settings.assistant.gatewayRefreshFailed')));
         }
       });
       return () => {
@@ -838,12 +874,26 @@ function AssistantForm({
 
   return (
     <form
+      noValidate
       onSubmit={(event) => {
         event.preventDefault();
         if (auth === 'subscription' && !signedIn) {
           setError(t('settings.signIn.needed'));
           return;
         }
+        if (auth === 'gateway' && !baseUrl.trim()) {
+          setError(t('settings.assistant.gatewayUrlRequired'));
+          return;
+        }
+        if (!model.trim()) {
+          setError(t('settings.assistant.modelRequired'));
+          return;
+        }
+        if (auth === 'key' && needsKey && !key.trim()) {
+          setError(t('settings.assistant.keyRequired'));
+          return;
+        }
+        setError(undefined);
         setSaving(true);
         void setAssistant({
           provider,
@@ -902,7 +952,11 @@ function AssistantForm({
       </div>
       <div className="grid gap-4 tablet:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         <div className="flex min-w-0 flex-col gap-1">
-          <label htmlFor={ids.provider} className="text-secondary font-medium">
+          <label
+            id={`${ids.provider}-label`}
+            htmlFor={ids.provider}
+            className="text-secondary font-medium"
+          >
             {auth === 'subscription'
               ? t('settings.assistant.subscription')
               : auth === 'gateway'
@@ -911,6 +965,7 @@ function AssistantForm({
           </label>
           <SelectField
             id={ids.provider}
+            ariaLabelledBy={`${ids.provider}-label`}
             value={provider}
             options={providerOptions}
             onValueChange={(next) => {
@@ -1024,11 +1079,16 @@ function AssistantForm({
       {/* Show while loading the saved level or whenever the model offers more than one level. */}
       {(levels.length > 1 || (choices.length === 0 && levels.length === 1)) && level && (
         <div className="flex min-w-0 flex-col gap-1">
-          <label htmlFor={ids.thinking} className="text-secondary font-medium">
+          <label
+            id={`${ids.thinking}-label`}
+            htmlFor={ids.thinking}
+            className="text-secondary font-medium"
+          >
             {t('settings.assistant.thinking')}
           </label>
           <SelectField
             id={ids.thinking}
+            ariaLabelledBy={`${ids.thinking}-label`}
             value={level}
             disabled={auth !== 'gateway' && choices.length === 0}
             options={thinkingOptions}
@@ -1396,7 +1456,7 @@ function WorkerConfigPanel({ runtime }: { runtime: WorkerChoice }) {
             : undefined,
         );
       } else {
-        setLoadError(problem(result));
+        setLoadError(problem(result, t('settings.loadFailed')));
       }
     });
   };
@@ -1677,8 +1737,8 @@ function WorkerChoices({ workers }: { workers: Settings['workers'] }) {
         <div className={`${cardClass} flex flex-col divide-y divide-line overflow-hidden`}>
           {workers.runtimes.map((runtime) => {
             const body = WORKER_BODY[runtime.name];
-            const checked = workers.runtime === runtime.name;
-            const disabled = saving || (runtime.unavailable !== undefined && !checked);
+            const checked = workers.runtime === runtime.name && runtime.unavailable === undefined;
+            const disabled = saving || runtime.unavailable !== undefined;
             const canConfigure = runtime.unavailable === undefined && runtime.configurable === true;
             const canUpdate = runtime.unavailable === undefined && runtime.updatable === true;
             const isOpen = expanded === runtime.name && canConfigure;
@@ -2686,8 +2746,23 @@ function AddCustomMcpBlock() {
 
   return (
     <form
+      noValidate
       onSubmit={(event) => {
         event.preventDefault();
+        if (!name.trim()) {
+          setError(t('settings.form.requiredField', { field: t('settings.plugins.customName') }));
+          return;
+        }
+        if (transport === 'http' && !url.trim()) {
+          setError(t('settings.form.requiredField', { field: t('settings.plugins.customUrl') }));
+          return;
+        }
+        if (transport === 'stdio' && !command.trim()) {
+          setError(
+            t('settings.form.requiredField', { field: t('settings.plugins.customCommand') }),
+          );
+          return;
+        }
         setSaving(true);
         setError(undefined);
         const env = parseEnvText(envText);
@@ -2843,11 +2918,16 @@ function AddCustomMcpBlock() {
             </div>
           </div>
           <div className="flex min-w-0 flex-col gap-1">
-            <label htmlFor={ids.auth} className="text-secondary font-medium">
+            <label
+              id={`${ids.auth}-label`}
+              htmlFor={ids.auth}
+              className="text-secondary font-medium"
+            >
               {t('settings.plugins.customAuth')}
             </label>
             <SelectField
               id={ids.auth}
+              ariaLabelledBy={`${ids.auth}-label`}
               value={auth}
               options={authOptions}
               className="w-full tablet:max-w-md"
@@ -3520,7 +3600,9 @@ function PhoneSettingsList({
     workers:
       readyWorkers.length > 0
         ? t('settings.workers.readySummary', { names: readyWorkers.join('、') })
-        : settings?.workers.runtime,
+        : settings
+          ? t('settings.workers.noneDetected')
+          : undefined,
     projects: settings ? projectsSummary(settings) : undefined,
     approvals: settings ? t(`settings.mode.${settings.approvals.mode}`) : undefined,
     routines:
