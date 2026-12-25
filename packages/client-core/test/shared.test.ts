@@ -92,6 +92,7 @@ import {
   taskTurnView,
   segmentItems,
   sidebarOrder,
+  splitReportResult,
   suggestedAction,
   summarizeActivity,
   taskElapsedMs,
@@ -894,6 +895,28 @@ test('routine view helpers group active/paused and clean long Markdown previews'
   assert.equal(hasExpandableRoutineContent(check), true);
   assert.equal(hasExpandableRoutineContent(reminder), false);
   assert.equal(hasExpandableRoutineContent(brief), false);
+
+  const genericHeadingReport = [
+    '## 结论',
+    '',
+    '本轮最新的强匹配岗位是 Shopee 和 Manus 的 Agent Harness 岗位。',
+    '',
+    '## 新加坡在招岗位',
+    '| # | 公司 |',
+  ].join('\n');
+  const splitGeneric = splitReportResult(genericHeadingReport);
+  assert.equal(
+    splitGeneric.headline,
+    '本轮最新的强匹配岗位是 Shopee 和 Manus 的 Agent Harness 岗位',
+  );
+  assert.ok(splitGeneric.detail?.startsWith('## 新加坡在招岗位'));
+  assert.ok(splitGeneric.body?.startsWith('本轮最新的强匹配岗位是'));
+  assert.ok(!splitGeneric.body?.startsWith('## 结论'));
+
+  const tableOnlyAfterHeading = '### Summary\n\n| # | Company |\n| --- | --- |\n| 1 | Shopee |';
+  const splitTable = splitReportResult(tableOnlyAfterHeading);
+  assert.equal(splitTable.headline, '');
+  assert.ok(splitTable.detail?.startsWith('| # | Company |'));
 
   assert.equal(
     routineMessageKind(

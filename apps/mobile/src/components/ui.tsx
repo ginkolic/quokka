@@ -1470,14 +1470,19 @@ export function FullscreenModal({
   visible,
   onClose,
   header,
+  backgroundColor,
+  showHandle = true,
   children,
 }: {
   visible: boolean;
   onClose: () => void;
   header: ReactNode;
+  backgroundColor?: string;
+  showHandle?: boolean;
   children: ReactNode;
 }) {
   const theme = useTheme();
+  const surfaceBg = backgroundColor ?? theme.color['surface.page'];
   const reducedMotion = usePrefersReducedMotion();
   const translateY = useSharedValue(0);
 
@@ -1528,7 +1533,7 @@ export function FullscreenModal({
         presentationStyle="pageSheet"
         onRequestClose={onClose}
       >
-        <SafeAreaView style={[styles.flex1, { backgroundColor: theme.color['surface.page'] }]}>
+        <SafeAreaView style={[styles.flex1, { backgroundColor: surfaceBg }]}>
           {header}
           {children}
         </SafeAreaView>
@@ -1544,18 +1549,18 @@ export function FullscreenModal({
       onRequestClose={onClose}
     >
       <GestureHandlerRootView style={styles.flex1}>
-        <Animated.View
-          style={[styles.flex1, animatedStyle, { backgroundColor: theme.color['surface.page'] }]}
-        >
+        <Animated.View style={[styles.flex1, animatedStyle, { backgroundColor: surfaceBg }]}>
           <SafeAreaView style={styles.flex1}>
             <GestureDetector gesture={headerPan}>
               <View>
-                <View
-                  style={[
-                    styles.modalHandle,
-                    { backgroundColor: theme.color.line, borderRadius: theme.radius.full },
-                  ]}
-                />
+                {showHandle && (
+                  <View
+                    style={[
+                      styles.modalHandle,
+                      { backgroundColor: theme.color.line, borderRadius: theme.radius.full },
+                    ]}
+                  />
+                )}
                 {header}
               </View>
             </GestureDetector>

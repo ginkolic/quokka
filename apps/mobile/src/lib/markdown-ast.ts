@@ -247,6 +247,15 @@ export function isSameMarkdownBlockRender(
 }
 
 /**
+ * Whether an inline code span is long enough (e.g. a full CLI command or commit subject) that a
+ * filled background highlight would wrap into ragged stacked grey blocks on narrow phone screens.
+ */
+export function isLongInlineCode(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.length > 36 || (trimmed.length > 24 && /\s/.test(trimmed));
+}
+
+/**
  * Compute a single consistent width per column across header and body rows so columns stay aligned
  * in React Native's row-based Flex layout:
  * - Narrow tables expand within `containerWidth`, relieving clamped prose columns before short
@@ -254,7 +263,7 @@ export function isSameMarkdownBlockRender(
  * - 2- and 3-column prose tables on phones shrink only wide prose columns down to a comfortable
  *   readable floor so ordinary summary tables fit on screen without awkward horizontal clipping.
  * - Wider tables (4+ columns, large text, or unbreakable tokens) clamp wide columns cleanly and
- *   scroll horizontally.
+ *   scroll horizontally while keeping short index columns (`#`, `1`) compact.
  */
 export function computeTableColumnWidths(
   table: Tokens.Table,
@@ -271,11 +280,12 @@ export function computeTableColumnWidths(
   const target = containerWidth > 0 ? Math.floor(containerWidth) : 0;
   const colPad = (ci: number) => (flushOuterEdges && ci === 0 ? 0 : padding);
   const explicitMaxWidth = options.maxWidth;
+  const wideFactor = colCount >= 4 ? 0.44 : 0.54;
   const maxWidth = Math.max(
     minWidth,
     explicitMaxWidth ??
       (target > 0
-        ? Math.min(DEFAULT_MAX_COL_WIDTH, Math.max(150, Math.round(target * 0.54)))
+        ? Math.min(DEFAULT_MAX_COL_WIDTH, Math.max(140, Math.round(target * wideFactor)))
         : DEFAULT_MAX_COL_WIDTH),
   );
 
@@ -295,7 +305,12 @@ export function computeTableColumnWidths(
       if (w > best) best = w;
     }
 
-    const colMin = flushOuterEdges && ci === 0 ? Math.max(36, minWidth - padding) : minWidth;
+    const colMin =
+      flushOuterEdges && ci === 0
+        ? options.minWidth !== undefined
+          ? Math.max(36, minWidth - padding)
+          : Math.max(24, Math.ceil(fontSize * 1.8))
+        : minWidth;
     const natural = Math.max(colMin, Math.ceil(best));
     naturalWidths.push(natural);
     widths.push(Math.min(maxWidth, natural));

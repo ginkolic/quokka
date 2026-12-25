@@ -1280,6 +1280,104 @@ export function routinePreview(raw: string | undefined): string | undefined {
   return cleaned || undefined;
 }
 
+const GENERIC_REPORT_HEADINGS = new Set([
+  '结论',
+  '核心结论',
+  '本期结论',
+  '今日结论',
+  '总结',
+  '摘要',
+  '核心摘要',
+  '概览',
+  '要点',
+  '重点',
+  'conclusion',
+  'summary',
+  'overview',
+  'tldr',
+  'tl;dr',
+  'key takeaways',
+  'highlights',
+]);
+
+const REPORT_TABLE_OR_RULE_RE = /^(?:\||(?:[-*_]\s*){3,}$)/;
+const REPORT_HEADING_RE = /^#{1,6}\s+/;
+
+function trimTrailingChars(text: string, chars: string): string {
+  let end = text.length;
+  while (end > 0 && chars.includes(text[end - 1]!)) {
+    end -= 1;
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
+
+/** Strip trailing Chinese period ("。") on single-line titles/conclusions; keep body paragraphs intact. */
+export function stripTrailingPeriod(text: string): string {
+  return trimTrailingChars(text.trim(), '\u3002');
+}
+
+function isGenericReportHeading(rawLine: string, cleaned: string): boolean {
+  const normalized = trimTrailingChars(cleaned.trim(), ':：\u3002.\uff01!').toLowerCase();
+  if (!normalized) return false;
+  if (GENERIC_REPORT_HEADINGS.has(normalized)) return true;
+  if (REPORT_HEADING_RE.test(rawLine)) {
+    const withoutPrefix = normalized.replace(
+      /^(?:\d+[.、)\s]+|[一二三四五六七八九十]+[、.\s]+)/,
+      '',
+    );
+    if (GENERIC_REPORT_HEADINGS.has(withoutPrefix)) return true;
+  }
+  return false;
+}
+
+/**
+ * Split a routine result into a headline ("先看结论") and optional detail body ("再看细节").
+ * Skips bare generic leading section headings (such as "## 结论" or "**摘要：**") when body text
+ * follows so neither the report page display title nor routine list rows render just "结论".
+ */
+export function splitReportResult(raw: string | undefined): {
+  headline: string;
+  detail: string | undefined;
+  /** Remaining Markdown from the headline line onward (with any leading generic heading removed). */
+  body?: string | undefined;
+} {
+  if (!raw || !raw.trim()) return { headline: '', detail: undefined };
+  const lines = raw.split(/\r?\n/);
+  let idx = lines.findIndex((line) => line.trim().length > 0);
+  if (idx < 0) return { headline: '', detail: undefined };
+
+  const firstRaw = lines[idx]!.trim();
+  const firstCleaned = stripTrailingPeriod(routinePreview(firstRaw) ?? firstRaw);
+  const restAfterFirst = lines
+    .slice(idx + 1)
+    .join('\n')
+    .trim();
+
+  if (restAfterFirst && isGenericReportHeading(firstRaw, firstCleaned)) {
+    const nextOffset = lines.slice(idx + 1).findIndex((line) => line.trim().length > 0);
+    if (nextOffset >= 0) {
+      idx = idx + 1 + nextOffset;
+    }
+  }
+
+  const lineRaw = lines[idx]!.trim();
+  const bodyFromIdx = lines.slice(idx).join('\n').trim();
+  if (REPORT_TABLE_OR_RULE_RE.test(lineRaw) || (idx > 0 && REPORT_HEADING_RE.test(lineRaw))) {
+    return { headline: '', detail: bodyFromIdx || undefined, body: bodyFromIdx || undefined };
+  }
+
+  const headline = stripTrailingPeriod(routinePreview(lineRaw) ?? lineRaw);
+  const detail = lines
+    .slice(idx + 1)
+    .join('\n')
+    .trim();
+  return {
+    headline,
+    detail: detail || undefined,
+    body: bodyFromIdx || undefined,
+  };
+}
+
 const EXPANDABLE_CHARS = 72;
 
 /** Whether a routine's instruction or last run output benefits from an expanded detail view. */

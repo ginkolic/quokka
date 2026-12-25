@@ -84,7 +84,7 @@ No left sidebar. Conversation sits centered in the full viewport. The frameless 
 - **The Left Desk.** Swiping right anywhere on Conversation, or tapping the header, pushes it aside 1:1 with the finger. The swipe is locked to its axis, so it never fights vertical scrolling. The desk is full height and holds the same things as the hub in the same order, with the Quokka mark on top and one `⚙ 设置` row fixed at the bottom, in reach of the thumb.
 - From the desk, an approval opens `/decision/[id]`, an event-source item opens `/needs-you`, and a report opens full screen over the desk. Tapping the header while offline reconnects.
 - When Needs you items wait out of view, a quiet amber strip sits above the composer.
-- **Secondary screens** (Settings, Needs you, Decision, Task detail, Routines) use `surface.grouped`, borderless cards and one quiet back link at the top left. On Task detail the top-right slot holds only Stop, and is empty once there is nothing to stop.
+- **Secondary screens:** Settings, Needs you, Decision and the Routines list use `surface.grouped`, borderless cards and one quiet back link at the top left. Reading streams—Task detail and Report—use `surface.page` with bubble-free prose, hairline cards for structured blocks, a scrolled header title with bottom hairline, and the same bordered `radius.sheet` composer. On Task detail the top-right slot holds only Stop, and is empty once there is nothing to stop.
 - Approvals raised in the background and tasks that finished or failed show a short-lived pill at the top (`shadow.overlay`) that jumps to them.
 - Details open in sheets or in place, never in a third column.
 

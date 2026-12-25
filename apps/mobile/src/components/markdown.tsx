@@ -44,6 +44,7 @@ import {
   computeScrollTrackMetrics,
   computeTableColumnWidths,
   inlineText,
+  isLongInlineCode,
   isSameMarkdownBlockRender,
   lexMarkdown,
   safeHref,
@@ -54,6 +55,7 @@ import {
 import { useMobileNavOptional } from '../state/mobile-nav.tsx';
 import { useQuokka } from '../state/quokka.tsx';
 import {
+  inlineMonoStyle,
   monoStyle,
   proseStyle,
   resolveFontWeight,
@@ -125,21 +127,24 @@ function renderInline(
       }
       case 'codespan': {
         const c = token as Tokens.Codespan;
+        const longSpan = isLongInlineCode(c.text);
         return (
           <Text
             key={key}
             style={[
-              monoStyle(theme, 'secondary'),
-              {
-                backgroundColor:
-                  surface === 'sunken'
-                    ? theme.color['surface.card']
-                    : theme.color['surface.sunken'],
-                color: theme.color['text.primary'],
-              },
+              inlineMonoStyle(theme, 'secondary'),
+              longSpan
+                ? { color: theme.color['text.secondary'] }
+                : {
+                    backgroundColor:
+                      surface === 'sunken'
+                        ? theme.color['surface.card']
+                        : theme.color['surface.sunken'],
+                    color: theme.color['text.primary'],
+                  },
             ]}
           >
-            {` ${c.text} `}
+            {longSpan ? c.text : `\u2009${c.text}\u2009`}
           </Text>
         );
       }
@@ -373,7 +378,6 @@ function MarkdownTable({
   const nav = useMobileNavOptional();
   const deskPanRef = nav?.deskPanRef;
   const [containerWidth, setContainerWidth] = useState(0);
-  const [headerHeight, setHeaderHeight] = useState(0);
   const [scrollX, setScrollX] = useState(0);
 
   const handleLayout = useCallback((ev: LayoutChangeEvent) => {
@@ -383,24 +387,17 @@ function MarkdownTable({
     }
   }, []);
 
-  const handleHeaderLayout = useCallback((ev: LayoutChangeEvent) => {
-    const next = ev.nativeEvent.layout.height;
-    if (Number.isFinite(next) && next > 0) {
-      setHeaderHeight((prev) => (Math.abs(prev - next) >= 1 ? next : prev));
-    }
-  }, []);
-
   const clampedScale = Math.max(1, Math.min(1.6, Number.isFinite(fontScale) ? fontScale : 1));
   const innerWidth = containerWidth > 2 ? containerWidth - 2 : 0;
   const colWidths = useMemo(
     () =>
       computeTableColumnWidths(table, {
         containerWidth: innerWidth,
-        fontSize: theme.text.body.size * clampedScale,
+        fontSize: theme.text.secondary.size * clampedScale,
         cellHorizontalPadding: theme.space['3'],
         flushOuterEdges: true,
       }),
-    [table, innerWidth, theme.text.body.size, clampedScale, theme.space],
+    [table, innerWidth, theme.text.secondary.size, clampedScale, theme.space],
   );
 
   const colCount = colWidths.length;
@@ -455,11 +452,10 @@ function MarkdownTable({
           >
             <View>
               <View
-                onLayout={handleHeaderLayout}
                 style={[
                   styles.tableRow,
                   {
-                    borderBottomWidth: overflows ? 0 : StyleSheet.hairlineWidth,
+                    borderBottomWidth: StyleSheet.hairlineWidth,
                     borderBottomColor: theme.color.line,
                   },
                 ]}
@@ -473,13 +469,13 @@ function MarkdownTable({
                       style={{
                         width: colWidths[ci],
                         paddingLeft: ci === 0 ? 0 : theme.space['3'],
-                        paddingVertical: theme.space['3'],
+                        paddingVertical: theme.space['2'],
                       }}
                     >
                       <Text
                         selectable
                         style={[
-                          textStyle(theme, 'body', 'semibold'),
+                          textStyle(theme, 'secondary', 'semibold'),
                           { color: theme.color['text.primary'], textAlign: align },
                         ]}
                       >
@@ -509,13 +505,13 @@ function MarkdownTable({
                         style={{
                           width: colWidths[ci],
                           paddingLeft: ci === 0 ? 0 : theme.space['3'],
-                          paddingVertical: theme.space['3'],
+                          paddingVertical: theme.space['2'],
                         }}
                       >
                         <Text
                           selectable
                           style={[
-                            textStyle(theme, 'body', 'regular'),
+                            textStyle(theme, 'secondary', 'regular'),
                             { color: theme.color['text.primary'], textAlign: align },
                           ]}
                         >
@@ -529,37 +525,34 @@ function MarkdownTable({
             </View>
           </ScrollView>
         </GestureDetector>
+      </View>
 
-        {/* Quiet 2px header-integrated scroll progress track so wide tables signal horizontal scroll above the fold (DESIGN 5, 8). */}
-        {overflows && headerHeight > 0 && (
+      {/* Quiet horizontal scroll track below overflowing tables so header rules stay complete (DESIGN 5, 8). */}
+      {overflows && (
+        <View
+          pointerEvents="none"
+          style={{
+            marginTop: theme.space['2'],
+            height: 3,
+            borderRadius: theme.radius.full,
+            backgroundColor: theme.color['surface.sunken'],
+            overflow: 'hidden',
+          }}
+        >
           <View
-            pointerEvents="none"
             style={{
               position: 'absolute',
-              left: bleed,
-              right: bleed,
-              top: headerHeight - 1,
-              height: 2,
+              top: 0,
+              bottom: 0,
+              left: `${track.offsetRatio * 100}%`,
+              width: `${track.thumbRatio * 100}%`,
               borderRadius: theme.radius.full,
-              backgroundColor: theme.color['surface.sunken'],
-              overflow: 'hidden',
+              backgroundColor: theme.color['text.muted'],
+              opacity: 0.45,
             }}
-          >
-            <View
-              style={{
-                position: 'absolute',
-                top: 0,
-                bottom: 0,
-                left: `${track.offsetRatio * 100}%`,
-                width: `${track.thumbRatio * 100}%`,
-                borderRadius: theme.radius.full,
-                backgroundColor: theme.color['text.muted'],
-                opacity: 0.45,
-              }}
-            />
-          </View>
-        )}
-      </View>
+          />
+        </View>
+      )}
     </View>
   );
 }
