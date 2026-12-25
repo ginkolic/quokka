@@ -432,7 +432,8 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     const chatSrc = read('src/components/assistant-pane.tsx');
     assert.match(chatSrc, /continuing && \{ marginTop: -theme\.space\['4'\] \}/);
     assert.match(chatSrc, /continuing=\{continuingAssistant\}/);
-    assert.match(chatSrc, /!streaming && Boolean\(entry\.text\.trim\(\)\)/);
+    assert.match(chatSrc, /\bselectVisibleAssistantSegments\b/);
+    assert.match(chatSrc, /!streaming && Boolean\(displayText\.trim\(\)\)/);
     assert.match(
       chatSrc,
       /streaming=\{\s*continuingAssistant && absoluteIdx === visibleEntries\.length - 1\s*\}/,

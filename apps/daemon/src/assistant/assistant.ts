@@ -773,7 +773,7 @@ export class MainAssistant {
                 'Governed by: external worker native permission request (once-only card; Quokka global approval mode and standing grants do NOT apply to this worker’s native tools).',
                 ...(workerConfiguredMode
                   ? [
-                      `Worker configured approval mode: ${workerConfiguredMode} (configured in Settings → Workers).`,
+                      `Worker configured approval mode: ${workerConfiguredMode} (configured in 设置 → 执行器).`,
                     ]
                   : []),
               ]

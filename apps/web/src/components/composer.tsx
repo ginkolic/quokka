@@ -819,7 +819,11 @@ export function Composer({
                         <Paperclip aria-hidden size={16} className="shrink-0 text-text-secondary" />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate text-body font-medium text-text-primary">
-                            {t('chat.composer.menuAttach')}
+                            {t(
+                              visionBlocked
+                                ? 'chat.composer.menuAttachFileOnly'
+                                : 'chat.composer.menuAttach',
+                            )}
                           </span>
                           <span className="truncate text-caption text-text-muted">
                             {visionBlocked

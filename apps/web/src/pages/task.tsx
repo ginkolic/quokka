@@ -767,7 +767,11 @@ function TaskComposer({
     return (
       <p className="rounded-card bg-surface-sunken px-4 py-3 text-secondary text-text-muted">
         {t(
-          task.workspaceState === 'cleaned' ? 'task.cleanedCannotRunAgain' : 'task.cannotRunAgain',
+          task.workspaceState === 'cleaned'
+            ? 'task.cleanedCannotRunAgain'
+            : task.workspaceState === 'kept-dirty' || task.workspaceState === 'kept-unpushed'
+              ? 'task.keptCannotRunAgain'
+              : 'task.cannotRunAgain',
         )}
       </p>
     );
@@ -1822,7 +1826,11 @@ export function TaskPage({
                 setWorkbench((prev) => (prev ? { ...prev, index } : { tab: 'diff', index }))
               }
               onClose={() => setWorkbench(null)}
-              onQuoteLine={handleQuoteLine}
+              onQuoteLine={
+                !offline && !(ended(task) && task.canRunAgain === false)
+                  ? handleQuoteLine
+                  : undefined
+              }
             />
           )}
           <div
@@ -2257,7 +2265,9 @@ export function TaskPage({
               setWorkbench((prev) => (prev ? { ...prev, index } : { tab: 'diff', index }))
             }
             onClose={() => setWorkbench(null)}
-            onQuoteLine={handleQuoteLine}
+            onQuoteLine={
+              !offline && !(ended(task) && task.canRunAgain === false) ? handleQuoteLine : undefined
+            }
           />
         )}
 

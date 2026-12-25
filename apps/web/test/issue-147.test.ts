@@ -155,14 +155,16 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
     assert.equal(countOccurrences(settledHtml, `aria-label="${t('assistant.copyFull')}"`), 1);
     assert.equal(countOccurrences(settledHtml, `aria-label="${t('assistant.reply')}"`), 1);
     const p1Idx = settledHtml.indexOf('第一段：先检查聊天消息渲染组件。');
+    const p3Idx = settledHtml.indexOf('第三段：全部排查完毕。');
     const p4Idx = settledHtml.indexOf('第四段：这里是最终总结。');
     const actionsIdx = settledHtml.indexOf('qk-message-actions');
+    assert.equal(p1Idx, -1, 'superseded pre-tool narration leaves settled conversation stream');
     assert.ok(
-      p1Idx > 0 && p4Idx > p1Idx && actionsIdx > p4Idx,
-      'action bar must appear at the end',
+      p3Idx > 0 && p4Idx > p3Idx && actionsIdx > p4Idx,
+      'final concluding reply and single action bar must appear at the end',
     );
 
-    // While streaming: earlier persisted segment must NOT mount Copy/Reply prematurely.
+    // While streaming: earlier persisted segment stays visible live and must NOT mount Copy/Reply prematurely.
     const streamingHtml = renderToStaticMarkup(
       createElement(chatMod.ChatPage, {
         state: makeState({
@@ -174,6 +176,10 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
           },
         }),
       }),
+    );
+    assert.ok(
+      streamingHtml.includes('第一段：先检查聊天消息渲染组件。'),
+      'in-progress streaming assistant reply keeps intermediate narration visible until settled',
     );
     assert.equal(
       countOccurrences(streamingHtml, 'qk-message-actions'),

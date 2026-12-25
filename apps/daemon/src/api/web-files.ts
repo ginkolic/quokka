@@ -27,7 +27,7 @@ const TYPES: Record<string, string> = {
 /** Pages only load what they ship with, talk only to this daemon, and are never framed. */
 const CSP = [
   "default-src 'self'",
-  "img-src 'self' data: blob:",
+  "img-src 'self' https: data: blob:",
   "style-src 'self' 'unsafe-inline'",
   "font-src 'self' data:",
   "connect-src 'self'",

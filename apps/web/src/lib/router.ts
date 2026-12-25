@@ -485,6 +485,20 @@ export function replaceTo(path: string, from?: Place | null): void {
 }
 
 /**
+ * Whether a stored previous path (`state.prevPath`) belongs to the named `place`, so a back link
+ * labeled "返回对话" / "返回需要你" only uses `history.back()` when the previous entry really is
+ * that place instead of dumping the user back into an unrelated task or settings subpage.
+ */
+export function pathMatchesPlace(prevPath: string, place: PagePlace): boolean {
+  const pathname = prevPath.split(/[?#]/, 1)[0] ?? '/';
+  if (place === 'settings') {
+    const clean = pathname.replace(/\/+$/, '') || '/';
+    return clean === PATHS.settings;
+  }
+  return placeOf(pathname) === place;
+}
+
+/**
  * Navigate back using real browser history when inside an in-app session (preventing history
  * ping-pong and preserving scroll/tab state), or fall back to `fallback` on a cold deep link.
  */

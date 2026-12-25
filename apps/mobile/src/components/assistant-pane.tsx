@@ -27,6 +27,7 @@ import {
   resolveLiveReplyPhase,
   routineMessageKind,
   routinePreview,
+  selectVisibleAssistantSegments,
   taskElapsedMs,
   taskLineSaysStatus,
   taskRounds,
@@ -1311,13 +1312,24 @@ const GroupedAssistantRow = memo(function GroupedAssistantRow({
     (txt: string) => onLongPressPassage?.(entry.id, txt),
     [onLongPressPassage, entry.id],
   );
+  const visibleSegments = useMemo(
+    () => selectVisibleAssistantSegments(entry.segments, { settled: !streaming }),
+    [entry.segments, streaming],
+  );
+  const displayText = useMemo(() => {
+    const joined = visibleSegments
+      .map((seg) => seg.text)
+      .filter((part) => part.trim().length > 0)
+      .join('\n\n');
+    return joined || entry.text;
+  }, [visibleSegments, entry.text]);
   const handleReply = useCallback(() => {
     onReplyTarget?.({
       id: entry.id,
       role: 'assistant',
-      ...(entry.text ? { text: entry.text } : {}),
+      ...(displayText ? { text: displayText } : {}),
     });
-  }, [onReplyTarget, entry.id, entry.text]);
+  }, [onReplyTarget, entry.id, displayText]);
   const handleRetry = useCallback(() => {
     onRetryEntry?.(entryIndex);
   }, [onRetryEntry, entryIndex]);
@@ -1338,7 +1350,7 @@ const GroupedAssistantRow = memo(function GroupedAssistantRow({
     settled: settledApprovals,
     resultCardTaskIds,
   });
-  const embeddedIds = extractMarkdownImageTargets(entry.text).attachmentIds;
+  const embeddedIds = extractMarkdownImageTargets(displayText).attachmentIds;
   const visibleAtts = (entry.attachments ?? []).filter((att) => !embeddedIds.has(att.id));
   const assistantImageSources = visibleAtts
     .filter((att) => isImageAttachmentMeta(att))
@@ -1346,7 +1358,7 @@ const GroupedAssistantRow = memo(function GroupedAssistantRow({
   const assistantFileAtts = visibleAtts.filter((att) => !isImageAttachmentMeta(att));
   if (
     leadingActivity.length === 0 &&
-    !entry.text &&
+    !displayText &&
     visibleAtts.length === 0 &&
     trailingActivity.length === 0 &&
     !entry.error &&
@@ -1358,12 +1370,12 @@ const GroupedAssistantRow = memo(function GroupedAssistantRow({
   return (
     <View style={{ gap: theme.space['4'] }}>
       {leadingActivity.length > 0 && <ChatActivityGroup activities={leadingActivity} />}
-      {Boolean(entry.text) && (
+      {Boolean(displayText) && (
         <Markdown
           reading
           {...(onLongPressPassage ? { onLongPressBlock: handleLongPressBlock } : {})}
         >
-          {entry.text}
+          {displayText}
         </Markdown>
       )}
       {assistantImageSources.length > 0 && (
@@ -1402,10 +1414,10 @@ const GroupedAssistantRow = memo(function GroupedAssistantRow({
         offline={offline}
         {...(onContinueTask ? { onContinueTask } : {})}
       />
-      {!streaming && Boolean(entry.text.trim()) && (
+      {!streaming && Boolean(displayText.trim()) && (
         <MessageActions
           tightTop
-          {...(entry.text ? { text: entry.text } : {})}
+          {...(displayText ? { text: displayText } : {})}
           {...(onReply ? { onReply } : {})}
         />
       )}

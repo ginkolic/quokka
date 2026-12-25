@@ -106,7 +106,8 @@ function buildChatItems(messages: readonly ChatMessage[], now: number): SearchIt
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]!;
     if (msg.role !== 'user' || msg.routineId) continue;
-    const title = firstLine(msg.text);
+    const rawTitle = firstLine(msg.text);
+    const title = (rawTitle ? routinePreview(rawTitle) : undefined) ?? rawTitle;
     if (!title) continue;
     let reply: ChatMessage | undefined;
     for (let j = i + 1; j < messages.length; j++) {
@@ -117,7 +118,10 @@ function buildChatItems(messages: readonly ChatMessage[], now: number): SearchIt
         break;
       }
     }
-    const replyLine = reply ? firstLine(reply.text) : '';
+    const rawReplyLine = reply ? firstLine(reply.text) : '';
+    const replyLine =
+      (reply ? (routinePreview(rawReplyLine) ?? routinePreview(reply.text)) : undefined) ??
+      rawReplyLine;
     items.push({
       id: `chat:${msg.id}`,
       kind: 'chat',
@@ -220,67 +224,67 @@ function buildSettingsItems(): SearchItem[] {
       section: 'assistant',
       title: t('settings.assistant.title'),
       detail: t('command.setting.assistant'),
-      keywords: 'assistant model api key gateway ollama subscription',
+      keywords: `${t('command.setting.keywords.assistant')} deepseek openai claude assistant model api key gateway ollama subscription`,
     },
     {
       section: 'workers',
       title: t('settings.nav.workers'),
       detail: t('command.setting.workers'),
-      keywords: 'worker cli agy codex pi claude',
+      keywords: `${t('command.setting.keywords.workers')} worker cli agy codex pi claude`,
     },
     {
       section: 'projects',
       title: t('settings.nav.projects'),
       detail: t('command.setting.projects'),
-      keywords: 'project folder directory repo git mount',
+      keywords: `${t('command.setting.keywords.projects')} project folder directory repo git mount`,
     },
     {
       section: 'approvals',
       title: t('settings.nav.approvals'),
       detail: t('command.setting.approvals'),
-      keywords: 'approval security permission auto ask full grant',
+      keywords: `${t('command.setting.keywords.approvals')} approval security permission auto ask full grant`,
     },
     {
       section: 'routines',
       title: t('settings.nav.routines'),
       detail: t('command.setting.routines'),
-      keywords: 'routine brief reminder schedule check cron',
+      keywords: `${t('command.setting.keywords.routines')} routine brief reminder schedule check cron`,
     },
     {
       section: 'plugins',
       title: t('settings.plugins.title'),
       detail: t('command.setting.plugins'),
-      keywords: 'plugin github feishu mcp web search',
+      keywords: `${t('command.setting.keywords.plugins')} plugin github feishu mcp web search`,
     },
     {
       section: 'skills',
       title: t('settings.skills.title'),
       detail: t('command.setting.skills'),
-      keywords: 'skill skill.md import',
+      keywords: `${t('command.setting.keywords.skills')} skill skill.md import`,
     },
     {
       section: 'memory',
       title: t('settings.memory.title'),
       detail: t('command.setting.memory'),
-      keywords: 'memory dream profile',
+      keywords: `${t('command.setting.keywords.memory')} memory dream profile`,
     },
     {
       section: 'general',
       title: t('settings.nav.general'),
       detail: t('command.setting.general'),
-      keywords: 'general appearance theme dark light font width cleanup desktop autostart update',
+      keywords: `${t('command.setting.keywords.general')} general appearance theme dark light font width cleanup desktop autostart update`,
     },
     {
       section: 'devices',
       title: t('settings.devices.title'),
       detail: t('command.setting.devices'),
-      keywords: 'device pair phone remote ssh cloudflare',
+      keywords: `${t('command.setting.keywords.devices')} device pair phone remote ssh cloudflare`,
     },
     {
       section: 'records',
       title: t('settings.nav.records'),
       detail: t('command.setting.records'),
-      keywords: 'audit usage token history undo',
+      keywords: `${t('command.setting.keywords.records')} audit usage token history undo`,
     },
   ];
   return defs.map((def) => ({

@@ -33,6 +33,7 @@ import {
   RoutinesPage,
   SettingsPage,
   TaskPage,
+  TodayPage,
 } from './lib/page-loaders.ts';
 import {
   backLinkTarget,
@@ -42,6 +43,7 @@ import {
   navigateBack,
   navigateTo,
   openedFrom,
+  pathMatchesPlace,
   PATHS,
   PLACE_LABEL_KEYS,
   readScrollPosition,
@@ -64,7 +66,6 @@ import { isSearchShortcut, isSettingsShortcut } from './lib/shell-nav.ts';
 import { useNeedsYouWithDraft } from './lib/use-needs-you.ts';
 import { useNow } from './lib/use-now.ts';
 import { ChatPage } from './pages/chat.tsx';
-import { TodayPage } from './pages/today.tsx';
 
 const labelOf = (place: Place) => t(PLACE_LABEL_KEYS[place]);
 
@@ -109,7 +110,7 @@ function hasHorizontalScrollAncestor(
 export function App() {
   const route = useRoute();
   const place = route.place;
-  const { state: needsYou, draftStore, taskDraftStore } = useNeedsYouWithDraft();
+  const { state: needsYou, draftStore, taskDraftStore, reconcile } = useNeedsYouWithDraft();
   const now = useNow(30_000);
   const count = needsYou.items?.length ?? 0;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -263,7 +264,8 @@ export function App() {
     return registerEscapeFallback((event) => {
       if (place !== 'chat' && !isEditableOrOverlayTarget(event.target)) {
         event.preventDefault();
-        navigateBack(backLinkTarget(route) ?? 'chat');
+        const target = backLinkTarget(route) ?? 'chat';
+        navigateBack(target, { matchPrevPath: (prev) => pathMatchesPlace(prev, target) });
       }
     });
   }, [place, route]);
@@ -463,6 +465,7 @@ export function App() {
       openReport,
       askAbout,
       setTopBarSlot,
+      reconcile,
     }),
     [
       taskDraftStore,
@@ -474,6 +477,7 @@ export function App() {
       openReport,
       askAbout,
       setTopBarSlot,
+      reconcile,
     ],
   );
 

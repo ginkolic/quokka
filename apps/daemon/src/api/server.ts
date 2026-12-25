@@ -1214,7 +1214,10 @@ function streamEvents(
     }
     write(`event: task.draft\ndata: ${JSON.stringify(payload)}\n\n`);
   });
-  const heartbeat = setInterval(() => write(': keep-alive\n\n'), heartbeatMs);
+  const heartbeat = setInterval(
+    () => write(': keep-alive\nevent: ping\ndata: {}\n\n'),
+    heartbeatMs,
+  );
   const end = () => {
     unsubscribe();
     unsubscribeDrafts?.();

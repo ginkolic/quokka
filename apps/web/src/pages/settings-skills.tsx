@@ -25,12 +25,8 @@ import {
 import { dayAndTime } from '../lib/time.ts';
 
 type ApiResult = { ok: true } | { ok: false; status: number; message?: string };
-const errorOf = (res: ApiResult) =>
-  res.ok
-    ? undefined
-    : res.status === 0
-      ? t('needsYou.actOffline')
-      : (res.message ?? t('settings.failed'));
+const errorOf = (res: ApiResult, fallback: string = t('settings.failed')) =>
+  res.ok ? undefined : res.status === 0 ? t('needsYou.actOffline') : (res.message ?? fallback);
 
 function slugifySkillName(raw: string): string {
   return raw
@@ -121,7 +117,7 @@ function SkillRow({
       void skillDetail(skill.id).then((res) => {
         setLoadingDetail(false);
         if (res.ok) setDetail(res.value);
-        else setError(errorOf(res));
+        else setError(errorOf(res, t('settings.loadFailed')));
       });
     }
   };
@@ -383,6 +379,18 @@ function AddSkillForm({
     const finalName = parsed.name || finalId;
     const finalDesc = description.trim() || parsed.description || '';
     const finalBody = parsed.body;
+    if (!finalId) {
+      setError(t('settings.form.requiredField', { field: t('settings.skills.idField') }));
+      return;
+    }
+    if (!finalDesc) {
+      setError(t('settings.form.requiredField', { field: t('settings.skills.descField') }));
+      return;
+    }
+    if (!finalBody.trim()) {
+      setError(t('settings.form.requiredField', { field: t('settings.skills.contentField') }));
+      return;
+    }
     setSaving(true);
     setError(undefined);
     void installSkill({
@@ -403,6 +411,7 @@ function AddSkillForm({
 
   return (
     <form
+      noValidate
       onSubmit={handleSubmit}
       onDragOver={(event) => {
         event.preventDefault();
@@ -537,7 +546,7 @@ export function SkillsSection({ now, settings }: { now: number; settings?: unkno
     void skillsList().then((res) => {
       setRetrying(false);
       if (res.ok) setSkills(res.value);
-      else setError(errorOf(res));
+      else setError(errorOf(res, t('settings.loadFailed')));
     });
   }, []);
 
@@ -633,10 +642,12 @@ export function SkillsSection({ now, settings }: { now: number; settings?: unkno
       )}
 
       {skills === undefined ? (
-        <div aria-busy className={`${cardClass} overflow-hidden`}>
-          <p className="sr-only">{t('settings.skills.loading')}</p>
-          <SkeletonRows />
-        </div>
+        error && !retrying ? null : (
+          <div aria-busy className={`${cardClass} overflow-hidden`}>
+            <p className="sr-only">{t('settings.skills.loading')}</p>
+            <SkeletonRows />
+          </div>
+        )
       ) : skills.length === 0 ? (
         <p className={`px-1 ${noteClass}`}>{t('settings.skills.empty')}</p>
       ) : visibleSkills.length === 0 ? (

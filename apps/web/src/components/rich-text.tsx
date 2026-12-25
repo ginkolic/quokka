@@ -24,6 +24,25 @@ export function preloadMarkdown(): void {
 
 const LazyMarkdown = lazy(loadMarkdown);
 
+/** Strip noisy Markdown block/inline markers if Suspense fallback renders before markdown.tsx loads. */
+export function plainMarkdownFallback(raw: string): string {
+  return raw
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*\|?[\s:|-]+\|\s*$/.test(line) && !/^\s*```/.test(line))
+    .map((line) =>
+      line
+        .replace(/^\s{0,3}#{1,6}\s+/, '')
+        .replace(/^\s*>\s?/, '')
+        .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/\*\*([^*]+)\*\*/g, '$1')
+        .replace(/__([^_]+)__/g, '$1')
+        .replace(/`([^`]+)`/g, '$1'),
+    )
+    .join('\n')
+    .trim();
+}
+
 export const RichText = memo(function RichText({
   children,
   streaming = false,
@@ -65,7 +84,7 @@ export const RichText = memo(function RichText({
             (compact ? 'text-secondary' : reading ? 'text-reading' : 'text-body')
           }
         >
-          {children}
+          {plainMarkdownFallback(children)}
         </p>
       }
     >

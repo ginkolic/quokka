@@ -40,6 +40,8 @@ export interface ShellContextValue {
   askAbout: (about: ChatAbout, from?: Place) => void;
   /** Register page-owned slots for the single-row top bar (keyed so keep-alive Chat never clobbers Task). */
   setTopBarSlot?: ((owner: TopBarOwner, slot: TopBarSlot | undefined) => void) | undefined;
+  /** Quietly resync live state + reopen SSE when an expected event has not arrived (P1-3). */
+  reconcile?: (() => void) | undefined;
 }
 
 export const ShellContext = createContext<ShellContextValue>({
@@ -53,6 +55,7 @@ export const ShellContext = createContext<ShellContextValue>({
   openReport: (routineId, runId, from) => navigateTo(routineReportPath(routineId, runId), from),
   askAbout: (_about, from) => navigateTo(PATHS.chat, from),
   setTopBarSlot: undefined,
+  reconcile: undefined,
 });
 
 export const useShell = () => useContext(ShellContext);

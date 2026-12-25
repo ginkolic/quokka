@@ -60,7 +60,7 @@ export function DirectoryPickerDialog({
         setFilter('');
       } else {
         setError(
-          res.status === 0 ? t('needsYou.actOffline') : (res.message ?? t('settings.failed')),
+          res.status === 0 ? t('needsYou.actOffline') : (res.message ?? t('settings.loadFailed')),
         );
       }
     });

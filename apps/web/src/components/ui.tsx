@@ -27,12 +27,19 @@ import {
   useRef,
   useState,
   type ButtonHTMLAttributes,
+  type CSSProperties,
   type MouseEventHandler,
   type ReactNode,
   type RefObject,
 } from 'react';
 import { formatAttachmentSize } from '../lib/image.ts';
-import { navigateBack, PATHS, PLACE_LABEL_KEYS, type PagePlace } from '../lib/router.ts';
+import {
+  navigateBack,
+  pathMatchesPlace,
+  PATHS,
+  PLACE_LABEL_KEYS,
+  type PagePlace,
+} from '../lib/router.ts';
 import { RichText } from './rich-text.tsx';
 import {
   buttonClass,
@@ -342,6 +349,44 @@ export type SegmentedControlProps<T extends string = string> = {
  * Exclusive filter or view selector with WAI-ARIA radiogroup semantics and arrow-key navigation
  * (DESIGN 10, 14).
  */
+const RIGHT_EDGE_FADE_STYLE: CSSProperties = {
+  maskImage: 'linear-gradient(to right, currentColor calc(100% - 28px), transparent)',
+  WebkitMaskImage: 'linear-gradient(to right, currentColor calc(100% - 28px), transparent)',
+};
+
+/**
+ * Observe whether a horizontally scrollable container has more content to the right, returning
+ * an `onScroll` handler and an optional right-edge alpha fade mask style (DESIGN 5, 8).
+ */
+export function useHorizontalOverflow(
+  ref: RefObject<HTMLElement | null>,
+  dep?: unknown,
+): { hasRightOverflow: boolean; checkOverflow: () => void; style: CSSProperties | undefined } {
+  const [hasRightOverflow, setHasRightOverflow] = useState(false);
+
+  const checkOverflow = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const next = el.scrollWidth - el.clientWidth - el.scrollLeft > 4;
+    setHasRightOverflow((prev) => (prev === next ? prev : next));
+  }, [ref]);
+
+  useEffect(() => {
+    checkOverflow();
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(checkOverflow);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [checkOverflow, ref, dep]);
+
+  return {
+    hasRightOverflow,
+    checkOverflow,
+    style: hasRightOverflow ? RIGHT_EDGE_FADE_STYLE : undefined,
+  };
+}
+
 export function SegmentedControl<T extends string = string>({
   options,
   value,
@@ -353,14 +398,19 @@ export function SegmentedControl<T extends string = string>({
   'aria-labelledby': ariaLabelledBy,
 }: SegmentedControlProps<T>) {
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const { checkOverflow, style: overflowFadeStyle } = useHorizontalOverflow(trackRef, options);
   const tabIndexTarget = resolveSegmentedTabIndex(options, value, disabled);
 
   return (
     <div
+      ref={trackRef}
       role="radiogroup"
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
       aria-disabled={disabled || undefined}
+      onScroll={checkOverflow}
+      style={overflowFadeStyle}
       className={segmentedTrackClass(surface, className)}
     >
       {options.map((option, index) => {
@@ -502,7 +552,7 @@ export function BackLink({ from, hasHistory = false, onBack, className }: BackLi
         if (onBack) {
           onBack();
         } else {
-          navigateBack(from);
+          navigateBack(from, { matchPrevPath: (prev) => pathMatchesPlace(prev, from) });
         }
       }}
       className={
@@ -710,6 +760,7 @@ export function SelectField({
   options,
   disabled = false,
   ariaLabel,
+  ariaLabelledBy,
   ariaDescribedBy,
   mono = false,
   className,
@@ -720,6 +771,7 @@ export function SelectField({
   options: SelectOption[];
   disabled?: boolean;
   ariaLabel?: string;
+  ariaLabelledBy?: string;
   ariaDescribedBy?: string;
   mono?: boolean;
   className?: string;
@@ -736,6 +788,7 @@ export function SelectField({
       <Select.Trigger
         id={id}
         aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
         aria-describedby={ariaDescribedBy}
         className={
           'inline-flex min-h-11 items-center justify-between gap-2 rounded-button border border-line bg-surface-card px-3 text-left text-text-primary transition-colors hover:bg-surface-sunken focus-visible:border-accent disabled:opacity-60 ' +

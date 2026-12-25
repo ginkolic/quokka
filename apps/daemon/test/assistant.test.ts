@@ -595,6 +595,10 @@ test('model choices list the thinking levels and vision support of each model', 
   await assert.rejects(() => modelChoices('toString'), /没有这个模型服务/);
   await assert.rejects(() => modelChoices('constructor', 'subscription'), /没有这个模型服务/);
   await assert.rejects(() => modelChoices('__proto__', 'gateway'), /没有这个模型服务/);
+  // Official DeepSeek live API models are available alongside pi-ai's catalog.
+  const deepseekChoices = await modelChoices('deepseek');
+  assert.ok(deepseekChoices.some((c) => c.id === 'deepseek-chat'));
+  assert.ok(deepseekChoices.some((c) => c.id === 'deepseek-reasoner'));
 });
 
 test('`quokka assistant` takes the key on stdin, never as an argument', (t) => {

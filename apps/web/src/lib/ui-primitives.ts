@@ -52,7 +52,7 @@ export function segmentedTrackClass(surface: ControlSurface = 'page', extra?: st
 
 export function segmentedOptionClass(selected: boolean): string {
   return (
-    'inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center rounded-row px-4 text-secondary text-text-primary transition-[color,background-color] disabled:cursor-not-allowed disabled:opacity-60 ' +
+    'inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center rounded-row px-3 text-secondary text-text-primary transition-[color,background-color] disabled:cursor-not-allowed disabled:opacity-60 tablet:px-4 ' +
     (selected
       ? 'bg-control-selected font-semibold'
       : 'bg-transparent font-regular hover:opacity-80')

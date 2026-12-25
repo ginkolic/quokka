@@ -49,7 +49,7 @@ import { FoldableRegion } from './task-detail-parts.tsx';
 import { formatResearchSourceMeta } from './task-parts.tsx';
 import { TaskReposCard } from './task-repos-card.tsx';
 import { TaskStepsList } from './task-session-blocks.tsx';
-import { Alert, SegmentedControl, WorkingRing } from './ui.tsx';
+import { Alert, SegmentedControl, useHorizontalOverflow, WorkingRing } from './ui.tsx';
 
 export type ArtifactTab = 'diff' | 'files' | 'sources' | 'steps';
 
@@ -856,6 +856,11 @@ export function TaskArtifactWorkbench({
     el.scrollTop = 0;
   }, [workbench.tab, workbench.index]);
 
+  const { checkOverflow: checkFileRowOverflow, style: fileRowFadeStyle } = useHorizontalOverflow(
+    fileRowRef,
+    `${workbench.tab}:${files.length}:${outputFiles.length}:${sources.length}`,
+  );
+
   // A file opened from a link or a card may sit past the edge of its row: bring its name into view.
   useEffect(() => {
     const row = fileRowRef.current;
@@ -866,7 +871,8 @@ export function TaskArtifactWorkbench({
     const gap = 12;
     if (box.left < rowBox.left + gap) row.scrollLeft -= rowBox.left + gap - box.left;
     else if (box.right > rowBox.right - gap) row.scrollLeft += box.right - rowBox.right + gap;
-  }, [workbench.tab, workbench.index, activeOutput?.path]);
+    checkFileRowOverflow();
+  }, [workbench.tab, workbench.index, activeOutput?.path, checkFileRowOverflow]);
 
   const availableTabs: { id: ArtifactTab; label: string }[] = [];
   if (hasDiff) {
@@ -1032,7 +1038,9 @@ export function TaskArtifactWorkbench({
         <nav
           aria-label={t('task.diffJumpToFile')}
           ref={fileRowRef}
-          className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-2"
+          onScroll={checkFileRowOverflow}
+          style={fileRowFadeStyle}
+          className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-1.5"
         >
           {files.map((file, idx) => {
             const { name } = splitFilePath(file.path);
@@ -1045,7 +1053,7 @@ export function TaskArtifactWorkbench({
                 aria-current={selected || undefined}
                 onClick={() => onSelectIndex(idx)}
                 className={
-                  'inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-button px-2.5 text-caption transition-colors ' +
+                  'inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-button px-3 text-caption transition-colors ' +
                   (selected
                     ? 'border border-line bg-surface-card font-semibold text-text-primary'
                     : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
@@ -1063,7 +1071,9 @@ export function TaskArtifactWorkbench({
         <nav
           aria-label={t('task.artifact.filesTitle', { count: outputFiles.length })}
           ref={fileRowRef}
-          className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-2"
+          onScroll={checkFileRowOverflow}
+          style={fileRowFadeStyle}
+          className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-1.5"
         >
           {outputFiles.map((file, idx) => {
             const selected = file.path === activeOutput?.path;
@@ -1075,7 +1085,7 @@ export function TaskArtifactWorkbench({
                 aria-current={selected || undefined}
                 onClick={() => onSelectIndex(idx)}
                 className={
-                  'inline-flex min-h-8 max-w-56 shrink-0 cursor-pointer items-center rounded-button px-2.5 font-mono text-caption transition-colors ' +
+                  'inline-flex min-h-11 max-w-56 shrink-0 cursor-pointer items-center rounded-button px-3 font-mono text-caption transition-colors ' +
                   (selected
                     ? 'border border-line bg-surface-card font-semibold text-text-primary'
                     : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
@@ -1092,7 +1102,9 @@ export function TaskArtifactWorkbench({
         <nav
           aria-label={t('task.p4.sourcesTitle', { count: sources.length })}
           ref={fileRowRef}
-          className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-2"
+          onScroll={checkFileRowOverflow}
+          style={fileRowFadeStyle}
+          className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-1.5"
         >
           {sources.map((src, idx) => {
             const selected = idx === Math.min(workbench.index, sources.length - 1);
@@ -1104,7 +1116,7 @@ export function TaskArtifactWorkbench({
                 aria-current={selected || undefined}
                 onClick={() => onSelectIndex(idx)}
                 className={
-                  'inline-flex min-h-8 max-w-56 shrink-0 cursor-pointer items-center rounded-button px-2.5 font-mono text-caption transition-colors ' +
+                  'inline-flex min-h-11 max-w-56 shrink-0 cursor-pointer items-center rounded-button px-3 font-mono text-caption transition-colors ' +
                   (selected
                     ? 'border border-line bg-surface-card font-semibold text-text-primary'
                     : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
@@ -1182,7 +1194,7 @@ export function TaskArtifactWorkbench({
                   onQuoteLine={onQuoteLine}
                 />
                 {onQuoteLine && (
-                  <p className="border-t border-line bg-surface-page px-4 py-2 text-caption text-text-muted">
+                  <p className="hidden border-t border-line bg-surface-page px-4 py-2 text-caption text-text-muted desktop:block">
                     {t('task.artifact.quoteLineHint')}
                   </p>
                 )}

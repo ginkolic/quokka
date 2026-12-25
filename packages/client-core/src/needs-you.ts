@@ -330,6 +330,11 @@ export interface WatchOptions {
   EventSource?: new (url: string, init?: { headers?: Record<string, string> }) => EventSourceLike;
   /** How long to wait before trying again after the daemon could not be reached. */
   retryMs?: number;
+  /**
+   * Close and resync a silent EventSource when neither events nor `ping` heartbeats arrive within
+   * this window (ms). Defaults to 45_000 (safely above daemon's 25_000ms heartbeat); set 0 to disable.
+   */
+  heartbeatTimeoutMs?: number;
   /** Request incremental SSE draft deltas (`?draft=delta`) to avoid re-sending full text each tick. */
   draftDelta?: boolean;
   /** When true, deliver `event: draft` updates only via `onDraftChange` without re-rendering full app state. */
@@ -1305,6 +1310,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
       WatchOptions['EventSource']
     >);
   const retryMs = options.retryMs ?? 3000;
+  const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 45_000;
   const init =
     options.token === undefined
       ? { credentials: 'same-origin' as const }
@@ -1322,6 +1328,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
   };
   let source: EventSourceLike | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let silenceTimer: ReturnType<typeof setTimeout> | undefined;
   let lastSeq: number | undefined;
   let generation = 0;
   let stopped = false;
@@ -1329,6 +1336,23 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
   let currentDraft: DraftSnapshot = EMPTY_DRAFT;
   const currentTaskDrafts = new Map<string, Map<string, TaskDraft>>();
 
+  const clearSilenceTimer = () => {
+    if (silenceTimer !== undefined) {
+      clearTimeout(silenceTimer);
+      silenceTimer = undefined;
+    }
+  };
+  const armSilenceTimer = (stream: EventSourceLike) => {
+    clearSilenceTimer();
+    if (heartbeatTimeoutMs <= 0 || stopped || paused) return;
+    silenceTimer = setTimeout(() => {
+      if (source !== stream || stopped || paused) return;
+      stream.close();
+      source = undefined;
+      down();
+      void sync();
+    }, heartbeatTimeoutMs);
+  };
   const set = (next: Partial<NeedsYouState>) => {
     state = { ...state, ...next };
     if (!stopped) options.onChange(state);
@@ -1369,6 +1393,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     generation++;
     clearTimeout(retry);
     retry = undefined;
+    clearSilenceTimer();
     source?.close();
     source = undefined;
     const streamUrl = options.draftDelta
@@ -1379,11 +1404,16 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
         ? new Source(streamUrl)
         : new Source(streamUrl, { headers: authHeaders(options.token) });
     source = stream;
+    armSilenceTimer(stream);
     stream.onopen = () => {
-      if (source === stream && !stopped && !paused) set({ connection: 'live' });
+      if (source === stream && !stopped && !paused) {
+        armSilenceTimer(stream);
+        set({ connection: 'live' });
+      }
     };
     stream.onmessage = (message) => {
       if (source !== stream || stopped || paused) return;
+      armSilenceTimer(stream);
       const event = JSON.parse(message.data) as Event;
       if (typeof event.seq === 'number' && (lastSeq === undefined || event.seq > lastSeq)) {
         lastSeq = event.seq;
@@ -1422,6 +1452,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     };
     stream.addEventListener?.('draft', (message) => {
       if (source !== stream || stopped || paused) return;
+      armSilenceTimer(stream);
       const payload = JSON.parse(message.data) as ChatDraft;
       const nextDraft = applyDraftUpdate(currentDraft.text, payload);
       emitDraft(nextDraft);
@@ -1441,6 +1472,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     });
     stream.addEventListener?.('task.draft', (message) => {
       if (source !== stream || stopped || paused) return;
+      armSilenceTimer(stream);
       const payload = JSON.parse(message.data) as TaskDraft;
       if (payload.done) {
         const perTask = currentTaskDrafts.get(payload.taskId);
@@ -1465,6 +1497,11 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
       perTask.set(payload.itemId, decoded);
       options.onTaskDraftChange?.(decoded);
     });
+    stream.addEventListener?.('ping', () => {
+      if (source !== stream || stopped || paused) return;
+      armSilenceTimer(stream);
+      if (state.connection !== 'live') set({ connection: 'live' });
+    });
     stream.addEventListener?.('reset', () => {
       if (source === stream && !stopped && !paused) void sync();
     });
@@ -1473,6 +1510,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
       // The browser reconnects by itself, resuming from the last event id, unless the daemon
       // refused the stream; then the list is read again, which also notices a sign-out.
       if (stream.readyState === CLOSED) {
+        clearSilenceTimer();
         stream.close();
         if (source === stream) later();
       } else down();
@@ -1484,6 +1522,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     const gen = ++generation;
     clearTimeout(retry);
     retry = undefined;
+    clearSilenceTimer();
     source?.close();
     source = undefined;
     let response: Awaited<ReturnType<NonNullable<WatchOptions['fetch']>>>;
@@ -1583,6 +1622,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
       generation++;
       clearTimeout(retry);
       retry = undefined;
+      clearSilenceTimer();
       source?.close();
       source = undefined;
     },
@@ -1592,6 +1632,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
       generation++;
       clearTimeout(retry);
       retry = undefined;
+      clearSilenceTimer();
       source?.close();
       source = undefined;
       if (state.connection !== 'signedOut') down();

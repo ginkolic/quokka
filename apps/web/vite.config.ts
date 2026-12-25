@@ -24,5 +24,30 @@ export default defineConfig({
       },
     },
   },
-  build: { target: 'es2024' },
+  build: {
+    target: 'es2024',
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-ui',
+              test: /node_modules[\\/](?:@base-ui|@floating-ui)[\\/]/,
+              priority: 15,
+            },
+            {
+              name: 'strings-zh',
+              test: /packages[\\/]strings[\\/]/,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
+  },
 });
