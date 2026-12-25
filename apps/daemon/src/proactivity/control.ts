@@ -19,6 +19,7 @@ import type { ApprovalGate } from '../approvals/gate.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import type { TriageTier } from './camel.ts';
 import type { SpecEvolutionEngine } from './evolution.ts';
+import { inferToolDiffCues } from './observer.ts';
 import type { OutboxDispatcher } from './outbox.ts';
 import {
   toOpenLoopView,
@@ -85,13 +86,34 @@ export class ProactivityControl {
     );
     const confirmed = this.ledger.proactivity.loops.confirmCandidate(id);
     if (!confirmed) throw new ProactivityError(409, t('proactivity.loop.notCandidate'));
+    const now = Date.now();
+    const inferredCues =
+      confirmed.activationCues.length === 0
+        ? inferToolDiffCues(
+            [confirmed.title, confirmed.intent, confirmed.stopCondition?.summary]
+              .filter(Boolean)
+              .join('\n'),
+          )
+        : [];
+    const activeLoop =
+      inferredCues.length > 0 || (confirmed.activationCues.length > 0 && !confirmed.nextEvalAt)
+        ? (this.ledger.proactivity.loops.update(
+            confirmed.id,
+            {
+              ...(inferredCues.length > 0 ? { activationCues: inferredCues } : {}),
+              ...(!confirmed.nextEvalAt ? { nextEvalAt: now } : {}),
+            },
+            now,
+          ) ?? confirmed)
+        : confirmed;
     this.ledger.proactivity.telemetry.record({
-      loopId: confirmed.id,
+      loopId: activeLoop.id,
       action: 'silent',
-      depth: confirmed.autonomyCeiling,
+      depth: activeLoop.autonomyCeiling,
       outcome: 'approved',
+      now,
     });
-    return toOpenLoopView(confirmed);
+    return toOpenLoopView(activeLoop);
   }
 
   updateLoop(id: string, patch: OpenLoopPatch): OpenLoopView {

@@ -24,6 +24,8 @@ export interface ActionOptions {
   ledger: Ledger;
   gate: ApprovalGate;
   plugins: PluginHost;
+  /** Optional feedback hook invoked after an item is acted on (e.g. proactivity positive telemetry). */
+  onAct?: (item: NeedsYouEntry) => void;
   /** Optional feedback hook invoked after an item is dismissed (e.g. proactivity trust valve). */
   onDismiss?: (item: NeedsYouEntry) => void;
 }
@@ -47,6 +49,7 @@ export class NeedsYouActions {
     }
     const started = plugins.guard(item.source!, () => action.run(item));
     ledger.needsYou.setTask(id, started.id);
+    this.options.onAct?.(item);
     return ledger.tasks.get(started.id)!;
   }
 

@@ -1325,6 +1325,17 @@ export class ProactiveLedgerStore {
     return Number(info.changes);
   }
 
+  getOutcomeByArtifactRef(artifactRef: string): ProactiveOutcome | undefined {
+    const row = this.ledger
+      .stmt(
+        `SELECT outcome FROM proactive_ledger
+         WHERE artifact_ref = ? AND outcome IS NOT NULL
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(artifactRef) as { outcome: string } | undefined;
+    return row ? (row.outcome as ProactiveOutcome) : undefined;
+  }
+
   isSuppressed(entityUri: string, now = Date.now()): boolean {
     const row = this.ledger
       .stmt(
@@ -1742,15 +1753,33 @@ export class ProactiveOutboxStore {
   }
 
   expireOverdue(now = Date.now()): number {
-    const info = this.ledger
-      .stmt(
-        `UPDATE proactive_outbox
-         SET status = 'expired', updated_at = ?
-         WHERE status IN ('queued', 'deferred_focus')
-           AND expires_at IS NOT NULL AND expires_at <= ?`,
-      )
-      .run(now, now);
-    return Number(info.changes);
+    return this.expireOverdueRecords(now).length;
+  }
+
+  /** Expire overdue queued, deferred, or unacted delivered outbox rows and return them. */
+  expireOverdueRecords(now = Date.now()): Array<{ id: string; needsYouId?: string }> {
+    return this.ledger.atomic(() => {
+      const rows = this.ledger
+        .stmt(
+          `SELECT id, needs_you_id FROM proactive_outbox
+           WHERE status IN ('queued', 'deferred_focus', 'delivered')
+             AND expires_at IS NOT NULL AND expires_at <= ?`,
+        )
+        .all(now) as unknown as { id: string; needs_you_id: string | null }[];
+      if (rows.length === 0) return [];
+      this.ledger
+        .stmt(
+          `UPDATE proactive_outbox
+           SET status = 'expired', updated_at = ?
+           WHERE status IN ('queued', 'deferred_focus', 'delivered')
+             AND expires_at IS NOT NULL AND expires_at <= ?`,
+        )
+        .run(now, now);
+      return rows.map((row) => ({
+        id: row.id,
+        ...(row.needs_you_id === null ? {} : { needsYouId: row.needs_you_id }),
+      }));
+    });
   }
 
   countQueued(): number {

@@ -12,6 +12,7 @@ import type {
   RoutineSchedule,
 } from '@quokka/protocol';
 import type { Ledger } from '../platform/ledger.ts';
+import { inferToolDiffCues } from '../proactivity/observer.ts';
 import { describeSchedule, nextRun } from './schedule.ts';
 
 /** Maximum persisted runs kept per routine before oldest runs are trimmed. */
@@ -302,6 +303,10 @@ export class RoutineStore {
           now,
         );
       if (input.kind === 'check') {
+        const cueSource = [input.title, input.text, input.stopCondition].filter(Boolean).join('\n');
+        const activationCues = inferToolDiffCues(cueSource);
+        const evalAt =
+          activationCues.length > 0 ? (next === null ? now : Math.min(now, next)) : next;
         this.ledger.proactivity.loops.create({
           provenance: 'explicit',
           status: 'active',
@@ -309,11 +314,12 @@ export class RoutineStore {
           intent: input.text,
           autonomyCeiling: 'D1',
           legacyRoutineId: id,
+          ...(activationCues.length > 0 ? { activationCues } : {}),
           ...(input.stopCondition?.trim()
             ? { stopCondition: { kind: 'natural_language', summary: input.stopCondition.trim() } }
             : {}),
           ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
-          ...(next === null ? {} : { nextEvalAt: next }),
+          ...(evalAt === null ? {} : { nextEvalAt: evalAt }),
           now,
         });
       }

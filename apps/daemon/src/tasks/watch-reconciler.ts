@@ -11,7 +11,7 @@ import type { RepoProvider } from '@quokka/plugin-sdk';
 import type { Routine, TaskClosure } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
-import { fingerprintObservation } from '../proactivity/observer.ts';
+import { fingerprintObservation, type ToolDiffObserver } from '../proactivity/observer.ts';
 import type { RoutineOutcome } from '../routines/scheduler.ts';
 import { redact } from '../shared/redact.ts';
 import { REVIEW_ITEM_RANK, reviewItemId } from './closure.ts';
@@ -23,6 +23,8 @@ const FIRST_DELAY_MS = 15_000;
 export interface WatchReconcilerOptions {
   ledger: Ledger;
   repoProvider?: () => RepoProvider | undefined;
+  /** Optional ToolDiffObserver so non-terminal PR progress deltas flow into EventInbox & ProactiveDecisionEngine. */
+  observer?: ToolDiffObserver;
   intervalMs?: number;
   firstMs?: number;
 }
@@ -173,24 +175,11 @@ export class TaskWatchReconciler {
       if (!status) continue;
 
       const entityUri = `pr:${task.repoName}:${watch.url}`;
-      const { normalizedJson, fingerprint } = fingerprintObservation({
+      const observedPayload = {
         state: status.state,
         checks: status.checks ?? null,
         detail: status.detail ?? null,
-      });
-      const prevSnap = ledger.proactivity.snapshots.get(entityUri);
-      if (!prevSnap || prevSnap.fingerprint !== fingerprint) {
-        ledger.proactivity.snapshots.upsert({
-          entityUri,
-          observerKind: 'plugin_source',
-          fingerprint,
-          stateJson: normalizedJson.slice(0, 4096),
-          observedAt: now,
-          changedAt: now,
-        });
-      } else {
-        ledger.proactivity.snapshots.touchObserved(entityUri, now);
-      }
+      };
       const existingLoop = ledger.proactivity.loops.getByTaskId(task.id);
       const taskLoop =
         existingLoop ??
@@ -205,6 +194,37 @@ export class TaskWatchReconciler {
           stopCondition: { kind: 'natural_language', summary: 'PR merged or closed' },
           now,
         });
+
+      const handledByClosureFlow =
+        status.state === 'merged' || status.state === 'closed' || status.checks === 'failed';
+      if (this.options.observer && !handledByClosureFlow) {
+        // Non-terminal, non-failing open PR updates (e.g. pending -> passed or review changes)
+        // flow through ToolDiffObserver -> EventInbox -> ProactiveDecisionEngine without
+        // duplicating review:<taskId> cards.
+        this.options.observer.recordObservation({
+          entityUri,
+          observerKind: 'plugin_source',
+          rawResult: observedPayload,
+          loopId: taskLoop.id,
+          plugin: 'github',
+          now,
+        });
+      } else {
+        const { normalizedJson, fingerprint } = fingerprintObservation(observedPayload);
+        const prevSnap = ledger.proactivity.snapshots.get(entityUri);
+        if (!prevSnap || prevSnap.fingerprint !== fingerprint) {
+          ledger.proactivity.snapshots.upsert({
+            entityUri,
+            observerKind: 'plugin_source',
+            fingerprint,
+            stateJson: normalizedJson.slice(0, 4096),
+            observedAt: now,
+            changedAt: now,
+          });
+        } else {
+          ledger.proactivity.snapshots.touchObserved(entityUri, now);
+        }
+      }
 
       if (status.state === 'merged' || status.state === 'closed') {
         const headline = t(

@@ -13,6 +13,7 @@ import type { DreamRun, MemoryNode, MemoryOrigin, MemorySourceRef } from '@quokk
 import { t } from '@quokka/strings';
 import type { AssistantRuntime } from '../assistant/config.ts';
 import type { Ledger } from '../platform/ledger.ts';
+import { inferToolDiffCues } from '../proactivity/observer.ts';
 import { redact } from '../shared/redact.ts';
 import { normalizePiUsage } from '../usage/store.ts';
 import {
@@ -985,12 +986,18 @@ export class Dreamer {
           } else if (op.op === 'upsert_loop_candidate') {
             const DAY_MS = 24 * 60 * 60_000;
             const expiresAt = finishMs + (op.expiresInDays ?? 7) * DAY_MS;
+            const inferredCues = inferToolDiffCues(
+              [op.title, op.intent, op.stopCondition].filter(Boolean).join('\n'),
+            );
             const existing = ledger.proactivity.loops.findInferredByTitle(op.title);
             if (existing) {
               ledger.proactivity.loops.update(
                 existing.id,
                 {
                   intent: op.intent,
+                  ...(inferredCues.length > 0 && existing.activationCues.length === 0
+                    ? { activationCues: inferredCues }
+                    : {}),
                   ...(op.stopCondition
                     ? { stopCondition: { kind: 'natural_language', summary: op.stopCondition } }
                     : {}),
@@ -1006,6 +1013,7 @@ export class Dreamer {
                 title: op.title,
                 intent: op.intent,
                 autonomyCeiling: 'D1',
+                ...(inferredCues.length > 0 ? { activationCues: inferredCues } : {}),
                 ...(op.stopCondition
                   ? { stopCondition: { kind: 'natural_language', summary: op.stopCondition } }
                   : {}),

@@ -78,6 +78,8 @@ export interface AssistantOptions extends Omit<
   maxContextTokens?: number;
   /** Called as soon as the user sends a message (used to abort idle precomputation immediately). */
   onUserMessage?: () => void;
+  /** Called after a user message referencing a Needs you item (`about.itemId`) is accepted. */
+  onEngageNeedsYouItem?: (itemId: string) => void;
 }
 
 /** How many of the user's latest messages the approval model reads as their request. */
@@ -510,6 +512,9 @@ export class MainAssistant {
         ...(ids.length > 0 ? { triggerAttachmentIds: ids } : {}),
       },
     );
+    if (about?.itemId) {
+      this.options.onEngageNeedsYouItem?.(about.itemId);
+    }
     return message;
   }
 

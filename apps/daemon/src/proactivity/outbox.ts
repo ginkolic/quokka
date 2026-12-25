@@ -161,10 +161,20 @@ export class OutboxDispatcher implements OutboxEnqueuePort {
     return { outboxId: record.id, status: 'delivered' };
   }
 
-  /** Expire stale outbox rows and surface due non-digest items once outside focus protection. */
+  /** Expire stale outbox rows (settling unacted telemetry) and surface due non-digest items once outside focus protection. */
   flushDue(now = this.now()): ProactiveOutboxRecord[] {
     const { ledger } = this.options;
-    ledger.proactivity.outbox.expireOverdue(now);
+    const expired = ledger.proactivity.outbox.expireOverdueRecords(now);
+    if (expired.length > 0) {
+      ledger.atomic(() => {
+        for (const item of expired) {
+          if (item.needsYouId) {
+            ledger.needsYou.remove(item.needsYouId, now);
+          }
+          ledger.proactivity.telemetry.setOutcomeByArtifactRef(`outbox:${item.id}`, 'expired', now);
+        }
+      });
+    }
     const due = ledger.proactivity.outbox.listDueForSurfacing(now, 20);
     if (due.length === 0) return [];
 
@@ -238,13 +248,58 @@ export class OutboxDispatcher implements OutboxEnqueuePort {
   }
 
   /**
+   * Close the positive feedback loop when the user engages with a proactive Needs you item
+   * (e.g., clicks "问助手" on `proactive:<id>` or triggers its action): records `outcome = 'acted'`
+   * in `proactive_ledger` so empirical `P(Act)` and counterfactual spec evolution observe real wins.
+   */
+  recordEngagement(
+    target: { outboxId?: string; needsYouId?: string },
+    outcome: 'acted' | 'approved' = 'acted',
+    now = this.now(),
+  ): { outboxId?: string } {
+    const { ledger } = this.options;
+    const resolvedOutboxId =
+      target.outboxId ??
+      (target.needsYouId ? parseProactiveOutboxId(target.needsYouId) : undefined);
+    const record = resolvedOutboxId
+      ? ledger.proactivity.outbox.get(resolvedOutboxId)
+      : target.needsYouId
+        ? ledger.proactivity.outbox.getByNeedsYouId(target.needsYouId)
+        : undefined;
+    if (!record) return {};
+
+    const artifactRef = `outbox:${record.id}`;
+    ledger.atomic(() => {
+      const updated = ledger.proactivity.telemetry.setOutcomeByArtifactRef(
+        artifactRef,
+        outcome,
+        now,
+      );
+      if (updated === 0 && !ledger.proactivity.telemetry.getOutcomeByArtifactRef(artifactRef)) {
+        ledger.proactivity.telemetry.record({
+          ...(record.loopId ? { loopId: record.loopId } : {}),
+          ...(record.entityUri ? { entityUri: record.entityUri } : {}),
+          ...(record.changeHash ? { changeHash: record.changeHash } : {}),
+          action: record.kind === 'prepare_ready' ? 'prepare' : record.kind,
+          depth: record.kind === 'prepare_ready' ? 'D2' : 'D1',
+          artifactRef,
+          outcome,
+          now,
+        });
+      }
+    });
+    return { outboxId: record.id };
+  }
+
+  /**
    * Close the feedback loop when the user dismisses a proactive item (either from Needs you or
    * directly via `/api/proactivity/outbox/{id}/dismiss`):
    * 1. Marks the outbox row `suppressed` and removes any linked Needs you row.
-   * 2. Computes exponential decaying suppression on `entityUri` (24h * 2^n, capped at 7d).
-   * 3. Records `outcome = 'dismissed'` in `proactive_ledger`.
-   * 4. Fires the One-Way Trust Safety Valve when consecutive dismissals reach threshold (>= 2),
-   *    automatically downshifting `open_loop.autonomy_ceiling` by one level.
+   * 2. If the user had ALREADY positively engaged (`acted` / `approved` / `edited`), tidies up
+   *    without recording a negative dismissal penalty or firing the trust valve.
+   * 3. Otherwise computes exponential decaying suppression on `entityUri` (24h * 2^n, capped at 7d),
+   *    records `outcome = 'dismissed'` in `proactive_ledger`, and fires the One-Way Trust Safety
+   *    Valve when consecutive dismissals reach threshold (>= 2).
    */
   recordDismissal(
     target: { outboxId?: string; needsYouId?: string },
@@ -260,6 +315,22 @@ export class OutboxDispatcher implements OutboxEnqueuePort {
         ? ledger.proactivity.outbox.getByNeedsYouId(target.needsYouId)
         : undefined;
     if (!record) return {};
+
+    const artifactRef = `outbox:${record.id}`;
+    const existingOutcome = ledger.proactivity.telemetry.getOutcomeByArtifactRef(artifactRef);
+    if (
+      existingOutcome === 'acted' ||
+      existingOutcome === 'approved' ||
+      existingOutcome === 'edited'
+    ) {
+      ledger.atomic(() => {
+        ledger.proactivity.outbox.markSuppressed(record.id, now);
+        if (record.needsYouId) {
+          ledger.needsYou.remove(record.needsYouId, now);
+        }
+      });
+      return { outboxId: record.id };
+    }
 
     const priorDismissals = record.entityUri
       ? ledger.proactivity.telemetry.countDismissalsForEntity(record.entityUri, now - SEVEN_DAYS_MS)
@@ -279,7 +350,7 @@ export class OutboxDispatcher implements OutboxEnqueuePort {
       }
 
       const updated = ledger.proactivity.telemetry.setOutcomeByArtifactRef(
-        `outbox:${record.id}`,
+        artifactRef,
         'dismissed',
         now,
         suppressUntil,
@@ -291,7 +362,7 @@ export class OutboxDispatcher implements OutboxEnqueuePort {
           ...(record.changeHash ? { changeHash: record.changeHash } : {}),
           action: record.kind === 'prepare_ready' ? 'prepare' : record.kind,
           depth: record.kind === 'prepare_ready' ? 'D2' : 'D1',
-          artifactRef: `outbox:${record.id}`,
+          artifactRef,
           outcome: 'dismissed',
           suppressUntil,
           now,
