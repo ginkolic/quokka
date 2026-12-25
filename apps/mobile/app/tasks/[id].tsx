@@ -67,6 +67,7 @@ import * as Haptics from 'expo-haptics';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import {
   ArrowSquareOut,
+  ArrowUp,
   ArrowUUpLeft,
   CaretDown,
   CaretLeft,
@@ -78,7 +79,6 @@ import {
   Info,
   LockSimple,
   MagnifyingGlassMinus,
-  PaperPlaneTilt,
   Trash,
   Warning,
   X,
@@ -385,7 +385,7 @@ function ResearchFindingsBlock({ data }: { data: TaskResearch }) {
   return (
     <View style={{ gap: theme.space['2'] }}>
       <SectionLabel text={t('task.p4.findingsTitle')} />
-      <Card style={{ borderWidth: 0, padding: theme.space['4'], gap: theme.space['2'] }}>
+      <Card style={{ padding: theme.space['4'], gap: theme.space['2'] }}>
         {findings.map((finding, idx) => (
           <Text
             key={idx}
@@ -467,7 +467,7 @@ function ResearchSourcesBlock({
         <SectionLabel text={t('task.p4.sourcesTitle', { count: sources.length })} />
         <Alert message={error} />
         {collapsedByDefault && !sectionOpen ? (
-          <Card style={{ borderWidth: 0, overflow: 'hidden' }}>
+          <Card style={{ overflow: 'hidden' }}>
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ expanded: false }}
@@ -494,7 +494,7 @@ function ResearchSourcesBlock({
             </Pressable>
           </Card>
         ) : (
-          <Card style={{ borderWidth: 0, overflow: 'hidden' }}>
+          <Card style={{ overflow: 'hidden' }}>
             {sourcesWindow.foldable && sourcesExpanded && (
               <CardFoldToggle
                 edge="top"
@@ -709,7 +709,7 @@ function TaskOutputFilesBlock({
       <View style={{ gap: theme.space['2'] }}>
         <SectionLabel text={t('task.artifact.filesTitle', { count: files.length })} />
         <Alert message={error} />
-        <Card style={{ borderWidth: 0, overflow: 'hidden' }}>
+        <Card style={{ overflow: 'hidden' }}>
           {files.map((file, idx) => {
             // The phone app has no reader for these and no way to save them.
             const openable = classifyTaskFilePreview(file.path) !== 'binary';
@@ -1082,7 +1082,7 @@ function TaskComposer({
             paddingHorizontal: theme.space['4'],
             paddingTop: theme.space['2'],
             paddingBottom: bottomBarPadding(insets.bottom),
-            backgroundColor: theme.color['surface.grouped'],
+            backgroundColor: theme.color['surface.page'],
             borderTopWidth: StyleSheet.hairlineWidth,
             borderTopColor: theme.color.line,
             flexDirection: 'row',
@@ -1095,7 +1095,9 @@ function TaskComposer({
               styles.flex1,
               {
                 backgroundColor: theme.color['surface.card'],
-                borderRadius: theme.radius.card,
+                borderRadius: theme.radius.sheet,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: theme.color.line,
                 paddingHorizontal: theme.space['3'],
                 paddingVertical: theme.space['3'],
               },
@@ -1124,7 +1126,6 @@ function TaskComposer({
     ? t('task.handover.sendBack', { runtime: handover.from.runtime })
     : undefined;
   const composerFeedback = error ?? imageDraft.error;
-  const hasImages = imageDraft.images.length > 0;
 
   return (
     <>
@@ -1135,7 +1136,7 @@ function TaskComposer({
             paddingTop: theme.space['2'],
             paddingBottom: keyboardVisible ? theme.space['2'] : bottomBarPadding(insets.bottom),
             gap: theme.space['2'],
-            backgroundColor: theme.color['surface.grouped'],
+            backgroundColor: theme.color['surface.page'],
             borderTopWidth: StyleSheet.hairlineWidth,
             borderTopColor: theme.color.line,
           }}
@@ -1165,7 +1166,9 @@ function TaskComposer({
                 {
                   minHeight: 52,
                   backgroundColor: theme.color['surface.card'],
-                  borderRadius: hasImages ? theme.radius.sheet : theme.radius.full,
+                  borderRadius: theme.radius.sheet,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.color.line,
                   padding: theme.space['1'],
                 },
               ]}
@@ -1284,9 +1287,8 @@ function TaskComposer({
                   {sending || imageDraft.uploading ? (
                     <WorkingRing size={14} borderWidth={2} color={theme.color.accent} />
                   ) : (
-                    <PaperPlaneTilt
-                      size={18}
-                      weight="fill"
+                    <ArrowUp
+                      size={20}
                       color={
                         theme.color[
                           sendDisabled ? 'text.muted' : handover ? 'surface.card' : 'accent.on'
@@ -1368,6 +1370,7 @@ export default function TaskDetailScreen() {
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [confirmClean, setConfirmClean] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [limitOpen, setLimitOpen] = useState(false);
   const [rawLogOpen, setRawLogOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | undefined>();
@@ -1375,6 +1378,7 @@ export default function TaskDetailScreen() {
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const scrollCtrlRef = useRef(createChatScrollController({ initialPinned: false }));
   const [showScrollBtn, setShowScrollBtn] = useState(false);
+  const [scrolledPastTitle, setScrolledPastTitle] = useState(false);
   const scrollRafRef = useRef<number | undefined>(undefined);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -1390,6 +1394,12 @@ export default function TaskDetailScreen() {
   }, []);
 
   const reducedMotion = usePrefersReducedMotion();
+  const scrollToTop = useCallback(() => {
+    scrollRef.current?.scrollTo({
+      y: 0,
+      animated: shouldAnimateScroll(true, reducedMotion),
+    });
+  }, [reducedMotion]);
   const applyScrollDirective = useCallback(
     (directive: ScrollDirective, settle = false) => {
       setShowScrollBtn(directive.showScrollBtn);
@@ -1503,6 +1513,7 @@ export default function TaskDetailScreen() {
     setStartupAudit(undefined);
     setConfirmStop(false);
     setConfirmClean(false);
+    setDetailsOpen(false);
     setLimitOpen(false);
     setRawLogOpen(false);
     setActionError(undefined);
@@ -1510,6 +1521,7 @@ export default function TaskDetailScreen() {
     scrollCtrlRef.current = createChatScrollController({ initialPinned: false });
     openedRef.current = false;
     setShowScrollBtn(false);
+    setScrolledPastTitle(false);
   }, [id, cancelPendingScroll]);
 
   const liveSteps = state.liveSteps?.[id];
@@ -1769,7 +1781,13 @@ export default function TaskDetailScreen() {
         <TaskReposBlock task={task} files={parsedDiff?.files ?? (diff ? [] : undefined)} />
       ) : null}
       {effectiveDiff && parsedDiff && (
-        <DiffView taskId={task.id} diff={effectiveDiff} parsed={parsedDiff} borderless />
+        <DiffView
+          taskId={task.id}
+          diff={effectiveDiff}
+          parsed={parsedDiff}
+          borderless
+          surface="page"
+        />
       )}
       {!effectiveDiff && (
         <TaskOutputFilesBlock
@@ -1797,8 +1815,16 @@ export default function TaskDetailScreen() {
       )}
     </Fragment>
   );
-  // On narrow phone screens, fold the initial goal quietly above Turn 1 (DESIGN 4) so live
-  // progress is visible above the fold immediately.
+  const workspaceNoticeText =
+    task && showWorkspaceRow
+      ? over && task.workspaceState === 'cleaned' && task.canRunAgain !== false
+        ? t('task.workspaceCleaned')
+        : task.status !== 'stopped' && task.workspaceState === 'kept-unpushed'
+          ? t('task.workspaceKeptUnpushed')
+          : task.status !== 'stopped' && task.workspaceState === 'kept-dirty'
+            ? t('task.workspaceKeptDirty')
+            : undefined
+      : undefined;
 
   return (
     <MobileMarkdownMediaProvider value={markdownMedia}>
@@ -1806,8 +1832,39 @@ export default function TaskDetailScreen() {
         options={{
           headerShown: true,
           title: '',
-          headerStyle: { backgroundColor: theme.color['surface.grouped'] },
+          headerStyle: { backgroundColor: theme.color['surface.page'] },
           headerShadowVisible: false,
+          ...(scrolledPastTitle && task
+            ? {
+                headerTitle: () => (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('task.p4.scrollToTop')}
+                    onPress={scrollToTop}
+                    style={[
+                      styles.inlineRow,
+                      {
+                        minHeight: theme.size.touch,
+                        gap: theme.space['2'],
+                        maxWidth: 220,
+                        paddingHorizontal: theme.space['2'],
+                      },
+                    ]}
+                  >
+                    <StatusMark status={task.status} />
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        textStyle(theme, 'secondary', 'semibold'),
+                        { color: theme.color['text.primary'], flexShrink: 1 },
+                      ]}
+                    >
+                      {task.title}
+                    </Text>
+                  </Pressable>
+                ),
+              }
+            : {}),
           headerLeft: () => (
             <Pressable
               accessibilityRole="button"
@@ -1901,7 +1958,10 @@ export default function TaskDetailScreen() {
         }}
       />
 
-      <KeyboardContainer style={{ backgroundColor: theme.color['surface.grouped'] }}>
+      <KeyboardContainer style={{ backgroundColor: theme.color['surface.page'] }}>
+        {scrolledPastTitle && (
+          <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: theme.color.line }} />
+        )}
         <View style={styles.flex1}>
           <ScrollView
             ref={scrollRef}
@@ -1946,6 +2006,8 @@ export default function TaskDetailScreen() {
             }}
             onScroll={(ev) => {
               const { contentOffset, contentSize, layoutMeasurement } = ev.nativeEvent;
+              const nextScrolled = contentOffset.y > 48;
+              setScrolledPastTitle((prev) => (prev === nextScrolled ? prev : nextScrolled));
               applyScrollDirective(
                 scrollCtrlRef.current.onScroll(
                   {
@@ -1975,14 +2037,14 @@ export default function TaskDetailScreen() {
               state.items === undefined ? (
                 <SkeletonRows count={2} />
               ) : (
-                <Card style={{ borderWidth: 0 }}>
+                <Card>
                   <EmptyState icon={MagnifyingGlassMinus} title={t('task.missing')} />
                 </Card>
               )
             ) : (
               <>
-                {/* 1. Title + decluttered primary/secondary meta + preserved origin links */}
-                <View style={{ paddingHorizontal: theme.space['1'], gap: theme.space['1'] }}>
+                {/* 1. Title + compact DESIGN §4 header metadata line + collapsible details disclosure */}
+                <View style={{ gap: theme.space['2'] }}>
                   <Text
                     style={[
                       textStyle(theme, 'display', 'semibold'),
@@ -1991,13 +2053,14 @@ export default function TaskDetailScreen() {
                   >
                     {task.title}
                   </Text>
-                  <View
-                    style={[
-                      styles.chipWrap,
-                      { gap: theme.space['2'], marginTop: theme.space['1'] },
-                    ]}
-                  >
-                    <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
+
+                  <View style={[styles.chipWrap, { columnGap: theme.space['3'], rowGap: 0 }]}>
+                    <View
+                      style={[
+                        styles.inlineRow,
+                        { minHeight: theme.size.touch, gap: theme.space['2'] },
+                      ]}
+                    >
                       <StatusMark status={task.status} />
                       <Text
                         style={[textStyle(theme, 'secondary', 'medium'), { color: statusColor }]}
@@ -2011,107 +2074,363 @@ export default function TaskDetailScreen() {
                         { color: theme.color['text.secondary'] },
                       ]}
                     >
-                      {`· ${formatHeaderTime(task, steps, now)}`}
+                      {taskLineup(task) ? <TaskLineup task={task} /> : runtimeLabel}
                     </Text>
-                    {githubRepo ? (
-                      <Pressable
-                        accessibilityRole="link"
-                        onPress={() => void Linking.openURL(`https://github.com/${githubRepo}`)}
-                      >
-                        <Text
-                          style={[monoStyle(theme, 'secondary'), { color: theme.color.accent }]}
-                        >
-                          {`· ${githubRepo}`}
-                        </Text>
-                      </Pressable>
-                    ) : task.repository ? (
-                      <Text
-                        style={[
-                          monoStyle(theme, 'secondary'),
-                          { color: theme.color['text.secondary'] },
-                        ]}
-                      >
-                        {`· ${repositoryLabel(task.repository)}`}
-                      </Text>
-                    ) : task.repositories?.length ? (
-                      <Text
-                        style={[
-                          textStyle(theme, 'secondary', 'regular'),
-                          { color: theme.color['text.secondary'] },
-                        ]}
-                      >
-                        {`· ${
-                          task.project
-                            ? t('task.repos.whereProject', {
-                                project: task.project,
-                                count: task.repositories.length,
-                              })
-                            : t('task.repos.where', { count: task.repositories.length })
-                        }`}
-                      </Text>
-                    ) : (
-                      <Text
-                        style={[
-                          textStyle(theme, 'secondary', 'regular'),
-                          { color: theme.color['text.secondary'] },
-                        ]}
-                      >
-                        {`· ${t('task.standaloneWorkspace')}`}
-                      </Text>
+                    <Text
+                      style={[
+                        textStyle(theme, 'secondary', 'regular'),
+                        { color: theme.color['text.secondary'], fontVariant: ['tabular-nums'] },
+                      ]}
+                    >
+                      {formatHeaderTime(task, steps, now)}
+                    </Text>
+                    {processSteps.length > 0 && (
+                      <MobileTaskStepsInfoRow
+                        variant="inline"
+                        taskFailed={task.status === 'failed'}
+                        steps={processSteps}
+                        liveOutputs={liveStepOutputs}
+                        headings={agentTurnHeadings(task, turns ?? [], now)}
+                      />
                     )}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: detailsOpen }}
+                      hitSlop={8}
+                      onPress={() => setDetailsOpen((open) => !open)}
+                      style={({ pressed }) => [
+                        styles.inlineRow,
+                        {
+                          minHeight: theme.size.touch,
+                          gap: theme.space['1'],
+                          opacity: pressed ? 0.65 : 1,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          textStyle(theme, 'secondary', 'regular'),
+                          { color: theme.color['text.secondary'] },
+                        ]}
+                      >
+                        {t('task.p4.details')}
+                      </Text>
+                      <View style={detailsOpen ? styles.rotated : undefined}>
+                        <CaretDown size={12} color={theme.color['text.muted']} />
+                      </View>
+                    </Pressable>
                   </View>
 
-                  {task.origin?.kind === 'assistant' && (
-                    <Pressable
-                      accessibilityRole="link"
-                      onPress={() => router.navigate('/')}
+                  {workspaceNoticeText && (
+                    <Text
                       style={[
-                        styles.inlineRow,
-                        {
-                          minHeight: theme.size.touch,
-                          gap: theme.space['1'],
-                          alignSelf: 'flex-start',
-                        },
+                        textStyle(theme, 'caption', 'regular'),
+                        { color: theme.color['text.muted'] },
                       ]}
                     >
-                      <Text
-                        style={[
-                          textStyle(theme, 'secondary', 'medium'),
-                          { color: theme.color.accent },
-                        ]}
-                      >
-                        {originChatMsg
-                          ? t('task.p4.originFromChat', { time: clockTime(originChatMsg.at) })
-                          : t('task.p4.originFromChatBare')}
-                      </Text>
-                      <CaretRight size={16} color={theme.color.accent} />
-                    </Pressable>
+                      {workspaceNoticeText}
+                    </Text>
                   )}
 
-                  {task.origin && task.origin.kind !== 'assistant' && task.origin.url && (
-                    <Pressable
-                      accessibilityRole="link"
-                      onPress={() => void Linking.openURL(task.origin!.url!)}
-                      style={[
-                        styles.inlineRow,
-                        {
-                          minHeight: theme.size.touch,
-                          gap: theme.space['1'],
-                          alignSelf: 'flex-start',
-                        },
-                      ]}
-                    >
-                      <Text
-                        numberOfLines={1}
+                  {detailsOpen && (
+                    <Card style={{ overflow: 'hidden' }}>
+                      {/* Target workspace / repository */}
+                      <View
                         style={[
-                          textStyle(theme, 'secondary', 'medium'),
-                          { color: theme.color.accent },
+                          styles.inlineRow,
+                          styles.spaceBetween,
+                          {
+                            minHeight: theme.size.touch,
+                            paddingHorizontal: theme.space['4'],
+                            paddingVertical: theme.space['2'],
+                            gap: theme.space['3'],
+                          },
                         ]}
                       >
-                        {task.origin.label}
-                      </Text>
-                      <ArrowSquareOut size={16} color={theme.color.accent} />
-                    </Pressable>
+                        <Text
+                          style={[
+                            textStyle(theme, 'secondary', 'regular'),
+                            { color: theme.color['text.muted'] },
+                          ]}
+                        >
+                          {t('task.p4.workspaceLabel')}
+                        </Text>
+                        {githubRepo ? (
+                          <Pressable
+                            accessibilityRole="link"
+                            onPress={() => void Linking.openURL(`https://github.com/${githubRepo}`)}
+                            style={[
+                              styles.inlineRow,
+                              { gap: theme.space['1'], flexShrink: 1, minHeight: theme.size.touch },
+                            ]}
+                          >
+                            <Text
+                              numberOfLines={1}
+                              ellipsizeMode="middle"
+                              style={[
+                                monoStyle(theme, 'secondary'),
+                                { color: theme.color.accent, flexShrink: 1 },
+                              ]}
+                            >
+                              {githubRepo}
+                            </Text>
+                            <ArrowSquareOut size={14} color={theme.color.accent} />
+                          </Pressable>
+                        ) : task.repository ? (
+                          <Text
+                            numberOfLines={1}
+                            ellipsizeMode="middle"
+                            style={[
+                              monoStyle(theme, 'secondary'),
+                              { color: theme.color['text.primary'], flexShrink: 1 },
+                            ]}
+                          >
+                            {repositoryLabel(task.repository)}
+                          </Text>
+                        ) : task.repositories?.length ? (
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              textStyle(theme, 'secondary', 'regular'),
+                              { color: theme.color['text.primary'], flexShrink: 1 },
+                            ]}
+                          >
+                            {task.project
+                              ? t('task.repos.whereProject', {
+                                  project: task.project,
+                                  count: task.repositories.length,
+                                })
+                              : t('task.repos.where', { count: task.repositories.length })}
+                          </Text>
+                        ) : (
+                          <Text
+                            style={[
+                              textStyle(theme, 'secondary', 'regular'),
+                              { color: theme.color['text.secondary'] },
+                            ]}
+                          >
+                            {t('task.standaloneWorkspace')}
+                          </Text>
+                        )}
+                      </View>
+
+                      {/* Worker & sandbox note */}
+                      {limitNote && (
+                        <View
+                          style={{
+                            borderTopWidth: StyleSheet.hairlineWidth,
+                            borderTopColor: theme.color.line,
+                            paddingHorizontal: theme.space['4'],
+                            paddingVertical: theme.space['2'],
+                            gap: theme.space['1'],
+                          }}
+                        >
+                          <View
+                            style={[
+                              styles.inlineRow,
+                              styles.spaceBetween,
+                              { minHeight: theme.size.touch, gap: theme.space['3'] },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                textStyle(theme, 'secondary', 'regular'),
+                                { color: theme.color['text.muted'] },
+                              ]}
+                            >
+                              {t('task.workerLabel')}
+                            </Text>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityState={{ expanded: limitOpen }}
+                              accessibilityLabel={t('task.p4.mandateNoteToggle')}
+                              onPress={() => setLimitOpen((v) => !v)}
+                              style={[
+                                styles.inlineRow,
+                                {
+                                  minHeight: theme.size.touch,
+                                  gap: theme.space['1'],
+                                  flexShrink: 1,
+                                },
+                              ]}
+                            >
+                              <Text
+                                numberOfLines={1}
+                                style={[
+                                  textStyle(theme, 'secondary', 'regular'),
+                                  { color: theme.color['text.primary'], flexShrink: 1 },
+                                ]}
+                              >
+                                {taskLineup(task) ? <TaskLineup task={task} /> : runtimeLabel}
+                              </Text>
+                              <Info size={16} color={theme.color['text.muted']} />
+                            </Pressable>
+                          </View>
+                          {limitOpen && (
+                            <Text
+                              style={[
+                                textStyle(theme, 'caption', 'regular'),
+                                {
+                                  color: theme.color['text.secondary'],
+                                  paddingBottom: theme.space['1'],
+                                },
+                              ]}
+                            >
+                              {limitNote}
+                            </Text>
+                          )}
+                        </View>
+                      )}
+
+                      {/* Branch with copy */}
+                      {task.branch && (
+                        <View
+                          style={[
+                            styles.inlineRow,
+                            styles.spaceBetween,
+                            {
+                              minHeight: theme.size.touch,
+                              paddingLeft: theme.space['4'],
+                              paddingRight: theme.space['2'],
+                              borderTopWidth: StyleSheet.hairlineWidth,
+                              borderTopColor: theme.color.line,
+                              gap: theme.space['2'],
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              textStyle(theme, 'secondary', 'regular'),
+                              { color: theme.color['text.muted'] },
+                            ]}
+                          >
+                            {t('task.branch')}
+                          </Text>
+                          <View
+                            style={[styles.inlineRow, styles.flex1, { justifyContent: 'flex-end' }]}
+                          >
+                            <Text
+                              numberOfLines={1}
+                              ellipsizeMode="middle"
+                              style={[
+                                monoStyle(theme, 'secondary'),
+                                { color: theme.color['text.primary'], flexShrink: 1 },
+                              ]}
+                            >
+                              {task.branch}
+                            </Text>
+                            <CopyIconButton
+                              text={task.branch}
+                              label={t('task.p4.copyBranch')}
+                              copiedLabel={t('task.p4.copiedBranch')}
+                            />
+                          </View>
+                        </View>
+                      )}
+
+                      {/* Multi-turn count only (a single turn with context kept is ordinary, DESIGN 1.1) */}
+                      {taskRounds(task) > 1 && (
+                        <View
+                          style={[
+                            styles.inlineRow,
+                            styles.spaceBetween,
+                            {
+                              minHeight: theme.size.touch,
+                              paddingHorizontal: theme.space['4'],
+                              paddingVertical: theme.space['2'],
+                              borderTopWidth: StyleSheet.hairlineWidth,
+                              borderTopColor: theme.color.line,
+                              gap: theme.space['3'],
+                            },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              textStyle(theme, 'secondary', 'regular'),
+                              { color: theme.color['text.muted'] },
+                            ]}
+                          >
+                            {t('task.p4.sessionKeptLabel')}
+                          </Text>
+                          <Text
+                            style={[
+                              textStyle(theme, 'secondary', 'regular'),
+                              { color: theme.color['text.primary'] },
+                            ]}
+                          >
+                            {task.sessionKept
+                              ? `${t('task.p4.turnsCount', { count: taskRounds(task) })} · ${t('task.p4.sessionKeptValue')}`
+                              : t('task.p4.turnsCount', { count: taskRounds(task) })}
+                          </Text>
+                        </View>
+                      )}
+
+                      {task.usage && <MobileTaskUsageRow usage={task.usage} />}
+
+                      {startupAudit && <MobileTaskStartupAuditRow entry={startupAudit} />}
+
+                      {task.origin?.kind === 'assistant' &&
+                        from !== 'chat' &&
+                        from !== 'assistant' && (
+                          <Pressable
+                            accessibilityRole="link"
+                            onPress={() => router.navigate('/')}
+                            style={[
+                              styles.inlineRow,
+                              styles.spaceBetween,
+                              {
+                                minHeight: theme.size.touch,
+                                paddingHorizontal: theme.space['4'],
+                                borderTopWidth: StyleSheet.hairlineWidth,
+                                borderTopColor: theme.color.line,
+                                gap: theme.space['2'],
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                textStyle(theme, 'secondary', 'medium'),
+                                { color: theme.color.accent },
+                              ]}
+                            >
+                              {originChatMsg
+                                ? t('task.p4.originFromChat', { time: clockTime(originChatMsg.at) })
+                                : t('task.p4.originFromChatBare')}
+                            </Text>
+                            <CaretRight size={16} color={theme.color.accent} />
+                          </Pressable>
+                        )}
+
+                      {task.origin && task.origin.kind !== 'assistant' && task.origin.url && (
+                        <Pressable
+                          accessibilityRole="link"
+                          onPress={() => void Linking.openURL(task.origin!.url!)}
+                          style={[
+                            styles.inlineRow,
+                            styles.spaceBetween,
+                            {
+                              minHeight: theme.size.touch,
+                              paddingHorizontal: theme.space['4'],
+                              borderTopWidth: StyleSheet.hairlineWidth,
+                              borderTopColor: theme.color.line,
+                              gap: theme.space['2'],
+                            },
+                          ]}
+                        >
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              textStyle(theme, 'secondary', 'medium'),
+                              styles.flex1,
+                              { color: theme.color.accent },
+                            ]}
+                          >
+                            {task.origin.label}
+                          </Text>
+                          <ArrowSquareOut size={16} color={theme.color.accent} />
+                        </Pressable>
+                      )}
+                    </Card>
                   )}
                 </View>
 
@@ -2220,11 +2539,18 @@ export default function TaskDetailScreen() {
                                       block.kind === 'text' &&
                                       !block.streaming &&
                                       block.id === conclusionId;
+                                    const turnTokens =
+                                      !isInFlight && turn.usage?.reported && turn.usage.total > 0
+                                        ? t('task.usage.turnTokens', {
+                                            tokens: formatTokens(turn.usage.total),
+                                          })
+                                        : undefined;
                                     const item = (
                                       <MobileTaskSessionBlockItem
                                         key={block.id}
                                         block={block}
                                         isTurnConclusion={isConclusion}
+                                        footerMeta={isConclusion ? turnTokens : undefined}
                                       />
                                     );
                                     return isConclusion &&
@@ -2257,18 +2583,21 @@ export default function TaskDetailScreen() {
                                     />
                                   )}
 
-                                  {!isInFlight && turn.usage?.reported && turn.usage.total > 0 && (
-                                    <Text
-                                      style={[
-                                        textStyle(theme, 'caption', 'regular'),
-                                        { color: theme.color['text.muted'] },
-                                      ]}
-                                    >
-                                      {t('task.usage.turnTokens', {
-                                        tokens: formatTokens(turn.usage.total),
-                                      })}
-                                    </Text>
-                                  )}
+                                  {!isInFlight &&
+                                    !conclusionId &&
+                                    turn.usage?.reported &&
+                                    turn.usage.total > 0 && (
+                                      <Text
+                                        style={[
+                                          textStyle(theme, 'caption', 'regular'),
+                                          { color: theme.color['text.muted'] },
+                                        ]}
+                                      >
+                                        {t('task.usage.turnTokens', {
+                                          tokens: formatTokens(turn.usage.total),
+                                        })}
+                                      </Text>
+                                    )}
                                 </View>
                               );
                               return !cardsFollowPart && turn.num === cardsTurn
@@ -2423,9 +2752,7 @@ export default function TaskDetailScreen() {
                 {task.status === 'failed' && (
                   <View style={{ gap: theme.space['2'] }}>
                     <SectionLabel text={t('task.p4.failedTitle')} />
-                    <Card
-                      style={{ borderWidth: 0, padding: theme.space['4'], gap: theme.space['3'] }}
-                    >
+                    <Card style={{ padding: theme.space['4'], gap: theme.space['3'] }}>
                       <CollapsibleText
                         text={task.error ?? t('task.failed')}
                         maxLines={6}
@@ -2550,9 +2877,7 @@ export default function TaskDetailScreen() {
                 {task.status === 'stopped' && (
                   <View style={{ gap: theme.space['2'] }}>
                     <SectionLabel text={t('task.p4.stoppedTitle')} />
-                    <Card
-                      style={{ borderWidth: 0, padding: theme.space['4'], gap: theme.space['3'] }}
-                    >
+                    <Card style={{ padding: theme.space['4'], gap: theme.space['3'] }}>
                       <CollapsibleText
                         text={
                           task.summary && task.summary !== t('task.stopped')
@@ -2604,227 +2929,6 @@ export default function TaskDetailScreen() {
                 )}
 
                 <Alert message={actionError} />
-
-                {/* Task metadata, worker info, audit link, and workspace status */}
-                <View style={{ gap: theme.space['2'] }}>
-                  <SectionLabel text={t('task.p4.infoTitle')} />
-                  <Card style={{ borderWidth: 0, overflow: 'hidden' }}>
-                    <View
-                      style={{
-                        paddingHorizontal: theme.space['4'],
-                        paddingVertical: theme.space['2'],
-                        gap: theme.space['1'],
-                      }}
-                    >
-                      <View
-                        style={[
-                          styles.inlineRow,
-                          styles.spaceBetween,
-                          { minHeight: theme.size.touch, gap: theme.space['3'] },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            textStyle(theme, 'secondary', 'regular'),
-                            { color: theme.color['text.muted'] },
-                          ]}
-                        >
-                          {t('task.workerLabel')}
-                        </Text>
-                        {limitNote ? (
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityState={{ expanded: limitOpen }}
-                            accessibilityLabel={t('task.p4.mandateNoteToggle')}
-                            onPress={() => setLimitOpen((v) => !v)}
-                            style={[
-                              styles.inlineRow,
-                              { minHeight: theme.size.touch, gap: theme.space['1'] },
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                textStyle(theme, 'secondary', 'regular'),
-                                { color: theme.color['text.primary'] },
-                              ]}
-                            >
-                              {taskLineup(task) ? <TaskLineup task={task} /> : runtimeLabel}
-                            </Text>
-                            <Info size={16} color={theme.color['text.muted']} />
-                          </Pressable>
-                        ) : (
-                          <Text
-                            style={[
-                              textStyle(theme, 'secondary', 'regular'),
-                              { color: theme.color['text.primary'] },
-                            ]}
-                          >
-                            {taskLineup(task) ? <TaskLineup task={task} /> : runtimeLabel}
-                          </Text>
-                        )}
-                      </View>
-                      {limitNote && limitOpen && (
-                        <Text
-                          style={[
-                            textStyle(theme, 'caption', 'regular'),
-                            {
-                              color: theme.color['text.secondary'],
-                              paddingBottom: theme.space['1'],
-                            },
-                          ]}
-                        >
-                          {limitNote}
-                        </Text>
-                      )}
-                    </View>
-
-                    {task.branch && (
-                      <View
-                        style={[
-                          styles.inlineRow,
-                          styles.spaceBetween,
-                          {
-                            minHeight: theme.size.touch,
-                            paddingLeft: theme.space['4'],
-                            paddingRight: theme.space['2'],
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: theme.color.line,
-                            gap: theme.space['2'],
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            textStyle(theme, 'secondary', 'regular'),
-                            { color: theme.color['text.muted'] },
-                          ]}
-                        >
-                          {t('task.branch')}
-                        </Text>
-                        <View
-                          style={[styles.inlineRow, styles.flex1, { justifyContent: 'flex-end' }]}
-                        >
-                          <Text
-                            numberOfLines={1}
-                            ellipsizeMode="middle"
-                            style={[
-                              monoStyle(theme, 'secondary'),
-                              { color: theme.color['text.primary'], flexShrink: 1 },
-                            ]}
-                          >
-                            {task.branch}
-                          </Text>
-                          <CopyIconButton
-                            text={task.branch}
-                            label={t('task.p4.copyBranch')}
-                            copiedLabel={t('task.p4.copiedBranch')}
-                          />
-                        </View>
-                      </View>
-                    )}
-
-                    {(taskRounds(task) > 1 || task.sessionKept) && (
-                      <View
-                        style={[
-                          styles.inlineRow,
-                          styles.spaceBetween,
-                          {
-                            minHeight: theme.size.touch,
-                            paddingHorizontal: theme.space['4'],
-                            paddingVertical: theme.space['2'],
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: theme.color.line,
-                            gap: theme.space['3'],
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            textStyle(theme, 'secondary', 'regular'),
-                            { color: theme.color['text.muted'] },
-                          ]}
-                        >
-                          {t('task.p4.sessionKeptLabel')}
-                        </Text>
-                        <Text
-                          style={[
-                            textStyle(theme, 'secondary', 'regular'),
-                            { color: theme.color['text.primary'] },
-                          ]}
-                        >
-                          {taskRounds(task) > 1 && task.sessionKept
-                            ? `${t('task.p4.turnsCount', { count: taskRounds(task) })} · ${t('task.p4.sessionKeptValue')}`
-                            : taskRounds(task) > 1
-                              ? t('task.p4.turnsCount', { count: taskRounds(task) })
-                              : t('task.p4.sessionKeptValue')}
-                        </Text>
-                      </View>
-                    )}
-
-                    {task.usage && <MobileTaskUsageRow usage={task.usage} />}
-
-                    {processSteps.length > 0 && (
-                      <MobileTaskStepsInfoRow
-                        taskFailed={task.status === 'failed'}
-                        steps={processSteps}
-                        liveOutputs={liveStepOutputs}
-                        headings={agentTurnHeadings(task, turns ?? [], now)}
-                      />
-                    )}
-
-                    {startupAudit && <MobileTaskStartupAuditRow entry={startupAudit} />}
-
-                    {showWorkspaceRow &&
-                      over &&
-                      task.workspaceState === 'cleaned' &&
-                      task.canRunAgain !== false && (
-                        <View
-                          style={{
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: theme.color.line,
-                            paddingHorizontal: theme.space['4'],
-                            paddingVertical: theme.space['3'],
-                          }}
-                        >
-                          <Text
-                            style={[
-                              textStyle(theme, 'caption', 'regular'),
-                              { color: theme.color['text.muted'] },
-                            ]}
-                          >
-                            {t('task.workspaceCleaned')}
-                          </Text>
-                        </View>
-                      )}
-
-                    {showWorkspaceRow &&
-                      task.status !== 'stopped' &&
-                      (task.workspaceState === 'kept-unpushed' ||
-                        task.workspaceState === 'kept-dirty') && (
-                        <View
-                          style={{
-                            borderTopWidth: StyleSheet.hairlineWidth,
-                            borderTopColor: theme.color.line,
-                            paddingHorizontal: theme.space['4'],
-                            paddingVertical: theme.space['3'],
-                          }}
-                        >
-                          <Text
-                            style={[
-                              textStyle(theme, 'caption', 'regular'),
-                              { color: theme.color['text.muted'] },
-                            ]}
-                          >
-                            {t(
-                              task.workspaceState === 'kept-unpushed'
-                                ? 'task.workspaceKeptUnpushed'
-                                : 'task.workspaceKeptDirty',
-                            )}
-                          </Text>
-                        </View>
-                      )}
-                  </Card>
-                </View>
               </>
             )}
           </ScrollView>

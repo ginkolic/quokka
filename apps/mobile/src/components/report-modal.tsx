@@ -1,5 +1,6 @@
-// A routine report on the phone (PRODUCT 3.3, DESIGN 2): the conclusion first, past runs to switch
-// between, and a composer whose message is about the report.
+// A routine report on the phone (PRODUCT 3.3, DESIGN 2, 4, 8): bubble-free reading stream on
+// surface.page, single-row top bar with inline run stepper & scrolled title, deduplicated heading,
+// and a unified multiline composer whose message is about the report.
 import {
   canAskAssistant,
   chatAboutRef,
@@ -8,7 +9,8 @@ import {
   reportAbout,
   reportRefId,
   resolveLiveReplyPhase,
-  routinePreview,
+  splitReportResult,
+  stripTrailingPeriod,
 } from '@quokka/client-core';
 import type {
   ChatMessage,
@@ -18,18 +20,18 @@ import type {
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { useRouter } from 'expo-router';
-import { ArrowUp, CaretLeft, Check, SlidersHorizontal, X, XCircle } from 'phosphor-react-native';
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+  ArrowUp,
+  CaretLeft,
+  CaretRight,
+  Check,
+  LinkSimple,
+  SlidersHorizontal,
+  X,
+  XCircle,
+} from 'phosphor-react-native';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { distanceFromBottom } from '../lib/chat-scroll.ts';
 import { useQuokka } from '../state/quokka.tsx';
@@ -40,17 +42,19 @@ import {
   Alert,
   bottomBarPadding,
   Button,
+  Card,
   FullscreenModal,
   KEYBOARD_DISMISS_MODE,
+  KeyboardContainer,
   ScrollToBottomButton,
-  SegmentedControl,
   shouldAnimateScroll,
   SkeletonRows,
-  StreamingCaret,
+  useKeyboardVisible,
   usePrefersReducedMotion,
   WorkingRing,
-  type SegmentedOption,
 } from './ui.tsx';
+
+export { splitReportResult as splitResult, stripTrailingPeriod };
 
 /** Display model for one routine run on mobile (from #110 runs API or lastResult fallback). */
 export interface MobileRoutineRun {
@@ -89,28 +93,6 @@ export const errorMessage = (res: ApiResult) =>
     : res.status === 0
       ? t('needsYou.actOffline')
       : (res.message ?? t('routines.failed'));
-
-/** Strip trailing Chinese period ("。") on single-line titles/conclusions; keep body paragraphs intact. */
-export function stripTrailingPeriod(text: string): string {
-  return text.trim().replace(/\u3002+$/u, '');
-}
-
-export function splitResult(raw: string | undefined): {
-  headline: string;
-  detail: string | undefined;
-} {
-  if (!raw || !raw.trim()) return { headline: '', detail: undefined };
-  const lines = raw.split(/\r?\n/);
-  const firstIdx = lines.findIndex((line) => line.trim().length > 0);
-  if (firstIdx < 0) return { headline: '', detail: undefined };
-  const firstRaw = lines[firstIdx]!.trim();
-  const headline = stripTrailingPeriod(routinePreview(firstRaw) ?? firstRaw);
-  const rest = lines
-    .slice(firstIdx + 1)
-    .join('\n')
-    .trim();
-  return { headline, detail: rest || undefined };
-}
 
 function extractRuns(routine: Routine): MobileRoutineRun[] {
   const daemonRuns = (routine as Routine & { runs?: readonly MobileRoutineRun[] }).runs;
@@ -188,6 +170,7 @@ export function PhoneReportModal({
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const keyboardVisible = useKeyboardVisible();
   const router = useRouter();
   const { client, state } = useQuokka();
   const [fetchedSummaries, setFetchedSummaries] = useState<RoutineRunSummary[] | undefined>();
@@ -234,6 +217,7 @@ export function PhoneReportModal({
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | undefined>();
   const [runningNow, setRunningNow] = useState(false);
+  const [scrolledFromTop, setScrolledFromTop] = useState(false);
 
   useEffect(() => {
     if (runs.length === 0) return;
@@ -245,12 +229,17 @@ export function PhoneReportModal({
   useEffect(() => {
     setQuoting(true);
     setSendError(undefined);
+    setScrolledFromTop(false);
   }, [routine.id, selectedRunId]);
 
   const activeRun = useMemo(
     () => runs.find((r) => r.id === selectedRunId) ?? runs.at(-1),
     [runs, selectedRunId],
   );
+  const activeRunIdx = activeRun ? runs.findIndex((r) => r.id === activeRun.id) : -1;
+  const olderRun = activeRunIdx > 0 ? runs[activeRunIdx - 1] : undefined;
+  const newerRun =
+    activeRunIdx >= 0 && activeRunIdx < runs.length - 1 ? runs[activeRunIdx + 1] : undefined;
 
   // Fetch full Markdown content for the selected run via GET /routines/{id}/runs/{runId}.
   useEffect(() => {
@@ -293,15 +282,8 @@ export function PhoneReportModal({
       );
     });
   }, [client, routine.id, routine.lastRunId, activeRun]);
+
   const showPastRuns = runs.length > 1;
-  const pastOptions = useMemo<readonly SegmentedOption<string>[]>(
-    () =>
-      runs.map((run) => ({
-        value: run.id,
-        label: run.label ?? dayAndTime(run.at, now),
-      })),
-    [runs, now],
-  );
   const messages = useMemo(
     () => extractReportMessages(state.assistant?.messages, routine, activeRun?.id),
     [state.assistant?.messages, routine, activeRun?.id],
@@ -309,10 +291,11 @@ export function PhoneReportModal({
 
   const offline = state.connection !== 'live';
   const canChat = canAskAssistant(state.assistant);
-  const activeWhen = activeRun?.at ? dayAndTime(activeRun.at, now) : undefined;
-  const { headline, detail } = splitResult(activeRun?.result);
+  const activeWhen =
+    activeRun?.label ?? (activeRun?.at ? dayAndTime(activeRun.at, now) : undefined);
+  const { headline, detail, body } = splitReportResult(activeRun?.result);
   const longHeadline = headline.length > 100;
-  const reportBody = longHeadline ? activeRun?.result?.trim() || detail : detail;
+  const reportBody = longHeadline ? (body ?? activeRun?.result?.trim() ?? detail) : detail;
   const failed = activeRun?.status === 'failed';
   // The reason stands right below in red, so the heading does not repeat it.
   const displayHeadline = failed
@@ -320,9 +303,20 @@ export function PhoneReportModal({
     : longHeadline
       ? routine.title
       : headline || routine.title;
-  const quoteLabel = activeWhen
-    ? t('routines.p5.reportAbout', { title: routine.title, when: activeWhen })
-    : t('routines.p5.reportAboutSimple', { title: routine.title });
+  const titleIsRoutine = displayHeadline === routine.title;
+  // Say each fact once: omit the timestamp here when the top bar stepper already displays it, and
+  // omit routine.title when the Display heading itself is routine.title.
+  const eyebrowText = titleIsRoutine
+    ? showPastRuns || !activeWhen
+      ? t('source.routine')
+      : `${t('source.routine')} · ${activeWhen}`
+    : showPastRuns || !activeWhen
+      ? t('routines.p5.reportBreadcrumb', { title: routine.title })
+      : t('routines.p5.reportBreadcrumbWithWhen', { title: routine.title, when: activeWhen });
+  const quoteLabel =
+    !showPastRuns && activeWhen
+      ? t('routines.p5.reportAbout', { title: routine.title, when: activeWhen })
+      : t('routines.p5.reportAboutSimple', { title: routine.title });
 
   const canSend = draft.trim().length > 0 && !sending && !offline;
 
@@ -379,72 +373,136 @@ export function PhoneReportModal({
     setReportAway(distanceFromBottom(m.contentHeight, m.y, m.viewportHeight) > 80);
   }, []);
 
+  const scrollToTop = useCallback(() => {
+    reportScrollRef.current?.scrollTo({
+      y: 0,
+      animated: shouldAnimateScroll(true, reducedMotion),
+    });
+  }, [reducedMotion]);
+
   return (
     <FullscreenModal
       visible
       onClose={onClose}
+      backgroundColor={theme.color['surface.page']}
+      showHandle={false}
       header={
-        <View style={{ backgroundColor: theme.color['surface.grouped'] }}>
-          <View
-            style={[
-              styles.reportHeader,
-              {
-                paddingHorizontal: theme.space['3'],
-                paddingVertical: theme.space['1'],
-              },
-            ]}
+        <View
+          style={[
+            styles.reportHeader,
+            {
+              minHeight: 52,
+              backgroundColor: theme.color['surface.page'],
+              paddingHorizontal: theme.space['2'],
+              borderBottomWidth: scrolledFromTop ? StyleSheet.hairlineWidth : 0,
+              borderBottomColor: theme.color.line,
+            },
+          ]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('routines.p5.closeReport')}
+            onPress={onClose}
+            style={[styles.iconButton, { width: theme.size.touch, height: theme.size.touch }]}
           >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('routines.p5.closeReport')}
-              onPress={onClose}
-              style={[styles.iconButton, { width: theme.size.touch, height: theme.size.touch }]}
-            >
-              <CaretLeft size={24} color={theme.color['text.primary']} />
-            </Pressable>
-            <View style={styles.flex1} />
-            {onOpenSettings && (
+            <CaretLeft size={22} color={theme.color['text.primary']} />
+          </Pressable>
+
+          <View style={styles.headerCenter}>
+            {scrolledFromTop ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={t('routines.p5.settingsLabel', { title: routine.title })}
-                onPress={onOpenSettings}
-                style={[styles.iconButton, { width: theme.size.touch, height: theme.size.touch }]}
+                accessibilityLabel={t('task.p4.scrollToTop')}
+                onPress={scrollToTop}
+                style={[styles.headerTitleBtn, { minHeight: theme.size.touch }]}
               >
-                <SlidersHorizontal size={20} color={theme.color['text.secondary']} />
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    textStyle(theme, 'secondary', 'semibold'),
+                    { color: theme.color['text.primary'] },
+                  ]}
+                >
+                  {routine.title}
+                </Text>
               </Pressable>
-            )}
-          </View>
-          {showPastRuns && activeRun && (
-            <View
-              style={{
-                paddingHorizontal: theme.space['4'],
-                paddingBottom: theme.space['2'],
-              }}
-            >
-              <SegmentedControl
-                options={pastOptions}
-                value={activeRun.id}
-                onChange={setSelectedRunId}
+            ) : showPastRuns && activeRun ? (
+              <View
+                accessibilityRole="adjustable"
                 accessibilityLabel={t('routines.p5.pastRuns')}
-              />
-            </View>
+                style={[styles.inlineRow, { gap: theme.space['1'] }]}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('routines.p5.olderRun')}
+                  disabled={!olderRun}
+                  onPress={() => olderRun && setSelectedRunId(olderRun.id)}
+                  style={[
+                    styles.iconButton,
+                    {
+                      width: theme.size.touch,
+                      height: theme.size.touch,
+                      opacity: olderRun ? 1 : 0.3,
+                    },
+                  ]}
+                >
+                  <CaretLeft size={16} color={theme.color['text.secondary']} />
+                </Pressable>
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    textStyle(theme, 'secondary', 'medium'),
+                    styles.tabular,
+                    { color: theme.color['text.primary'] },
+                  ]}
+                >
+                  {activeWhen}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('routines.p5.newerRun')}
+                  disabled={!newerRun}
+                  onPress={() => newerRun && setSelectedRunId(newerRun.id)}
+                  style={[
+                    styles.iconButton,
+                    {
+                      width: theme.size.touch,
+                      height: theme.size.touch,
+                      opacity: newerRun ? 1 : 0.3,
+                    },
+                  ]}
+                >
+                  <CaretRight size={16} color={theme.color['text.secondary']} />
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+
+          {onOpenSettings ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('routines.p5.settingsLabel', { title: routine.title })}
+              onPress={onOpenSettings}
+              style={[styles.iconButton, { width: theme.size.touch, height: theme.size.touch }]}
+            >
+              <SlidersHorizontal size={20} color={theme.color['text.secondary']} />
+            </Pressable>
+          ) : (
+            <View style={{ width: theme.size.touch, height: theme.size.touch }} />
           )}
         </View>
       }
     >
-      <KeyboardAvoidingView
-        style={[styles.flex1, { backgroundColor: theme.color['surface.grouped'] }]}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardContainer style={{ backgroundColor: theme.color['surface.page'] }}>
         <View style={styles.flex1}>
           <ScrollView
             ref={reportScrollRef}
             style={styles.flex1}
             contentContainerStyle={{
               paddingHorizontal: theme.space['4'],
-              paddingTop: theme.space['3'],
+              paddingTop: theme.space['2'],
               paddingBottom: theme.space['6'],
-              gap: theme.space['6'],
+              gap: theme.space['4'],
             }}
             keyboardShouldPersistTaps="handled"
             onLayout={(ev) => {
@@ -462,24 +520,21 @@ export function PhoneReportModal({
                 contentHeight: contentSize.height,
                 viewportHeight: layoutMeasurement.height,
               };
+              const nextScrolled = contentOffset.y > 44;
+              setScrolledFromTop((prev) => (prev === nextScrolled ? prev : nextScrolled));
               syncReportAway();
             }}
             scrollEventThrottle={16}
             keyboardDismissMode={KEYBOARD_DISMISS_MODE}
           >
-            <View style={{ paddingHorizontal: theme.space['1'], gap: theme.space['2'] }}>
+            <View style={{ gap: theme.space['1'] }}>
               <Text
                 style={[
                   textStyle(theme, 'secondary', 'regular'),
-                  { color: theme.color['text.secondary'] },
+                  { color: theme.color['text.muted'] },
                 ]}
               >
-                {activeWhen
-                  ? t('routines.p5.reportBreadcrumbWithWhen', {
-                      title: routine.title,
-                      when: activeWhen,
-                    })
-                  : t('routines.p5.reportBreadcrumb', { title: routine.title })}
+                {eyebrowText}
               </Text>
               <Text
                 selectable
@@ -498,20 +553,13 @@ export function PhoneReportModal({
               <Text
                 style={[
                   textStyle(theme, 'body', 'regular'),
-                  { color: theme.color['text.secondary'], paddingHorizontal: theme.space['1'] },
+                  { color: theme.color['text.secondary'] },
                 ]}
               >
                 {t('routines.p5.reportNoResult')}
               </Text>
             ) : failed ? (
-              <View
-                style={{
-                  borderRadius: theme.radius.card,
-                  backgroundColor: theme.color['surface.card'],
-                  padding: theme.space['4'],
-                  gap: theme.space['3'],
-                }}
-              >
+              <Card style={{ padding: theme.space['4'], gap: theme.space['3'] }}>
                 <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
                   <XCircle size={16} color={theme.color['status.failed']} />
                   <Text
@@ -543,24 +591,21 @@ export function PhoneReportModal({
                     </Button>
                   </View>
                 )}
-              </View>
+              </Card>
             ) : reportBody ? (
-              <View
-                style={{
-                  borderRadius: theme.radius.card,
-                  backgroundColor: theme.color['surface.card'],
-                  padding: theme.space['4'],
-                  minWidth: 0,
-                  overflow: 'hidden',
-                }}
-              >
-                <Markdown>{reportBody}</Markdown>
-              </View>
+              <Markdown reading>{reportBody}</Markdown>
             ) : null}
 
             {(messages.length > 0 ||
               (state.assistant?.replying && messages.at(-1)?.role === 'user')) && (
-              <View style={{ gap: theme.space['3'] }}>
+              <View
+                style={{
+                  borderTopWidth: StyleSheet.hairlineWidth,
+                  borderTopColor: theme.color.line,
+                  paddingTop: theme.space['4'],
+                  gap: theme.space['4'],
+                }}
+              >
                 {messages.map((msg) => {
                   if (msg.role === 'user') {
                     return (
@@ -578,7 +623,7 @@ export function PhoneReportModal({
                         <Text
                           selectable
                           style={[
-                            textStyle(theme, 'body', 'regular'),
+                            textStyle(theme, 'reading', 'regular'),
                             { color: theme.color['text.primary'] },
                           ]}
                         >
@@ -591,11 +636,8 @@ export function PhoneReportModal({
                     (a) => a.tool === 'update_routine' && a.status === 'done',
                   );
                   return (
-                    <View
-                      key={msg.id}
-                      style={{ gap: theme.space['2'], paddingHorizontal: theme.space['1'] }}
-                    >
-                      <Markdown>{msg.text}</Markdown>
+                    <View key={msg.id} style={{ gap: theme.space['2'] }}>
+                      <Markdown reading>{msg.text}</Markdown>
                       {updatedRoutine && (
                         <View style={[styles.inlineRow, { gap: theme.space['2'] }]}>
                           <Check size={16} color={theme.color['status.done']} />
@@ -613,19 +655,22 @@ export function PhoneReportModal({
                   );
                 })}
                 {reportReplying && (
-                  <View style={{ gap: theme.space['2'], paddingHorizontal: theme.space['1'] }}>
+                  <View style={{ gap: theme.space['2'] }}>
                     {state.assistant?.draft ? (
                       <View style={{ gap: theme.space['1'] }}>
-                        <Markdown streaming>{state.assistant.draft}</Markdown>
-                        {!offline &&
-                          (reportLivePhase.hasRunningTool ? (
-                            <ConversationLiveIndicator
-                              phase={reportLivePhase}
-                              since={reportReplyStartedAt}
-                            />
-                          ) : (
-                            <StreamingCaret />
-                          ))}
+                        <Markdown
+                          reading
+                          streaming
+                          showCaret={!offline && !reportLivePhase.hasRunningTool}
+                        >
+                          {state.assistant.draft}
+                        </Markdown>
+                        {!offline && reportLivePhase.hasRunningTool && (
+                          <ConversationLiveIndicator
+                            phase={reportLivePhase}
+                            since={reportReplyStartedAt}
+                          />
+                        )}
                       </View>
                     ) : (
                       !offline && (
@@ -651,20 +696,26 @@ export function PhoneReportModal({
           />
         </View>
 
-        {/* Bottom report composer */}
+        {/* Bottom report composer (unified surface.card + radius.sheet + hairline border) */}
         <View
           style={{
             paddingHorizontal: theme.space['4'],
             paddingTop: theme.space['2'],
-            paddingBottom: bottomBarPadding(insets.bottom),
+            paddingBottom: keyboardVisible ? theme.space['2'] : bottomBarPadding(insets.bottom),
             gap: theme.space['2'],
+            backgroundColor: theme.color['surface.page'],
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: theme.color.line,
           }}
         >
           <Alert message={sendError} />
           <View
             style={{
-              borderRadius: theme.radius.card,
+              borderRadius: theme.radius.sheet,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: theme.color.line,
               backgroundColor: theme.color['surface.card'],
+              padding: theme.space['1'],
             }}
           >
             {quoting && (
@@ -672,17 +723,18 @@ export function PhoneReportModal({
                 style={[
                   styles.inlineRow,
                   {
-                    paddingLeft: theme.space['4'],
+                    minHeight: 32,
+                    paddingLeft: theme.space['3'],
                     paddingRight: theme.space['1'],
-                    paddingTop: theme.space['1'],
                     gap: theme.space['2'],
                   },
                 ]}
               >
+                <LinkSimple size={14} color={theme.color['text.muted']} />
                 <Text
                   numberOfLines={1}
                   style={[
-                    textStyle(theme, 'secondary', 'regular'),
+                    textStyle(theme, 'caption', 'regular'),
                     styles.flex1,
                     { minWidth: 0, color: theme.color['text.secondary'] },
                   ]}
@@ -692,29 +744,32 @@ export function PhoneReportModal({
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={t('routines.p5.clearAbout')}
+                  hitSlop={6}
                   onPress={() => setQuoting(false)}
-                  style={[styles.iconButton, { width: theme.size.touch, height: theme.size.touch }]}
+                  style={[styles.iconButton, { width: 32, height: 32 }]}
                 >
-                  <X size={16} color={theme.color['text.muted']} />
+                  <X size={14} color={theme.color['text.muted']} />
                 </Pressable>
               </View>
             )}
-            <View style={[styles.inlineRow, { padding: theme.space['1'], minHeight: 52 }]}>
+            <View style={[styles.composerRow, { gap: theme.space['1'] }]}>
               <TextInput
                 value={draft}
                 onChangeText={setDraft}
                 editable={!sending && !offline}
+                multiline
+                maxLength={4000}
                 placeholder={t('routines.p5.chatPlaceholder')}
                 placeholderTextColor={theme.color['text.muted']}
-                returnKeyType="send"
-                onSubmitEditing={() => void handleSend()}
                 style={[
                   textStyle(theme, 'body', 'regular'),
                   styles.flex1,
                   {
                     minWidth: 0,
                     minHeight: theme.size.touch,
-                    paddingHorizontal: theme.space['4'],
+                    maxHeight: 140,
+                    paddingHorizontal: theme.space['3'],
+                    paddingVertical: theme.space['2'],
                     color: theme.color['text.primary'],
                   },
                 ]}
@@ -746,7 +801,7 @@ export function PhoneReportModal({
             </View>
           </View>
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardContainer>
     </FullscreenModal>
   );
 }
@@ -762,9 +817,28 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
+  composerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+  },
   reportHeader: {
     flexDirection: 'row',
     alignItems: 'center',
+  },
+  headerCenter: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 0,
+  },
+  headerTitleBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+    maxWidth: '100%',
+  },
+  tabular: {
+    fontVariant: ['tabular-nums'],
   },
   iconButton: {
     alignItems: 'center',

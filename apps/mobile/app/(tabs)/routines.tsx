@@ -33,8 +33,6 @@ import {
 } from 'phosphor-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -54,6 +52,7 @@ import {
   EmptyState,
   FullscreenModal,
   KEYBOARD_DISMISS_MODE,
+  KeyboardContainer,
   LiveElapsed,
   OfflineBanner,
   SegmentedControl,
@@ -61,6 +60,7 @@ import {
   SkeletonRows,
   StreamingCaret,
   Switch,
+  useKeyboardVisible,
   usePrefersReducedMotion,
   useTabScrollToTop,
   WorkingRing,
@@ -470,6 +470,7 @@ function RoutineSettingsSheet({
 export default function RoutinesScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const keyboardVisible = useKeyboardVisible();
   const router = useRouter();
   const isFocused = useIsFocused();
   const now = useNow(30_000);
@@ -585,10 +586,7 @@ export default function RoutinesScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={[styles.flex1, { backgroundColor: theme.color['surface.grouped'] }]}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <KeyboardContainer style={{ backgroundColor: theme.color['surface.grouped'] }}>
       <Stack.Screen
         options={{
           headerShown: true,
@@ -1066,34 +1064,41 @@ export default function RoutinesScreen() {
         style={{
           paddingHorizontal: theme.space['4'],
           paddingTop: theme.space['2'],
-          paddingBottom: bottomBarPadding(insets.bottom),
+          paddingBottom: keyboardVisible ? theme.space['2'] : bottomBarPadding(insets.bottom),
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: theme.color.line,
+          backgroundColor: theme.color['surface.grouped'],
         }}
       >
         <View
-          style={[
-            styles.inlineRow,
-            {
-              minHeight: 52,
-              padding: theme.space['1'],
-              borderRadius: theme.radius.card,
-              backgroundColor: theme.color['surface.card'],
-            },
-          ]}
+          style={{
+            minHeight: 52,
+            padding: theme.space['1'],
+            borderRadius: theme.radius.sheet,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.color.line,
+            backgroundColor: theme.color['surface.card'],
+            flexDirection: 'row',
+            alignItems: 'flex-end',
+            gap: theme.space['1'],
+          }}
         >
           <TextInput
             value={draft}
             onChangeText={setDraft}
             editable={!sending && !offline}
+            multiline
+            maxLength={4000}
             placeholder={t('routines.p5.composerPlaceholder')}
             placeholderTextColor={theme.color['text.muted']}
-            returnKeyType="send"
-            onSubmitEditing={() => void handleSendComposer()}
             style={[
               textStyle(theme, 'body', 'regular'),
               styles.flex1,
               {
                 minHeight: theme.size.touch,
-                paddingHorizontal: theme.space['4'],
+                maxHeight: 140,
+                paddingHorizontal: theme.space['3'],
+                paddingVertical: theme.space['2'],
                 color: theme.color['text.primary'],
               },
             ]}
@@ -1148,7 +1153,7 @@ export default function RoutinesScreen() {
           onClose={() => setSettingsRoutine(null)}
         />
       )}
-    </KeyboardAvoidingView>
+    </KeyboardContainer>
   );
 }
 

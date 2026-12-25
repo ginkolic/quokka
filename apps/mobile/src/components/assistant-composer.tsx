@@ -20,13 +20,13 @@ import * as Haptics from 'expo-haptics';
 import {
   ArrowBendUpLeft,
   ArrowBendUpRight,
+  ArrowUp,
   BookOpenText,
   Check,
   Folder,
   GitBranch,
   ImageSquare,
   LinkSimple,
-  PaperPlaneTilt,
   Plus,
   Stop,
   X,
@@ -889,9 +889,8 @@ export function AssistantComposer({
               ) : composerAction.icon === 'square' ? (
                 <Stop size={16} weight="fill" color={theme.color['surface.card']} />
               ) : (
-                <PaperPlaneTilt
-                  size={18}
-                  weight="fill"
+                <ArrowUp
+                  size={20}
                   color={
                     composerAction.disabled ? theme.color['text.muted'] : theme.color['accent.on']
                   }

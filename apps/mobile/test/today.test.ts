@@ -355,7 +355,7 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     const composerSrc = read('src/components/assistant-composer.tsx');
     assert.match(composerSrc, /\bresolveComposerAction\b/);
     assert.match(chatSrc, /\brequestStopReply\b/);
-    assert.match(composerSrc, /\bPaperPlaneTilt\b/);
+    assert.match(composerSrc, /\bArrowUp\b/);
     assert.match(composerSrc, /<Stop\b[^>]*weight="fill"/);
     assert.match(chatSrc, /setStopRequested\(true\)/);
     assert.match(composerSrc, /accessibilityLabel=\{[\s\S]*composerAction\.label/);
@@ -367,7 +367,7 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     );
   });
 
-  test('Mobile task detail renders single-session live stream with collapsed tool groups and bottom-anchored approvals', () => {
+  test('Mobile task detail renders single-session live stream with bubble-free prose, inline header details, and bottom-anchored approvals', () => {
     const taskSrc = read('app/tasks/[id].tsx');
     const blocksSrc = read('src/components/task-session-blocks.tsx');
     const stateSrc = read('src/state/quokka.tsx');
@@ -383,9 +383,13 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     assert.match(taskSrc, /\bMobileTaskTurnUserBubble\b/);
     assert.match(taskSrc, /\bMobileTaskSessionBlockItem\b/);
     assert.match(taskSrc, /\bMobileTaskStepsInfoRow\b/);
+    assert.match(taskSrc, /variant="inline"/);
+    assert.match(taskSrc, /t\('task\.p4\.details'\)/);
+    assert.match(taskSrc, /scrolledPastTitle/);
+    assert.doesNotMatch(taskSrc, /t\('task\.p4\.infoTitle'\)/);
     assert.doesNotMatch(taskSrc, /\bResearchPlanCard\b/);
     assert.doesNotMatch(taskSrc, /\bMobileTaskCockpitPicker\b/);
-    assert.match(taskSrc, /\bPaperPlaneTilt\b/);
+    assert.match(taskSrc, /\bArrowUp\b/);
     const streamIdx = taskSrc.indexOf('MobileTaskSessionBlockItem');
     const approvalIdx = taskSrc.indexOf('PhoneApprovalSummaryCard');
     assert.ok(
@@ -397,6 +401,24 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     assert.doesNotMatch(blocksSrc, /\bMobileTaskToolGroupBlock\b/);
     assert.match(blocksSrc, /\bMobileTaskStepsInfoRow\b/);
     assert.doesNotMatch(blocksSrc, /\bMobileTaskCockpitPicker\b/);
+    assert.doesNotMatch(
+      blocksSrc,
+      /<Card\b/,
+      'MobileTaskStreamTextBlock renders bubble-free reading prose directly on surface.page',
+    );
+  });
+
+  test('Mobile report modal uses surface.page bubble-free reading prose, top bar run stepper, and unified multiline composer', () => {
+    const reportSrc = read('src/components/report-modal.tsx');
+    assert.match(reportSrc, /backgroundColor=\{theme\.color\['surface\.page'\]\}/);
+    assert.match(reportSrc, /showHandle=\{false\}/);
+    assert.match(reportSrc, /<Markdown reading>\{reportBody\}<\/Markdown>/);
+    assert.match(reportSrc, /t\('routines\.p5\.olderRun'\)/);
+    assert.match(reportSrc, /t\('routines\.p5\.newerRun'\)/);
+    assert.match(reportSrc, /scrolledFromTop/);
+    assert.match(reportSrc, /<KeyboardContainer\b/);
+    assert.match(reportSrc, /\bArrowUp\b/);
+    assert.match(reportSrc, /\bmultiline\b/);
   });
 
   test('there is no task list: /tasks redirects home and the Left Desk lists every running task', () => {

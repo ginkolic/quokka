@@ -425,14 +425,17 @@ export function DiffView({
   defaultOpen = false,
   openModalSignal = 0,
   borderless = false,
+  surface = 'grouped',
 }: {
   taskId: string;
   diff: TaskDiff;
   parsed?: ParsedDiff | undefined;
   defaultOpen?: boolean;
   openModalSignal?: number;
-  /** Borderless card styling when placed on surface.grouped phone screens (Today redesign §4.1). */
+  /** Compact inline file list layout on phone task detail (Today redesign §4.1). */
   borderless?: boolean;
+  /** Surface behind the card; `'page'` preserves the hairline border on surface.page. */
+  surface?: 'grouped' | 'page';
 }) {
   const theme = useTheme();
   const { client } = useQuokka();
@@ -570,7 +573,7 @@ export function DiffView({
         {borderless && files.length > 0 ? (
           <Card
             style={{
-              borderWidth: 0,
+              ...(surface === 'grouped' ? { borderWidth: 0 } : undefined),
               padding: theme.space['4'],
               gap: theme.space['3'],
             }}
@@ -639,7 +642,7 @@ export function DiffView({
             )}
           </Card>
         ) : (
-          <Card style={borderless ? { borderWidth: 0 } : undefined}>
+          <Card style={borderless && surface === 'grouped' ? { borderWidth: 0 } : undefined}>
             <View style={[styles.headerRow, { minHeight: theme.size.touch }]}>
               <Pressable
                 accessibilityRole="button"

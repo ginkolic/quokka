@@ -7,6 +7,7 @@ import {
   extractH2Titles,
   formatOutlineTitle,
   inlineText,
+  isLongInlineCode,
   isSameMarkdownBlockRender,
   lexMarkdown,
   safeHref,
@@ -333,4 +334,43 @@ test('formatOutlineTitle cleans bare URLs using first H2 heading or hostname', (
     '帮我总结一下这篇',
   );
   assert.equal(formatOutlineTitle('   ', [], '消息'), '消息');
+});
+
+test('isLongInlineCode keeps short tokens highlighted and drops heavy pill fill on long CLI commands', () => {
+  assert.equal(isLongInlineCode('0217426'), false);
+  assert.equal(isLongInlineCode('report-modal.tsx'), false);
+  assert.equal(isLongInlineCode('pnpm exec prettier --check'), true);
+  assert.equal(
+    isLongInlineCode(
+      'pnpm --filter @quokka/plugin-github typecheck && pnpm --filter @quokka/daemon typecheck',
+    ),
+    true,
+  );
+  assert.equal(
+    isLongInlineCode(
+      'fix(github): differentiate notification poll error messages by failure cause',
+    ),
+    true,
+  );
+});
+
+test('computeTableColumnWidths keeps short index columns compact on narrow phone screens', () => {
+  const [jobs] = lexMarkdown(
+    [
+      '| # | 公司 | 岗位名 | 备注 |',
+      '| --- | --- | --- | --- |',
+      '| 1 | Shopee（Sea） | Expert/Senior Expert Software Engineer - Agent Harness（5-7年） | 强匹配 |',
+      '| 2 | Manus AI | Agent Harness Engineer（3-5年） | 强匹配 |',
+    ].join('\n'),
+  ) as [Tokens.Table];
+  const widths = computeTableColumnWidths(jobs, {
+    containerWidth: 356,
+    fontSize: 13,
+    cellHorizontalPadding: 12,
+    flushOuterEdges: true,
+  });
+  assert.equal(widths.length, 4);
+  assert.ok(widths[0]! <= 28, `expected compact '#' column <= 28, got ${widths[0]}`);
+  assert.ok(widths[1]! <= 120, `expected company column <= 120, got ${widths[1]}`);
+  assert.ok(widths[2]! >= 140, `expected role column >= 140, got ${widths[2]}`);
 });

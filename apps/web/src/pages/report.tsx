@@ -15,6 +15,8 @@ import {
   routineRuns,
   runRoutine,
   sendMessage,
+  splitReportResult,
+  stripTrailingPeriod,
   type NeedsYouState,
 } from '@quokka/client-core';
 import type {
@@ -216,10 +218,7 @@ export function isRoutineUnread(routine: Routine, readMap: ReadMap): boolean {
   return readMap[routine.id] !== routine.lastRunAt;
 }
 
-/** Strip trailing Chinese period ("。") on single-line titles/conclusions; keep body paragraphs intact. */
-export function stripTrailingPeriod(text: string): string {
-  return text.trim().replace(/\u3002+$/u, '');
-}
+export { splitReportResult, stripTrailingPeriod };
 
 const MARKDOWN_TABLE_LINE = /^\|/;
 const MARKDOWN_RULE_LINE = /^(?:[-*_]\s*){3,}$/;
@@ -240,28 +239,6 @@ export function reportDetailPreview(detail: string | undefined): string | undefi
     if (cleaned) return stripTrailingPeriod(cleaned);
   }
   return undefined;
-}
-
-/**
- * Split a routine result into a headline ("先看结论") and optional detail body ("再看细节").
- * Multi-line Markdown keeps the first non-empty line as headline (without trailing "。")
- * and everything after as untouched detail paragraphs/tables.
- */
-export function splitReportResult(raw: string | undefined): {
-  headline: string;
-  detail: string | undefined;
-} {
-  if (!raw || !raw.trim()) return { headline: '', detail: undefined };
-  const lines = raw.split(/\r?\n/);
-  const firstIdx = lines.findIndex((line) => line.trim().length > 0);
-  if (firstIdx < 0) return { headline: '', detail: undefined };
-  const firstRaw = lines[firstIdx]!.trim();
-  const headline = stripTrailingPeriod(routinePreview(firstRaw) ?? firstRaw);
-  const rest = lines
-    .slice(firstIdx + 1)
-    .join('\n')
-    .trim();
-  return { headline, detail: rest || undefined };
 }
 
 /** Extract ordered runs (oldest -> newest) for a routine; falls back to single `lastResult` before issue 110. */
@@ -490,7 +467,7 @@ function ReportBody({
 }) {
   const [runningNow, setRunningNow] = useState(false);
   const [runError, setRunError] = useState<string | undefined>();
-  const { headline, detail } = splitReportResult(run?.result);
+  const { headline, detail, body } = splitReportResult(run?.result);
   const failed = run?.status === 'failed';
   const missed = run?.status === 'missed';
   const headlineTooLong = !failed && !missed && headline.length > 100;
@@ -500,7 +477,7 @@ function ReportBody({
     : headlineTooLong
       ? routine.title
       : headline || routine.title;
-  const displayDetail = headlineTooLong ? run?.result : detail;
+  const displayDetail = headlineTooLong ? (body ?? run?.result) : detail;
   const isRoutineRunning = Boolean(routine.running) || runningNow;
 
   const handleRunNow = () => {

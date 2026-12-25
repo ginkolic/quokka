@@ -104,3 +104,20 @@ export function monoStyle(t: MobileTheme, level: TextLevel = 'secondary'): TextS
     }),
   };
 }
+
+/**
+ * Inline monospace style for Markdown codespans (DESIGN 6): keeps token fontSize and native
+ * monospace face without overriding the enclosing paragraph's generous reading lineHeight.
+ */
+export function inlineMonoStyle(t: MobileTheme, level: TextLevel = 'secondary'): TextStyle {
+  return {
+    fontSize: t.text[level].size,
+    fontWeight: resolveFontWeight(t, 'regular'),
+    ...ANDROID_TEXT_TRIM,
+    fontFamily: Platform.select({
+      ios: 'Menlo',
+      android: 'monospace',
+      default: t.font.mono,
+    }),
+  };
+}

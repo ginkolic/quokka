@@ -36,7 +36,7 @@ import { useMobileSmoothStream } from '../lib/use-smooth-stream.ts';
 import { monoStyle, textStyle, useTheme } from '../theme/index.tsx';
 import { MobileAttachmentGallery, MobileFileAttachmentPills } from './composer-attachments.tsx';
 import { Markdown } from './markdown.tsx';
-import { Card, CollapsibleText, FullscreenModal, WorkingRing } from './ui.tsx';
+import { CollapsibleText, FullscreenModal, WorkingRing } from './ui.tsx';
 
 function formatClock(iso: string): string {
   const d = new Date(iso);
@@ -184,14 +184,15 @@ function QuietCopyButton({ text }: { text: string }) {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={copied ? t('task.p4.copiedConclusion') : t('task.p4.copyConclusion')}
+      hitSlop={6}
       onPress={handleCopy}
       style={({ pressed }) => [
         styles.iconBtn,
         {
-          width: theme.size.touch,
-          height: theme.size.touch,
-          borderRadius: theme.radius.button,
-          backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
+          width: 32,
+          height: 32,
+          borderRadius: theme.radius.row,
+          opacity: pressed ? 0.65 : 1,
         },
       ]}
     >
@@ -204,37 +205,54 @@ function QuietCopyButton({ text }: { text: string }) {
   );
 }
 
-/** Live or committed assistant prose block in the mobile single-session stream (DESIGN 4, 8). */
+/** Live or committed bubble-free assistant prose block in the mobile single-session stream (DESIGN 4, 8). */
 export function MobileTaskStreamTextBlock({
   text,
   streaming = false,
   isTurnConclusion = false,
+  footerMeta,
 }: {
   text: string;
   streaming?: boolean;
   isTurnConclusion?: boolean;
+  footerMeta?: string | undefined;
 }) {
   const theme = useTheme();
   const displayed = useMobileSmoothStream(text, streaming);
 
   if (streaming) {
     return (
-      <Card style={{ borderWidth: 0, padding: theme.space['4'] }}>
-        <Markdown reading streaming showCaret>
-          {displayed}
-        </Markdown>
-      </Card>
+      <Markdown reading streaming showCaret>
+        {displayed}
+      </Markdown>
     );
   }
 
   return (
-    <View style={{ gap: theme.space['1'] }}>
-      <Card style={{ borderWidth: 0, padding: theme.space['4'] }}>
-        <Markdown reading>{text}</Markdown>
-      </Card>
-      {isTurnConclusion && (
-        <View style={styles.endRow}>
-          <QuietCopyButton text={text} />
+    <View style={{ gap: theme.space['2'] }}>
+      <Markdown reading>{text}</Markdown>
+      {(isTurnConclusion || footerMeta) && (
+        <View
+          style={[
+            styles.inlineRow,
+            {
+              gap: theme.space['2'],
+              marginLeft: isTurnConclusion ? -theme.space['2'] : 0,
+              marginTop: -theme.space['1'],
+            },
+          ]}
+        >
+          {isTurnConclusion && <QuietCopyButton text={text} />}
+          {footerMeta ? (
+            <Text
+              style={[
+                textStyle(theme, 'caption', 'regular'),
+                { color: theme.color['text.muted'], fontVariant: ['tabular-nums'] },
+              ]}
+            >
+              {footerMeta}
+            </Text>
+          ) : null}
         </View>
       )}
     </View>
@@ -327,6 +345,7 @@ export function MobileTaskStepsInfoRow({
   steps,
   liveOutputs,
   headings,
+  variant = 'row',
 }: {
   /** A step that failed on the way to a finished task is a detail, not its outcome. */
   taskFailed: boolean;
@@ -334,6 +353,8 @@ export function MobileTaskStepsInfoRow({
   liveOutputs?: Readonly<Record<number, string>> | undefined;
   /** Whose turn each one is, when several agents work on the task. */
   headings?: ReadonlyMap<number, string> | undefined;
+  /** `'inline'` renders a compact header-line trigger (DESIGN 4); `'row'` renders a card row. */
+  variant?: 'row' | 'inline';
 }) {
   const theme = useTheme();
   const [modalOpen, setModalOpen] = useState(false);
@@ -463,47 +484,87 @@ export function MobileTaskStepsInfoRow({
 
   return (
     <>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={openAria}
-        onPress={() => setModalOpen(true)}
-        style={({ pressed }) => [
-          styles.inlineRow,
-          styles.spaceBetween,
-          {
-            minHeight: theme.size.touch,
-            paddingHorizontal: theme.space['4'],
-            paddingVertical: theme.space['2'],
-            borderTopWidth: StyleSheet.hairlineWidth,
-            borderTopColor: theme.color.line,
-            gap: theme.space['3'],
-            backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
-          },
-        ]}
-      >
-        <Text
-          style={[textStyle(theme, 'secondary', 'regular'), { color: theme.color['text.muted'] }]}
+      {variant === 'inline' ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={openAria}
+          hitSlop={8}
+          onPress={() => setModalOpen(true)}
+          style={({ pressed }) => [
+            styles.inlineRow,
+            {
+              minHeight: theme.size.touch,
+              gap: theme.space['1'],
+              opacity: pressed ? 0.65 : 1,
+            },
+          ]}
         >
-          {t('task.session.stepsLabel')}
-        </Text>
-        <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
           <Text
             style={[
-              textStyle(theme, 'secondary', 'medium'),
+              textStyle(theme, 'secondary', 'regular'),
               {
                 color:
                   failedCount > 0 && taskFailed
                     ? theme.color['status.failed']
-                    : theme.color['text.primary'],
+                    : theme.color['text.secondary'],
                 fontVariant: ['tabular-nums'],
               },
             ]}
           >
-            {valueLabel}
+            {toolCount > 0 ? `${t('task.session.stepsLabel')} · ${valueLabel}` : valueLabel}
           </Text>
-          <CaretRight size={14} color={theme.color['text.muted']} />
-        </View>
-      </Pressable>
+          <CaretRight
+            size={12}
+            color={
+              failedCount > 0 && taskFailed
+                ? theme.color['status.failed']
+                : theme.color['text.muted']
+            }
+          />
+        </Pressable>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={openAria}
+          onPress={() => setModalOpen(true)}
+          style={({ pressed }) => [
+            styles.inlineRow,
+            styles.spaceBetween,
+            {
+              minHeight: theme.size.touch,
+              paddingHorizontal: theme.space['4'],
+              paddingVertical: theme.space['2'],
+              borderTopWidth: StyleSheet.hairlineWidth,
+              borderTopColor: theme.color.line,
+              gap: theme.space['3'],
+              backgroundColor: pressed ? theme.color['surface.sunken'] : 'transparent',
+            },
+          ]}
+        >
+          <Text
+            style={[textStyle(theme, 'secondary', 'regular'), { color: theme.color['text.muted'] }]}
+          >
+            {t('task.session.stepsLabel')}
+          </Text>
+          <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
+            <Text
+              style={[
+                textStyle(theme, 'secondary', 'medium'),
+                {
+                  color:
+                    failedCount > 0 && taskFailed
+                      ? theme.color['status.failed']
+                      : theme.color['text.primary'],
+                  fontVariant: ['tabular-nums'],
+                },
+              ]}
+            >
+              {valueLabel}
+            </Text>
+            <CaretRight size={14} color={theme.color['text.muted']} />
+          </View>
+        </Pressable>
+      )}
 
       <FullscreenModal
         visible={modalOpen}
@@ -592,9 +653,11 @@ export function MobileTaskStepsInfoRow({
 export function MobileTaskSessionBlockItem({
   block,
   isTurnConclusion,
+  footerMeta,
 }: {
   block: TaskSessionBlock;
   isTurnConclusion: boolean;
+  footerMeta?: string | undefined;
 }) {
   switch (block.kind) {
     case 'thought':
@@ -608,6 +671,7 @@ export function MobileTaskSessionBlockItem({
           text={block.text}
           streaming={Boolean(block.streaming)}
           isTurnConclusion={isTurnConclusion}
+          footerMeta={isTurnConclusion ? footerMeta : undefined}
         />
       );
   }
@@ -623,10 +687,6 @@ const styles = StyleSheet.create({
   },
   spaceBetween: {
     justifyContent: 'space-between',
-  },
-  endRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
   },
   userWrap: {
     alignItems: 'flex-end',
