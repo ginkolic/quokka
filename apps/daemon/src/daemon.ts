@@ -486,6 +486,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ledger,
       gate,
       plugins,
+      onAct: (item) => {
+        if (item.source === PROACTIVE_NEEDS_YOU_SOURCE) {
+          outboxDispatcherRef?.recordEngagement({ needsYouId: item.id }, 'acted');
+        }
+      },
       onDismiss: (item) => {
         if (item.source === PROACTIVE_NEEDS_YOU_SOURCE) {
           outboxDispatcherRef?.recordDismissal({ needsYouId: item.id });
@@ -514,6 +519,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         void schedulerRef.runNow(id);
       },
       onUserMessage: () => warmPrecomputerRef?.abortCurrent(),
+      onEngageNeedsYouItem: (itemId) => {
+        outboxDispatcherRef?.recordEngagement({ needsYouId: itemId }, 'acted');
+      },
       runtime: assistantRuntime,
       fastRuntime,
       label: () => readyLabel(open, paths.secrets),
@@ -746,6 +754,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const watchReconciler = new TaskWatchReconciler({
       ledger,
       repoProvider: () => plugins.repositories(),
+      observer,
     });
     watchReconcilerRef = watchReconciler;
     let stopping: Promise<void> | undefined;

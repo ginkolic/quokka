@@ -1,13 +1,30 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from '@earendil-works/pi-ai';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { Plugin } from '@quokka/plugin-sdk';
+import type { AssistantRuntime } from '../src/assistant/config.ts';
 import { startDaemon } from '../src/daemon.ts';
 import type { QuarantinedDeltaFacts } from '../src/proactivity/camel.ts';
 import { FOCUS_WINDOW_MS } from '../src/proactivity/decision.ts';
 import { BASE_SUPPRESS_MS } from '../src/proactivity/outbox.ts';
 import { composeBrief } from '../src/routines/brief.ts';
 import { tempDir } from './helpers.ts';
+
+function makeRuntime(providerName = 'faux-outbox') {
+  const faux = fauxProvider({ provider: providerName });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const runtime: AssistantRuntime = {
+    label: `pi · ${providerName}`,
+    thinking: 'off',
+    models,
+    model: faux.getModel(),
+    apiKey: 'test-key',
+  };
+  return { faux, runtime };
+}
 
 function sampleFacts(overrides: Partial<QuarantinedDeltaFacts> = {}): QuarantinedDeltaFacts {
   return {
@@ -425,4 +442,117 @@ test('M2 Proactivity HTTP API enforces inferred ceiling lock, patches explicit l
   assert.ok(stats.dismissals7d >= 2);
   assert.equal(stats.suppressedEntities, 1);
   assert.equal(stats.triageTier, 'deterministic');
+});
+
+test('Engaging with a proactive Needs you item via chat records acted outcome (preserved on later dismiss) and overdue items expire cleanly', async (t) => {
+  const { faux, runtime } = makeRuntime('faux-positive-engage');
+  const running = await startDaemon({
+    stateDir: tempDir(t),
+    port: 0,
+    assistantRuntime: async () => runtime,
+    createBrief: false,
+    skills: { externalDirs: [] },
+  });
+  t.after(() => running.stop());
+
+  const loop = running.ledger.proactivity.loops.create({
+    provenance: 'explicit',
+    status: 'active',
+    title: '跟进 PR #81',
+    intent: '观察 ginkolic/quokka#81 进展',
+    autonomyCeiling: 'D2',
+  });
+
+  const now = Date.now();
+  const delivered = running.outboxDispatcher.enqueueAndMaybeDeliver({
+    dedupeKey: 'engage-test:1',
+    loopId: loop.id,
+    entityUri: 'github:ginkolic/quokka#81',
+    changeHash: 'h-engage-1',
+    kind: 'interrupt',
+    priority: 5,
+    critical: true,
+    title: 'PR #81 状态更新',
+    summary: 'CI 已全部通过',
+    now,
+  });
+  const nyId = running.ledger.proactivity.outbox.get(delivered.outboxId)?.needsYouId;
+  assert.ok(nyId);
+
+  // Simulate the decision engine telemetry row linked to this outbox item.
+  const ledgerRow = running.ledger.proactivity.telemetry.record({
+    loopId: loop.id,
+    entityUri: 'github:ginkolic/quokka#81',
+    changeHash: 'h-engage-1',
+    action: 'interrupt',
+    depth: 'D1',
+    artifactRef: `outbox:${delivered.outboxId}`,
+    now,
+  });
+
+  // 1. User clicks "问助手" on the proactive Needs you item -> records positive `acted` outcome!
+  faux.setResponses([fauxAssistantMessage([fauxText('好的，我帮你查看 PR #81 的详情。')])]);
+  await running.assistant.send('帮我看看这个更新', { itemId: nyId! });
+  await running.assistant.whenIdle();
+
+  assert.equal(
+    running.ledger.proactivity.telemetry.getOutcomeByArtifactRef(`outbox:${delivered.outboxId}`),
+    'acted',
+  );
+  assert.equal(
+    (
+      running.ledger.db
+        .prepare('SELECT outcome FROM proactive_ledger WHERE id = ?')
+        .get(ledgerRow.id) as { outcome: string | null }
+    ).outcome,
+    'acted',
+  );
+
+  // 2. User later dismisses the same item to clear Needs you -> removes item WITHOUT overwriting
+  //    `acted` to `dismissed` or downshifting the loop's autonomy ceiling!
+  const token = readFileSync(running.paths.apiToken, 'utf8').trim();
+  const dismissRes = await fetch(
+    `${running.url}/api/needs-you/${encodeURIComponent(nyId!)}/dismiss`,
+    { method: 'POST', headers: { authorization: `Bearer ${token}` } },
+  );
+  assert.equal(dismissRes.status, 204);
+  assert.equal(running.ledger.needsYou.get(nyId!), undefined);
+  assert.equal(
+    running.ledger.proactivity.telemetry.getOutcomeByArtifactRef(`outbox:${delivered.outboxId}`),
+    'acted',
+  );
+  assert.equal(running.ledger.proactivity.loops.get(loop.id)?.autonomyCeiling, 'D2');
+
+  // 3. Another proactive item goes untouched past TTL -> flushDue expires it and settles `expired`.
+  const delivered2 = running.outboxDispatcher.enqueueAndMaybeDeliver({
+    dedupeKey: 'expire-test:2',
+    loopId: loop.id,
+    entityUri: 'github:ginkolic/quokka#33',
+    changeHash: 'h-expire-2',
+    kind: 'interrupt',
+    priority: 5,
+    critical: true,
+    title: 'Issue #33 讨论更新',
+    summary: '有新评论',
+    ttlMs: 1000,
+    now,
+  });
+  const nyId2 = running.ledger.proactivity.outbox.get(delivered2.outboxId)?.needsYouId;
+  assert.ok(nyId2);
+  running.ledger.proactivity.telemetry.record({
+    loopId: loop.id,
+    entityUri: 'github:ginkolic/quokka#33',
+    changeHash: 'h-expire-2',
+    action: 'interrupt',
+    depth: 'D1',
+    artifactRef: `outbox:${delivered2.outboxId}`,
+    now,
+  });
+
+  running.outboxDispatcher.flushDue(now + 5000);
+  assert.equal(running.ledger.needsYou.get(nyId2!), undefined);
+  assert.equal(
+    running.ledger.proactivity.telemetry.getOutcomeByArtifactRef(`outbox:${delivered2.outboxId}`),
+    'expired',
+  );
 });

@@ -7,11 +7,32 @@ import { createHash } from 'node:crypto';
 import type { Ledger } from '../platform/ledger.ts';
 import type { PluginHost } from '../plugins/host.ts';
 import { redact } from '../shared/redact.ts';
+import type { ActivationCue } from './store.ts';
 
 const STATE_JSON_MAX = 16_384;
 const DELTA_EXCERPT_MAX = 1_500;
 export const DEFAULT_OBSERVER_CADENCE_MS = 15 * 60_000;
 const MAX_BACKOFF_CADENCE_MS = 4 * 60 * 60_000;
+const MAX_INFERRED_CUES = 3;
+const LOCAL_PATH_OWNERS = new Set([
+  'apps',
+  'packages',
+  'plugins',
+  'src',
+  'docs',
+  'test',
+  'tests',
+  'scripts',
+  'dist',
+  'build',
+  'node_modules',
+  'home',
+  'tmp',
+  'var',
+  'etc',
+  'usr',
+  'opt',
+]);
 
 /** Volatile transport/telemetry keys stripped before deterministic hashing so noise never triggers false deltas. */
 const VOLATILE_KEYS = new Set([
@@ -277,6 +298,7 @@ export class ToolDiffObserver {
         if (cue.cadenceMs && cue.cadenceMs > 0) {
           minCadence = Math.min(minCadence, cue.cadenceMs);
         }
+        if (!this.hasTool(cue.toolName!)) continue;
         try {
           const res = await this.probe({
             entityUri: cue.entityUri,
@@ -299,6 +321,15 @@ export class ToolDiffObserver {
       ledger.proactivity.loops.update(loop.id, { nextEvalAt: now + nextCadence }, now);
     }
     return results;
+  }
+
+  private hasTool(toolName: string, pluginId?: string): boolean {
+    if (this.customProbes.has(toolName)) return true;
+    const plugins = this.options.plugins;
+    if (!plugins) return false;
+    return plugins
+      .tools()
+      .some((entry) => entry.tool.name === toolName && (!pluginId || entry.plugin === pluginId));
   }
 
   /**
@@ -333,4 +364,117 @@ export class ToolDiffObserver {
     }
     return await plugins.guard(found.plugin, () => plan.read());
   }
+}
+
+/**
+ * Deterministically infer bounded read-only `tool_diff` cues from natural-language follow-up or
+ * routine descriptions (e.g., `ginkolic/quokka#33`, `ginkolic/quokka PR #81`, GitHub URLs, or
+ * repository CI checks) so active `open_loop` entries automatically feed `ToolDiffObserver` and
+ * `ProactiveDecisionEngine` when the corresponding plugin is enabled.
+ */
+export function inferToolDiffCues(text: string): ActivationCue[] {
+  const sample = text.slice(0, 4000);
+  if (!sample.trim()) return [];
+
+  const cues: ActivationCue[] = [];
+  const seen = new Set<string>();
+  const addCue = (cue: ActivationCue) => {
+    if (cues.length >= MAX_INFERRED_CUES || seen.has(cue.entityUri)) return;
+    seen.add(cue.entityUri);
+    cues.push(cue);
+  };
+
+  const isLikelyRepo = (owner: string, repo: string): boolean => {
+    if (LOCAL_PATH_OWNERS.has(owner.toLowerCase())) return false;
+    if (
+      repo.endsWith('.ts') ||
+      repo.endsWith('.tsx') ||
+      repo.endsWith('.js') ||
+      repo.endsWith('.md')
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  // 1. Explicit GitHub PR/Issue URLs: https://github.com/owner/repo/pull/81 or /issues/33
+  const urlRe =
+    /https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})\/(?:pull|issues)\/(\d{1,8})\b/g;
+  for (const m of sample.matchAll(urlRe)) {
+    const owner = m[1]!;
+    const repo = m[2]!;
+    const num = Number(m[3]);
+    if (!Number.isSafeInteger(num) || num <= 0) continue;
+    const repository = `${owner}/${repo}`;
+    addCue({
+      entityUri: `github:${repository}#${num}`,
+      kind: 'tool_diff',
+      toolName: 'read_github_item',
+      args: { repository, number: num },
+      cadenceMs: DEFAULT_OBSERVER_CADENCE_MS,
+    });
+  }
+
+  // 2. Shorthand owner/repo#123
+  const hashRe =
+    /(?<![A-Za-z0-9_./-])([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})#(\d{1,8})\b/g;
+  for (const m of sample.matchAll(hashRe)) {
+    const owner = m[1]!;
+    const repo = m[2]!;
+    const num = Number(m[3]);
+    if (!isLikelyRepo(owner, repo) || !Number.isSafeInteger(num) || num <= 0) continue;
+    const repository = `${owner}/${repo}`;
+    addCue({
+      entityUri: `github:${repository}#${num}`,
+      kind: 'tool_diff',
+      toolName: 'read_github_item',
+      args: { repository, number: num },
+      cadenceMs: DEFAULT_OBSERVER_CADENCE_MS,
+    });
+  }
+
+  // 3. Natural phrasing: "owner/repo 的 PR #81" or "owner/repo Issue #33"
+  const repoRe = /(?<![A-Za-z0-9_./-])([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9_.-]{1,100})\b/g;
+  const itemAfterRepoRe =
+    /^(?:[\s的里的与和:：-]{0,8})(?:PR|Issue|pull request|拉取请求|议题)\s*#?(\d{1,8})\b/i;
+  const repoMatches: Array<{ repository: string; endIndex: number }> = [];
+  for (const m of sample.matchAll(repoRe)) {
+    const owner = m[1]!;
+    const repo = m[2]!;
+    if (!isLikelyRepo(owner, repo)) continue;
+    const repository = `${owner}/${repo}`;
+    const endIndex = (m.index ?? 0) + m[0].length;
+    repoMatches.push({ repository, endIndex });
+    const tail = sample.slice(endIndex, endIndex + 36);
+    const itemMatch = tail.match(itemAfterRepoRe);
+    if (itemMatch) {
+      const num = Number(itemMatch[1]);
+      if (Number.isSafeInteger(num) && num > 0) {
+        addCue({
+          entityUri: `github:${repository}#${num}`,
+          kind: 'tool_diff',
+          toolName: 'read_github_item',
+          args: { repository, number: num },
+          cadenceMs: DEFAULT_OBSERVER_CADENCE_MS,
+        });
+      }
+    }
+  }
+
+  // 4. Repository CI / GitHub Actions watch (when no specific PR/Issue number was matched)
+  if (cues.length === 0 && repoMatches.length > 0) {
+    const hasCiSignal = /\b(?:ci|actions|workflow|checks)\b|流水线|构建状态/i.test(sample);
+    if (hasCiSignal) {
+      const repository = repoMatches[0]!.repository;
+      addCue({
+        entityUri: `github:${repository}:runs`,
+        kind: 'tool_diff',
+        toolName: 'list_github_runs',
+        args: { repository, limit: 5 },
+        cadenceMs: DEFAULT_OBSERVER_CADENCE_MS,
+      });
+    }
+  }
+
+  return cues;
 }

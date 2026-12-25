@@ -16,7 +16,11 @@ import {
   MAX_FOLLOWUP_HORIZON_DAYS,
   parseCheckStateReply,
 } from '../src/proactivity/loops.ts';
-import { fingerprintObservation, ReadOnlyViolationError } from '../src/proactivity/observer.ts';
+import {
+  fingerprintObservation,
+  inferToolDiffCues,
+  ReadOnlyViolationError,
+} from '../src/proactivity/observer.ts';
 import { tempDir } from './helpers.ts';
 
 function makeRuntime(providerName = 'faux-loops') {
@@ -332,4 +336,182 @@ test('schedule_followup enforces 7-day horizon, max 10 active follow-ups, approv
   assert.equal(expired.length, MAX_ACTIVE_FOLLOWUPS);
   assert.equal(running.ledger.proactivity.loops.countActiveFollowups(), 0);
   assert.equal(running.ledger.routines.get(createdRoutine.id)?.enabled, false);
+});
+
+test('inferToolDiffCues extracts bounded GitHub PR/Issue/CI cues and ignores local paths', () => {
+  const fromNatural = inferToolDiffCues('下周一发版前推进 ginkolic/quokka 的 Issue #33 并确认 TTL');
+  assert.deepEqual(fromNatural, [
+    {
+      entityUri: 'github:ginkolic/quokka#33',
+      kind: 'tool_diff',
+      toolName: 'read_github_item',
+      args: { repository: 'ginkolic/quokka', number: 33 },
+      cadenceMs: 15 * 60_000,
+    },
+  ]);
+
+  const fromUrlAndHash = inferToolDiffCues(
+    '跟踪 https://github.com/ginkolic/quokka/pull/81 和 acme/api#420',
+  );
+  assert.equal(fromUrlAndHash.length, 2);
+  assert.equal(fromUrlAndHash[0]!.entityUri, 'github:ginkolic/quokka#81');
+  assert.equal(fromUrlAndHash[1]!.entityUri, 'github:acme/api#420');
+
+  const fromCi = inferToolDiffCues('帮我盯着 ginkolic/quokka 的 GitHub Actions CI 状态');
+  assert.deepEqual(fromCi, [
+    {
+      entityUri: 'github:ginkolic/quokka:runs',
+      kind: 'tool_diff',
+      toolName: 'list_github_runs',
+      args: { repository: 'ginkolic/quokka', limit: 5 },
+      cadenceMs: 15 * 60_000,
+    },
+  ]);
+
+  assert.deepEqual(inferToolDiffCues('提醒我明天检查 apps/daemon/src/index.ts 的代码'), []);
+});
+
+test('Check routines and TaskWatchReconciler automatically feed ToolDiffObserver -> EventInbox -> ProactiveDecisionEngine', async (t) => {
+  let prChecks = 'pending';
+  const mockGithubPlugin: Plugin = {
+    manifest: {
+      id: 'mockgh',
+      name: 'MockGH',
+      summary: 'Mock GitHub read tool for live producer wiring test',
+      programs: [],
+      services: ['github.com'],
+      effects: ['read-only'],
+    },
+    activate() {
+      return {
+        tools: [
+          {
+            name: 'read_github_item',
+            description: 'Read a GitHub PR or issue',
+            parameters: obj({ repository: str(), number: str() }),
+            activity: () => 'read item',
+            plan(args) {
+              return {
+                op: {
+                  tool: 'github.read_thread',
+                  effect: 'read-only',
+                  what: 'read thread',
+                  where: String(args['repository'] ?? ''),
+                  preview: '',
+                  reversible: true,
+                },
+                async read() {
+                  return { state: 'open', checks: prChecks, detail: `CI=${prChecks}` };
+                },
+              };
+            },
+          },
+        ],
+        repositories: {
+          async clone() {},
+          async inspectPullRequest() {
+            return {
+              state: 'open',
+              checks: prChecks as 'pending' | 'passed' | 'failed',
+              detail: `CI=${prChecks}`,
+            };
+          },
+        },
+      };
+    },
+  };
+
+  const running = await startDaemon({
+    stateDir: tempDir(t),
+    port: 0,
+    plugins: [mockGithubPlugin],
+    pluginsOn: ['mockgh'],
+    createBrief: false,
+    skills: { externalDirs: [] },
+  });
+  t.after(() => running.stop());
+
+  const now = Date.now() - 3_600_000;
+  // 1. Creating a check routine referencing `ginkolic/quokka#81` auto-attaches read_github_item cue!
+  const routine = running.ledger.routines.create(
+    {
+      title: '盯紧 ginkolic/quokka PR #81',
+      kind: 'check',
+      schedule: { type: 'once', at: new Date(now + 2 * 3600_000).toISOString() },
+      text: '检查 ginkolic/quokka#81 的 CI 状态',
+      quietWhenOk: true,
+    },
+    now,
+  );
+  const loop = running.ledger.proactivity.loops.getByRoutineId(routine.id)!;
+  assert.equal(loop.activationCues.length, 1);
+  assert.equal(loop.activationCues[0]!.toolName, 'read_github_item');
+  assert.equal(loop.nextEvalAt, now);
+
+  // First tick establishes baseline snapshot (0 deltas, 0 ledger rows).
+  await running.openLoopEngine.tick(now);
+  await running.inboxWorker.drain();
+  assert.equal(
+    running.ledger.proactivity.snapshots.get('github:ginkolic/quokka#81') !== undefined,
+    true,
+  );
+  assert.equal(running.ledger.proactivity.telemetry.list(10).length, 0);
+
+  // External state flips to CI failure -> next due tick emits observer_delta -> ProactiveDecisionEngine records replayable telemetry!
+  prChecks = 'failed';
+  const nextAt = running.ledger.proactivity.loops.get(loop.id)!.nextEvalAt!;
+  await running.openLoopEngine.tick(nextAt + 1000);
+  await running.inboxWorker.drain();
+
+  const rows = running.ledger.proactivity.telemetry.list(10);
+  assert.ok(rows.length >= 1, 'Live check routine cue delta must reach ProactiveDecisionEngine');
+  assert.equal(rows[0]!.entityUri, 'github:ginkolic/quokka#81');
+  assert.ok(rows[0]!.context, 'Decision must persist replayable context for spec evolution');
+
+  // 2. TaskWatchReconciler bridges open PR progress (pending -> passed) into ToolDiffObserver -> EventInbox!
+  prChecks = 'pending';
+  const task = running.ledger.tasks.create(
+    {
+      title: '修复 PR 监控',
+      goal: '完善测试',
+      runtime: 'codex',
+      repository: '/tmp/repo',
+      repoName: 'ginkolic/quokka',
+    },
+    now,
+  );
+  running.ledger.tasks.update(
+    task.id,
+    {
+      status: 'done',
+      closure: {
+        stage: 'watching',
+        headline: '已开 PR，等待 CI',
+        nextActions: [],
+        watch: {
+          kind: 'event-source',
+          summary: '等待 PR #99 检查通过',
+          url: 'https://github.com/ginkolic/quokka/pull/99',
+          updatedAt: new Date(now).toISOString(),
+        },
+        updatedAt: new Date(now).toISOString(),
+      },
+    },
+    now,
+  );
+
+  // First reconcile establishes baseline; second with `checks: passed` emits observer_delta!
+  await running.watchReconciler.reconcileNow(now + 2000);
+  await running.inboxWorker.drain();
+  const countBeforeWatchDelta = running.ledger.proactivity.telemetry.list(20).length;
+
+  prChecks = 'passed';
+  await running.watchReconciler.reconcileNow(now + 4000);
+  await running.inboxWorker.drain();
+  const afterWatchRows = running.ledger.proactivity.telemetry.list(20);
+  assert.equal(afterWatchRows.length, countBeforeWatchDelta + 1);
+  assert.equal(
+    afterWatchRows[0]!.entityUri,
+    'pr:ginkolic/quokka:https://github.com/ginkolic/quokka/pull/99',
+  );
 });
