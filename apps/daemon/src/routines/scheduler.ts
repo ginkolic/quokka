@@ -187,11 +187,7 @@ export class Scheduler {
           const expMs = Date.parse(routine.expiresAt);
           if (Number.isFinite(expMs) && expMs <= now) {
             this.postponedSlots.delete(candidate.id);
-            this.options.ledger.atomic(() => {
-              const loop = this.options.ledger.proactivity.loops.getByRoutineId(routine.id);
-              if (loop) this.options.ledger.proactivity.loops.archive(loop.id, 'expired', now);
-              this.options.ledger.routines.update(routine.id, { enabled: false }, now);
-            });
+            this.options.ledger.routines.update(routine.id, { enabled: false }, now);
             continue;
           }
         }

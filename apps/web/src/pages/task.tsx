@@ -271,7 +271,6 @@ function useTurns(
   const status = task?.status;
   const count = task?.turnCount ?? 0;
   const summary = task?.summary;
-  const updatedAt = task?.updatedAt;
   useEffect(() => {
     if (initial !== undefined) {
       setTurns(initial);
@@ -288,7 +287,7 @@ function useTurns(
     return () => {
       current = false;
     };
-  }, [id, status, count, summary, updatedAt, refreshKey, initial]);
+  }, [id, status, count, summary, refreshKey, initial]);
   return [initial ?? turns, setTurns];
 }
 

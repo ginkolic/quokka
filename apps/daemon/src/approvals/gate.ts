@@ -1046,29 +1046,6 @@ export class ApprovalGate {
           ...(defer.stillCurrent ? { stillCurrent: defer.stillCurrent } : {}),
           now,
         });
-        if (defer.loopId) {
-          const loop = this.ledger.proactivity.loops.get(defer.loopId);
-          if (loop) {
-            this.ledger.proactivity.loops.update(
-              loop.id,
-              {
-                status: 'waiting_deferred',
-                stateMemory: { ...loop.stateMemory, deferredApprovalId: id },
-              },
-              now,
-            );
-          }
-        }
-        this.ledger.proactivity.telemetry.record({
-          ...(defer.loopId ? { loopId: defer.loopId } : {}),
-          ...(defer.stillCurrent?.kind === 'entity_fingerprint'
-            ? { entityUri: defer.stillCurrent.entityUri }
-            : {}),
-          action: 'prepare',
-          depth: 'D2',
-          artifactRef: id,
-          now,
-        });
       }
       this.ledger.needsYou.put(
         {

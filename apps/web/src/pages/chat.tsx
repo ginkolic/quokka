@@ -4066,8 +4066,7 @@ export function ChatPage({
       </div>
     );
   }
-  const firstRun =
-    conversation?.runtime === undefined && conversation?.messages.length === 0 && !setupDismissed;
+  const firstRun = conversation?.messages.length === 0 && !setupDismissed;
   // Whether this is a new install shows in the settings and routines; until then neither view is
   // right yet.
   if (

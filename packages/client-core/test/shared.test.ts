@@ -2180,14 +2180,15 @@ test('resolveComposerAction switches single send/stop button across idle, replyi
     { mode: 'send', icon: 'plane', label: t('assistant.send'), disabled: false },
   );
 
-  // Generating (empty or with draft): solid square stop button, enabled, never send+interrupt.
+  // Generating + empty: solid square stop button, enabled.
   assert.deepEqual(
     resolveComposerAction({ replying: true, stopRequested: false, hasContent: false }),
     { mode: 'stop', icon: 'square', label: t('assistant.stopGenerate'), disabled: false },
   );
+  // Generating + typed draft: paper plane send button, enabled so the user can queue a follow-up.
   assert.deepEqual(
     resolveComposerAction({ replying: true, stopRequested: false, hasContent: true }),
-    { mode: 'stop', icon: 'square', label: t('assistant.stopGenerate'), disabled: false },
+    { mode: 'send', icon: 'plane', label: t('assistant.send'), disabled: false },
   );
 
   // Optimistic stop click (before server settles): immediately reverts to send mode.

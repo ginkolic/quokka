@@ -3241,7 +3241,10 @@ export interface ComposerActionState {
 /**
  * Shared state machine for the unified Send/Stop composer button across web, desktop, and mobile:
  * - Idle: paper-plane send button, disabled when empty, enabled when content is present.
- * - Generating (`replying && !stopRequested && !instructMode`): solid square stop button, always enabled.
+ * - Generating with empty input (`replying && !stopRequested && !instructMode && !hasContent`):
+ *   solid square stop button, always enabled.
+ * - Generating with typed content (`hasContent = true`): paper-plane send button so the user can
+ *   queue a follow-up message immediately without interrupting; once sent and cleared, returns to Stop.
  * - Immediately after clicking Stop (`stopRequested = true`): optimistically returns to send mode
  *   without waiting for the stop request to settle.
  */
@@ -3254,7 +3257,7 @@ export function resolveComposerAction(input: ComposerActionInput): ComposerActio
     offline = false,
     instructMode = false,
   } = input;
-  if (replying && !stopRequested && !instructMode) {
+  if (replying && !stopRequested && !instructMode && !hasContent) {
     return {
       mode: 'stop',
       icon: 'square',

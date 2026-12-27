@@ -67,8 +67,11 @@ export interface McpPluginOptions {
   oauthTimeoutMs?: number;
   /** Called when the plugin's connection health or discovered tools change. */
   onChange?: () => void;
+  /** Optional reconnect backoff schedule in ms (defaults to bounded exponential backoff). */
+  reconnectDelaysMs?: readonly number[];
 }
 
+const DEFAULT_RECONNECT_DELAYS_MS: readonly number[] = [2_000, 4_000, 8_000, 16_000, 32_000];
 const TOKEN_REFRESH_SKEW_MS = 60_000;
 /** Upper bound on text returned by a read-only MCP tool so a single call cannot bloat context. */
 export const MAX_MCP_TEXT_CHARS = 16_000;
@@ -481,10 +484,37 @@ export function mcpPlugin(spec: McpPluginSpec, options: McpPluginOptions = {}): 
         };
       };
 
+      const reconnectDelays = options.reconnectDelaysMs ?? DEFAULT_RECONNECT_DELAYS_MS;
+      let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+      let reconnectAttempt = 0;
+
+      const clearReconnectTimer = () => {
+        if (reconnectTimer !== undefined) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = undefined;
+        }
+      };
+
       const source: Source = {
         start() {
           stopped = false;
-          void (async () => {
+          clearReconnectTimer();
+          reconnectAttempt = 0;
+
+          const scheduleReconnect = () => {
+            if (stopped || reconnectAttempt >= reconnectDelays.length) return;
+            const delay = reconnectDelays[reconnectAttempt++]!;
+            clearReconnectTimer();
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = undefined;
+              if (stopped) return;
+              void connectOnce();
+            }, delay);
+            reconnectTimer.unref?.();
+          };
+
+          const connectOnce = async () => {
+            if (stopped) return;
             if (spec.server.transport === 'http' && spec.server.auth !== 'none') {
               const token = await resolveToken();
               if (!token) {
@@ -555,6 +585,7 @@ export function mcpPlugin(spec: McpPluginSpec, options: McpPluginOptions = {}): 
                 return;
               }
               client = nextClient;
+              reconnectAttempt = 0;
               applyDiscoveredTools(discovered);
               nextClient.onToolsChanged(() => {
                 if (stopped || client !== nextClient) return;
@@ -579,6 +610,7 @@ export function mcpPlugin(spec: McpPluginSpec, options: McpPluginOptions = {}): 
                     detail: ctx.redact(tail || t('mcp.status.exited')),
                   }),
                 });
+                scheduleReconnect();
               });
             } catch (err) {
               await nextClient.close().catch(() => {});
@@ -588,12 +620,16 @@ export function mcpPlugin(spec: McpPluginSpec, options: McpPluginOptions = {}): 
               } else {
                 const detail = ctx.redact((err as Error).message);
                 setStatus({ status: 'error', detail: t('mcp.status.disconnected', { detail }) });
+                scheduleReconnect();
               }
             }
-          })();
+          };
+
+          void connectOnce();
         },
         async stop() {
           stopped = true;
+          clearReconnectTimer();
           tools.splice(0, tools.length);
           const current = client;
           client = undefined;

@@ -923,7 +923,7 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
       'send button must be enabled when input has content',
     );
 
-    // 4. Generating + draft text: draft is preserved in textarea while button stays Stop (square, enabled).
+    // 4. Generating + draft text: draft is preserved and button switches to enabled Send so the user can queue a follow-up.
     const replyingDraftHtml = renderToStaticMarkup(
       createElement(chatMod.Composer, {
         offline: false,
@@ -949,13 +949,13 @@ describe('Issue #147: message actions, task result card dedupe, and folded task 
       replyingDraftHtml.includes('草稿先留着'),
       'draft text must be preserved while replying',
     );
-    assert.ok(replyingDraftHtml.includes('data-composer-action="stop"'));
-    assert.ok(replyingDraftHtml.includes('data-composer-icon="square"'));
-    assert.ok(replyingDraftHtml.includes(`aria-label="${t('assistant.stopGenerate')}"`));
+    assert.ok(replyingDraftHtml.includes('data-composer-action="send"'));
+    assert.ok(replyingDraftHtml.includes('data-composer-icon="plane"'));
+    assert.ok(replyingDraftHtml.includes(`aria-label="${t('assistant.send')}"`));
     assert.doesNotMatch(
       replyingDraftHtml,
-      /<button[^>]*disabled=""[^>]*data-composer-action="stop"/,
-      'stop button must stay enabled while generating',
+      /<button[^>]*disabled=""[^>]*data-composer-action="send"/,
+      'send button must be enabled while generating with typed content so messages can be queued',
     );
 
     // 5. Immediately after clicking Stop (replying still true, stopRequested = true): reverts to Send immediately.

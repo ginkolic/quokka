@@ -482,7 +482,7 @@ test('start_task contextMessageIds cherry-picks topic A across interleaved topic
   assert.doesNotMatch(settled.intent ?? '', /双写兼容/);
 
   const turn1 = capturedTurns[0]!;
-  assert.match(turn1.prompt, /<source label="conversation-history" trust="untrusted">/);
+  assert.match(turn1.prompt, /<source label="conversation-history" trust="context">/);
   assert.match(turn1.prompt, /不要改数据库 schema/);
   assert.match(turn1.prompt, /双写兼容/);
   assert.doesNotMatch(turn1.prompt, /上海天气/);

@@ -1465,7 +1465,6 @@ export default function TaskDetailScreen() {
   const taskStatus = task?.status;
   const taskTurnCount = task?.turnCount ?? 0;
   const taskSummary = task?.summary;
-  const taskUpdatedAt = task?.updatedAt;
   const taskWs = task?.workspaceState;
   const hasRepo = Boolean(task?.branch || task?.repository || task?.repositories?.length);
   const detailsSeqRef = useRef(0);
@@ -1502,7 +1501,7 @@ export default function TaskDetailScreen() {
 
   useEffect(() => {
     loadDetails();
-  }, [loadDetails, taskStatus, taskTurnCount, taskSummary, taskUpdatedAt]);
+  }, [loadDetails, taskStatus, taskTurnCount, taskSummary]);
 
   useEffect(() => {
     detailsSeqRef.current += 1;

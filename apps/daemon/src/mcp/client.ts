@@ -18,6 +18,7 @@ import {
   type Tool,
 } from '@earendil-works/pi-mcp';
 import { shellEnvironment } from '../platform/process.ts';
+import { redact } from '../shared/redact.ts';
 import type { McpToolAnnotations } from './effects.ts';
 
 export { isMcpInputSchemaDeclarable, normalizeMcpInputSchema };
@@ -212,8 +213,12 @@ export class McpClient {
       version: '0.1.0',
       requestTimeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     });
-    // Prevent unhandled transport errors from surfacing without crashing the daemon.
-    this.inner.onError(() => {});
+    // Log unexpected transport errors without crashing the daemon.
+    this.inner.onError((err) => {
+      if (this.closed) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[mcp:${options.transport}] transport error: ${redact(msg)}`);
+    });
   }
 
   /** Subscribe to server-pushed `notifications/tools/list_changed` events. */

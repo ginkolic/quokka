@@ -46,7 +46,6 @@ import {
 } from '../components/ui.tsx';
 import { onLinkClick, openedFrom, settingsPath, taskPath } from '../lib/router.ts';
 import { dayAndTime } from '../lib/time.ts';
-import { ProactivitySection } from './settings-proactivity.tsx';
 
 type ApiResult = { ok: true } | { ok: false; status: number; message?: string };
 const errorOf = (res: ApiResult, fallback: string = t('settings.failed')) =>
@@ -782,7 +781,6 @@ export function MemorySection({ now, settings }: { now: number; settings?: unkno
   const [togglingDream, setTogglingDream] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [adding, setAdding] = useState(false);
-  const [proactivityTick, setProactivityTick] = useState(0);
   const autoDreamId = useId();
   const addFormId = useId();
   const reqSeq = useRef(0);
@@ -829,7 +827,6 @@ export function MemorySection({ now, settings }: { now: number; settings?: unkno
     if (res.value.summary) {
       setDreamNotice(t('settings.memory.dreamDoneHint', { summary: res.value.summary }));
     }
-    setProactivityTick((n) => n + 1);
     await load();
   };
 
@@ -1053,8 +1050,6 @@ export function MemorySection({ now, settings }: { now: number; settings?: unkno
           )}
         </div>
       )}
-
-      <ProactivitySection now={now} settings={settings} refreshKey={proactivityTick} />
 
       <div className="flex flex-col gap-3">
         <h3 className="text-secondary font-semibold text-text-secondary">

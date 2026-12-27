@@ -413,11 +413,15 @@ export function fastModelSpec(ledger: Ledger, secrets: string): string | undefin
   return `${kind(fast)}:${fast.provider}/${fast.model}`;
 }
 
-/** Label of the effective background fast model (configured fast model if ready, else main assistant). */
-export function readyFastLabel(ledger: Ledger, secrets: string): string | undefined {
+/** Label of the configured background fast model, optionally falling back to main assistant. */
+export function readyFastLabel(
+  ledger: Ledger,
+  secrets: string,
+  options: { fallbackToMain?: boolean } = {},
+): string | undefined {
   const fast = fastModelSettings(ledger);
   if (fast && isModelReady(ledger, secrets, fast)) return runtimeLabel(fast);
-  return readyLabel(ledger, secrets);
+  return options.fallbackToMain ? readyLabel(ledger, secrets) : undefined;
 }
 
 /** Whether the configured model accepts image input, when known without loading providers. */
@@ -1030,57 +1034,23 @@ export async function loadRuntime(
 
 /**
  * Load the optional fast background model runtime (thinking forced off, never overwriting active
- * vision metadata). Falls back cleanly to the active assistant runtime (with thinking off) when
- * unset or unavailable.
+ * vision metadata). Returns `undefined` when unset or unavailable unless `fallbackToMain` is
+ * explicitly enabled, so silent background jobs never burn the main assistant's model/quota.
  */
 export async function loadFastRuntime(
   ledger: Ledger,
   secrets: string,
+  options: { fallbackToMain?: boolean } = {},
 ): Promise<AssistantRuntime | undefined> {
   const fast = fastModelSettings(ledger);
   if (fast) {
     const resolved = await loadRuntimeFor(ledger, secrets, fast, 'off', false);
     if (resolved) return resolved;
   }
+  if (!options.fallbackToMain) return undefined;
   const active = await loadRuntime(ledger, secrets);
   if (!active) return undefined;
   return { ...active, thinking: thinkingFor(active.model, 'off') };
-}
-
-/**
- * Load a specific saved model runtime (e.g. for the built-in sandbox worker's optional override).
- * Falls back cleanly to the active assistant runtime when unset or if the saved model is unavailable.
- */
-export async function loadSavedRuntime(
-  ledger: Ledger,
-  secrets: string,
-  modelSpec?: string,
-  thinkingOverride?: string,
-): Promise<AssistantRuntime | undefined> {
-  const spec = modelSpec?.trim();
-  if (spec) {
-    const saved = savedModels(ledger);
-    const matched =
-      saved.find((entry) => `${kind(entry)}:${entry.provider}/${entry.model}` === spec) ??
-      saved.find((entry) => `${entry.provider}/${entry.model}` === spec) ??
-      saved.find((entry) => entry.model === spec);
-    if (matched) {
-      const resolved = await loadRuntimeFor(
-        ledger,
-        secrets,
-        matched,
-        thinkingOverride ?? matched.thinking,
-        false,
-      );
-      if (resolved) return resolved;
-    }
-  }
-  const active = await loadRuntime(ledger, secrets);
-  if (!active) return undefined;
-  if (thinkingOverride) {
-    return { ...active, thinking: thinkingFor(active.model, thinkingOverride) };
-  }
-  return active;
 }
 
 export interface ConfigureAssistantOptions {

@@ -14,10 +14,29 @@ import { t } from '@quokka/strings';
 import { useEffect, useRef, useState } from 'react';
 import { formatPoliteAnnouncement, shouldAnnounceReplyDone } from '../lib/live-announce.ts';
 import { onLinkClick, PATHS, usePlace } from '../lib/router.ts';
+import { useAssistantDraft } from '../lib/use-needs-you.ts';
 import { RichText } from './rich-text.tsx';
 import { Alert, Button, fieldClass, StreamingCaret, WorkingRing } from './ui.tsx';
 
 export { canAsk };
+
+function LiveCardQuestionAnswer({ conversation }: { conversation: ConversationState | undefined }) {
+  const draft = useAssistantDraft(conversation);
+  if (draft.text) {
+    return (
+      <div aria-hidden className="min-w-0">
+        <RichText streaming>{draft.text}</RichText>
+        <StreamingCaret className="mt-1.5" />
+      </div>
+    );
+  }
+  return (
+    <p className="inline-flex items-center gap-2 text-text-muted">
+      <WorkingRing size="sm" tone="accent" />
+      {draft.status ?? conversation?.draftStatus ?? t('approval.answering')}
+    </p>
+  );
+}
 
 export function CardQuestion({
   approval,
@@ -39,7 +58,6 @@ export function CardQuestion({
   const found = thread(conversation, approval.id);
   // While the assistant answers this question, its reply streams here as it does in the chat.
   const answering = Boolean(found?.latest && conversation?.replying);
-  const streamed = answering ? conversation?.draft : undefined;
   const prevAnsweringRef = useRef(answering);
   const announceSeqRef = useRef(0);
 
@@ -128,16 +146,8 @@ export function CardQuestion({
               <p className="text-caption text-text-muted">{t('approval.answered')}</p>
               {found.answer && !answering ? (
                 <RichText>{found.answer}</RichText>
-              ) : streamed ? (
-                <div aria-hidden className="min-w-0">
-                  <RichText streaming>{streamed}</RichText>
-                  <StreamingCaret className="mt-1.5" />
-                </div>
               ) : answering ? (
-                <p className="inline-flex items-center gap-2 text-text-muted">
-                  <WorkingRing size="sm" tone="accent" />
-                  {conversation?.draftStatus ?? t('approval.answering')}
-                </p>
+                <LiveCardQuestionAnswer conversation={conversation} />
               ) : (
                 <p className="text-text-muted">{t('approval.answerFailed')}</p>
               )}

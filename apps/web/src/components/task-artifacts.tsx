@@ -791,7 +791,25 @@ export function TaskArtifactWorkbench({
     requestedPreviewsRef.current = new Set();
     setPreviewCache({});
     setPreviewModes({});
-  }, [task.id, task.turnCount, task.status, diff?.patch]);
+  }, [task.id, task.turnCount, task.status]);
+
+  useEffect(() => {
+    if (!diff?.patch) return;
+    const changed = new Set((parsedDiff?.files ?? []).map((f) => f.path));
+    if (changed.size === 0) return;
+    for (const p of changed) requestedPreviewsRef.current.delete(p);
+    setPreviewCache((prev) => {
+      let mutated = false;
+      const next = { ...prev };
+      for (const p of changed) {
+        if (p in next) {
+          delete next[p];
+          mutated = true;
+        }
+      }
+      return mutated ? next : prev;
+    });
+  }, [diff?.patch, parsedDiff]);
 
   const loadPreview = (path: string) => {
     if (requestedPreviewsRef.current.has(path)) return;

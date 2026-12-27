@@ -326,10 +326,10 @@ export function TaskReplyBlock({
 }) {
   const report = useMemo(() => splitReport(content), [content]);
   const hasSections = report.sections.length > 0;
-  // With no opening summary, the first section is the summary, so it starts open.
+  // Sections start open so conclusions are readable immediately; users can still collapse any section.
   const [openSections, setOpenSections] = useState<Record<number, boolean>>({});
   useEffect(() => setOpenSections({}), [content]);
-  const isOpen = (idx: number) => openSections[idx] ?? (!report.intro && idx === 0);
+  const isOpen = (idx: number) => openSections[idx] ?? true;
   const toggle = (idx: number) => setOpenSections((prev) => ({ ...prev, [idx]: !isOpen(idx) }));
 
   return (

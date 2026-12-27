@@ -23,7 +23,6 @@ import type {
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { ApprovalGate, Operation } from '../approvals/gate.ts';
-import { withMemoryNotes } from '../approvals/grant-memory.ts';
 import { assessAuditUndo, executeAuditUndo } from '../approvals/undo.ts';
 import {
   PROVIDERS,
@@ -308,7 +307,7 @@ export class SettingsControl {
         const cached = this.reposDir ? listCachedRepos(this.reposDir) : [];
         return cached.length > 0 ? { cachedRepos: cached } : {};
       })(),
-      grants: withMemoryNotes(this.ledger, this.gate.grants()),
+      grants: this.gate.grants(),
       askRules: this.gate.askRules(),
       devices: this.devices?.view(thisDevice) ?? { devices: [], connections: [] },
       plugins: this.plugins?.list() ?? [],

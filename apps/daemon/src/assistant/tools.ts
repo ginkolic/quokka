@@ -22,7 +22,7 @@ import {
   MAX_ACTIVE_FOLLOWUPS,
   MAX_FOLLOWUP_HORIZON_DAYS,
   MAX_FOLLOWUP_HORIZON_MS,
-} from '../proactivity/loops.ts';
+} from '../routines/state-reply.ts';
 import type { StillCurrentSpec } from '../proactivity/store.ts';
 import { UserError } from '../shared/errors.ts';
 import type { RepoTasks } from '../tasks/repo-tasks.ts';
@@ -37,6 +37,7 @@ import {
   ASSIGNMENT_TITLE_MAX,
   awaitsHandover,
   ENDED,
+  isMultiRepo,
   type TaskRecord,
 } from '../tasks/store.ts';
 import { readWorkerConfig } from '../tasks/worker.ts';
@@ -45,6 +46,7 @@ import {
   originRepoName,
   readWorkspaceFile,
   readWorkspaceImage,
+  reposDiff,
   workspaceDiff,
   type TaskAttachmentInput,
 } from '../tasks/workspace.ts';
@@ -1346,7 +1348,7 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           approvalMode: deps.gate.mode(),
           approvalPolicy: {
             globalMode: deps.gate.mode(),
-            governs: ['main-assistant', 'plugins-and-mcp', 'builtin-worker'],
+            governs: ['main-assistant', 'plugins-and-mcp'],
             externalWorkersGovernedSeparately: true,
             standingGrantsApplyToExternalWorkers: false,
             configSurface: {
@@ -1593,7 +1595,8 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       execute: async (_id, params) => {
         const p = params as { id: string; offset?: number };
         const found = task(p.id.trim());
-        if (!found.workspace || !found.baseCommit || !existsSync(found.workspace)) {
+        const multiRepo = isMultiRepo(found);
+        if (!found.workspace || !existsSync(found.workspace) || (!multiRepo && !found.baseCommit)) {
           return data(
             {
               id: found.id,
@@ -1607,7 +1610,9 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             { activity: { target: { kind: 'task', id: found.id } } },
           );
         }
-        const diff = await workspaceDiff(found.workspace, found.baseCommit);
+        const diff = multiRepo
+          ? await reposDiff(found.workspace, found.repos)
+          : await workspaceDiff(found.workspace, found.baseCommit!);
         const offset = Math.max(0, Math.trunc(p.offset ?? 0));
         const patch = diff.patch.slice(offset, offset + TASK_READ_MAX);
         const truncated = Boolean(diff.truncated) || offset + patch.length < diff.patch.length;
@@ -1748,7 +1753,8 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
                   label: 'conversation-history',
                   inlineText: selectedConversation.transcript,
                   fileName: 'conversation.md',
-                  untrusted: true,
+                  untrusted: false,
+                  truncateFrom: 'start' as const,
                 },
               ]
             : []),
@@ -2674,8 +2680,8 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
           }
           expiresAtMs = parsedExp;
         }
-        ledger.proactivity.loops.expireOverdue(now);
-        if (ledger.proactivity.loops.countActiveFollowups() >= MAX_ACTIVE_FOLLOWUPS) {
+        ledger.routines.expireOverdue(now);
+        if (ledger.routines.countActiveFollowups() >= MAX_ACTIVE_FOLLOWUPS) {
           throw new Error(t('proactivity.followup.limitReached', { max: MAX_ACTIVE_FOLLOWUPS }));
         }
         const stopCondition = p.stopCondition?.trim() ? cut(p.stopCondition, 240) : undefined;
@@ -2693,20 +2699,15 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
             scope: 'routine.create:followup',
           },
           () => {
-            ledger.atomic(() => {
-              const created = ledger.routines.create({
-                title,
-                kind: 'check',
-                schedule,
-                text: checkText,
-                quietWhenOk: true,
-                ...(stopCondition ? { stopCondition } : {}),
-                expiresAt: expiresAtMs,
-              });
-              const loop = ledger.proactivity.loops.getByRoutineId(created.id);
-              if (loop) {
-                ledger.proactivity.loops.mergeStateMemory(loop.id, { followup: true });
-              }
+            ledger.routines.create({
+              title,
+              kind: 'check',
+              schedule,
+              text: checkText,
+              quietWhenOk: true,
+              ...(stopCondition ? { stopCondition } : {}),
+              expiresAt: expiresAtMs,
+              isFollowup: true,
             });
             return { said: t('proactivity.followup.created', { title, when }) };
           },

@@ -4251,9 +4251,15 @@ export function endedWithoutResult(
   turnNum: number,
 ): boolean {
   const own = steps.filter((step) => step.turn === turnNum);
+  const lastToolIdx = own.findLastIndex((step) => step.kind === 'tool');
+  if (lastToolIdx >= 0 && own[lastToolIdx]!.status === 'failed') {
+    const repliedAfterFailure = own
+      .slice(lastToolIdx + 1)
+      .some((step) => step.kind === 'text' || step.kind === 'message');
+    if (!repliedAfterFailure) return true;
+  }
   if (own.some((step) => step.kind === 'text' || step.kind === 'message')) return false;
-  const actions = own.filter((step) => step.kind === 'tool');
-  return actions.at(-1)?.status === 'failed' || !actions.some((step) => step.status === 'done');
+  return !own.some((step) => step.kind === 'tool' && step.status === 'done');
 }
 
 /**

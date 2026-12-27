@@ -419,6 +419,51 @@ const PRIOR_TURNS_REL = '.quokka/context/prior-turns.md';
 const REFERENCE_FILE_MAX_BYTES = 512 * 1024;
 
 /**
+ * Clamp `text` to at most `maxBytes` UTF-8 bytes without splitting multi-byte code points or
+ * UTF-16 surrogate pairs. `from === 'start'` keeps the newest tail; `'end'` keeps the head.
+ */
+function clampUtf8Bytes(text: string, maxBytes: number, from: 'start' | 'end'): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  if (maxBytes <= 0) return '';
+  const buf = Buffer.from(text, 'utf8');
+  if (from === 'start') {
+    let start = Math.max(0, buf.length - maxBytes);
+    // Advance past any UTF-8 continuation bytes (10xxxxxx) so we land on a valid character boundary.
+    while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++;
+    return buf.subarray(start).toString('utf8');
+  }
+  let end = Math.min(buf.length, maxBytes);
+  // If `end` lands in the middle of a multi-byte UTF-8 sequence, walk back to its leading byte.
+  if (end < buf.length && (buf[end]! & 0xc0) === 0x80) {
+    while (end > 0 && (buf[end - 1]! & 0xc0) === 0x80) end--;
+    if (end > 0) end--;
+  }
+  return buf.subarray(0, end).toString('utf8');
+}
+
+function clampInlineText(text: string, maxChars: number, from: 'start' | 'end'): string {
+  if (text.length <= maxChars) return text;
+  if (from === 'start') {
+    let slice = text.slice(-(maxChars - 1));
+    // Avoid starting on an orphaned low surrogate.
+    if (slice.length > 0 && slice.charCodeAt(0) >= 0xdc00 && slice.charCodeAt(0) <= 0xdfff) {
+      slice = slice.slice(1);
+    }
+    return `…${slice.trimStart()}`;
+  }
+  let slice = text.slice(0, maxChars - 1);
+  // Avoid ending on an orphaned high surrogate.
+  if (
+    slice.length > 0 &&
+    slice.charCodeAt(slice.length - 1) >= 0xd800 &&
+    slice.charCodeAt(slice.length - 1) <= 0xdbff
+  ) {
+    slice = slice.slice(0, -1);
+  }
+  return `${slice.trimEnd()}…`;
+}
+
+/**
  * Stage structured reference blocks under `<workspace>/.quokka/context/` (pass-by-reference for
  * large content) and persist metadata in `.quokka/brief-references.json` for follow-up / fresh turns.
  */
@@ -444,6 +489,7 @@ export async function stageBriefReferences(
     const label = ref.label.trim() || `reference-${idx}`;
     const fullText = ref.fullText?.trim();
     const rawInline = ref.inlineText?.trim();
+    const truncateFrom = ref.truncateFrom ?? 'end';
     const shouldStageFile =
       Boolean(fullText) || (rawInline !== undefined && rawInline.length > REFERENCE_INLINE_MAX);
     let stagedPath: string | undefined;
@@ -451,22 +497,16 @@ export async function stageBriefReferences(
 
     if (shouldStageFile) {
       const content = fullText || rawInline || '';
-      const bounded =
-        Buffer.byteLength(content, 'utf8') > REFERENCE_FILE_MAX_BYTES
-          ? content.slice(-REFERENCE_FILE_MAX_BYTES)
-          : content;
+      const bounded = clampUtf8Bytes(content, REFERENCE_FILE_MAX_BYTES, truncateFrom);
       mkdirSync(absDir, { recursive: true });
       const desired = sanitizeFilename(ref.fileName) ?? `reference-${idx}.md`;
       const filename = uniqueFilename(used, desired);
       writeFileSync(join(absDir, filename), bounded, { mode: 0o600 });
       stagedPath = `${relDir}/${filename}`;
       if (inlineText === undefined) {
-        inlineText =
-          bounded.length > REFERENCE_INLINE_MAX
-            ? `${bounded.slice(0, REFERENCE_INLINE_MAX - 1).trimEnd()}…`
-            : bounded;
-      } else if (inlineText.length > REFERENCE_INLINE_MAX) {
-        inlineText = `${inlineText.slice(0, REFERENCE_INLINE_MAX - 1).trimEnd()}…`;
+        inlineText = clampInlineText(bounded, REFERENCE_INLINE_MAX, truncateFrom);
+      } else {
+        inlineText = clampInlineText(inlineText, REFERENCE_INLINE_MAX, truncateFrom);
       }
     }
 

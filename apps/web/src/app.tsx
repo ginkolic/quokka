@@ -63,7 +63,7 @@ import {
   type TopBarSlot,
 } from './lib/shell-context.ts';
 import { isSearchShortcut, isSettingsShortcut } from './lib/shell-nav.ts';
-import { useNeedsYouWithDraft } from './lib/use-needs-you.ts';
+import { DraftStoreContext, useNeedsYouWithDraft } from './lib/use-needs-you.ts';
 import { useNow } from './lib/use-now.ts';
 import { ChatPage } from './pages/chat.tsx';
 
@@ -526,214 +526,216 @@ export function App() {
   const deskVisible = isPhone && (phoneDeskOpen || dragOffset !== null);
 
   return (
-    <ShellContext.Provider value={shellValue}>
-      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-        {shellNeedsYouAnnouncement}
-      </p>
+    <DraftStoreContext.Provider value={draftStore}>
+      <ShellContext.Provider value={shellValue}>
+        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {shellNeedsYouAnnouncement}
+        </p>
 
-      <div className="relative flex h-dvh overflow-hidden bg-surface-page text-text-primary">
-        {/* Phone-width (<640px) Left Desk resting beneath the right-pushed stage (Mobile Mode C). */}
-        {deskVisible && (
-          <div
-            style={{ width: `${deskWidth}px` }}
-            className="fixed inset-y-0 left-0 z-10 flex flex-col border-r border-line bg-surface-page tablet:hidden"
-          >
-            <PhoneLeftDesk
-              open={phoneDeskOpen || dragOffset !== null}
-              state={needsYou}
-              now={now}
-              currentPlace={place}
-              onClose={() => setPhoneDeskOpen(false)}
-            />
-          </div>
-        )}
-
-        {/* Primary viewport stage (shifts right 1:1 on phone when Left Desk is dragged/opened). */}
-        <div
-          ref={stageRef}
-          onTouchStart={handleTouchStart}
-          onTouchMove={handleTouchMove}
-          onTouchEnd={handleTouchEnd}
-          onTouchCancel={handleTouchEnd}
-          style={
-            isPhone && currentDeskOffset > 0
-              ? { transform: `translate3d(${currentDeskOffset}px, 0, 0)` }
-              : undefined
-          }
-          className={
-            'relative z-20 flex min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-page ' +
-            (dragOffset === null
-              ? 'transition-transform duration-200 motion-reduce:transition-none'
-              : '')
-          }
-        >
-          {/* Click-outside scrim over the right-pushed Conversation when Phone Left Desk is open. */}
-          {isPhone && phoneDeskOpen && dragOffset === null && (
-            <button
-              type="button"
-              aria-label={t('shell.hub.closeDesk')}
-              onClick={() => setPhoneDeskOpen(false)}
-              className="absolute inset-0 z-50 cursor-pointer bg-overlay-scrim tablet:hidden"
-            />
+        <div className="relative flex h-dvh overflow-hidden bg-surface-page text-text-primary">
+          {/* Phone-width (<640px) Left Desk resting beneath the right-pushed stage (Mobile Mode C). */}
+          {deskVisible && (
+            <div
+              style={{ width: `${deskWidth}px` }}
+              className="fixed inset-y-0 left-0 z-10 flex flex-col border-r border-line bg-surface-page tablet:hidden"
+            >
+              <PhoneLeftDesk
+                open={phoneDeskOpen || dragOffset !== null}
+                state={needsYou}
+                now={now}
+                currentPlace={place}
+                onClose={() => setPhoneDeskOpen(false)}
+              />
+            </div>
           )}
 
+          {/* Primary viewport stage (shifts right 1:1 on phone when Left Desk is dragged/opened). */}
           <div
-            aria-hidden={(isPhone && phoneDeskOpen) || undefined}
-            inert={(isPhone && phoneDeskOpen) || undefined}
-            className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+            ref={stageRef}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+            onTouchCancel={handleTouchEnd}
+            style={
+              isPhone && currentDeskOffset > 0
+                ? { transform: `translate3d(${currentDeskOffset}px, 0, 0)` }
+                : undefined
+            }
+            className={
+              'relative z-20 flex min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-page ' +
+              (dragOffset === null
+                ? 'transition-transform duration-200 motion-reduce:transition-none'
+                : '')
+            }
           >
-            <QuokkaTopBar
-              route={route}
-              state={needsYou}
-              now={now}
-              titleBar={titleBar}
-              reserveWindowControls={isWinOverlay && !showPanel}
-              activeTaskId={activeTaskId}
-              topBar={activeTopBar}
-              hubMode={hubMode}
-              onHubModeChange={setHubMode}
-              onOpenPhoneDesk={() => setPhoneDeskOpen(true)}
-              needsYouBadge={<NeedsYouCount count={count} />}
-            />
+            {/* Click-outside scrim over the right-pushed Conversation when Phone Left Desk is open. */}
+            {isPhone && phoneDeskOpen && dragOffset === null && (
+              <button
+                type="button"
+                aria-label={t('shell.hub.closeDesk')}
+                onClick={() => setPhoneDeskOpen(false)}
+                className="absolute inset-0 z-50 cursor-pointer bg-overlay-scrim tablet:hidden"
+              />
+            )}
 
-            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              {chatMounted && (
-                <div
-                  aria-hidden={place !== 'chat' || undefined}
-                  inert={place !== 'chat' || undefined}
-                  className={
-                    place === 'chat'
-                      ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
-                      : 'qk-keep-alive-hidden min-h-0 min-w-0 flex-col overflow-hidden'
-                  }
-                >
-                  <ChatPage state={needsYou} draftStore={draftStore} active={place === 'chat'} />
-                </div>
-              )}
-              {place !== 'chat' &&
-                (route.taskId ? (
-                  <TaskPage id={route.taskId} state={needsYou} wide={wideDetail} inShell />
-                ) : (
+            <div
+              aria-hidden={(isPhone && phoneDeskOpen) || undefined}
+              inert={(isPhone && phoneDeskOpen) || undefined}
+              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+            >
+              <QuokkaTopBar
+                route={route}
+                state={needsYou}
+                now={now}
+                titleBar={titleBar}
+                reserveWindowControls={isWinOverlay && !showPanel}
+                activeTaskId={activeTaskId}
+                topBar={activeTopBar}
+                hubMode={hubMode}
+                onHubModeChange={setHubMode}
+                onOpenPhoneDesk={() => setPhoneDeskOpen(true)}
+                needsYouBadge={<NeedsYouCount count={count} />}
+              />
+
+              <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                {chatMounted && (
                   <div
-                    ref={scrollRef}
-                    onScroll={(event) => {
-                      const top = event.currentTarget.scrollTop;
-                      saveScrollPosition(activeEntryIdRef.current, top);
-                      const next = top > 4;
-                      setPageScrolled((prev) => (prev === next ? prev : next));
-                    }}
+                    aria-hidden={place !== 'chat' || undefined}
+                    inert={place !== 'chat' || undefined}
                     className={
-                      'qk-gutter relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto ' +
-                      (place === 'today' ? 'bg-surface-grouped tablet:bg-surface-page' : '')
+                      place === 'chat'
+                        ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+                        : 'qk-keep-alive-hidden min-h-0 min-w-0 flex-col overflow-hidden'
                     }
                   >
-                    <main
-                      className={`mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:px-8 tablet:pt-6 tablet:pb-8 ${widthOf(place, route.taskId)}`}
-                    >
-                      {place === 'today' ? (
-                        <TodayPage state={needsYou} />
-                      ) : route.routineId && route.runId ? (
-                        <ReportPage
-                          routineId={route.routineId}
-                          runId={route.runId}
-                          state={needsYou}
-                          inShell
-                        />
-                      ) : place === 'routines' ? (
-                        <RoutinesPage state={needsYou} />
-                      ) : (
-                        <SettingsPage
-                          state={needsYou}
-                          section={route.settingsSection ?? 'assistant'}
-                        />
-                      )}
-                    </main>
+                    <ChatPage state={needsYou} draftStore={draftStore} active={place === 'chat'} />
                   </div>
-                ))}
-            </div>
-          </div>
-
-          {showPanel && panel && (
-            <aside
-              aria-label={t(panel.kind === 'task' ? 'detail.panelLabel' : 'detail.reportLabel')}
-              className="hidden h-full w-105 shrink-0 flex-col overflow-hidden border-l border-line bg-surface-page transition-[width,opacity] duration-200 motion-reduce:transition-none min-[1280px]:flex"
-            >
-              <div
-                className={
-                  'z-10 flex h-13 shrink-0 items-center justify-between gap-2 border-b bg-surface-page pr-2 pl-4 transition-colors ' +
-                  (panelHeader?.scrolled ? 'border-line ' : 'border-transparent ') +
-                  (titleBar && titleBar !== 'native' ? 'qk-drag ' : '') +
-                  (isWinOverlay ? 'pr-40' : '')
-                }
-              >
-                <div className="qk-no-drag flex min-w-0 flex-1 items-center">
-                  {panelHeader?.title && (
-                    <div className="qk-enter flex min-w-0 flex-1 items-center">
-                      {panelHeader.title}
+                )}
+                {place !== 'chat' &&
+                  (route.taskId ? (
+                    <TaskPage id={route.taskId} state={needsYou} wide={wideDetail} inShell />
+                  ) : (
+                    <div
+                      ref={scrollRef}
+                      onScroll={(event) => {
+                        const top = event.currentTarget.scrollTop;
+                        saveScrollPosition(activeEntryIdRef.current, top);
+                        const next = top > 4;
+                        setPageScrolled((prev) => (prev === next ? prev : next));
+                      }}
+                      className={
+                        'qk-gutter relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto ' +
+                        (place === 'today' ? 'bg-surface-grouped tablet:bg-surface-page' : '')
+                      }
+                    >
+                      <main
+                        className={`mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:px-8 tablet:pt-6 tablet:pb-8 ${widthOf(place, route.taskId)}`}
+                      >
+                        {place === 'today' ? (
+                          <TodayPage state={needsYou} />
+                        ) : route.routineId && route.runId ? (
+                          <ReportPage
+                            routineId={route.routineId}
+                            runId={route.runId}
+                            state={needsYou}
+                            inShell
+                          />
+                        ) : place === 'routines' ? (
+                          <RoutinesPage state={needsYou} />
+                        ) : (
+                          <SettingsPage
+                            state={needsYou}
+                            section={route.settingsSection ?? 'assistant'}
+                          />
+                        )}
+                      </main>
                     </div>
+                  ))}
+              </div>
+            </div>
+
+            {showPanel && panel && (
+              <aside
+                aria-label={t(panel.kind === 'task' ? 'detail.panelLabel' : 'detail.reportLabel')}
+                className="hidden h-full w-105 shrink-0 flex-col overflow-hidden border-l border-line bg-surface-page transition-[width,opacity] duration-200 motion-reduce:transition-none min-[1280px]:flex"
+              >
+                <div
+                  className={
+                    'z-10 flex h-13 shrink-0 items-center justify-between gap-2 border-b bg-surface-page pr-2 pl-4 transition-colors ' +
+                    (panelHeader?.scrolled ? 'border-line ' : 'border-transparent ') +
+                    (titleBar && titleBar !== 'native' ? 'qk-drag ' : '') +
+                    (isWinOverlay ? 'pr-40' : '')
+                  }
+                >
+                  <div className="qk-no-drag flex min-w-0 flex-1 items-center">
+                    {panelHeader?.title && (
+                      <div className="qk-enter flex min-w-0 flex-1 items-center">
+                        {panelHeader.title}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <a
+                      href={panelPath}
+                      onClick={expandPanelToFullPage}
+                      aria-label={t('detail.openFull')}
+                      title={t('detail.openFull')}
+                      className="qk-no-drag flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                    >
+                      <ArrowsOutSimple aria-hidden size={18} />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={closeTaskPanel}
+                      aria-label={t('detail.close')}
+                      title={t('detail.close')}
+                      className="qk-no-drag flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                    >
+                      <X aria-hidden size={18} />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                  {panel.kind === 'task' ? (
+                    <TaskPage
+                      id={panel.taskId}
+                      state={needsYou}
+                      embedded
+                      onPanelHeaderChange={setPanelHeader}
+                    />
+                  ) : (
+                    <ReportPanel
+                      routineId={panel.routineId}
+                      runId={panel.runId}
+                      state={needsYou}
+                      from={place}
+                      onRunChange={(runId) => {
+                        const currentUrl =
+                          window.location.pathname + window.location.search + window.location.hash;
+                        replaceTo(
+                          withDetailPanel(currentUrl, {
+                            kind: 'report',
+                            routineId: panel.routineId,
+                            runId,
+                          }),
+                        );
+                      }}
+                      onPanelHeaderChange={setPanelHeader}
+                    />
                   )}
                 </div>
-                <div className="flex shrink-0 items-center gap-0.5">
-                  <a
-                    href={panelPath}
-                    onClick={expandPanelToFullPage}
-                    aria-label={t('detail.openFull')}
-                    title={t('detail.openFull')}
-                    className="qk-no-drag flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-                  >
-                    <ArrowsOutSimple aria-hidden size={18} />
-                  </a>
-                  <button
-                    type="button"
-                    onClick={closeTaskPanel}
-                    aria-label={t('detail.close')}
-                    title={t('detail.close')}
-                    className="qk-no-drag flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-                  >
-                    <X aria-hidden size={18} />
-                  </button>
-                </div>
-              </div>
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {panel.kind === 'task' ? (
-                  <TaskPage
-                    id={panel.taskId}
-                    state={needsYou}
-                    embedded
-                    onPanelHeaderChange={setPanelHeader}
-                  />
-                ) : (
-                  <ReportPanel
-                    routineId={panel.routineId}
-                    runId={panel.runId}
-                    state={needsYou}
-                    from={place}
-                    onRunChange={(runId) => {
-                      const currentUrl =
-                        window.location.pathname + window.location.search + window.location.hash;
-                      replaceTo(
-                        withDetailPanel(currentUrl, {
-                          kind: 'report',
-                          routineId: panel.routineId,
-                          runId,
-                        }),
-                      );
-                    }}
-                    onPanelHeaderChange={setPanelHeader}
-                  />
-                )}
-              </div>
-            </aside>
-          )}
-        </div>
+              </aside>
+            )}
+          </div>
 
-        {/* Desktop (>=1024px) single quiet bottom-left Settings entry (DESIGN 2). */}
-        <BottomLeftSettingsButton
-          visible={place === 'chat' || place === 'today'}
-          dimmed={composerFocused}
-          from={place}
-        />
-      </div>
-    </ShellContext.Provider>
+          {/* Desktop (>=1024px) single quiet bottom-left Settings entry (DESIGN 2). */}
+          <BottomLeftSettingsButton
+            visible={place === 'chat' || place === 'today'}
+            dimmed={composerFocused}
+            from={place}
+          />
+        </div>
+      </ShellContext.Provider>
+    </DraftStoreContext.Provider>
   );
 }
