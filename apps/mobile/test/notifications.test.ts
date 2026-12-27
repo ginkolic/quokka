@@ -427,3 +427,35 @@ test('a reminder is pushed each time it is due and is held at night like the res
   const missed = { ...reminder('2026-12-01T04:00:00Z'), id: 'routine:r-once', url: '/routines' };
   assert.equal(added(missed, day).deliverNow.length, 0);
 });
+
+test('an urgent finding is pushed once and waits out quiet hours', () => {
+  const scheduler = new MobilePushScheduler({ quietHoursEnabled: true });
+  scheduler.hydrate([], []);
+  const added = (id: string, now: Date, notify = true) =>
+    scheduler.applyEvent(
+      {
+        seq: 1,
+        at: '',
+        data: {
+          type: 'needs-you.added',
+          item: {
+            id,
+            kind: 'event',
+            source: 'proactivity',
+            title: 'PR #88 的 CI 失败',
+            why: '你在盯这个 PR',
+            createdAt: '2026-12-01T02:00:00Z',
+            ...(notify ? { notify } : {}),
+          },
+        },
+      },
+      now,
+    );
+  const day = localTime(2026, 12, 1, 10, 0);
+  const [sent] = added('a', day).deliverNow;
+  assert.equal(sent?.title, t('notify.findingTitle', { what: 'PR #88 的 CI 失败' }));
+  assert.deepEqual(sent?.route, mobileDecisionRoute());
+  assert.equal(added('a', day).deliverNow.length, 0);
+  assert.equal(added('b', day, false).deliverNow.length, 0);
+  assert.equal(added('c', localTime(2026, 12, 1, 23, 0)).deferred.length, 1);
+});

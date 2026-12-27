@@ -2,7 +2,7 @@
 // Runs directly in the Electron main process so items that need a decision still notify the user
 // even when the main window is hidden in the system tray (DESIGN 1.1, 1.2, 2; README §4.4 #7, §5.9).
 // Notifications only inform and open the app at the target item — never offer approve or deny.
-import { isConversationApproval, isReminderItem } from '@quokka/client-core';
+import { isConversationApproval, isReminderItem, isUrgentFindingItem } from '@quokka/client-core';
 import type { Approval, Event, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 
@@ -14,7 +14,7 @@ export interface DesktopNotificationAction {
 
 export interface DesktopNotificationPayload {
   id: string;
-  kind: 'approval' | 'question' | 'reminder';
+  kind: 'approval' | 'question' | 'reminder' | 'finding';
   title: string;
   body: string;
   route: string;
@@ -40,7 +40,8 @@ const reminderKey = (item: NeedsYouItem): string => `ny:${item.id}@${item.create
 
 /**
  * Items that require the user's decision (approvals and questions) trigger system notifications,
- * and so do reminders, which the user asked for. Routine reports, passive event feeds (`event`),
+ * and so do reminders, which the user asked for, and urgent findings in what they asked to watch
+ * (see `isUrgentFindingItem`). Routine reports, passive event feeds (`event`),
  * and finished or failed tasks are intentionally silent by default (README §4.4 #7).
  */
 export function isDecisionNeedsYouItem(
@@ -173,6 +174,10 @@ export class NotificationTracker {
           this.emitReminder(item);
           return;
         }
+        if (isUrgentFindingItem(item)) {
+          this.emitFinding(item);
+          return;
+        }
         if (alreadyKnown || !isDecisionNeedsYouItem(item)) return;
         if (item.kind === 'approval') {
           if (!item.approvalId) return;
@@ -237,6 +242,20 @@ export class NotificationTracker {
       id: key,
       kind: 'reminder',
       title: t('notify.reminderTitle', { what: item.title }),
+      body: item.why.trim(),
+      route: '/today',
+      actions: [{ kind: 'open', label: t('notify.actionOpen') }],
+    });
+  }
+
+  private emitFinding(item: NeedsYouItem): void {
+    const key = `ny:${item.id}`;
+    if (this.notified.has(key)) return;
+    this.notified.add(key);
+    this.callbacks.onNotify({
+      id: key,
+      kind: 'finding',
+      title: t('notify.findingTitle', { what: item.title }),
       body: item.why.trim(),
       route: '/today',
       actions: [{ kind: 'open', label: t('notify.actionOpen') }],

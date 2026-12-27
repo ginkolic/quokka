@@ -57,7 +57,10 @@ export const SPEC_BOUNDS: Record<SpecNumericField, NumericBound> = {
 
 export const TRIAGE_GUIDANCE_MAX = 300;
 
-/** Default conservative proactive policy (v1). Matches M2 built-in defaults exactly. */
+/**
+ * Default conservative proactive policy (v1). With no history yet a high-severity change is worth
+ * 0.19, so the threshold lets it through; one dismissal brings it to 0.11, below it.
+ */
 export const DEFAULT_PROACTIVE_SPEC: Readonly<TypedProactiveSpec> = Object.freeze({
   focusWindowMs: 3 * 60_000,
   waitBaseMs: 5 * 60_000,
@@ -66,7 +69,7 @@ export const DEFAULT_PROACTIVE_SPEC: Readonly<TypedProactiveSpec> = Object.freez
   maxDailyInterrupts: 6,
   maxDailyPreps: 4,
   maxDailyInquiries: 4,
-  interruptUtilityThreshold: 0.2,
+  interruptUtilityThreshold: 0.15,
   prepMinPAct: 0.35,
   inquireMinPAct: 0.3,
   digestMinPAct: 0.3,

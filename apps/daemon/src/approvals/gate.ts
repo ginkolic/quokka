@@ -133,6 +133,12 @@ export interface Operation {
    * memory writes). Unlike `nativeApproval`, Auto mode's approval model still evaluates the request.
    */
   noStandingGrant?: boolean;
+  /**
+   * True when the user asked for exactly this in the message being answered and nothing from
+   * outside was read since, so asking again would only repeat them (PRODUCT 3.4). Counts only for a
+   * local write that can be undone while someone is watching; block and ask rules still apply.
+   */
+  userRequested?: boolean;
   /** Optional explicit undo handler spec for reversible auto-allowed operations. */
   undo?: AuditUndoSpec;
   /**
@@ -816,6 +822,18 @@ export class ApprovalGate {
       if (askRule) {
         matchedAskRule = true;
       } else {
+        if (
+          op.userRequested &&
+          op.effect === 'local-write' &&
+          op.reversible &&
+          op.readOutside === false &&
+          options.watched
+        )
+          return {
+            run: true,
+            auditId: record('allowed', 'request', { reasonCode: 'auto_allowed_user_request' }),
+            decidedBy: 'request',
+          };
         if (!isProposal) {
           const insideWorkspace =
             op.boundary === 'inside' && (op.effect === 'read-only' || op.effect === 'local-write');

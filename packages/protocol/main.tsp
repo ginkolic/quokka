@@ -545,6 +545,9 @@ model NeedsYouItem {
   repository?: string;
 
   action?: NeedsYouAction;
+
+  /** Something Quokka found that cannot wait for the user to look: it sends a system notification. */
+  notify?: boolean;
 }
 
 enum NeedsYouBatchAction {
@@ -581,6 +584,7 @@ enum ApprovalReasonCode {
   autoAllowedGrant: "auto_allowed_grant",
   autoAllowedFullAccess: "auto_allowed_full_access",
   autoAllowedJudge: "auto_allowed_judge",
+  autoAllowedUserRequest: "auto_allowed_user_request",
   autoAllowedWorkerAutonomous: "auto_allowed_worker_autonomous",
   confirmFloorPush: "confirm_floor_push",
   confirmFloorPublic: "confirm_floor_public",
@@ -1853,7 +1857,7 @@ model AuditEntry {
   what: string;
   target?: string;
   decision: AuditDecision;
-  /** user, approval-model, grant, mode, rule or timeout. */
+  /** user, approval-model, grant, mode, request, rule or timeout. */
   decidedBy: string;
   /** Categorized reason why an auto-allowed step went ahead without asking. */
   allowReason?: AuditAllowReason;

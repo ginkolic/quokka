@@ -2,7 +2,7 @@
 // Push transport (APNs / FCM) is not built yet (PRODUCT §9, README §6.2.6); this module defines
 // the decisions-and-reminders filter, quiet-hours ("夜里先攒着", 22:00–08:00) batching queue, lock-screen
 // copy formatting, and open-only routing contract so delivery plugs straight into these rules.
-import { isReminderItem } from '@quokka/client-core';
+import { isReminderItem, isUrgentFindingItem } from '@quokka/client-core';
 import type { Approval, Event, NeedsYouItem } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 
@@ -35,7 +35,7 @@ export type MobileDecisionRoute =
 
 export interface MobilePushPayload {
   id: string;
-  kind: 'approval' | 'question' | 'reminder';
+  kind: 'approval' | 'question' | 'reminder' | 'finding';
   title: string;
   body: string;
   route: MobileDecisionRoute;
@@ -62,8 +62,9 @@ const reminderKey = (item: NeedsYouItem): string => `ny:${item.id}@${item.create
 
 /**
  * Items that require the user's decision (approvals and questions) are pushed to the phone, and so
- * are reminders, which the user asked for (see `isReminderItem`). Routine reports, passive event feeds (`event`), and finished or failed tasks are
- * never pushed by default (README §4.4 #7, PhoneNotify).
+ * are reminders, which the user asked for (see `isReminderItem`), and urgent findings in what they
+ * asked to watch (see `isUrgentFindingItem`). Routine reports, passive event feeds (`event`), and
+ * finished or failed tasks are never pushed by default (README §4.4 #7, PhoneNotify).
  */
 export function isPushableDecisionItem(
   item: NeedsYouItem,
@@ -194,6 +195,7 @@ export class MobilePushScheduler {
         const alreadyKnown = this.items.has(item.id);
         this.items.set(item.id, item);
         if (isReminderItem(item)) return this.dispatchReminder(item, now);
+        if (isUrgentFindingItem(item)) return this.dispatchFinding(item, now);
         if (alreadyKnown || !isPushableDecisionItem(item)) {
           return { deliverNow: [], deferred: [] };
         }
@@ -275,6 +277,24 @@ export class MobilePushScheduler {
         id: key,
         kind: 'reminder',
         title: t('notify.reminderTitle', { what: item.title }),
+        body: item.why.trim(),
+        route: mobileDecisionRoute(),
+        actions: [{ kind: 'open', label: t('notify.actionOpen') }],
+        createdAt: item.createdAt,
+      },
+      now,
+    );
+  }
+
+  private dispatchFinding(item: NeedsYouItem, now: Date): MobilePushStepResult {
+    const key = `ny:${item.id}`;
+    if (this.notified.has(key)) return { deliverNow: [], deferred: [] };
+    this.notified.add(key);
+    return this.enqueueOrDeliver(
+      {
+        id: key,
+        kind: 'finding',
+        title: t('notify.findingTitle', { what: item.title }),
         body: item.why.trim(),
         route: mobileDecisionRoute(),
         actions: [{ kind: 'open', label: t('notify.actionOpen') }],

@@ -388,6 +388,16 @@ export class ProactiveDecisionEngine {
         : (snapshot?.stateJson ?? '');
 
     if (!entityUri && !nextStateExcerpt) return undefined;
+    // What a wait put off is over once the state moved on: the newer change has its own event.
+    if (
+      event.kind === 'timer_due' &&
+      waitCount > 0 &&
+      snapshot &&
+      changeHash &&
+      snapshot.fingerprint !== changeHash
+    ) {
+      return undefined;
+    }
 
     // 1. CaMeL Quarantined Fact Extraction (zero tools, untrusted payload structurally isolated).
     const facts = await this.options.reader.extractDeltaFacts({
@@ -417,7 +427,11 @@ export class ProactiveDecisionEngine {
       now - 30 * DAY_MS,
     );
     const recentEntityDeltas10m = entityUri
-      ? ledger.proactivity.telemetry.countRecentForEntity(entityUri, now - BURST_WINDOW_MS)
+      ? ledger.proactivity.telemetry.countRecentForEntity(
+          entityUri,
+          now - BURST_WINDOW_MS,
+          changeHash,
+        )
       : 0;
     const interruptsToday = ledger.proactivity.telemetry.countActionsSince(
       'interrupt',
