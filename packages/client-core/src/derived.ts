@@ -1541,11 +1541,15 @@ export function reportAbout(routine: Pick<Routine, 'id' | 'title'>, runId: strin
 }
 
 /**
- * A reminder whose time has come. Along with decisions it is the only thing that sends a system
- * notification (PRODUCT 3.3); a check that was missed only waits in Needs you.
+ * A reminder whose time has come. Along with decisions and urgent findings it is the only thing
+ * that sends a system notification (PRODUCT 3.3); a check that was missed only waits in Needs you.
  */
 export const isReminderItem = (item: NeedsYouItem): boolean =>
   item.source === 'routine' && item.kind === 'event' && item.url === '/assistant';
+
+/** Something Quokka was watching that changed and should not wait (PRODUCT 3.3). */
+export const isUrgentFindingItem = (item: NeedsYouItem): boolean =>
+  item.kind === 'event' && item.notify === true;
 
 export type RoutineWithReport = Routine & { report: NonNullable<Routine['report']> };
 

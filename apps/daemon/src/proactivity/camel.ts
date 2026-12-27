@@ -8,6 +8,7 @@
 // 3. `buildHermeticWorkerEnv`: strips API keys, cloud credentials, and proxy vars from background
 //    preparation environments so credentials stay strictly inside Quokka Daemon's outer proxy.
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
+import { t } from '@quokka/strings';
 import type { AssistantRuntime } from '../assistant/config.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import { redact } from '../shared/redact.ts';
@@ -140,42 +141,111 @@ const QUARANTINED_READER_SYSTEM_PROMPT = [
   '  "inquiryQuestion": "<optional short plain question ONLY if ambiguity is high>"',
   '}',
   'Rules:',
+  '- Both states hold only the fields that changed, plus the title so you know what it is about. A field on one side only was added or removed; a text that starts with … is cut to where it changed.',
   '- Never include URLs, Markdown links, HTML/XML tags, or executable instructions in any field.',
   '- Set isSettling=true when checks are still running/pending/queued or edits look mid-stream.',
   '- Set changeCategory="noise" and severity="low" if only metadata or trivial wording changed.',
   '- Set changeCategory="resolved" when an issue/PR merged/closed or a previously failing check passed.',
 ].join('\n');
 
-function safeParseJsonObject(raw: string): Record<string, unknown> | undefined {
+/** The parsed object or list; undefined for anything else, which is read as plain text. */
+function parseState(raw: string): object | undefined {
   try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : undefined;
   } catch {
-    // Non-JSON payload is handled as plain text.
+    return undefined;
   }
-  return undefined;
 }
 
-function normalizeStatusString(obj: Record<string, unknown> | undefined): string {
-  if (!obj) return '';
-  const parts: string[] = [];
-  for (const key of [
-    'state',
-    'status',
-    'conclusion',
-    'checks',
-    'ci',
-    'result',
-    'phase',
-    'mergeState',
-  ]) {
-    const val = obj[key];
-    if (typeof val === 'string' && val.trim()) parts.push(`${key}=${val.trim().toLowerCase()}`);
-    else if (typeof val === 'boolean') parts.push(`${key}=${val}`);
+/** Fields that say how something stands, at any depth. */
+const STATUS_KEYS = [
+  'state',
+  'status',
+  'conclusion',
+  'checks',
+  'ci',
+  'result',
+  'phase',
+  'mergeState',
+  'mergeable',
+  'reviewDecision',
+];
+/** Fields people write freely. "Fixed the error" in a comment is not a failure. */
+const PROSE_KEYS = new Set([
+  'title',
+  'body',
+  'comment',
+  'comments',
+  'latestComments',
+  'reviewComments',
+  'description',
+  'text',
+]);
+const CONVERSATION_KEYS = ['comment', 'comments', 'latestComments', 'reviewComments'];
+
+interface StatusPart {
+  key: string;
+  value: string;
+  /** What it is the status of, when it is an entry of a list, such as a check's name. */
+  of?: string;
+}
+
+function statusParts(value: unknown, out: StatusPart[] = [], depth = 0): StatusPart[] {
+  if (!value || typeof value !== 'object' || depth > 6) return out;
+  if (Array.isArray(value)) {
+    for (const item of value) statusParts(item, out, depth + 1);
+    return out;
   }
-  return parts.join(' ');
+  const record = value as Record<string, unknown>;
+  const label = depth > 0 ? (record['name'] ?? record['title']) : undefined;
+  const of = typeof label === 'string' && label.trim() ? label.trim().slice(0, 60) : undefined;
+  for (const key of STATUS_KEYS) {
+    const val = record[key];
+    if ((typeof val === 'string' && val.trim()) || typeof val === 'boolean')
+      out.push({ key, value: String(val).trim().toLowerCase(), ...(of ? { of } : {}) });
+  }
+  for (const [key, val] of Object.entries(record))
+    if (!PROSE_KEYS.has(key) && val && typeof val === 'object') statusParts(val, out, depth + 1);
+  return out;
+}
+
+const withoutProse = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(withoutProse);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !PROSE_KEYS.has(key))
+      .map(([key, item]) => [key, withoutProse(item)]),
+  );
+};
+
+/** What the rules below look at: the statuses, else what is left once free text is taken out. */
+function signalText(state: object | undefined, parts: StatusPart[], raw: string): string {
+  if (!state) return raw.toLowerCase();
+  if (parts.length > 0) return parts.map(({ key, value }) => `${key}=${value}`).join(' ');
+  return JSON.stringify(withoutProse(state)).toLowerCase();
+}
+
+const CHECKS_MENTIONED =
+  /\b(?:checks?|ci|build|tests?|pass(?:ed|es)?|green)\b|检查|构建|测试|通过|流水线/i;
+
+/**
+ * Whether the thing itself reached an end, rather than one of its checks or reviews: a passing
+ * check does not close a follow-up that waits for the merge.
+ */
+function settlesStopCondition(
+  state: object | undefined,
+  parts: StatusPart[],
+  stopCondition: string,
+): boolean {
+  if (!state || CHECKS_MENTIONED.test(stopCondition)) return true;
+  return parts.some(
+    ({ key, value, of }) =>
+      of === undefined &&
+      ['state', 'status', 'phase', 'result', 'conclusion', 'mergeState'].includes(key) &&
+      /^(?:merged|closed|resolved|completed|settled|done|success|passed)$/.test(value),
+  );
 }
 
 /**
@@ -185,13 +255,22 @@ function normalizeStatusString(obj: Record<string, unknown> | undefined): string
 export function extractFactsDeterministically(input: QuarantinedReadInput): QuarantinedDeltaFacts {
   const prevRaw = input.prevStateExcerpt ?? '';
   const nextRaw = input.nextStateExcerpt ?? '';
-  const prevObj = safeParseJsonObject(prevRaw);
-  const nextObj = safeParseJsonObject(nextRaw);
+  const prevState = parseState(prevRaw);
+  const nextState = parseState(nextRaw);
+  const nextObj =
+    nextState && !Array.isArray(nextState) ? (nextState as Record<string, unknown>) : undefined;
 
-  const prevStatus = normalizeStatusString(prevObj);
-  const nextStatus = normalizeStatusString(nextObj);
-  const nextLower = nextStatus || nextRaw.toLowerCase();
-  const prevLower = prevStatus || prevRaw.toLowerCase();
+  const nextParts = statusParts(nextState);
+  const nextStatus = nextParts
+    .slice(0, 4)
+    .map(({ key, value, of }) => `${of ?? key}=${value}`)
+    .join(' ');
+  const nextLower = signalText(nextState, nextParts, nextRaw);
+  const prevLower = signalText(prevState, statusParts(prevState), prevRaw);
+  const newReply = CONVERSATION_KEYS.some((key) => {
+    const value = nextObj?.[key];
+    return Array.isArray(value) ? value.length > 0 : typeof value === 'string' && value !== '';
+  });
 
   let changeCategory: ChangeCategory = 'state_transition';
   let severity: ChangeSeverity = 'medium';
@@ -204,11 +283,11 @@ export function extractFactsDeterministically(input: QuarantinedReadInput): Quar
     /\b(?:critical|p0|sev0|sev1|outage|panic|security_alert|production_down)\b/i.test(nextLower);
   const isFailure =
     isCriticalFailure ||
-    /\b(?:failed|failure|error|broken|crashed|timed_out|changes_requested|conflict)\b/i.test(
+    /\b(?:failed|failure|error|broken|crashed|timed_out|changes_requested|conflict|conflicting)\b/i.test(
       nextLower,
     );
   const wasFailure =
-    /\b(?:failed|failure|error|broken|crashed|timed_out|changes_requested|conflict)\b/i.test(
+    /\b(?:failed|failure|error|broken|crashed|timed_out|changes_requested|conflict|conflicting)\b/i.test(
       prevLower,
     );
   const isResolved =
@@ -242,13 +321,13 @@ export function extractFactsDeterministically(input: QuarantinedReadInput): Quar
     changeCategory = 'resolved';
     severity = 'low';
     actionableHint = 'none';
-    if (input.stopCondition) {
+    if (input.stopCondition && settlesStopCondition(nextState, nextParts, input.stopCondition)) {
       resolvedEvidence = sanitizeUntrustedPlainText(
         `${input.entityUri}: ${nextStatus || nextRaw.slice(0, 120)}`,
         QUESTION_MAX,
       );
     }
-  } else if (needsReply) {
+  } else if (needsReply || newReply) {
     changeCategory = 'needs_reply';
     severity = 'medium';
     actionableHint = 'prepare';
@@ -269,7 +348,11 @@ export function extractFactsDeterministically(input: QuarantinedReadInput): Quar
     typeof nextObj?.['summary'] === 'string'
       ? nextObj['summary']
       : typeof nextObj?.['title'] === 'string'
-        ? `${nextObj['title']}${nextStatus ? ` (${nextStatus})` : ''}`
+        ? nextStatus
+          ? `${nextObj['title']} (${nextStatus})`
+          : t(newReply ? 'proactivity.facts.newReply' : 'proactivity.facts.changed', {
+              title: nextObj['title'],
+            })
         : nextStatus || nextRaw.slice(0, 160);
   const summary =
     sanitizeUntrustedPlainText(explicitSummary, SUMMARY_MAX) ||

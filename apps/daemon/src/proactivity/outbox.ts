@@ -223,6 +223,7 @@ export class OutboxDispatcher implements OutboxEnqueuePort {
           createdAt: new Date(now).toISOString(),
           source: PROACTIVE_NEEDS_YOU_SOURCE,
           ...(suggestion ? { suggestion } : {}),
+          ...(record.kind === 'interrupt' ? { notify: true } : {}),
         },
         now,
       );

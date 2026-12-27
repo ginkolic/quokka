@@ -1347,11 +1347,15 @@ export class ProactiveLedgerStore {
     return row !== undefined;
   }
 
+  /**
+   * Whether this exact change was already decided on. A `wait` only put the decision off, so it does
+   * not count: otherwise the re-evaluation it scheduled would always be dropped as a repeat.
+   */
   hasSurfaced(entityUri: string, changeHash: string, sinceMs: number): boolean {
     const row = this.ledger
       .stmt(
         `SELECT 1 AS ok FROM proactive_ledger
-         WHERE entity_uri = ? AND change_hash = ? AND created_at >= ?
+         WHERE entity_uri = ? AND change_hash = ? AND created_at >= ? AND action != 'wait'
          LIMIT 1`,
       )
       .get(entityUri, changeHash, sinceMs) as { ok: number } | undefined;
@@ -1372,14 +1376,18 @@ export class ProactiveLedgerStore {
     return Number(row?.count ?? 0);
   }
 
-  /** Count distinct proactive decisions recorded for `entityUri` since `sinceMs` (burst/settling detector). */
-  countRecentForEntity(entityUri: string, sinceMs: number): number {
+  /**
+   * Count proactive decisions recorded for `entityUri` since `sinceMs` (burst/settling detector).
+   * Earlier waits on `changeHash` are the same change put off, not more churn.
+   */
+  countRecentForEntity(entityUri: string, sinceMs: number, changeHash?: string): number {
     const row = this.ledger
       .stmt(
         `SELECT COUNT(*) AS count FROM proactive_ledger
-         WHERE entity_uri = ? AND created_at >= ?`,
+         WHERE entity_uri = ? AND created_at >= ?
+           AND NOT (action = 'wait' AND change_hash IS ?)`,
       )
-      .get(entityUri, sinceMs) as { count: number } | undefined;
+      .get(entityUri, sinceMs, changeHash ?? '') as { count: number } | undefined;
     return Number(row?.count ?? 0);
   }
 

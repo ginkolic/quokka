@@ -427,3 +427,30 @@ test('a reminder notifies each time it is due; a missed check only waits in Need
   added({ ...reminder('2026-12-01T11:00:00Z'), id: 'routine:r-once', url: '/routines' });
   assert.equal(notifications.length, 1);
 });
+
+test('an urgent finding notifies once; other passive events stay quiet', () => {
+  const notifications: DesktopNotificationPayload[] = [];
+  const tracker = new NotificationTracker({
+    onNeedsYouCount: () => {},
+    onNotify: (n) => notifications.push(n),
+  });
+  const item = (id: string, notify?: boolean): NeedsYouItem => ({
+    id,
+    kind: 'event',
+    source: 'proactivity',
+    title: 'PR #88 的 CI 失败',
+    why: '你在盯这个 PR',
+    createdAt: '2026-12-01T08:04:00Z',
+    ...(notify ? { notify } : {}),
+  });
+  for (const [seq, added] of [item('a', true), item('a', true), item('b')].entries())
+    tracker.applyEvent({
+      seq: seq + 1,
+      at: added.createdAt,
+      data: { type: 'needs-you.added', item: added },
+    });
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0]?.kind, 'finding');
+  assert.equal(notifications[0]?.route, '/today');
+  assert.deepEqual(notifications[0]?.actions, [{ kind: 'open', label: t('notify.actionOpen') }]);
+});

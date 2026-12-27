@@ -218,6 +218,7 @@ export const APPROVAL_REASON_CODES = [
   'auto_allowed_grant',
   'auto_allowed_full_access',
   'auto_allowed_judge',
+  'auto_allowed_user_request',
   'auto_allowed_worker_autonomous',
   'confirm_floor_push',
   'confirm_floor_public',

@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import type { Ledger } from '../platform/ledger.ts';
 import type { PluginHost } from '../plugins/host.ts';
 import { redact } from '../shared/redact.ts';
+import { boundStateJson, diffExcerpts, stateExcerpt } from './state-diff.ts';
 import type { ActivationCue } from './store.ts';
 
 const STATE_JSON_MAX = 16_384;
@@ -118,6 +119,12 @@ export interface ToolDiffProbeResult {
   inboxSeq?: number;
 }
 
+/** The part of a delta that says what changed, with the state it is measured from. */
+function changeSince(prevStateJson: string, nextStateJson: string) {
+  const { prev, next } = diffExcerpts(prevStateJson, nextStateJson, DELTA_EXCERPT_MAX);
+  return { prevStateJson, prevStateExcerpt: prev, nextStateExcerpt: next };
+}
+
 export type CustomReadOnlyProbe = (args: Record<string, unknown>) => unknown | Promise<unknown>;
 
 export interface ToolDiffObserverOptions {
@@ -178,10 +185,7 @@ export class ToolDiffObserver {
   }): ToolDiffProbeResult {
     const now = input.now ?? this.now();
     const { normalizedJson, fingerprint } = fingerprintObservation(input.rawResult);
-    const boundedState =
-      normalizedJson.length > STATE_JSON_MAX
-        ? normalizedJson.slice(0, STATE_JSON_MAX)
-        : normalizedJson;
+    const boundedState = boundStateJson(normalizedJson, STATE_JSON_MAX);
 
     const { ledger } = this.options;
     const prev = ledger.proactivity.snapshots.get(input.entityUri);
@@ -211,7 +215,7 @@ export class ToolDiffObserver {
               prevFingerprint: null,
               nextFingerprint: fingerprint,
               prevStateExcerpt: null,
-              nextStateExcerpt: boundedState.slice(0, DELTA_EXCERPT_MAX),
+              nextStateExcerpt: stateExcerpt(boundedState, DELTA_EXCERPT_MAX),
               changedAt: now,
             },
             now,
@@ -262,9 +266,26 @@ export class ToolDiffObserver {
           ...(input.toolName ? { toolName: input.toolName } : {}),
           prevFingerprint: prev.fingerprint,
           nextFingerprint: fingerprint,
-          prevStateExcerpt: prev.stateJson.slice(0, DELTA_EXCERPT_MAX),
-          nextStateExcerpt: boundedState.slice(0, DELTA_EXCERPT_MAX),
+          ...changeSince(prev.stateJson, boundedState),
           changedAt: now,
+        },
+        // A burst is one change from the state before it, not from its last step.
+        mergePayload: (pending, latest) => {
+          if (pending['prevFingerprint'] === null)
+            return {
+              ...latest,
+              prevFingerprint: null,
+              prevStateExcerpt: null,
+              prevStateJson: null,
+              nextStateExcerpt: stateExcerpt(boundedState, DELTA_EXCERPT_MAX),
+            };
+          const base = pending['prevStateJson'];
+          if (typeof base !== 'string') return latest;
+          return {
+            ...latest,
+            prevFingerprint: pending['prevFingerprint'],
+            ...changeSince(base, boundedState),
+          };
         },
         now,
       });

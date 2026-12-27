@@ -22,6 +22,7 @@ interface RawRow {
   url: string | null;
   repository: string | null;
   action: NeedsYouAction | null;
+  notify: number | null;
 }
 
 const OPTIONAL = [
@@ -47,6 +48,7 @@ function toEntry(row: RawRow): NeedsYouEntry {
     const value = row[column];
     if (value !== null) (entry as unknown as Record<string, string>)[key] = value;
   }
+  if (row.notify === 1) entry.notify = true;
   return entry;
 }
 
@@ -63,6 +65,7 @@ function toItem({ rank: _, ...item }: NeedsYouEntry): NeedsYouItem {
     const value = item[key];
     if (value !== undefined) (out as unknown as Record<string, string>)[key] = value;
   }
+  if (item.notify) out.notify = true;
   return out;
 }
 
@@ -94,8 +97,8 @@ export class NeedsYouStore {
         .prepare(
           `INSERT OR REPLACE INTO needs_you
              (id, kind, rank, title, why, created_at, task_id, approval_id, source, suggestion, url,
-              repository, action)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              repository, action, notify)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           item.id,
@@ -111,6 +114,7 @@ export class NeedsYouStore {
           item.url ?? null,
           item.repository ?? null,
           item.action ?? null,
+          item.notify ? 1 : null,
         );
       // A client that already has this id replaces it.
       this.ledger.events.append({ type: 'needs-you.added', item }, now);

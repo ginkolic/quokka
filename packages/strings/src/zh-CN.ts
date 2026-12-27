@@ -1142,6 +1142,7 @@ export const zhCN = {
   'settings.audit.byUser': '你操作的',
   'settings.audit.byGrant': '按长期权限放行',
   'settings.audit.byMode': '按审批方式放行',
+  'settings.audit.byRequest': '按你说的直接执行',
   'settings.audit.byModel': '审批模型判断合你要求，已放行',
   'settings.audit.approved': '你批准的',
   'settings.audit.denied': '你拒绝的',
@@ -1783,6 +1784,7 @@ export const zhCN = {
   'assistant.actRunning.readMemory': '正在读取记忆 {uri}',
   'assistant.actRunning.saveMemory': '正在请求记住 {uri}',
   'assistant.actRunning.forgetMemory': '正在请求遗忘记忆 {target}',
+  'assistant.act.savedMemory': '已记住 {uri}',
   'memory.op.save': '保存长期记忆「{uri}」',
   'memory.op.forget': '遗忘长期记忆「{target}」',
   'memory.op.edit': '修改长期记忆「{uri}」',
@@ -1794,6 +1796,7 @@ export const zhCN = {
   'memory.why.saveForgets': '会改写这条长期记忆，并彻底删除它的旧版本，删除后无法恢复',
   'memory.why.forget': '会将该记忆归档，不再出现在长期记忆中，并删除它的旧版本',
   'memory.said.saved': '已记住「{uri}」',
+  'memory.tooLong': '合并后超过这条记忆的字数上限，请先精简已生效的内容',
   'memory.said.forgotten': '已遗忘「{target}」',
   'memory.notFound': '找不到这条记忆',
   'memory.badUri':
@@ -2082,6 +2085,8 @@ export const zhCN = {
   'audit.undo.gitPrCheckFailed': '无法确认这个分支上是否已有 PR（{detail}），已停止删除远端分支',
   'audit.undo.notSupported': '这一步的效果无法自动撤回',
   'audit.undo.workspaceGone': '任务的工作区已经不在了，无法自动撤回',
+  'audit.undo.memoryChanged': '这条记忆之后又改过，不能直接撤回，可以在设置 → 记忆里修改',
+  'audit.undo.memoryNoHistory': '这条记忆的上一个版本已经删除，不能撤回',
   'audit.undo.blocked': '规则阻止了这次撤回操作',
   'audit.undo.failed': '撤回失败：{detail}。原改动可能仍在，请检查后再手动处理。',
   'audit.askNextTime.notEligible': '只有自动放行的步骤可以改成下次先问',
@@ -2352,6 +2357,7 @@ export const zhCN = {
   'notify.decisionFallback': '需要你决定',
   'notify.actionOpen': '打开',
   'notify.reminderTitle': '提醒：{what}',
+  'notify.findingTitle': '需要尽快看：{what}',
   'notify.bodyJoin': '{detail} · {effect}',
 
   // Phase 4: Tasks
@@ -2765,6 +2771,9 @@ export const zhCN = {
     '该操作为只读访问，不修改外部或本地状态，已自动放行。',
   'approval.reason.autoAllowedGrant.short': '命中已生效的长期授权',
   'approval.reason.autoAllowedGrant.detail': '你在本任务或设置中已授予同类操作权限，因此自动放行。',
+  'approval.reason.autoAllowedUserRequest.short': '你在消息里直接要求的',
+  'approval.reason.autoAllowedUserRequest.detail':
+    '你刚在对话里明确要求这一步，助手这一轮也没有读过外部内容，因此直接执行，之后可以撤回。',
   'approval.reason.autoAllowedFullAccess.short': '完全放行模式直接开始',
   'approval.reason.autoAllowedFullAccess.detail':
     '当前处于完全放行模式，且未命中阻止规则或必须人工确认规则，已直接开始。',
@@ -3295,6 +3304,8 @@ export const zhCN = {
   'proactivity.op.dismissOutbox': '忽略主动提示「{title}」',
   'proactivity.loop.inferredCeilingLocked': '自动推测的候选意图需先确认后才能提高自治上限',
   'proactivity.loop.badPatch': '提供的跟进意图更新参数无效',
+  'proactivity.facts.newReply': '{title}：有新回复',
+  'proactivity.facts.changed': '{title}：内容有更新',
   'proactivity.outbox.notFound': '找不到这条主动推送记录',
   'proactivity.outbox.interruptWhy': '检测到高优先级变化，建议及时查看：{summary}',
   'proactivity.outbox.inquireTitle': '需要你确认方向：{title}',

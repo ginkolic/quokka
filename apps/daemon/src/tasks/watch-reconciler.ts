@@ -12,6 +12,7 @@ import type { Routine, TaskClosure } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
 import { fingerprintObservation, type ToolDiffObserver } from '../proactivity/observer.ts';
+import { boundStateJson } from '../proactivity/state-diff.ts';
 import type { RoutineOutcome } from '../routines/scheduler.ts';
 import { redact } from '../shared/redact.ts';
 import { REVIEW_ITEM_RANK, reviewItemId } from './closure.ts';
@@ -217,7 +218,7 @@ export class TaskWatchReconciler {
             entityUri,
             observerKind: 'plugin_source',
             fingerprint,
-            stateJson: normalizedJson.slice(0, 4096),
+            stateJson: boundStateJson(normalizedJson, 4096),
             observedAt: now,
             changedAt: now,
           });

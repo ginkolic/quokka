@@ -203,6 +203,7 @@ type DecisionKey =
   | 'settings.audit.byGrant'
   | 'settings.audit.byMode'
   | 'settings.audit.byModel'
+  | 'settings.audit.byRequest'
   | 'settings.audit.approved'
   | 'settings.audit.denied'
   | 'settings.audit.blocked'
@@ -214,6 +215,7 @@ const DECISION: Record<string, DecisionKey> = {
   'allowed:grant': 'settings.audit.byGrant',
   'allowed:mode': 'settings.audit.byMode',
   'allowed:approval-model': 'settings.audit.byModel',
+  'allowed:request': 'settings.audit.byRequest',
   'approved:user': 'settings.audit.approved',
   'denied:user': 'settings.audit.denied',
   'denied:rule': 'settings.audit.blocked',
