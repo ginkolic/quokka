@@ -611,6 +611,8 @@ export const zhCN = {
   'assistant.notSet': '助手还没设置模型，消息没有发出。到「设置 → 助手」选一个模型后再发。',
   'assistant.error.failed':
     '助手没能回复。检查网络和 API key 后再试；当前用的模型在「设置 → 助手」里看。',
+  'assistant.error.maxToolTurns':
+    '工具调用轮次已达上限，助手已停止继续调用。可以缩小问题范围后再试。',
   'assistant.notice.unknownError': '出了意外的错误',
   'assistant.notice.denied': '你拒绝了：{what}。什么都没做。',
   'assistant.notice.failed': '{what}没有成功：{reason}',
@@ -719,6 +721,7 @@ export const zhCN = {
   'assistant.activity.auditCount': '{count} 条记录',
   'assistant.activity.grantsCount': '{count} 项授权',
   'assistant.activity.resultsCount': '{count} 条结果',
+  'assistant.activity.toolsActivated': '已激活 {count} 个工具',
   'assistant.activity.taskDetail': '状态：{status} · 执行器：{runtime}',
   'assistant.activity.taskDetailBranch': '状态：{status} · 执行器：{runtime} · 分支 {branch}',
   'assistant.activity.taskDetailSteps': '已读取任务目标、结果摘要及最近 {count} 条执行步骤',
@@ -1926,9 +1929,11 @@ export const zhCN = {
   'assistant.act.listSkills': '查看了可用技能',
   'assistant.act.readSkill': '读取了技能「{id}」',
   'assistant.act.installSkill': '提议安装技能「{name}」',
+  'assistant.act.searchTools': '搜索了工具「{query}」',
   'assistant.actRunning.listSkills': '正在查看可用技能',
   'assistant.actRunning.readSkill': '正在读取技能「{id}」',
   'assistant.actRunning.installSkill': '正在准备安装技能「{name}」',
+  'assistant.actRunning.searchTools': '正在搜索工具「{query}」',
   'settings.skills.title': '技能',
   'settings.skills.loading': '正在加载技能',
   'settings.skills.empty': '还没有技能。可以让助手提议安装，或直接添加。',

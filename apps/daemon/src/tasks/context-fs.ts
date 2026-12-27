@@ -32,7 +32,11 @@ import { t } from '@quokka/strings';
 import { UserError } from '../shared/errors.ts';
 import { redact } from '../shared/redact.ts';
 import type { BriefReference, ReferencedTaskBrief } from './brief.ts';
-import { snapshotGitState, type GitRepoSnapshot } from './closure.ts';
+import {
+  snapshotGitState,
+  type ClosureVerificationFacts,
+  type GitRepoSnapshot,
+} from './closure.ts';
 import type { KeptChanges } from './copies.ts';
 import { inside } from './permissions.ts';
 import {
@@ -201,6 +205,57 @@ export function normalizeCheckCommand(raw: string): string {
 /** True when a command step looks like a test, build, lint, or typecheck verification run. */
 export function isVerificationCommand(command: string): boolean {
   return VERIFICATION_CMD_RE.test(command);
+}
+
+/**
+ * Extract objective daemon-observed verification facts (checks, failed steps, and edits after
+ * the last passing check) for a single turn's steps so the Closure Judge does not rely solely on
+ * the worker's prose reply.
+ */
+export function extractTurnVerificationFacts(
+  steps: readonly TaskStep[],
+  turnNum?: number,
+): ClosureVerificationFacts {
+  const latestByKey = new Map<
+    string,
+    { command: string; status: 'passed' | 'failed'; staleAfterEdits: boolean }
+  >();
+  const seenFailedKeys = new Set<string>();
+  let failedSteps = 0;
+
+  for (const step of steps) {
+    if (turnNum !== undefined && step.turn !== turnNum) continue;
+    if (step.kind !== 'tool') continue;
+    if (step.status === 'failed') failedSteps++;
+    if (step.category === 'edit' && step.status === 'done') {
+      for (const entry of latestByKey.values()) {
+        if (entry.status === 'passed') entry.staleAfterEdits = true;
+      }
+      continue;
+    }
+    if (step.category === 'command' && (step.status === 'done' || step.status === 'failed')) {
+      const command = redact(step.title).trim();
+      const key = normalizeCheckCommand(command);
+      if (!key) continue;
+      const isFailed = step.status === 'failed';
+      if (isFailed) seenFailedKeys.add(key);
+      if (isFailed || isVerificationCommand(key) || seenFailedKeys.has(key)) {
+        latestByKey.set(key, {
+          command,
+          status: isFailed ? 'failed' : 'passed',
+          staleAfterEdits: false,
+        });
+      }
+    }
+  }
+
+  const checks = [...latestByKey.values()].slice(-12).map((entry) => ({
+    command: entry.command,
+    status: entry.status,
+    ...(entry.staleAfterEdits ? { staleAfterEdits: true } : {}),
+  }));
+  const editedAfterLastPass = checks.some((c) => c.status === 'passed' && c.staleAfterEdits);
+  return { checks, failedSteps, editedAfterLastPass };
 }
 
 /** Validate and normalize optional workspace-relative `focusPaths` (rejecting traversal/symlinks). */

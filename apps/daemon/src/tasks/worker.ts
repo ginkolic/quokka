@@ -104,6 +104,8 @@ export interface WorkerTurn {
   cwd: string;
   /** The git branch the workspace is on; omitted for standalone (non-repository) tasks. */
   branch?: string;
+  /** True when all mounted workspace targets are read-only so sandboxes enforce read-only access. */
+  readOnly?: boolean;
   /** Full prompt (rendered from `brief`) used when starting a fresh session. */
   prompt: string;
   /** Structured 4-layer task brief used to render `prompt`. */

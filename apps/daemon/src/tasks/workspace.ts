@@ -703,19 +703,88 @@ export interface StagedSkill {
 
 const MAX_STAGED_SKILL_FILE_BYTES = 256 * 1024;
 const MAX_STAGED_SKILLS = 40;
+const SKILLS_MANIFEST_FILE = '.manifest.json';
+
+interface StagedSkillsManifest {
+  fingerprint: string;
+  staged: StagedSkill[];
+}
+
+function computeSkillsFingerprint(skills: readonly StagedSkillSource[]): string {
+  const parts: string[] = [];
+  for (const skill of skills.slice(0, MAX_STAGED_SKILLS)) {
+    const safeId = skill.id.replace(/[^a-zA-Z0-9._-]/g, '');
+    if (!safeId || !existsSync(skill.dir)) continue;
+    let srcRoot: string;
+    try {
+      srcRoot = realpathSync(skill.dir);
+    } catch {
+      continue;
+    }
+    const fileSigs: string[] = [];
+    for (const rel of ['SKILL.md', ...skill.files]) {
+      const cleanRel = rel.replaceAll('\\', '/');
+      if (!cleanRel || cleanRel.startsWith('/') || cleanRel.split('/').includes('..')) continue;
+      const srcFull = resolve(skill.dir, cleanRel);
+      try {
+        const st = lstatSync(srcFull);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_STAGED_SKILL_FILE_BYTES) continue;
+        const real = realpathSync(srcFull);
+        if (!real.startsWith(srcRoot + sep)) continue;
+        fileSigs.push(`${cleanRel}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+      } catch {
+        // Ignore missing/unreadable files.
+      }
+    }
+    parts.push(
+      `${safeId}|${skill.name}|${skill.description}|${skill.hasScripts ? '1' : '0'}|${fileSigs.join(',')}`,
+    );
+  }
+  return parts.join('\n');
+}
+
+function readCachedSkillsManifest(
+  skillsBase: string,
+  expectedFingerprint: string,
+): StagedSkill[] | undefined {
+  const manifestPath = join(skillsBase, SKILLS_MANIFEST_FILE);
+  if (!existsSync(manifestPath)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as Partial<StagedSkillsManifest>;
+    if (parsed.fingerprint !== expectedFingerprint || !Array.isArray(parsed.staged)) {
+      return undefined;
+    }
+    for (const item of parsed.staged) {
+      const safeId = item.id.replace(/[^a-zA-Z0-9._-]/g, '');
+      if (!safeId || !existsSync(join(skillsBase, safeId, 'SKILL.md'))) return undefined;
+    }
+    return parsed.staged;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Stage enabled Quokka skills into `<workspace>/.quokka/skills/<id>/` (excluded from git) so
  * every worker runtime (pi, Codex, Claude, ACP) can read SKILL.md, references, and sandboxed
  * scripts inside its own workspace boundary without touching host CLI directories.
+ * Skips redundant disk copies on resumed turns when enabled skill files are unchanged.
  */
 export async function stageEnabledSkills(
   workspace: Workspace,
   skills: readonly StagedSkillSource[],
 ): Promise<StagedSkill[]> {
   const skillsBase = resolve(workspace.path, '.quokka', 'skills');
+  if (skills.length === 0) {
+    rmSync(skillsBase, { recursive: true, force: true });
+    return [];
+  }
+
+  const fingerprint = computeSkillsFingerprint(skills);
+  const cached = readCachedSkillsManifest(skillsBase, fingerprint);
+  if (cached) return cached;
+
   rmSync(skillsBase, { recursive: true, force: true });
-  if (skills.length === 0) return [];
 
   const staged: StagedSkill[] = [];
   for (const skill of skills.slice(0, MAX_STAGED_SKILLS)) {
@@ -763,6 +832,16 @@ export async function stageEnabledSkills(
     }
   }
   if (staged.length > 0) {
+    try {
+      mkdirSync(skillsBase, { recursive: true });
+      writeFileSync(
+        join(skillsBase, SKILLS_MANIFEST_FILE),
+        JSON.stringify({ fingerprint, staged } satisfies StagedSkillsManifest),
+        { mode: 0o600 },
+      );
+    } catch {
+      // Best effort.
+    }
     await ensureQuokkaGitExcluded(workspace);
   }
   return staged;

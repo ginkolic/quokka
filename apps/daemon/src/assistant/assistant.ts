@@ -39,7 +39,7 @@ import { formatAssignments } from './proposal.ts';
 import type { ChatContextScope } from './store.ts';
 import {
   activity,
-  assistantTools,
+  createAssistantToolset,
   runningActivity,
   type ToolDeps,
   type ToolResultDetails,
@@ -76,12 +76,18 @@ export interface AssistantOptions extends Omit<
   attachments?: AttachmentStore;
   /** Optional cap on working context tokens (used in tests). */
   maxContextTokens?: number;
+  /** Max tool-calling turns per reply before circuit-breaking (default 20). */
+  maxToolTurns?: number;
+  /** External plugin/MCP tool count above which schemas defer behind `search_tools` (default 20). */
+  deferToolThreshold?: number;
   /** Called as soon as the user sends a message (used to abort idle precomputation immediately). */
   onUserMessage?: () => void;
   /** Called after a user message referencing a Needs you item (`about.itemId`) is accepted. */
   onEngageNeedsYouItem?: (itemId: string) => void;
 }
 
+/** Hard cap on consecutive tool-calling turns in one assistant reply to prevent runaway loops. */
+export const MAX_ASSISTANT_TOOL_TURNS = 20;
 /** How many of the user's latest messages the approval model reads as their request. */
 const INTENT_MESSAGES = 3;
 const TEXT_MAX = 8000;
@@ -1252,37 +1258,49 @@ export class MainAssistant {
     const replyAbort = new AbortController();
     lane.abort = replyAbort;
     let updateToolProgress: ((toolCallId: string, label: string) => void) | undefined;
-    const tools = assistantTools({
-      ...this.options,
-      runtimeInfo: {
-        label: runtime.label,
-        provider: runtime.model.provider,
-        model: runtime.model.id,
-        thinking: runtime.thinking,
-        vision: runtime.model.input.includes('image'),
-        ...(typeof runtime.model.contextWindow === 'number' && runtime.model.contextWindow > 0
-          ? { contextWindow: runtime.model.contextWindow }
+    const toolset = createAssistantToolset(
+      {
+        ...this.options,
+        runtimeInfo: {
+          label: runtime.label,
+          provider: runtime.model.provider,
+          model: runtime.model.id,
+          thinking: runtime.thinking,
+          vision: runtime.model.input.includes('image'),
+          ...(typeof runtime.model.contextWindow === 'number' && runtime.model.contextWindow > 0
+            ? { contextWindow: runtime.model.contextWindow }
+            : {}),
+          contextBudgetTokens: budgetTokens,
+        },
+        notice: mode.notice ?? this.notice,
+        reviseProposal: async (approvalId, feedback) => {
+          await this.send(feedback, { approvalId });
+        },
+        signal: this.closing.signal,
+        replySignal: replyAbort.signal,
+        onToolProgress: (toolCallId, label) => updateToolProgress?.(toolCallId, label),
+        watched,
+        ...(mode.routine ? { routine: { id: mode.routine.id, title: mode.routine.title } } : {}),
+        intent,
+        ...(mode.routineContext ? { routineContext: mode.routineContext } : {}),
+        ...(mode.revisingProposal ? { revisingProposal: true } : {}),
+        ...(mode.triggerMessageId !== undefined ? { triggerMessageId: mode.triggerMessageId } : {}),
+        ...(mode.triggerAboutContext ? { triggerAboutContext: mode.triggerAboutContext } : {}),
+        ...(mode.triggerAttachmentIds && mode.triggerAttachmentIds.length > 0
+          ? { triggerAttachmentIds: mode.triggerAttachmentIds }
           : {}),
-        contextBudgetTokens: budgetTokens,
       },
-      notice: mode.notice ?? this.notice,
-      reviseProposal: async (approvalId, feedback) => {
-        await this.send(feedback, { approvalId });
+      {
+        ...(this.options.deferToolThreshold === undefined
+          ? {}
+          : { deferToolThreshold: this.options.deferToolThreshold }),
       },
-      signal: this.closing.signal,
-      replySignal: replyAbort.signal,
-      onToolProgress: (toolCallId, label) => updateToolProgress?.(toolCallId, label),
-      watched,
-      ...(mode.routine ? { routine: { id: mode.routine.id, title: mode.routine.title } } : {}),
-      intent,
-      ...(mode.routineContext ? { routineContext: mode.routineContext } : {}),
-      ...(mode.revisingProposal ? { revisingProposal: true } : {}),
-      ...(mode.triggerMessageId !== undefined ? { triggerMessageId: mode.triggerMessageId } : {}),
-      ...(mode.triggerAboutContext ? { triggerAboutContext: mode.triggerAboutContext } : {}),
-      ...(mode.triggerAttachmentIds && mode.triggerAttachmentIds.length > 0
-        ? { triggerAttachmentIds: mode.triggerAttachmentIds }
-        : {}),
-    });
+    );
+    const tools = toolset.activeTools();
+    const deferredDirectory = toolset.deferredDirectory();
+    const maxToolTurns = Math.max(1, this.options.maxToolTurns ?? MAX_ASSISTANT_TOOL_TURNS);
+    let toolTurns = 0;
+    let hitTurnCap = false;
     const frozenMemory =
       contextScope === 'main'
         ? ledger.memory.frozenIndex()
@@ -1295,6 +1313,7 @@ export class MainAssistant {
           SYSTEM_PROMPT,
           ...this.options.plugins.prompts(),
           `Available tools now: ${tools.map((tool) => tool.name).join(', ')}.`,
+          ...(deferredDirectory ? [deferredDirectory] : []),
           (() => {
             const lines: string[] = [];
             const avail = this.options.tasks
@@ -1356,7 +1375,23 @@ export class MainAssistant {
       getApiKey: () => runtime.apiKey,
       // Requests name neither pi nor this machine.
       identity: { userAgent: 'short', attribution: null },
-      toolExecution: 'sequential',
+      // Read-only tools execute concurrently; mutating built-ins declare `executionMode: 'sequential'`
+      // and mutating plugin actions serialize via a per-run write lock.
+      toolExecution: 'parallel',
+      finishTurn: (turn) => {
+        if (turn.toolResults.length > 0) {
+          toolTurns += 1;
+          if (toolTurns >= maxToolTurns) {
+            hitTurnCap = true;
+            return { action: 'end' };
+          }
+        }
+        return undefined;
+      },
+      prepareNextTurnWithContext: (ctx) => {
+        if (!toolset.consumeActivated()) return undefined;
+        return { context: { ...ctx.context, tools: toolset.activeTools() } };
+      },
     });
     lane.agent = agent;
     // Drafts go out at most every DRAFT_MS; the latest text/status/activity is sent when the wait ends.
@@ -1628,6 +1663,42 @@ export class MainAssistant {
       await agent.continue();
       clearDraft();
       if (kept) {
+        if (hitTurnCap && !last.text) {
+          const capText = t('assistant.error.maxToolTurns');
+          const unbound = pendingProposalIds;
+          pendingProposalIds = [];
+          ledger.chat.append({
+            role: 'assistant',
+            body: {
+              role: 'assistant',
+              content: [{ type: 'text', text: capText }],
+              api: runtime.model.api,
+              provider: runtime.model.provider,
+              model: runtime.model.id,
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: 'stop',
+              timestamp: Date.now(),
+            },
+            text: capText,
+            contextScope,
+            ...(silentChat ? { internal: true } : {}),
+            ...(unbound.length > 0 ? { proposalIds: unbound } : {}),
+          });
+          last = {
+            ok: false,
+            text: capText,
+            error: capText,
+            ...(last.attachmentIds ? { attachmentIds: last.attachmentIds } : {}),
+          };
+          return last;
+        }
         if (pendingProposalIds.length > 0) {
           const unbound = pendingProposalIds;
           pendingProposalIds = [];

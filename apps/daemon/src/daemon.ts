@@ -128,6 +128,10 @@ export interface DaemonOptions {
   runProgram?: RunProgram;
   /** Replaces agy's ACP turn, for tests. */
   runTurn?: typeof runAcpTurn;
+  /** Override max tool-calling turns per main assistant reply (default 20, mainly for tests). */
+  assistantMaxToolTurns?: number;
+  /** Override external plugin/MCP tool deferral threshold (default 20, mainly for tests). */
+  assistantDeferToolThreshold?: number;
   /** Replaces the model set up with `quokka assistant`, for tests. */
   assistantRuntime?: () => Promise<AssistantRuntime | undefined>;
   /** Replaces the optional background fast model (judge, closure, summaries), for tests. */
@@ -465,6 +469,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       fastRuntime,
       label: () => readyLabel(open, paths.secrets),
       vision: () => readyVision(open, paths.secrets),
+      ...(options.assistantMaxToolTurns === undefined
+        ? {}
+        : { maxToolTurns: options.assistantMaxToolTurns }),
+      ...(options.assistantDeferToolThreshold === undefined
+        ? {}
+        : { deferToolThreshold: options.assistantDeferToolThreshold }),
     });
     assistantRef = assistant;
     if (options.createBrief !== false) ensureBrief(ledger);

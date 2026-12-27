@@ -18,12 +18,12 @@ Each heading names the part of PRODUCT.md it belongs to.
 - Attachments of the current turn and quoted `[about]` context are forwarded by themselves.
 - For a discussion over several turns, the assistant passes `contextMessageIds`: pointers to the `[#id]` turns that matter. The daemon attaches those turns word for word, with their quotes and attachments. Large context is staged in `.quokka/context/conversation.md`.
 - `context` holds only facts that are not in the conversation.
-- The runner renders a structured `TaskBrief` for each runtime, which describes git worktrees and linked plain folders as they are.
+- The runner renders a structured `TaskBrief` in KV-cache-first order (static `<workspace-rules>` / `<quokka-memory>` / `<quokka-skills>` prefix first, isolated `<reference-data>` / `<context-index>` middle, volatile `<current-state trust="daemon">` / `<task-goal>` / `<your-part>` / `<task-continuation>` tail), escaping closing XML tags in untrusted references, referenced tasks, and continuation records.
 - A fresh session gets bounded summaries of the prior turns, with the full history in `.quokka/context/prior-turns.md`. `instruct_task` forwards new attachments.
 - **Quokka Context FS (`.quokka/context/`).** For multi-agent handoffs, the daemon records objective per-assignment facts (`task_commit_fact`: git/directory delta, commits, normalized verification commands, observed sources, and copy patches) and rematerializes `.quokka/context/` from the ledger before each stage so earlier workers cannot tamper with it:
   - `INDEX.md` (L0 map, ≤ 2,400 chars), `contract.md` (`trust=user`), `state.yaml` (`trust=system`), `memory.md`, and per-assignment immutable directories `commits/0N-<runtime>/{commit.md,facts.yaml,reply.md,trace.jsonl}` (redacted tool steps ≤ 256 KB).
   - `state.yaml` combines a live workspace probe with deterministic temporal supersession for checks (`supersedes`, plus `stale_after_edits: true` when a later shared commit modifies files without re-running a passing check) and parallel patch overlap detection (`conflicts`).
-  - Prompt handoff inline text shares a 48,000-char pool across earlier agents (70% immediate previous stage, 30% older stages, head+tail clamped with pointers to L2 `reply.md`), and non-first stages collapse already-staged initial references (> 1,500 chars) to compact digests.
+  - Prompt handoff inline text uses a compact 12,000-char pool when QFS `commitDir` holds full L2 `reply.md` files (falling back to 48,000 chars without QFS; 70% immediate previous stage, 30% older stages, head+tail clamped with pointers to `reply.md`), and non-first stages collapse already-staged initial references (> 1,500 chars) to compact digests.
   - A single assignment may also declare `isolation: "copy"` (and optional workspace-checked `focusPaths` and `constraints`), running in an isolated snapshot copy with changes kept aside like parallel copies.
 
 ### Composer references
@@ -43,7 +43,7 @@ Each heading names the part of PRODUCT.md it belongs to.
 
 - **Streaming.** Text and reasoning arrive as ephemeral `task.draft` events, which are sent again after a reconnect. They are committed as interleaved `thought`, `text` and `tool` segments. Tool steps have the category `read`, `search`, `edit`, `command`, `web` or `mcp`.
 - **Reading the record.** `GET /tasks/{id}/steps` returns every step; `limit` keeps the newest that many and `prose=false` leaves out `text` and `thought`. Clients add live steps to what they read. They keep them for running tasks and the five others updated last, drop them all on a full resync, and read the record again when a task's live steps go away.
-- **Resuming.** `pi` resumes its task-scoped session file, Codex uses `thread/resume`, Claude Code `--resume`, and ACP runtimes `session/resume` when they advertise it, otherwise `session/load`. A saved session that cannot be resumed fails the turn; a fresh session is never started silently.
+- **Resuming.** `pi` resumes its task-scoped session file, Codex uses `thread/resume`, Claude Code `--resume` (verifying that `system/init` echoes the requested `session_id` before sending follow-up turns), and ACP runtimes `session/resume` when they advertise it, otherwise `session/load`. A saved session that cannot be resumed—or silently drifts to a fresh session ID—fails the turn with `SessionResumeError`; a fresh session is never started silently.
 - **Watchdog.** It reads the ledger and makes no model calls. Thresholds: 10 minutes without progress while running, 5 minutes while queued, 5 failed tool steps in the current turn, or 5 worker approval cards within 10 minutes outside the confirm floor while the worker runs in an autonomous mode. Tasks waiting on a card are skipped for stalls, and tasks in `pending-next` or `watching` for the card burst. The main assistant sees active alerts through `get_status` and `read_task`.
 - **Denied with nothing to say.** A turn that ends without text after a permission was denied, expired or blocked is recorded as `failed` with that reason, whatever stop reason the CLI returned.
 
@@ -52,7 +52,7 @@ Each heading names the part of PRODUCT.md it belongs to.
 `TaskClosure` has the stages `pending-next`, `watching`, `settled` and `discarded`. After each turn the daemon decides, never a file the worker wrote about itself. It uses two signals:
 
 1. **Unlanded changes (mechanical, this turn only).** It fires only when the work is in an isolated git worktree and this turn left uncommitted edits (`dirty`), or new commits ahead of a configured `origin` (`hasRemote && unpushedCommits > 0`). It does not fire for in-place folders, files of a standalone workspace, repositories without a remote, or turns without new git changes. It does not fire either for clean commits the user asked to keep local: the last thing the user said about pushing decides, and text quoted from GitHub does not count.
-2. **Closure Judge (a model without tools).** It sees the user's prompt for this turn, a bounded excerpt of the reply, the workspace delta and the names of enabled capabilities. It answers `settled` (the default), `needs_decision` or `needs_boundary_action`. On a timeout, an error or no model, the task is done unless the first signal fired.
+2. **Closure Judge (a model without tools).** It sees the user's prompt for this turn, a bounded excerpt of the reply, the workspace delta, objective daemon-recorded verification facts (`<verification trust="daemon">`: normalized check outcomes, `failedSteps`, and `stale_after_edits` when edits ran after passing checks), and the names of enabled capabilities. It answers in the language of the turn prompt with `settled` (the default), `needs_decision` or `needs_boundary_action`. On a timeout, an error or no model, the task is done unless the first signal fired.
 
 Next actions are data (`DynamicNextAction`), one to three per task, dispatched through `POST /tasks/{id}/next`. Each goes to one of two places inside the same task: the task's worker, or an existing task tool such as `task.push` or `task.create_pr`. Both pass the approval gate. When the user's own request already asked for the follow-up step, Quokka may raise its confirm-floor card in advance, in place of the review item. A negated instruction never does this.
 
@@ -70,21 +70,21 @@ After a start, the scheduler waits 20 seconds before it looks for due routines, 
 
 ### Main assistant
 
-- It runs in-process on `pi-agent-core`. Credentials are passed to pi explicitly and never picked up from the environment. Requests name neither pi nor the user's machine.
+- It runs in-process on `pi-agent-core` with `toolExecution: 'parallel'` so read-only built-in and plugin/MCP tools run concurrently while mutating built-ins declare `executionMode: 'sequential'` and mutating plugin actions serialize via a per-run write lock. A hard circuit breaker (`MAX_ASSISTANT_TOOL_TURNS = 20`) ends runaway tool loops via `finishTurn`. When enabled external plugin/MCP tools exceed 20, non-core schemas defer behind a compact `<deferred-tools>` directory and activate dynamically on demand via `search_tools` (`prepareNextTurnWithContext`). Credentials are passed to pi explicitly and never picked up from the environment. Requests name neither pi nor the user's machine.
 - Gateways speak the OpenAI Chat Completions protocol (`/v1/chat/completions`). `/v1/models` fills the picker on demand; any typed model or routing-group ID is accepted.
 - `quokka assistant` sets up a key or gateway without a browser and reads the key without echoing it.
 - The background fast model always runs with thinking off and never overwrites the main model's vision metadata. By default `loadFastRuntime()` returns `undefined` when no fast model is configured so background jobs never silently burn the main assistant's model quota; only interactive fallback paths (such as the Auto approval judge) explicitly opt into `fallbackToMain: true`.
 
 ### Workers
 
-Every worker sits behind one `WorkerRuntime` interface.
+Every worker sits behind one `WorkerRuntime` interface. Shared process diagnostics (`worker-diagnostics.ts`) retain the last 20 redacted stderr lines (up to 1,200 chars), enforce a 45 s startup timeout on `claude` and `pi`, fast-fail interactive workspace trust prompts, and classify common failure modes (`auth_required`, `trust_gate`, `rate_limited`, `model_unavailable`, `session_not_found`, `startup_timeout`).
 
 | Worker | How it runs | Native approval modes | Worth knowing |
 |---|---|---|---|
 | `agy` (ACP) | `agy acp`, with `AGY_CLI_DISABLE_AUTO_UPDATE=true` so an update never replaces it mid-turn | `default`, `accept-edits`, `auto` (default), `full-access` | The first three run with `--sandbox`, and the mode is set with `session/set_mode`. `full-access` uses `--dangerously-skip-permissions`, and prompts that still come are answered by the client and recorded |
-| `codex` | `codex app-server --stdio`, with the user's own `$CODEX_HOME` | `untrusted`, `on-request` (default), `auto-review`, `full-access` | Answers are `accept` or `decline`. Staged images are passed natively |
+| `codex` | `codex app-server --stdio`, with the user's own `$CODEX_HOME` | `untrusted`, `on-request` (default), `auto-review`, `full-access` | Answers are `accept` or `decline`. Staged images are passed natively. Tightens to `read-only` sandbox when all mounted workspace targets are read-only (except `full-access`) |
 | `claude` | `claude -p`, streaming JSON both ways | `default`, `acceptEdits` (default), `auto`, `bypassPermissions` | `--setting-sources user`, because print mode would otherwise run hooks from the repository's `.claude/settings.json` without asking. The "always allow" rules it suggests are never sent back. Tools that wait for a terminal or leave the workspace are off |
-| `pi` | `pi --mode rpc -e <quokka-bridge-extension>`, without writing to `~/.pi/` | none | The user's `models.json`, sign-ins, skills and extensions work as they are |
+| `pi` | `pi --mode rpc -e <quokka-bridge-extension>`, without writing to `~/.pi/` | none | The user's `models.json`, sign-ins, skills and extensions work as they are. Bridged MCP tool schemas pass via an ephemeral `0o600` temp file (`QUOKKA_MCP_TOOLS_FILE`, unlinked on exit) to avoid OS `E2BIG` environment limits |
 
 - Versions come from `--version`. The official update commands are `agy update`, `pi update --self --no-approve`, `codex update` and `claude update`.
 - **ACP.** Permission requests are answered only with `allow_once` or `reject_once`. An agent's own request to change mode (`acp.switch_mode`) is always refused. When a runtime does not support the chosen mode, that is recorded instead of drifting silently. MCP calls proxied over ACP are classified as `acp.mcp` (`worker_external_tool`), not as shell commands. Images go inline when the agent advertises `promptCapabilities.image`, otherwise as paths under `.quokka/attachments/`.
@@ -100,7 +100,7 @@ Every worker sits behind one `WorkerRuntime` interface.
 - **Local MCP servers** run through `@earendil-works/pi-mcp` in their own process, with a minimal environment allowlist, process-group teardown, and bounded exponential-backoff auto-reconnect on unexpected exit. Their secret variables live in `secrets/plugin-<id>-env.json` and are deleted with the plugin.
 - **Remote MCP servers** use Streamable HTTP (JSON and SSE), and OAuth 2.1 with PKCE and dynamic client registration, or a bearer token the user supplies.
 - **MCP Gateway.** Workers reach enabled plugin tools and read-only skill queries at `/mcp`, which listens on loopback only. Each turn of a task gets its own bearer token, revoked when the turn ends. Upstream credentials never leave `secrets/`. Grants may carry `capability: 'read-only'`, which mechanically refuses any non-`read-only` plugin tool before the approval gate.
-- **Skills** are stored in `stateDir/skills/`, and the user's own in `~/.agents/skills/` are only read. The main assistant sees names and descriptions and expands one with `read_skill`. Workers get them staged under `.quokka/skills/`, outside git.
+- **Skills** are stored in `stateDir/skills/`, and the user's own in `~/.agents/skills/` are only read. The main assistant sees names and descriptions and expands one with `read_skill`. Workers get them staged under `.quokka/skills/` (cached by content/mtime fingerprint in `.manifest.json` across resumed turns), outside git.
 
 ## 9. Devices and SSH (PRODUCT 6)
 

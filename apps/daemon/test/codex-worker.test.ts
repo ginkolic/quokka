@@ -813,8 +813,10 @@ test('runCodexTurn sends turn/interrupt with main turnId even after a subagent e
   const recordFile = join(dir, 'record-subagent-abort.json');
 
   const controller = new AbortController();
-  const h = makeTurn(ws, () => true, { signal: controller.signal });
-  setTimeout(() => controller.abort(), 150);
+  const h = makeTurn(ws, () => true, {
+    signal: controller.signal,
+    onSessionId: () => setTimeout(() => controller.abort(), 120),
+  });
 
   const res = await runCodexTurn(
     fakeCodexConfig({

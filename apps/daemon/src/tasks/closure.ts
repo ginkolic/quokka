@@ -344,6 +344,15 @@ export async function inspectGitDelivery(
 
 export type ClosureVerdict = 'settled' | 'needs_decision' | 'needs_boundary_action';
 
+export interface ClosureVerificationFacts {
+  /** Deduplicated latest status per verification/failed command executed in this turn. */
+  checks: { command: string; status: 'passed' | 'failed'; staleAfterEdits?: boolean }[];
+  /** Total failed tool steps recorded during this turn. */
+  failedSteps: number;
+  /** True when an edit step ran after any passing verification command in this turn. */
+  editedAfterLastPass: boolean;
+}
+
 export interface ClosureJudgeInput {
   taskId: string;
   title: string;
@@ -363,6 +372,8 @@ export interface ClosureJudgeInput {
     turnMutatedGit?: boolean;
     outputFiles?: string[];
   };
+  /** Objective daemon-observed verification checks and step failures from this turn. */
+  verificationFacts?: ClosureVerificationFacts;
   /** True when Condition 1 (isolated git worktree with new unlanded changes) already triggered. */
   physicalTrap: boolean;
   enabledCapabilities: string[];
@@ -407,6 +418,8 @@ export interface EvaluateClosureInput {
   }[];
   prUrl?: string;
   resultSummary?: TaskResultSummary;
+  /** Objective daemon-observed verification checks and step failures from this turn. */
+  verificationFacts?: ClosureVerificationFacts;
   enabledCapabilities?: string[];
   /** Daemon-side Rule-of-Two-safe Closure Judge (decides semantic closure & next actions). */
   judgeClosure?: (input: ClosureJudgeInput) => Promise<ClosureJudgment | undefined>;
@@ -608,6 +621,7 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
             ? { outputFiles: standaloneFiles.slice(0, 8) }
             : {}),
         },
+        ...(input.verificationFacts ? { verificationFacts: input.verificationFacts } : {}),
         physicalTrap,
         enabledCapabilities: input.enabledCapabilities ?? [],
       });

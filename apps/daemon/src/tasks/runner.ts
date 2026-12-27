@@ -105,6 +105,7 @@ import {
 import {
   captureTurnSnapshot,
   collectCommitFacts,
+  extractTurnVerificationFacts,
   materializeContextFs,
   parseCommitFacts,
   validateConstraints,
@@ -2238,6 +2239,7 @@ export class TaskRunner {
 
         const latestBeforeEval = tasks.get(task.id) ?? task;
         const currentTurnPrompt = followUpPrompt?.trim() || latestBeforeEval.goal;
+        const verificationFacts = extractTurnVerificationFacts(tasks.steps(task.id), turnNum);
         const evaluated = await evaluateTaskClosure({
           taskId: task.id,
           title: latestBeforeEval.title,
@@ -2267,6 +2269,7 @@ export class TaskRunner {
             : {}),
           ...(latestBeforeEval.prUrl ? { prUrl: latestBeforeEval.prUrl } : {}),
           ...(resultSummary ? { resultSummary } : {}),
+          verificationFacts,
           ...(this.options.enabledCapabilities
             ? { enabledCapabilities: this.options.enabledCapabilities() }
             : {}),
@@ -3709,10 +3712,17 @@ export class TaskRunner {
         })
       : undefined;
 
+    const allReadOnly = Boolean(
+      workspace.repos &&
+      workspace.repos.length > 0 &&
+      workspace.repos.every((r) => r.access === 'readonly'),
+    );
+
     return {
       taskId,
       cwd: workspace.path,
       ...(workspace.branch ? { branch: workspace.branch } : {}),
+      ...(allReadOnly ? { readOnly: true } : {}),
       prompt,
       brief,
       ...(images.length > 0 ? { images } : {}),

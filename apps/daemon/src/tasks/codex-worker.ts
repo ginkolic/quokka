@@ -36,6 +36,7 @@ import {
   type ObservedSource,
   type RawPlanEntry,
 } from './research.ts';
+import { classifyWorkerFailure, formatWorkerDiagnostic } from './worker-diagnostics.ts';
 import {
   SessionResumeError,
   type Allowed,
@@ -156,7 +157,7 @@ function openCodexSession(
 
   let stderr = '';
   child.stderr.on('data', (chunk: Buffer) => {
-    stderr = (stderr + chunk.toString('utf8')).slice(-4000);
+    stderr = (stderr + chunk.toString('utf8')).slice(-8000);
   });
 
   let reqSeq = 0;
@@ -186,8 +187,9 @@ function openCodexSession(
   });
 
   child.once('exit', (code) => {
-    const last = stderr.trim().split('\n').at(-1) ?? '';
-    failPending(new Error(t('worker.exited', { code: String(code), detail: last })));
+    const diag = classifyWorkerFailure(stderr);
+    const detail = formatWorkerDiagnostic(diag.category, diag.detail);
+    failPending(new Error(t('worker.exited', { code: String(code), detail })));
     options.onExit?.(code, stderr);
   });
 
@@ -458,10 +460,11 @@ export interface CodexNativeModeSettings {
 
 /**
  * Resolve Codex's native approval and sandbox settings directly from the worker's configured
- * native approval mode (`untrusted`, `on-request`, `auto-review`, `full-access`).
+ * native approval mode (`untrusted`, `on-request`, `auto-review`, `full-access`), tightening the
+ * sandbox to `read-only` when all mounted workspace targets are read-only (except `full-access`).
  */
 export function resolveCodexNativeMode(
-  turn: Pick<WorkerTurn, 'workerApprovalMode' | 'cwd'>,
+  turn: Pick<WorkerTurn, 'workerApprovalMode' | 'cwd' | 'readOnly'>,
 ): CodexNativeModeSettings {
   const raw = turn.workerApprovalMode?.trim();
   const mode: CodexNativeApprovalMode =
@@ -477,29 +480,31 @@ export function resolveCodexNativeMode(
       sandboxPolicy: { type: 'dangerFullAccess' },
     };
   }
+  const sandbox: CodexNativeModeSettings['sandbox'] = turn.readOnly
+    ? 'read-only'
+    : 'workspace-write';
+  const sandboxPolicy: CodexNativeModeSettings['sandboxPolicy'] = turn.readOnly
+    ? { type: 'readOnly' }
+    : {
+        type: 'workspaceWrite',
+        writableRoots: [turn.cwd],
+        networkAccess: false,
+      };
   if (mode === 'auto-review') {
     return {
       mode,
       approvalPolicy: 'on-request',
       approvalsReviewer: 'guardian_subagent',
-      sandbox: 'workspace-write',
-      sandboxPolicy: {
-        type: 'workspaceWrite',
-        writableRoots: [turn.cwd],
-        networkAccess: false,
-      },
+      sandbox,
+      sandboxPolicy,
     };
   }
   return {
     mode,
     approvalPolicy: mode === 'untrusted' ? 'untrusted' : 'on-request',
     approvalsReviewer: 'user',
-    sandbox: 'workspace-write',
-    sandboxPolicy: {
-      type: 'workspaceWrite',
-      writableRoots: [turn.cwd],
-      networkAccess: false,
-    },
+    sandbox,
+    sandboxPolicy,
   };
 }
 

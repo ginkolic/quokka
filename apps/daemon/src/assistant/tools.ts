@@ -5,8 +5,9 @@
 // because a card never blocks the conversation (DESIGN 3). The action runs once approved, and a
 // notice in the conversation says what came of it. A plugin's tool only describes what it would
 // do; the gate, the run and the record happen here (PRODUCT 7).
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { join } from 'node:path';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { StringEnum } from '@earendil-works/pi-ai';
@@ -42,6 +43,8 @@ import {
 } from '../tasks/store.ts';
 import { readWorkerConfig } from '../tasks/worker.ts';
 import {
+  listChangedReposFiles,
+  listChangedWorkspaceFiles,
   listWorkspaceFiles,
   originRepoName,
   readWorkspaceFile,
@@ -1239,7 +1242,69 @@ const proposeInstallSkillParams = obj({
   ),
 });
 
-export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
+/** External plugin/MCP tool count above which non-core schemas defer until activated via `search_tools`. */
+export const DEFAULT_DEFER_TOOL_THRESHOLD = 20;
+
+/** Built-in tools with side effects or approval gates run sequentially; read-only tools run in parallel. */
+export const SEQUENTIAL_BUILTIN_TOOLS = new Set([
+  'start_task',
+  'instruct_task',
+  'assign_task',
+  'push_task',
+  'watch_task',
+  'stop_task',
+  'mark_done',
+  'dismiss_item',
+  'create_routine',
+  'schedule_followup',
+  'update_routine',
+  'run_routine',
+  'delete_routine',
+  'save_memory',
+  'forget_memory',
+  'propose_install_skill',
+]);
+
+const searchToolsParams = obj({
+  query: str({
+    description:
+      'Keywords, plugin name, or tool name to search (e.g. "github issue", "feishu", "linear"). Pass "*" to inspect the next batch of deferred tools.',
+  }),
+  limit: opt(
+    int({
+      minimum: 1,
+      maximum: 12,
+      description: 'Max deferred tools to activate for the next turn (default 8, max 12).',
+    }),
+  ),
+});
+
+export interface AssistantToolset {
+  /** Currently active executable tools (sorted deterministically by name). */
+  activeTools(): AgentTool<object>[];
+  /** Compact static directory of deferred plugin/MCP tools (undefined when none are deferred). */
+  deferredDirectory(): string | undefined;
+  /** Returns true once after `search_tools` activates new deferred tools. */
+  consumeActivated(): boolean;
+  readonly totalPluginTools: number;
+  readonly deferredCount: number;
+}
+
+type WriteSerializer = <T>(fn: () => Promise<T>) => Promise<T>;
+
+function createWriteSerializer(): WriteSerializer {
+  let tail: Promise<void> = Promise.resolve();
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = tail.then(fn, fn);
+    tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+}
+
+function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
   const { ledger, tasks, actions, repoTasks, plugins } = deps;
   const item = (id: string) => {
     const found = ledger.needsYou.get(id);
@@ -1505,12 +1570,33 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'list_task_files',
       label: 'list_task_files',
       description:
-        'List relative file paths and sizes saved inside a task’s isolated workspace (reports, outputs, or project files). Read-only and free; never returns host filesystem paths.',
+        'List changed/created relative file paths and sizes in a repository task, or saved files in a standalone task’s isolated workspace. Read-only and free; never returns host filesystem paths.',
       parameters: taskParams,
       execute: async (_id, params) => {
         const found = task((params as { id: string }).id.trim());
         const available = Boolean(found.workspace && existsSync(found.workspace));
-        const files = available ? listWorkspaceFiles(found.workspace!) : [];
+        let files: { path: string; size: number }[] = [];
+        if (available) {
+          if (isMultiRepo(found) || (found.repositoryPath && found.baseCommit)) {
+            try {
+              const paths = isMultiRepo(found)
+                ? await listChangedReposFiles(found.workspace!, found.repos)
+                : await listChangedWorkspaceFiles(found.workspace!, found.baseCommit!);
+              files = paths.flatMap((rel) => {
+                try {
+                  const st = statSync(join(found.workspace!, rel));
+                  return st.isFile() ? [{ path: rel, size: st.size }] : [];
+                } catch {
+                  return [];
+                }
+              });
+            } catch {
+              files = [];
+            }
+          } else {
+            files = listWorkspaceFiles(found.workspace!);
+          }
+        }
         return data(
           {
             id: found.id,
@@ -3397,10 +3483,199 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
         ]
       : []),
   ];
-  for (const { plugin, tool } of plugins.tools()) tools.push(pluginTool(deps, plugin, tool));
+  for (const tool of tools) {
+    if (SEQUENTIAL_BUILTIN_TOOLS.has(tool.name)) tool.executionMode = 'sequential';
+  }
+  return tools;
+}
+
+function escapeDeferredLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+function scoreToolMatch(
+  query: string,
+  tokens: readonly string[],
+  entry: { plugin?: string; name: string; description: string },
+): number {
+  const name = entry.name.toLowerCase();
+  const plugin = (entry.plugin ?? '').toLowerCase();
+  const desc = entry.description.toLowerCase();
+  if (!query || query === '*') return 1;
+  let score = 0;
+  if (name === query) score += 100;
+  else if (name.includes(query)) score += 40;
+  if (plugin && plugin === query) score += 35;
+  else if (plugin && plugin.includes(query)) score += 20;
+  if (desc.includes(query)) score += 15;
+  for (const token of tokens) {
+    if (name.includes(token)) score += 12;
+    if (plugin && plugin.includes(token)) score += 10;
+    if (desc.includes(token)) score += 5;
+  }
+  return score;
+}
+
+/** Build the flat active tool list (used by direct callers and lightweight runs). */
+export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
+  const serializeWrite = createWriteSerializer();
+  const tools = buildBuiltinTools(deps);
+  for (const { plugin, tool } of deps.plugins.tools()) {
+    tools.push(pluginTool(deps, plugin, tool, serializeWrite));
+  }
   // Deterministic tool ordering preserves provider prompt-cache prefixes across turns.
   tools.sort((a, b) => a.name.localeCompare(b.name));
   return tools;
+}
+
+/**
+ * Build a managed assistant toolset with progressive deferred plugin/MCP schema discovery.
+ * When enabled plugin/MCP tools exceed `deferToolThreshold` (default 20), non-core external
+ * schemas stay out of the initial tool declarations and are listed in a compact `<deferred-tools>`
+ * directory; calling `search_tools` activates matching tools on demand for the next turn.
+ */
+export function createAssistantToolset(
+  deps: ToolDeps,
+  options: { deferToolThreshold?: number } = {},
+): AssistantToolset {
+  const threshold = Math.max(0, options.deferToolThreshold ?? DEFAULT_DEFER_TOOL_THRESHOLD);
+  const serializeWrite = createWriteSerializer();
+  const coreTools = buildBuiltinTools(deps);
+  const pluginEntries = deps.plugins
+    .tools()
+    .map(({ plugin, tool }) => ({
+      plugin,
+      tool: pluginTool(deps, plugin, tool, serializeWrite),
+    }))
+    .sort((a, b) => a.tool.name.localeCompare(b.tool.name));
+
+  if (pluginEntries.length <= threshold) {
+    const all = [...coreTools, ...pluginEntries.map((entry) => entry.tool)].sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
+    return {
+      activeTools: () => [...all],
+      deferredDirectory: () => undefined,
+      consumeActivated: () => false,
+      totalPluginTools: pluginEntries.length,
+      deferredCount: 0,
+    };
+  }
+
+  const deferredByName = new Map(pluginEntries.map((entry) => [entry.tool.name, entry]));
+  const activated = new Set<string>();
+  let dirty = false;
+
+  const searchTool: AgentTool<object> = {
+    name: 'search_tools',
+    label: 'search_tools',
+    description:
+      'Search and activate deferred plugin/MCP tools by keyword, plugin id, or tool name. Activated tools become callable on your very next turn. Read-only and free.',
+    parameters: searchToolsParams,
+    execute: async (_id, params) => {
+      const p = params as { query: string; limit?: number };
+      const rawQuery = (p.query ?? '').trim();
+      const lower = rawQuery.toLowerCase();
+      const tokens = lower.split(/[\s,._:/-]+/).filter((tok) => tok.length > 0);
+      const maxActivate = Math.min(12, Math.max(1, Math.trunc(p.limit ?? 8)));
+
+      const deferredMatches = [...deferredByName.values()]
+        .map((entry) => ({
+          entry,
+          score: scoreToolMatch(lower, tokens, {
+            plugin: entry.plugin,
+            name: entry.tool.name,
+            description: entry.tool.description,
+          }),
+        }))
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score || a.entry.tool.name.localeCompare(b.entry.tool.name));
+
+      const newlyActivated: { name: string; plugin: string; description: string }[] = [];
+      const alreadyActive: { name: string; plugin?: string; description: string }[] = [];
+      for (const { entry } of deferredMatches) {
+        if (activated.has(entry.tool.name)) {
+          alreadyActive.push({
+            name: entry.tool.name,
+            plugin: entry.plugin,
+            description: cut(entry.tool.description, 160),
+          });
+          continue;
+        }
+        if (newlyActivated.length < maxActivate) {
+          activated.add(entry.tool.name);
+          dirty = true;
+          newlyActivated.push({
+            name: entry.tool.name,
+            plugin: entry.plugin,
+            description: cut(entry.tool.description, 160),
+          });
+        }
+      }
+
+      if (lower && lower !== '*') {
+        for (const core of coreTools) {
+          if (
+            scoreToolMatch(lower, tokens, {
+              name: core.name,
+              description: core.description,
+            }) > 0
+          ) {
+            alreadyActive.push({ name: core.name, description: cut(core.description, 120) });
+          }
+        }
+      }
+
+      const remainingDeferred = deferredByName.size - activated.size;
+      return data(
+        {
+          query: rawQuery,
+          activated: newlyActivated,
+          alreadyActive: alreadyActive.slice(0, 12),
+          remainingDeferred,
+          ...(newlyActivated.length > 0
+            ? { note: 'Newly activated tools are now loaded and callable on your next turn.' }
+            : {}),
+        },
+        {
+          activity: {
+            note: t('assistant.activity.toolsActivated', { count: newlyActivated.length }),
+          },
+        },
+      );
+    },
+  };
+
+  const directoryBlock = [
+    '<deferred-tools note="Additional plugin/MCP tools are deferred to keep context compact. Call search_tools(query) to load schemas and activate matching tools before invoking them.">',
+    ...pluginEntries.map(
+      ({ plugin, tool }) =>
+        `- ${escapeDeferredLine(tool.name)} (${escapeDeferredLine(plugin)}): ${escapeDeferredLine(cut(tool.description.split('\n')[0] ?? tool.description, 100))}`,
+    ),
+    '</deferred-tools>',
+  ].join('\n');
+
+  return {
+    activeTools: () => {
+      const active = [
+        ...coreTools,
+        searchTool,
+        ...[...activated]
+          .map((name) => deferredByName.get(name)?.tool)
+          .filter((tool): tool is AgentTool<object> => tool !== undefined),
+      ];
+      active.sort((a, b) => a.name.localeCompare(b.name));
+      return active;
+    },
+    deferredDirectory: () => directoryBlock,
+    consumeActivated: () => {
+      if (!dirty) return false;
+      dirty = false;
+      return true;
+    },
+    totalPluginTools: pluginEntries.length,
+    deferredCount: pluginEntries.length,
+  };
 }
 
 /**
@@ -3408,7 +3683,12 @@ export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
  * model as data; an action asks, runs once allowed, and says what came of it. Either runs only
  * while its plugin is still on, and only under the plugin's own name.
  */
-function pluginTool(deps: ToolDeps, plugin: string, tool: PluginTool): AgentTool<object> {
+function pluginTool(
+  deps: ToolDeps,
+  plugin: string,
+  tool: PluginTool,
+  serializeWrite: WriteSerializer,
+): AgentTool<object> {
   return {
     name: tool.name,
     label: tool.name,
@@ -3421,15 +3701,17 @@ function pluginTool(deps: ToolDeps, plugin: string, tool: PluginTool): AgentTool
       if (!plan.op.tool.startsWith(`${plugin}.`))
         throw new Error(`plugin ${plugin}: ${plan.op.tool} is not its own`);
       if (!('read' in plan))
-        return gated(
-          deps,
-          plan.op,
-          (content) => deps.plugins.guard(plugin, () => plan.run(content)),
-          undefined,
-          {
-            toolName: pluginDeferredToolName(plugin, tool.name),
-            toolArgs: (params ?? {}) as Record<string, unknown>,
-          },
+        return serializeWrite(() =>
+          gated(
+            deps,
+            plan.op,
+            (content) => deps.plugins.guard(plugin, () => plan.run(content)),
+            undefined,
+            {
+              toolName: pluginDeferredToolName(plugin, tool.name),
+              toolArgs: (params ?? {}) as Record<string, unknown>,
+            },
+          ),
         );
       const outcome = await deps.gate.request(
         {
@@ -3623,6 +3905,10 @@ export function runningActivity(
     case 'propose_install_skill':
       return t('assistant.actRunning.installSkill', {
         name: str(args['name']) || str(args['id']) || t('assistant.act.anItem'),
+      });
+    case 'search_tools':
+      return t('assistant.actRunning.searchTools', {
+        query: str(args['query']) || '*',
       });
     default: {
       const plugin = plugins?.tools().find(({ tool }) => tool.name === name);
@@ -3824,6 +4110,13 @@ export function activity(
         tool: name,
         label: t('assistant.act.installSkill', {
           name: str(args['name']) || str(args['id']) || t('assistant.act.anItem'),
+        }),
+      };
+    case 'search_tools':
+      return {
+        tool: name,
+        label: t('assistant.act.searchTools', {
+          query: str(args['query']) || '*',
         }),
       };
     default: {
