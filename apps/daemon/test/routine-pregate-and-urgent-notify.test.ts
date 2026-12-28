@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from '@earendil-works/pi-ai';
@@ -12,7 +10,6 @@ import { Ledger } from '../src/platform/ledger.ts';
 import {
   fingerprintObservation,
   ReadOnlyProbeError,
-  RoutineCheckPreGate,
   routineSnapshotUri,
 } from '../src/routines/check-probe.ts';
 import { boundStateJson, diffExcerpts, stateExcerpt } from '../src/routines/state-diff.ts';
@@ -20,12 +17,7 @@ import { parseCheckStateReply } from '../src/routines/state-reply.ts';
 import { urgentRoutineItemId } from '../src/routines/store.ts';
 import { TaskWatchReconciler } from '../src/tasks/watch-reconciler.ts';
 import { TaskWatchdog } from '../src/tasks/watchdog.ts';
-
-function tempDir(tCtx: test.TestContext): string {
-  const dir = mkdtempSync(join(tmpdir(), 'quokka-pregate-'));
-  tCtx.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { tempDir } from './helpers.ts';
 
 function makeAssistantRuntime(faux: ReturnType<typeof fauxProvider>): AssistantRuntime {
   const models = createModels();
