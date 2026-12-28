@@ -326,10 +326,10 @@ export function TaskReplyBlock({
 }) {
   const report = useMemo(() => splitReport(content), [content]);
   const hasSections = report.sections.length > 0;
-  // With no opening summary, the first section is the summary, so it starts open.
+  // Sections start open so conclusions are readable immediately; users can still collapse any section.
   const [openSections, setOpenSections] = useState<Record<number, boolean>>({});
   useEffect(() => setOpenSections({}), [content]);
-  const isOpen = (idx: number) => openSections[idx] ?? (!report.intro && idx === 0);
+  const isOpen = (idx: number) => openSections[idx] ?? true;
   const toggle = (idx: number) => setOpenSections((prev) => ({ ...prev, [idx]: !isOpen(idx) }));
 
   return (
@@ -695,7 +695,8 @@ export function TaskRecoveryCard({
   if (task.status === 'failed') {
     const showActions =
       !offline &&
-      (task.canRunAgain !== false ||
+      (Boolean(task.canResume) ||
+        task.canRunAgain !== false ||
         (Boolean(otherWorker && showAsk) && task.workspaceState === 'cleaned') ||
         Boolean(failedDetail));
 
@@ -717,15 +718,38 @@ export function TaskRecoveryCard({
           )}
           {showActions && (
             <div className="flex flex-wrap items-center gap-2">
-              {task.canRunAgain !== false && (
+              {Boolean(task.canResume) ? (
                 <Button
                   variant="primary"
+                  loading={actionBusy === 'resume'}
+                  loadingLabel={t('task.resuming')}
+                  disabled={actionBusy !== undefined}
+                  onClick={actionSettle.guard(onResume, { moves: true })}
+                >
+                  {t('task.p4.resumeTask')}
+                </Button>
+              ) : (
+                task.canRunAgain !== false && (
+                  <Button
+                    variant="primary"
+                    loading={actionBusy === 'retry'}
+                    loadingLabel={t('task.retrying')}
+                    disabled={actionBusy !== undefined}
+                    onClick={actionSettle.guard(onRetry, { moves: true })}
+                  >
+                    {t(task.sessionResumeFailed ? 'task.p4.continueFreshSession' : 'task.p4.retry')}
+                  </Button>
+                )
+              )}
+              {Boolean(task.canResume) && task.canRunAgain !== false && (
+                <Button
+                  variant="secondary"
                   loading={actionBusy === 'retry'}
                   loadingLabel={t('task.retrying')}
                   disabled={actionBusy !== undefined}
                   onClick={actionSettle.guard(onRetry, { moves: true })}
                 >
-                  {t(task.sessionResumeFailed ? 'task.p4.continueFreshSession' : 'task.p4.retry')}
+                  {t('task.p4.retry')}
                 </Button>
               )}
               {/* In the kept workspace the other agent just goes on; without one the assistant

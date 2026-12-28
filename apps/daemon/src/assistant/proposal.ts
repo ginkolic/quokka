@@ -26,6 +26,8 @@ export interface TaskProposalHandoffMeta {
   contextTaskIds?: string[];
   /** Selected prior conversation message IDs attached verbatim. */
   contextMessageIds?: number[];
+  /** Optional async synthesis wakeup mode when the started task settles. */
+  reportBack?: 'synthesize';
 }
 
 export interface TaskProposalRow {
@@ -83,6 +85,7 @@ export function parseHandoffMeta(raw: string | null | undefined): TaskProposalHa
       ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
       ...(contextTaskIds.length > 0 ? { contextTaskIds } : {}),
       ...(contextMessageIds.length > 0 ? { contextMessageIds } : {}),
+      ...(parsed['reportBack'] === 'synthesize' ? { reportBack: 'synthesize' as const } : {}),
     };
   } catch {
     return {};
@@ -165,6 +168,7 @@ export function toTaskProposal(row: TaskProposalRow): TaskProposal {
     state: row.state,
     ...(row.task_id === null ? {} : { taskId: row.task_id }),
     ...(row.feedback === null ? {} : { feedback: row.feedback }),
+    ...(handoffMeta.reportBack === 'synthesize' ? { reportBack: 'synthesize' } : {}),
     ...(row.settled_at === null ? {} : { settledAt: new Date(row.settled_at).toISOString() }),
     ...(reasonCode ? { reasonCode } : {}),
     ...(reason ? { reason } : {}),

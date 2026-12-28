@@ -421,11 +421,17 @@ describe('mobile Phase 2: Today, Decision page, and settle guard', () => {
     assert.match(reportSrc, /\bmultiline\b/);
   });
 
-  test('there is no task list: /tasks redirects home and the Left Desk lists every running task', () => {
+  test('there is no task list: /tasks redirects home and the Left Desk lists every active task without slicing', () => {
     assert.match(read('app/(tabs)/tasks.tsx'), /<Redirect href="\/" \/>/);
     const deskSrc = read('src/components/thumb-nav.tsx');
     assert.doesNotMatch(deskSrc, /router\.push\('\/tasks'\)/);
-    assert.match(deskSrc, /active\.filter\(\(task\) => task\.status !== 'waiting'\)(?!\.slice)/);
+    assert.match(
+      deskSrc,
+      /active\.filter\(\(task\) => task\.status !== 'waiting' \|\| !shownNeedsTaskIds\.has\(task\.id\)\)(?!\.slice)/,
+    );
+    // Decoupled Living Quokka header keeps active working visual alongside single NeedsYou badge.
+    assert.match(deskSrc, /needsYouWorking/);
+    assert.match(deskSrc, /shell\.hub\.ariaNeedsYouWorking/);
   });
 
   test('Mobile live reply tightens continuation spacing and hides premature MessageActions while streaming', () => {

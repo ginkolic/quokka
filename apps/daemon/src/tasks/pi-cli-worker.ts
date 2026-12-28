@@ -5,7 +5,7 @@
 // steps and audit trail; bridged Quokka MCP tools still go through Quokka's MCP Gateway and
 // ApprovalGate. Multi-turn follow-ups resume pi's task-scoped session file (`--session`).
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -24,9 +24,15 @@ import {
   PI_GATE_STATUS_KEY,
   PI_GATE_TOKEN_ENV,
   PI_MCP_TOKEN_ENV,
-  PI_MCP_TOOLS_ENV,
+  PI_MCP_TOOLS_FILE_ENV,
   PI_MCP_URL_ENV,
+  PI_READONLY_INSPECT_ENV,
 } from './pi-gate-extension.ts';
+import {
+  classifyWorkerFailure,
+  DEFAULT_WORKER_STARTUP_TIMEOUT_MS,
+  formatWorkerDiagnostic,
+} from './worker-diagnostics.ts';
 import {
   SessionResumeError,
   type Allowed,
@@ -38,7 +44,7 @@ import {
 } from './worker.ts';
 
 const CANCEL_GRACE_MS = 5000;
-const STARTUP_TIMEOUT_MS = 30_000;
+const STARTUP_TIMEOUT_MS = DEFAULT_WORKER_STARTUP_TIMEOUT_MS;
 const PROBE_TIMEOUT_MS = 10_000;
 const PREVIEW_MAX = 20_000;
 const STEP_DETAIL_MAX = 4000;
@@ -373,6 +379,8 @@ export interface PiCliConfig {
   env?: NodeJS.ProcessEnv;
   /** Override availability check for tests. */
   available?: () => boolean;
+  /** Max time to wait for startup RPC responses before failing (default 45s). */
+  startupTimeoutMs?: number;
 }
 
 interface RpcResponse {
@@ -419,7 +427,8 @@ interface RunSingleSessionResult {
 class ResumeFailedError extends Error {}
 
 async function runPiSession(
-  config: Required<Pick<PiCliConfig, 'command' | 'args'>> & Pick<PiCliConfig, 'env'>,
+  config: Required<Pick<PiCliConfig, 'command' | 'args'>> &
+    Pick<PiCliConfig, 'env' | 'startupTimeoutMs'>,
   turn: WorkerTurn,
   options: {
     gateExtPath: string;
@@ -429,6 +438,15 @@ async function runPiSession(
 ): Promise<RunSingleSessionResult> {
   mkdirSync(options.sessionDir, { recursive: true });
   const gateToken = randomBytes(16).toString('hex');
+  const startupTimeoutMs = config.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
+  let mcpToolsFile: string | undefined;
+  if (turn.mcpGateway) {
+    mcpToolsFile = join(options.sessionDir, `mcp-tools-${gateToken}.json`);
+    writeFileSync(mcpToolsFile, JSON.stringify(turn.mcpGateway.tools), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+  }
   const modelFlags = (() => {
     if (options.resumeSessionFile || !turn.model) return [];
     const { provider, model } = splitPiModel(turn.model);
@@ -453,15 +471,20 @@ async function runPiSession(
     env: {
       ...(config.env ?? process.env),
       [PI_GATE_TOKEN_ENV]: gateToken,
-      ...(turn.mcpGateway
+      ...(turn.readOnly ? { [PI_READONLY_INSPECT_ENV]: '1' } : {}),
+      ...(turn.mcpGateway && mcpToolsFile
         ? {
             [PI_MCP_URL_ENV]: turn.mcpGateway.url,
             [PI_MCP_TOKEN_ENV]: turn.mcpGateway.token,
-            [PI_MCP_TOOLS_ENV]: JSON.stringify(turn.mcpGateway.tools),
+            [PI_MCP_TOOLS_FILE_ENV]: mcpToolsFile,
           }
         : {}),
     },
   });
+  const untrackPid =
+    child.pid !== undefined ? turn.trackPid?.(child.pid, config.command) : undefined;
+  child.once('error', () => untrackPid?.());
+  child.once('exit', () => untrackPid?.());
 
   const endProcess = () => {
     if (child.pid === undefined) return;
@@ -472,7 +495,7 @@ async function runPiSession(
 
   let stderr = '';
   child.stderr.on('data', (chunk: Buffer) => {
-    stderr = (stderr + chunk.toString('utf8')).slice(-4000);
+    stderr = (stderr + chunk.toString('utf8')).slice(-8000);
   });
 
   const writeRecord = (record: Record<string, unknown>) => {
@@ -489,12 +512,17 @@ async function runPiSession(
     string,
     { resolve: (res: RpcResponse) => void; reject: (err: Error) => void }
   >();
-  const sendRpc = (command: Record<string, unknown>, timeoutMs = STARTUP_TIMEOUT_MS) => {
+  const sendRpc = (command: Record<string, unknown>, timeoutMs = startupTimeoutMs) => {
     const id = `qk-${++reqSeq}`;
     return new Promise<RpcResponse>((resolve, reject) => {
       const timer = setTimeout(() => {
         pendingRpc.delete(id);
-        reject(new Error(`pi RPC command ${String(command['type'])} timed out`));
+        const diag = classifyWorkerFailure(stderr, { timedOut: true });
+        const detail = formatWorkerDiagnostic(
+          diag.category,
+          diag.detail || `pi RPC command ${String(command['type'])} timed out`,
+        );
+        reject(new Error(detail));
       }, timeoutMs);
       timer.unref();
       pendingRpc.set(id, {
@@ -549,11 +577,12 @@ async function runPiSession(
       pendingRpc.clear();
       return;
     }
-    const last = stderr.trim().split('\n').at(-1) ?? '';
+    const diag = classifyWorkerFailure(stderr);
+    const detail = formatWorkerDiagnostic(diag.category, diag.detail);
     const err =
       options.resumeSessionFile && !prompted
-        ? new ResumeFailedError(last || `exit ${String(code)}`)
-        : new Error(t('worker.exited', { code: String(code), detail: last }));
+        ? new ResumeFailedError(detail || `exit ${String(code)}`)
+        : new Error(t('worker.exited', { code: String(code), detail }));
     failPending(err);
   });
 
@@ -996,18 +1025,19 @@ async function runPiSession(
       await Promise.allSettled([...gateTasks]);
     }
 
+    const partialText =
+      (lastAssistant ? extractTextFromContent(lastAssistant.content) : '') || lastAssistantText;
     if (turn.signal.aborted || outcome.aborted) {
-      return { stopReason: 'cancelled', text: '', resumed };
+      return { stopReason: 'cancelled', text: partialText, resumed };
     }
     if (lastAssistant?.stopReason === 'error') {
       throw new Error(redact(lastAssistant.errorMessage ?? t('piWorker.noReply')));
     }
     if (lastAssistant?.stopReason === 'aborted') {
-      return { stopReason: 'cancelled', text: '', resumed };
+      return { stopReason: 'cancelled', text: partialText, resumed };
     }
 
-    let finalText = lastAssistant ? extractTextFromContent(lastAssistant.content) : '';
-    if (!finalText) finalText = lastAssistantText;
+    let finalText = partialText;
     if (!finalText) {
       const lastRes = await sendRpc({ type: 'get_last_assistant_text' }, 5000).catch(
         () => undefined,
@@ -1048,6 +1078,13 @@ async function runPiSession(
     for (const audit of pendingAudit.values()) audit.settle('failed', 'worker exited');
     pendingAudit.clear();
     endProcess();
+    if (mcpToolsFile) {
+      try {
+        rmSync(mcpToolsFile, { force: true });
+      } catch {
+        // Best effort cleanup of ephemeral MCP tool schema file.
+      }
+    }
   }
 }
 
@@ -1062,6 +1099,12 @@ export async function runPiTurn(config: PiCliConfig, turn: WorkerTurn): Promise<
   const baseRoot = config.stateRoot ?? join(tmpdir(), 'quokka-pi');
   const gateExtPath = ensurePiGateExtension(join(baseRoot, 'runtime'));
   const sessionDir = join(baseRoot, 'sessions', 'pi', turn.taskId);
+  const sessionConfig = {
+    command,
+    args,
+    ...(config.env ? { env: config.env } : {}),
+    ...(config.startupTimeoutMs === undefined ? {} : { startupTimeoutMs: config.startupTimeoutMs }),
+  };
 
   const wantsResume = Boolean(turn.sessionId && turn.followUpPrompt);
   if (wantsResume) {
@@ -1069,15 +1112,11 @@ export async function runPiTurn(config: PiCliConfig, turn: WorkerTurn): Promise<
       throw new SessionResumeError(`session file missing: ${turn.sessionId}`);
     }
     try {
-      const resumed = await runPiSession(
-        { command, args, ...(config.env ? { env: config.env } : {}) },
-        turn,
-        {
-          gateExtPath,
-          sessionDir,
-          resumeSessionFile: turn.sessionId!,
-        },
-      );
+      const resumed = await runPiSession(sessionConfig, turn, {
+        gateExtPath,
+        sessionDir,
+        resumeSessionFile: turn.sessionId!,
+      });
       return { stopReason: resumed.stopReason, text: resumed.text };
     } catch (err) {
       if (err instanceof ResumeFailedError && !turn.signal.aborted) {
@@ -1087,11 +1126,7 @@ export async function runPiTurn(config: PiCliConfig, turn: WorkerTurn): Promise<
     }
   }
 
-  const fresh = await runPiSession(
-    { command, args, ...(config.env ? { env: config.env } : {}) },
-    turn,
-    { gateExtPath, sessionDir },
-  );
+  const fresh = await runPiSession(sessionConfig, turn, { gateExtPath, sessionDir });
   return { stopReason: fresh.stopReason, text: fresh.text };
 }
 

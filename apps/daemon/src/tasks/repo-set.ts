@@ -90,9 +90,6 @@ export function resolveRepoSet(
           ? t('task.repos.unavailable', { project: name, repo: r.ref })
           : t('mounts.unavailable', { alias: r.ref }),
       );
-    if (mount.mode !== 'git-worktree') {
-      access = 'write';
-    }
     if (access === 'write') {
       if (mount.mode === 'git-worktree') hasGitWrite = true;
       else hasInPlaceWrite = true;

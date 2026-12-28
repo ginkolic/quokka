@@ -24,10 +24,11 @@ import {
   type TaskStep,
   type TaskStepCategory,
   type TaskTurn,
+  type WorkerChoice,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { ConversationState, NeedsYouState } from './needs-you.ts';
-import { listeningRuntime, openTurnNums, taskRounds } from './lineup.ts';
+import { listeningRuntime, openTurnNums, pendingHandover, taskRounds } from './lineup.ts';
 import { isConversationApproval } from './task-handoff.ts';
 import { clockTime, duration, relativeTime } from './time.ts';
 
@@ -1547,9 +1548,9 @@ export function reportAbout(routine: Pick<Routine, 'id' | 'title'>, runId: strin
 export const isReminderItem = (item: NeedsYouItem): boolean =>
   item.source === 'routine' && item.kind === 'event' && item.url === '/assistant';
 
-/** Something Quokka was watching that changed and should not wait (PRODUCT 3.3). */
+/** Something Quokka was watching that changed urgently and should not wait (PRODUCT 3.2, 3.3). */
 export const isUrgentFindingItem = (item: NeedsYouItem): boolean =>
-  item.kind === 'event' && item.notify === true;
+  (item.kind === 'event' || item.kind === 'review') && item.notify === true;
 
 export type RoutineWithReport = Routine & { report: NonNullable<Routine['report']> };
 
@@ -3245,7 +3246,10 @@ export interface ComposerActionState {
 /**
  * Shared state machine for the unified Send/Stop composer button across web, desktop, and mobile:
  * - Idle: paper-plane send button, disabled when empty, enabled when content is present.
- * - Generating (`replying && !stopRequested && !instructMode`): solid square stop button, always enabled.
+ * - Generating with empty input (`replying && !stopRequested && !instructMode && !hasContent`):
+ *   solid square stop button, always enabled.
+ * - Generating with typed content (`hasContent = true`): paper-plane send button so the user can
+ *   queue a follow-up message immediately without interrupting; once sent and cleared, returns to Stop.
  * - Immediately after clicking Stop (`stopRequested = true`): optimistically returns to send mode
  *   without waiting for the stop request to settle.
  */
@@ -3258,7 +3262,7 @@ export function resolveComposerAction(input: ComposerActionInput): ComposerActio
     offline = false,
     instructMode = false,
   } = input;
-  if (replying && !stopRequested && !instructMode) {
+  if (replying && !stopRequested && !instructMode && !hasContent) {
     return {
       mode: 'stop',
       icon: 'square',
@@ -3418,6 +3422,37 @@ export function classifyTaskFilePreview(filePath: string): TaskFilePreviewKind {
   if (IMAGE_PREVIEW_EXTS.has(ext)) return 'image';
   if (BINARY_DOWNLOAD_EXTS.has(ext)) return 'binary';
   return 'text';
+}
+
+export type NeedsYouFilter = 'all' | 'approvals' | 'events';
+
+/** Show the Needs you triage filter only when both approvals and non-approval event items exist (DESIGN 1, 2). */
+export function canFilterNeedsYou(
+  waitingApprovals: readonly Approval[],
+  eventItems: readonly NeedsYouItem[],
+): boolean {
+  return waitingApprovals.length > 0 && eventItems.length > 0;
+}
+
+/** Filter Needs you approval cards and external/event items according to the active triage filter. */
+export function filterNeedsYouCollections<
+  TApproval extends Approval = Approval,
+  TItem extends NeedsYouItem = NeedsYouItem,
+>({
+  filter,
+  waitingApprovals,
+  eventItems,
+}: {
+  filter: NeedsYouFilter;
+  waitingApprovals: readonly TApproval[];
+  eventItems: readonly TItem[];
+}): {
+  waitingApprovals: readonly TApproval[];
+  eventItems: readonly TItem[];
+} {
+  if (filter === 'approvals') return { waitingApprovals, eventItems: [] };
+  if (filter === 'events') return { waitingApprovals: [], eventItems };
+  return { waitingApprovals, eventItems };
 }
 
 export interface TaskCardSummaryView {
@@ -3802,4 +3837,72 @@ export function approvalAnswerLabel(approval: Approval): string {
   if (approval.effect === 'public') return t('approval.confirm.public');
   if (approval.effect === 'money') return t('approval.confirm.money');
   return t('approval.confirm');
+}
+
+export interface WorkerPostureSummary {
+  /** Honest safety boundary tier derived from isolation + native approval capability. */
+  tone: 'sandbox' | 'host' | 'caution';
+  hasNativeApproval: boolean;
+  label: string;
+}
+
+/**
+ * Derive an honest, concise safety posture summary for an external worker CLI from its
+ * daemon-declared isolation tier and native approval modes (never fabricating protection).
+ */
+export function workerPostureSummary(
+  runtime: Pick<WorkerChoice, 'isolation' | 'approvalModes'>,
+): WorkerPostureSummary {
+  const hasNativeApproval = Boolean(runtime.approvalModes && runtime.approvalModes.length > 0);
+  if (!hasNativeApproval) {
+    return {
+      tone: 'caution',
+      hasNativeApproval: false,
+      label: t('settings.workers.postureHostNoApproval'),
+    };
+  }
+  if (runtime.isolation === 'workspace-sandbox') {
+    return {
+      tone: 'sandbox',
+      hasNativeApproval: true,
+      label: t('settings.workers.postureSandboxApproval'),
+    };
+  }
+  return {
+    tone: 'host',
+    hasNativeApproval: true,
+    label: t('settings.workers.postureHostApproval'),
+  };
+}
+
+/**
+ * Pick the best secondary ready worker runtime for 1-click read-only cross-harness acceptance
+ * verification (SoduWork pattern), or `undefined` when unavailable or ineligible.
+ */
+export function pickCrossReviewRuntime(
+  task: Task,
+  runtimes: readonly WorkerChoice[] | undefined,
+): string | undefined {
+  if (!runtimes || runtimes.length < 2) return undefined;
+  if (task.canRunAgain === false || task.workspaceState === 'cleaned') return undefined;
+  if ((task.assignments?.length ?? 1) >= 5) return undefined;
+  if (pendingHandover(task)) return undefined;
+  const eligibleStatus = task.status === 'done' || isPendingNextTask(task);
+  if (!eligibleStatus) return undefined;
+  const readyOthers = runtimes.filter(
+    (rt) => rt.unavailable === undefined && rt.name !== task.runtime,
+  );
+  if (readyOthers.length === 0) return undefined;
+  const seenRuntimes = new Set([
+    task.runtime,
+    ...(task.assignments ?? []).map((part) => part.runtime),
+  ]);
+  const score = (rt: WorkerChoice): number => {
+    let s = 0;
+    if (!seenRuntimes.has(rt.name)) s += 10;
+    if (rt.approvalModes && rt.approvalModes.length > 0) s += 4;
+    if (rt.isolation === 'workspace-sandbox') s += 2;
+    return s;
+  };
+  return [...readyOthers].sort((a, b) => score(b) - score(a))[0]?.name;
 }

@@ -27,13 +27,6 @@ import type {
   MemoryCreate,
   MemoryNode,
   MemoryView,
-  OpenLoopPatch,
-  OpenLoopView,
-  ProactiveEvolutionRunView,
-  ProactiveSpecOverview,
-  ProactiveSpecVersionView,
-  ProactivityStats,
-  WarmContextItem,
   NewCustomMcpPlugin,
   NewLocalMount,
   UpdateLocalMount,
@@ -348,6 +341,14 @@ export interface WatchOptions {
   onChange(state: NeedsYouState): void;
 }
 
+export interface LoadOlderMessagesResult {
+  ok: boolean;
+  /** Number of newly prepended messages. */
+  loaded: number;
+  /** Whether still earlier messages exist before the oldest loaded message. */
+  hasMore: boolean;
+}
+
 export interface WatcherHandle {
   /** Stop watching and close any open stream permanently. */
   stop(): void;
@@ -357,6 +358,8 @@ export interface WatcherHandle {
   resume(): void;
   /** Force an immediate resync (e.g. after network switch, watchdog timeout or pull-to-refresh). */
   reconnect(): void;
+  /** Fetch and prepend one earlier page of conversation messages before the oldest loaded id. */
+  loadOlderMessages(limit?: number): Promise<LoadOlderMessagesResult>;
 }
 
 const CLOSED = 2;
@@ -1071,6 +1074,20 @@ export const sendMessage = (
   return call<ChatMessage>('/assistant/messages', { method: 'POST', body }, options);
 };
 
+export interface AssistantPageQuery {
+  before?: number;
+  limit?: number;
+}
+
+/** Read a page of conversation messages (default latest 200; pass `before` to page earlier history). */
+export const assistantPage = (query: AssistantPageQuery = {}, options: CallOptions = {}) => {
+  const params = new URLSearchParams();
+  if (query.before !== undefined) params.set('before', String(query.before));
+  if (query.limit !== undefined) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  return call<AssistantState>(`/assistant${qs ? `?${qs}` : ''}`, { method: 'GET' }, options);
+};
+
 /** Stop the reply in progress. */
 export const stopReply = (options: CallOptions = {}) =>
   call<AssistantState>('/assistant/stop', { method: 'POST' }, options);
@@ -1102,62 +1119,6 @@ export const runMemoryDream = (options: Options = {}) =>
 /** Turn automatic background Dreaming on or off. */
 export const setMemoryDreamConfig = (enabled: boolean, options: Options = {}) =>
   call<MemoryView>('/memory/dream/config', { method: 'PUT', body: { enabled } }, options);
-
-/** Active, candidate, waiting, dormant, and recent settled prospective open loops. */
-export const proactivityLoops = (options: Options = {}) =>
-  call<OpenLoopView[]>('/proactivity/loops', { method: 'GET' }, options);
-
-/** Confirm an inferred prospective open loop into an explicit active loop. */
-export const confirmProactivityLoop = (id: string, options: Options = {}) =>
-  call<OpenLoopView>(
-    `/proactivity/loops/${encodeURIComponent(id)}/confirm`,
-    { method: 'POST' },
-    options,
-  );
-
-/** Update an open loop's autonomy ceiling, stop condition, or expiration. */
-export const updateProactivityLoop = (id: string, patch: OpenLoopPatch, options: Options = {}) =>
-  call<OpenLoopView>(
-    `/proactivity/loops/${encodeURIComponent(id)}`,
-    { method: 'PATCH', body: patch },
-    options,
-  );
-
-/** Archive and stop tracking an open loop. */
-export const archiveProactivityLoop = (id: string, options: Options = {}) =>
-  call<void>(`/proactivity/loops/${encodeURIComponent(id)}`, { method: 'DELETE' }, options);
-
-/** Unexpired read-only warm context capsules staged while idle. */
-export const proactivityWarmContext = (options: Options = {}) =>
-  call<WarmContextItem[]>('/proactivity/warm-context', { method: 'GET' }, options);
-
-/** Clear one warm context capsule immediately. */
-export const removeProactivityWarmContext = (id: string, options: Options = {}) =>
-  call<void>(`/proactivity/warm-context/${encodeURIComponent(id)}`, { method: 'DELETE' }, options);
-
-/** Active Typed Proactive Spec and version history. */
-export const proactivitySpec = (options: Options = {}) =>
-  call<ProactiveSpecOverview>('/proactivity/spec', { method: 'GET' }, options);
-
-/** Roll back active Typed Proactive Spec to a specific version or the previous version. */
-export const rollbackProactivitySpec = (version?: number, options: Options = {}) =>
-  call<ProactiveSpecVersionView>(
-    '/proactivity/spec/rollback',
-    { method: 'POST', body: version !== undefined ? { version } : {} },
-    options,
-  );
-
-/** Recent offline counterfactual evolution runs. */
-export const proactivityEvolutionRuns = (options: Options = {}) =>
-  call<ProactiveEvolutionRunView[]>('/proactivity/evolution', { method: 'GET' }, options);
-
-/** Trigger one offline counterfactual replay and spec evaluation pass immediately. */
-export const runProactivityEvolution = (options: Options = {}) =>
-  call<ProactiveEvolutionRunView>('/proactivity/evolution/run', { method: 'POST' }, options);
-
-/** 7-day proactivity telemetry summary. */
-export const proactivityStats = (options: Options = {}) =>
-  call<ProactivityStats>('/proactivity/stats', { method: 'GET' }, options);
 
 /** All Quokka-managed and discovered read-only external skills. */
 export const skillsList = (options: Options = {}) =>
@@ -1587,7 +1548,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     try {
       const [read, chat] = await Promise.all([
         fetchList(`${base}/settings`, init),
-        fetchList(`${base}/assistant`, init),
+        fetchList(`${base}/assistant?meta=1`, init),
       ]);
       if (!read.ok || !chat.ok || stopped || paused) return;
       const settings = (await read.json()) as Settings;
@@ -1611,6 +1572,59 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
       });
     } catch {
       // The next reconnect reads them again.
+    }
+  }
+
+  let loadingOlder: Promise<LoadOlderMessagesResult> | undefined;
+
+  async function loadOlderMessages(limit = 100): Promise<LoadOlderMessagesResult> {
+    if (loadingOlder) return loadingOlder;
+    const current = state.assistant;
+    const oldestId = current?.messages[0]?.id;
+    if (!current || !current.hasMore || oldestId === undefined || stopped || paused) {
+      return { ok: true, loaded: 0, hasMore: Boolean(current?.hasMore) };
+    }
+    const gen = generation;
+    const work = (async (): Promise<LoadOlderMessagesResult> => {
+      try {
+        const params = new URLSearchParams();
+        params.set('before', String(oldestId));
+        params.set('limit', String(Math.max(1, Math.min(Math.trunc(limit), 200))));
+        const res = await fetchList(`${base}/assistant?${params.toString()}`, init);
+        if (stopped || paused || gen !== generation) {
+          return { ok: false, loaded: 0, hasMore: Boolean(state.assistant?.hasMore) };
+        }
+        if (res.status === 401) {
+          set({ connection: 'signedOut' });
+          return { ok: false, loaded: 0, hasMore: false };
+        }
+        if (!res.ok) {
+          return { ok: false, loaded: 0, hasMore: Boolean(state.assistant?.hasMore) };
+        }
+        const older = (await res.json()) as AssistantState;
+        if (stopped || paused || gen !== generation || !state.assistant) {
+          return { ok: false, loaded: 0, hasMore: Boolean(state.assistant?.hasMore) };
+        }
+        const prevCount = state.assistant.messages.length;
+        const merged = dedupeMessages([...older.messages, ...state.assistant.messages]);
+        const hasMore = Boolean(older.hasMore);
+        set({
+          assistant: {
+            ...state.assistant,
+            messages: merged,
+            hasMore,
+          },
+        });
+        return { ok: true, loaded: Math.max(0, merged.length - prevCount), hasMore };
+      } catch {
+        return { ok: false, loaded: 0, hasMore: Boolean(state.assistant?.hasMore) };
+      }
+    })();
+    loadingOlder = work;
+    try {
+      return await work;
+    } finally {
+      if (loadingOlder === work) loadingOlder = undefined;
     }
   }
 
@@ -1648,6 +1662,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
       if (stopped || paused || state.connection === 'signedOut') return;
       void sync();
     },
+    loadOlderMessages,
   };
 }
 
@@ -1732,6 +1747,7 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
         refs?: NewChatMessage['refs'];
       },
     ) => sendMessage(text, opts(o)),
+    assistantPage: (query?: AssistantPageQuery, o?: CallOptions) => assistantPage(query, opts(o)),
     stopReply: (o?: CallOptions) => stopReply(opts(o)),
     updateRoutine: (id: string, change: RoutineChange, o?: CallOptions) =>
       updateRoutine(id, change, opts(o)),
@@ -1807,20 +1823,6 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
     runMemoryDream: (o?: CallOptions) => runMemoryDream(opts(o)),
     setMemoryDreamConfig: (enabled: boolean, o?: CallOptions) =>
       setMemoryDreamConfig(enabled, opts(o)),
-    proactivityLoops: (o?: CallOptions) => proactivityLoops(opts(o)),
-    confirmProactivityLoop: (id: string, o?: CallOptions) => confirmProactivityLoop(id, opts(o)),
-    updateProactivityLoop: (id: string, patch: OpenLoopPatch, o?: CallOptions) =>
-      updateProactivityLoop(id, patch, opts(o)),
-    archiveProactivityLoop: (id: string, o?: CallOptions) => archiveProactivityLoop(id, opts(o)),
-    proactivityWarmContext: (o?: CallOptions) => proactivityWarmContext(opts(o)),
-    removeProactivityWarmContext: (id: string, o?: CallOptions) =>
-      removeProactivityWarmContext(id, opts(o)),
-    proactivitySpec: (o?: CallOptions) => proactivitySpec(opts(o)),
-    rollbackProactivitySpec: (version?: number, o?: CallOptions) =>
-      rollbackProactivitySpec(version, opts(o)),
-    proactivityEvolutionRuns: (o?: CallOptions) => proactivityEvolutionRuns(opts(o)),
-    runProactivityEvolution: (o?: CallOptions) => runProactivityEvolution(opts(o)),
-    proactivityStats: (o?: CallOptions) => proactivityStats(opts(o)),
     skillsList: (o?: CallOptions) => skillsList(opts(o)),
     skillDetail: (id: string, o?: CallOptions) => skillDetail(id, opts(o)),
     installSkill: (input: NewSkill, o?: CallOptions) => installSkill(input, opts(o)),

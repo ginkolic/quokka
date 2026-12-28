@@ -1450,8 +1450,11 @@ export function AssistantPane({
     prefill,
     consumeAssistantPrefill,
     reconnect,
+    loadOlderMessages,
     lastSyncedAt,
   } = useQuokka();
+  const [loadingOlderPage, setLoadingOlderPage] = useState(false);
+  const [loadOlderFailed, setLoadOlderFailed] = useState(false);
   const { assistant: conversation, connection } = state;
   const offline = connection === 'reconnecting';
   const latestReplyMs = useMemo(
@@ -1759,6 +1762,26 @@ export function AssistantPane({
     }
     setWindowSize((prev) => expandWindowByStep(visibleEntries.length, prev));
   }, [visibleEntries.length, visibleWindow.hiddenCount]);
+
+  const handleLoadOlderPage = useCallback(async () => {
+    if (loadingOlderPage || offline || !conversation?.hasMore || pendingPrependRef.current) return;
+    const { y, contentHeight } = lastScrollMetricsRef.current;
+    if (contentHeight > 0) {
+      pendingPrependRef.current = { prevContentHeight: contentHeight, prevScrollY: y };
+    }
+    setLoadingOlderPage(true);
+    setLoadOlderFailed(false);
+    const res = await loadOlderMessages();
+    setLoadingOlderPage(false);
+    if (!res.ok) {
+      pendingPrependRef.current = null;
+      setLoadOlderFailed(true);
+    } else if (res.loaded === 0) {
+      pendingPrependRef.current = null;
+    } else {
+      setWindowSize((prev) => prev + res.loaded);
+    }
+  }, [conversation?.hasMore, loadOlderMessages, loadingOlderPage, offline]);
 
   const entryIdByMessageId = useMemo(() => {
     const map = new Map<number, number>();
@@ -2561,6 +2584,21 @@ export function AssistantPane({
               </Welcome>
             ) : (
               <View style={{ gap: theme.space['8'] }}>
+                {visibleWindow.hiddenCount === 0 && conversation.hasMore && (
+                  <View style={{ alignItems: 'center' }}>
+                    <Button
+                      variant="ghost"
+                      disabled={loadingOlderPage || offline}
+                      onPress={() => void handleLoadOlderPage()}
+                    >
+                      {loadingOlderPage
+                        ? t('chat.loadingOlder')
+                        : loadOlderFailed
+                          ? t('chat.loadOlderFailed')
+                          : t('chat.loadOlder')}
+                    </Button>
+                  </View>
+                )}
                 {renderedEntries.map((entry, idx) => {
                   const absoluteIdx = visibleWindow.startIndex + idx;
                   const at = entryAt(entry);

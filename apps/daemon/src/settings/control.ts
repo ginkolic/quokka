@@ -23,7 +23,6 @@ import type {
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { ApprovalGate, Operation } from '../approvals/gate.ts';
-import { withMemoryNotes } from '../approvals/grant-memory.ts';
 import { assessAuditUndo, executeAuditUndo } from '../approvals/undo.ts';
 import {
   PROVIDERS,
@@ -282,6 +281,8 @@ export class SettingsControl {
             ...(cfg.approvalMode ? { approvalMode: cfg.approvalMode } : {}),
             ...(rt.defaultApprovalMode ? { defaultApprovalMode: rt.defaultApprovalMode } : {}),
             ...(rt.approvalModes !== undefined ? { approvalModes: [...rt.approvalModes] } : {}),
+            isolation: rt.isolation,
+            writeGuard: rt.writeGuard,
             ...(rt.configurable ? { configurable: true } : {}),
             ...(rt.updatable ? { updatable: true } : {}),
             ...(this.workerUpdateInFlight.has(rt.name)
@@ -308,7 +309,7 @@ export class SettingsControl {
         const cached = this.reposDir ? listCachedRepos(this.reposDir) : [];
         return cached.length > 0 ? { cachedRepos: cached } : {};
       })(),
-      grants: withMemoryNotes(this.ledger, this.gate.grants()),
+      grants: this.gate.grants(),
       askRules: this.gate.askRules(),
       devices: this.devices?.view(thisDevice) ?? { devices: [], connections: [] },
       plugins: this.plugins?.list() ?? [],

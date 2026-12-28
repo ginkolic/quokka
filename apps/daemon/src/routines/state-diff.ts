@@ -1,7 +1,7 @@
-// What changed between two observed states, for the excerpts an `observer_delta` carries
-// (ARCHITECTURE 10). A state is stored as one line of JSON with sorted keys, so cutting both sides
-// at a fixed length shows whatever sorts first (`body` before `checks` and `state`) and can show
-// two identical halves. These functions keep only what differs.
+// What changed between two observed states, for routine check pre-gate excerpts (ARCHITECTURE 5).
+// A state is stored as one line of JSON with sorted keys, so cutting both sides at a fixed length
+// shows whatever sorts first (`body` before `checks` and `state`) and can show two identical
+// halves. These functions keep only what differs.
 import { createHash } from 'node:crypto';
 
 /** Keys that tell which entry of a list an object is, in order of preference. */

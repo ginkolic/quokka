@@ -316,7 +316,10 @@ export function TaskHandoffCard({
       });
       return;
     }
-    void runDecision({ answer: 'once', ...(repositories && { repositories }) });
+    void runDecision({
+      answer: 'once',
+      ...(repositories && { repositories }),
+    });
   };
 
   return (

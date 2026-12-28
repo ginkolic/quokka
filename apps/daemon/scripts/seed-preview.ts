@@ -167,8 +167,21 @@ function previewJudge(): ApprovalJudge {
 }
 
 function previewWorkerRuntime(name: string): WorkerRuntime {
+  const isCodex = name === 'codex';
+  const hasApprovals = name === 'codex' || name === 'agy' || name === 'claude';
   return {
     name,
+    isolation: isCodex ? 'workspace-sandbox' : 'host',
+    writeGuard: isCodex ? 'enforced' : 'detect',
+    ...(hasApprovals
+      ? {
+          approvalModes: () => [
+            { id: 'ask', label: '每次先问', description: '越出工作区或执行命令前先确认' },
+            { id: 'auto', label: '自动', description: '工作区内自动执行，敏感动作先确认' },
+          ],
+          defaultApprovalMode: 'auto',
+        }
+      : {}),
     unavailable: () => undefined,
     run: async () => ({
       stopReason: 'end_turn',

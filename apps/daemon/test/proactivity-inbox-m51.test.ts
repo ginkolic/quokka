@@ -1,16 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { OpenLoopView, WarmContextItem } from '@quokka/protocol';
-import { startDaemon } from '../src/daemon.ts';
 import { Housekeeping } from '../src/platform/housekeeping.ts';
 import { LEDGER_SCHEMA, Ledger } from '../src/platform/ledger.ts';
 import { INBOX_KEEP_MS, InboxWorker } from '../src/proactivity/inbox.ts';
-import { PROACTIVE_LEDGER_KEEP_MS } from '../src/proactivity/store.ts';
 import { tempDir } from './helpers.ts';
 
-test('Migration 52 -> 55 upgrades losslessly and preserves audit and approval immutability triggers', (t) => {
+test('Migration 52 -> 57 upgrades losslessly, backfills follow-up metadata onto routine, and preserves audit/approval triggers', (t) => {
   const path = join(tempDir(t), 'ledger.sqlite');
   const first = Ledger.open(path);
   const auditId = first.audit.record({
@@ -29,18 +25,27 @@ test('Migration 52 -> 55 upgrades losslessly and preserves audit and approval im
     text: '检查状态',
   });
 
-  // Simulate a v52 database by dropping v53-v55 proactivity tables and downgrading user_version to 52.
+  // Simulate a v56 database where follow-up fields lived only in open_loop, then upgrade to v57.
+  const expiresAt = Date.now() + 86_400_000;
+  first.db
+    .prepare(
+      `INSERT INTO open_loop (id, provenance, status, title, intent, stop_condition_json, expires_at,
+         state_memory_json, autonomy_ceiling, legacy_routine_id, created_at, updated_at)
+       VALUES ('loop-1', 'explicit', 'active', '跟进构建', '检查状态', ?, ?, ?, 'D1', ?, ?, ?)`,
+    )
+    .run(
+      JSON.stringify({ summary: 'CI 全绿' }),
+      expiresAt,
+      JSON.stringify({ lastStateSummary: '构建中 2/3', followup: true }),
+      routine.id,
+      Date.now(),
+      Date.now(),
+    );
   first.db.exec(`
-    DROP TABLE proactive_evolution_run;
-    DROP TABLE proactive_spec;
-    DROP TABLE proactive_outbox;
-    DROP TABLE proactive_ledger;
-    DROP TABLE warm_context;
-    DROP TABLE deferred_call;
-    DROP TABLE open_loop;
-    DROP TABLE observation_snapshot;
-    DROP TABLE event_inbox;
-    PRAGMA user_version = 52;
+    UPDATE routine
+       SET stop_condition = NULL, expires_at = NULL, last_state_summary = NULL, is_followup = 0
+     WHERE id = '${routine.id}';
+    PRAGMA user_version = 56;
   `);
   first.close();
 
@@ -49,7 +54,12 @@ test('Migration 52 -> 55 upgrades losslessly and preserves audit and approval im
 
   const versionRow = migrated.db.prepare('PRAGMA user_version').get() as { user_version: number };
   assert.equal(versionRow.user_version, LEDGER_SCHEMA);
-  assert.equal(migrated.routines.get(routine.id)?.title, '每小时巡检');
+  const upgradedRoutine = migrated.routines.get(routine.id);
+  assert.equal(upgradedRoutine?.title, '每小时巡检');
+  assert.equal(upgradedRoutine?.stopCondition, 'CI 全绿');
+  assert.equal(upgradedRoutine?.expiresAt, new Date(expiresAt).toISOString());
+  assert.equal(upgradedRoutine?.lastStateSummary, '构建中 2/3');
+  assert.equal(migrated.routines.countActiveFollowups(), 1);
   assert.equal(migrated.audit.list().length, 1);
 
   // Append-only and settle-once audit triggers must still reject tampering.
@@ -181,7 +191,7 @@ test('EventInboxStore handles dedupe_key idempotency, coalesce_key burst merging
   assert.match(ledger.inbox.get(bad.seq)!.lastError ?? '', /simulated transient failure/);
 });
 
-test('Housekeeping prunes expired warm_context, aged inbox and proactive_ledger rows while preserving audit', async (t) => {
+test('Housekeeping prunes aged inbox rows while preserving audit', async (t) => {
   const ledger = Ledger.open(join(tempDir(t), 'ledger.sqlite'));
   t.after(() => ledger.close());
 
@@ -199,21 +209,6 @@ test('Housekeeping prunes expired warm_context, aged inbox and proactive_ledger 
   );
   ledger.audit.settle(auditId, 'done');
 
-  const expiredCapsule = ledger.proactivity.warmContext.upsert({
-    topicKey: 'old-topic',
-    predictedNeed: '旧预备材料',
-    evidenceMd: '已过期内容',
-    ttlMs: 60_000,
-    now: now - 120_000,
-  });
-  const activeCapsule = ledger.proactivity.warmContext.upsert({
-    topicKey: 'fresh-topic',
-    predictedNeed: '新预备材料',
-    evidenceMd: '未过期内容',
-    ttlMs: 3_600_000,
-    now,
-  });
-
   const oldInbox = ledger.inbox.enqueue({
     kind: 'manual_trigger',
     trustLevel: 'first_party',
@@ -228,98 +223,13 @@ test('Housekeeping prunes expired warm_context, aged inbox and proactive_ledger 
     now,
   });
 
-  const oldTelemetry = ledger.proactivity.telemetry.record({
-    action: 'precompute',
-    depth: 'D1',
-    now: now - PROACTIVE_LEDGER_KEEP_MS - 60_000,
-  });
-  const freshTelemetry = ledger.proactivity.telemetry.record({
-    action: 'precompute',
-    depth: 'D1',
-    now,
-  });
-
   const housekeeping = new Housekeeping({
     ledger,
     workspaceDays: () => undefined,
   });
   await housekeeping.run();
 
-  assert.equal(ledger.proactivity.warmContext.get(expiredCapsule.id), undefined);
-  assert.ok(ledger.proactivity.warmContext.get(activeCapsule.id));
   assert.equal(ledger.inbox.get(oldInbox.seq), undefined);
   assert.ok(ledger.inbox.get(freshInbox.seq));
-  assert.equal(ledger.proactivity.telemetry.get(oldTelemetry.id), undefined);
-  assert.ok(ledger.proactivity.telemetry.get(freshTelemetry.id));
   assert.equal(ledger.audit.list().length, 1, 'audit trail is never pruned');
-});
-
-test('Proactivity HTTP API lists, confirms, and archives open loops and manages warm context capsules', async (t) => {
-  const stateDir = tempDir(t);
-  const running = await startDaemon({
-    stateDir,
-    port: 0,
-    plugins: [],
-    createBrief: false,
-    skills: { externalDirs: [] },
-  });
-  t.after(() => running.stop());
-
-  const token = readFileSync(running.paths.apiToken, 'utf8').trim();
-  const api = async (path: string, init: RequestInit = {}) => {
-    const res = await fetch(`${running.url}/api${path}`, {
-      ...init,
-      headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) },
-    });
-    const text = await res.text();
-    return { status: res.status, body: text ? (JSON.parse(text) as unknown) : undefined };
-  };
-
-  const loop = running.ledger.proactivity.loops.create({
-    provenance: 'inferred',
-    status: 'candidate',
-    title: '跟进 PR #88 合并后发版',
-    intent: '等 PR #88 合并后检查发版步骤',
-    autonomyCeiling: 'D1',
-  });
-  const capsule = running.ledger.proactivity.warmContext.upsert({
-    topicKey: 'pr-88',
-    predictedNeed: '查看 PR #88 最新检查状态',
-    evidenceMd: 'CI 正在运行，2/3 通过。',
-    sources: ['github.read_pr'],
-  });
-
-  const listedLoops = await api('/proactivity/loops');
-  assert.equal(listedLoops.status, 200);
-  const loops = listedLoops.body as OpenLoopView[];
-  assert.equal(loops.length, 1);
-  assert.equal(loops[0]!.id, loop.id);
-  assert.equal(loops[0]!.status, 'candidate');
-
-  const confirmed = await api(`/proactivity/loops/${loop.id}/confirm`, { method: 'POST' });
-  assert.equal(confirmed.status, 200);
-  assert.equal((confirmed.body as OpenLoopView).status, 'active');
-  assert.equal((confirmed.body as OpenLoopView).provenance, 'explicit');
-
-  // Confirming an already-active loop returns 409.
-  const confirmAgain = await api(`/proactivity/loops/${loop.id}/confirm`, { method: 'POST' });
-  assert.equal(confirmAgain.status, 409);
-
-  const archived = await api(`/proactivity/loops/${loop.id}`, { method: 'DELETE' });
-  assert.equal(archived.status, 204);
-  assert.equal(running.ledger.proactivity.loops.get(loop.id)?.status, 'archived');
-
-  const listedWarm = await api('/proactivity/warm-context');
-  assert.equal(listedWarm.status, 200);
-  const items = listedWarm.body as WarmContextItem[];
-  assert.equal(items.length, 1);
-  assert.equal(items[0]!.id, capsule.id);
-  assert.equal(items[0]!.topicKey, 'pr-88');
-
-  const deletedWarm = await api(`/proactivity/warm-context/${capsule.id}`, { method: 'DELETE' });
-  assert.equal(deletedWarm.status, 204);
-  const afterDelete = await api('/proactivity/warm-context');
-  assert.deepEqual(afterDelete.body, []);
-  const deleteMissing = await api(`/proactivity/warm-context/${capsule.id}`, { method: 'DELETE' });
-  assert.equal(deleteMissing.status, 404);
 });

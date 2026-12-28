@@ -49,9 +49,18 @@ export class TaskSchedule {
   private readonly tasks: TaskStore;
   /** Bytes of queued attachments by queue id. The ledger keeps only how they are shown. */
   private readonly files = new Map<string, TaskAttachmentInput[]>();
+  /** Fallback rehydrator loading persisted attachment bytes from AttachmentStore after restarts. */
+  private readonly rehydrateAttachments?:
+    ((metas: readonly ChatAttachment[]) => TaskAttachmentInput[]) | undefined;
 
-  constructor(tasks: TaskStore) {
+  constructor(
+    tasks: TaskStore,
+    options: {
+      rehydrateAttachments?: (metas: readonly ChatAttachment[]) => TaskAttachmentInput[];
+    } = {},
+  ) {
     this.tasks = tasks;
+    this.rehydrateAttachments = options.rehydrateAttachments;
   }
 
   /** Add an instruction to run once the current turn ends. */
@@ -63,7 +72,10 @@ export class TaskSchedule {
   /** Take one queued instruction out of turn; undefined when it already ran or was cancelled. */
   take(taskId: string, queueId: string): PendingInstruction | undefined {
     const item = this.tasks.takeQueued(taskId, queueId);
-    return item && pending(item.text, false, this.claimFiles(item.id), item.attachments);
+    return (
+      item &&
+      pending(item.text, false, this.claimFiles(item.id, item.attachments), item.attachments)
+    );
   }
 
   /** Drop one queued instruction; false when it already ran or was cancelled. */
@@ -77,14 +89,25 @@ export class TaskSchedule {
   open(taskId: string): RunInbox {
     return new RunInbox(() => {
       const item = this.tasks.dequeue(taskId);
-      return item && pending(item.text, false, this.claimFiles(item.id), item.attachments);
+      return (
+        item &&
+        pending(item.text, false, this.claimFiles(item.id, item.attachments), item.attachments)
+      );
     });
   }
 
-  private claimFiles(queueId: string): TaskAttachmentInput[] | undefined {
+  private claimFiles(
+    queueId: string,
+    metas?: readonly ChatAttachment[],
+  ): TaskAttachmentInput[] | undefined {
     const files = this.files.get(queueId);
     this.files.delete(queueId);
-    return files;
+    if (files && files.length > 0) return files;
+    if (metas && metas.length > 0 && this.rehydrateAttachments) {
+      const restored = this.rehydrateAttachments(metas);
+      if (restored.length > 0) return restored;
+    }
+    return undefined;
   }
 }
 

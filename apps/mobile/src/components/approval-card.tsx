@@ -53,7 +53,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { shouldDismissCardSwipe } from '../lib/gestures.ts';
-import { removeSettledCard, useNow, useQuokka } from '../state/quokka.tsx';
+import { removeSettledCard, useAssistantDraft, useNow, useQuokka } from '../state/quokka.tsx';
 import { monoStyle, textStyle, useTheme } from '../theme/index.tsx';
 import { Markdown } from './markdown.tsx';
 import {
@@ -396,6 +396,34 @@ export function SettledCard({ approval }: { approval: Approval }) {
   );
 }
 
+function LiveMobileCardQuestionAnswer({
+  conversation,
+}: {
+  conversation: ConversationState | undefined;
+}) {
+  const theme = useTheme();
+  const draft = useAssistantDraft();
+  const streamed = draft.text || conversation?.draft;
+  if (streamed) {
+    return (
+      <View style={{ gap: theme.space['1'] }}>
+        <Markdown streaming>{streamed}</Markdown>
+        <StreamingCaret />
+      </View>
+    );
+  }
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['2'] }}>
+      <WorkingRing size={12} borderWidth={2} color={theme.color.accent} />
+      <Text
+        style={[textStyle(theme, 'secondary', 'regular'), { color: theme.color['text.muted'] }]}
+      >
+        {draft.status ?? conversation?.draftStatus ?? t('approval.answering')}
+      </Text>
+    </View>
+  );
+}
+
 export function CardQuestionBlock({
   approval,
   conversation,
@@ -415,7 +443,6 @@ export function CardQuestionBlock({
   const [error, setError] = useState<string | undefined>();
   const found = cardQuestionThread(conversation, approval.id);
   const answering = Boolean(found?.latest && conversation?.replying);
-  const streamed = answering ? conversation?.draft : undefined;
 
   const send = async () => {
     const value = text.trim();
@@ -521,23 +548,8 @@ export function CardQuestionBlock({
               </Text>
               {found.answer && !answering ? (
                 <Markdown>{found.answer}</Markdown>
-              ) : streamed ? (
-                <View style={{ gap: theme.space['1'] }}>
-                  <Markdown streaming>{streamed}</Markdown>
-                  <StreamingCaret />
-                </View>
               ) : answering ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['2'] }}>
-                  <WorkingRing size={12} borderWidth={2} color={theme.color.accent} />
-                  <Text
-                    style={[
-                      textStyle(theme, 'secondary', 'regular'),
-                      { color: theme.color['text.muted'] },
-                    ]}
-                  >
-                    {conversation?.draftStatus ?? t('approval.answering')}
-                  </Text>
-                </View>
+                <LiveMobileCardQuestionAnswer conversation={conversation} />
               ) : (
                 <Text
                   style={[

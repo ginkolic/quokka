@@ -45,6 +45,7 @@ export class RepoTasks {
       attachments?: TaskAttachmentInput[];
       contextTaskIds?: string[];
       skillIds?: string[];
+      reportBack?: TaskInput['reportBack'];
     },
   ): TaskRecord {
     if (!REPOSITORY.test(input.repository) || input.repository.includes('..'))
@@ -72,6 +73,7 @@ export class RepoTasks {
         ? { contextTaskIds: input.contextTaskIds }
         : {}),
       ...(input.skillIds && input.skillIds.length > 0 ? { skillIds: input.skillIds } : {}),
+      ...(input.reportBack ? { reportBack: input.reportBack } : {}),
       prepare: async (started) => {
         const path = await ensureRepo(repository, reposDir, provider.clone, gate, started.id);
         if (!prepare) return { repository: path, base: 'origin/HEAD', goal: input.goal };

@@ -33,6 +33,12 @@ interface Scenario {
   mode?: string;
   /** The session to resume is gone. */
   resumeMissing?: boolean;
+  /** Override session_id emitted in system/init (to simulate silent fresh-session drift on --resume). */
+  initSessionId?: string;
+  /** Stall before emitting system/init (to test startupTimeoutMs). */
+  hangStartup?: boolean;
+  /** Write an interactive workspace trust prompt on stderr and stall before init. */
+  trustGate?: boolean;
   /** Exit without a result. */
   crash?: boolean;
   /** Work until interrupted. */
@@ -42,7 +48,8 @@ interface Scenario {
 const scenario = JSON.parse(process.env['FAKE_CLAUDE_SCENARIO'] ?? '{}') as Scenario;
 const args = process.argv.slice(2);
 const option = (name: string) => args[args.indexOf(name) + 1];
-const sessionId = args.includes('--resume') ? option('--resume') : 'session-1';
+const sessionId =
+  scenario.initSessionId ?? (args.includes('--resume') ? option('--resume') : 'session-1');
 const received: Json[] = [];
 const waiting = new Map<string, (response: Json) => void>();
 const send = (message: Json) => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -73,6 +80,13 @@ function result(extra: Json) {
 }
 
 async function play() {
+  if (scenario.trustGate) {
+    process.stderr.write('Do you trust the files in this folder? Press Enter to continue.\n');
+    return;
+  }
+  if (scenario.hangStartup) {
+    return;
+  }
   if (scenario.resumeMissing) {
     const errors = [`No conversation found with session ID: ${sessionId}`];
     result({ subtype: 'error_during_execution', is_error: true, errors });

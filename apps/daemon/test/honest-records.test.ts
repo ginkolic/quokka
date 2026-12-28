@@ -83,7 +83,8 @@ test('endedWithoutResult: silence after a failed or missing action is not a resu
   assert.equal(endedWithoutResult([step('tool', 'failed')], 1), true);
   assert.equal(endedWithoutResult([step('tool', 'done'), step('tool', 'failed')], 1), true);
   assert.equal(endedWithoutResult([step('tool', 'failed'), step('tool', 'done')], 1), false);
-  assert.equal(endedWithoutResult([step('text', 'done'), step('tool', 'failed')], 1), false);
+  assert.equal(endedWithoutResult([step('text', 'done'), step('tool', 'failed')], 1), true);
+  assert.equal(endedWithoutResult([step('tool', 'failed'), step('text', 'done')], 1), false);
   assert.equal(endedWithoutResult([step('tool', 'done', 1)], 2), true);
 });
 

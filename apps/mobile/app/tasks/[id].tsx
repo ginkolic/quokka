@@ -1465,7 +1465,6 @@ export default function TaskDetailScreen() {
   const taskStatus = task?.status;
   const taskTurnCount = task?.turnCount ?? 0;
   const taskSummary = task?.summary;
-  const taskUpdatedAt = task?.updatedAt;
   const taskWs = task?.workspaceState;
   const hasRepo = Boolean(task?.branch || task?.repository || task?.repositories?.length);
   const detailsSeqRef = useRef(0);
@@ -1502,7 +1501,7 @@ export default function TaskDetailScreen() {
 
   useEffect(() => {
     loadDetails();
-  }, [loadDetails, taskStatus, taskTurnCount, taskSummary, taskUpdatedAt]);
+  }, [loadDetails, taskStatus, taskTurnCount, taskSummary]);
 
   useEffect(() => {
     detailsSeqRef.current += 1;
@@ -2775,33 +2774,63 @@ export default function TaskDetailScreen() {
                           </Text>
                         )}
                       {!offline &&
-                        ((task.canRunAgain !== false && Boolean(client)) ||
+                        (((Boolean(task.canResume) || task.canRunAgain !== false) &&
+                          Boolean(client)) ||
                           Boolean(otherWorker && showAsk && task.workspaceState === 'cleaned') ||
                           Boolean(failedStep?.detail)) && (
                           <View style={[styles.chipWrap, { gap: theme.space['2'] }]}>
-                            {task.canRunAgain !== false && client && (
+                            {Boolean(task.canResume) && client ? (
                               <Button
                                 variant="primary"
                                 disabled={actionBusy !== undefined}
                                 onPress={actionSettle.guard(
+                                  () => void runAction('resume', () => client.resumeTask(task.id)),
+                                  { moves: true },
+                                )}
+                              >
+                                {t('task.p4.resumeTask')}
+                              </Button>
+                            ) : (
+                              task.canRunAgain !== false &&
+                              client && (
+                                <Button
+                                  variant="primary"
+                                  disabled={actionBusy !== undefined}
+                                  onPress={actionSettle.guard(
+                                    () =>
+                                      void runAction('retry', () =>
+                                        client.instructTask(
+                                          task.id,
+                                          undefined,
+                                          task.sessionResumeFailed
+                                            ? { freshSession: true }
+                                            : undefined,
+                                        ),
+                                      ),
+                                    { moves: true },
+                                  )}
+                                >
+                                  {t(
+                                    task.sessionResumeFailed
+                                      ? 'task.p4.continueFreshSession'
+                                      : 'task.p4.retry',
+                                  )}
+                                </Button>
+                              )
+                            )}
+                            {Boolean(task.canResume) && task.canRunAgain !== false && client && (
+                              <Button
+                                variant="secondary"
+                                disabled={actionBusy !== undefined}
+                                onPress={actionSettle.guard(
                                   () =>
                                     void runAction('retry', () =>
-                                      client.instructTask(
-                                        task.id,
-                                        undefined,
-                                        task.sessionResumeFailed
-                                          ? { freshSession: true }
-                                          : undefined,
-                                      ),
+                                      client.instructTask(task.id, undefined, undefined),
                                     ),
                                   { moves: true },
                                 )}
                               >
-                                {t(
-                                  task.sessionResumeFailed
-                                    ? 'task.p4.continueFreshSession'
-                                    : 'task.p4.retry',
-                                )}
+                                {t('task.p4.retry')}
                               </Button>
                             )}
                             {otherWorker &&

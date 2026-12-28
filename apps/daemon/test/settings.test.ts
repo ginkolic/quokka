@@ -370,10 +370,13 @@ test('background fast model picks a saved model, forces thinking off, audits cha
   assert.equal((await put({ provider: 'deepseek', model: direct, key: 'sk-ds-2' })).status, 200);
   assert.equal((await put({ provider: 'openrouter', model: flash })).status, 200);
 
-  // Unset by default: fastModel is absent and loadFastRuntime falls back to main assistant with thinking off.
+  // Unset by default: fastModel is absent and loadFastRuntime does NOT silently burn main model.
   assert.equal((await view()).fastModel, undefined);
   assert.equal(fastModelSpec(running.ledger, running.paths.secrets), undefined);
-  const fallbackRt = await loadFastRuntime(running.ledger, running.paths.secrets);
+  assert.equal(await loadFastRuntime(running.ledger, running.paths.secrets), undefined);
+  const fallbackRt = await loadFastRuntime(running.ledger, running.paths.secrets, {
+    fallbackToMain: true,
+  });
   assert.equal(fallbackRt?.model.provider, 'openrouter');
   assert.equal(fallbackRt?.model.id, flash);
   assert.equal(fallbackRt?.thinking, 'off');
@@ -410,7 +413,10 @@ test('background fast model picks a saved model, forces thinking off, audits cha
   const forgot = await forget('deepseek', direct);
   assert.equal(forgot.status, 200);
   assert.equal(((await forgot.json()) as Settings).assistant.fastModel, undefined);
-  const afterForgetRt = await loadFastRuntime(running.ledger, running.paths.secrets);
+  assert.equal(await loadFastRuntime(running.ledger, running.paths.secrets), undefined);
+  const afterForgetRt = await loadFastRuntime(running.ledger, running.paths.secrets, {
+    fallbackToMain: true,
+  });
   assert.equal(afterForgetRt?.model.provider, 'openrouter');
   assert.equal(afterForgetRt?.model.id, flash);
 });

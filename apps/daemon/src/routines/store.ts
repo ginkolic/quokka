@@ -12,8 +12,15 @@ import type {
   RoutineSchedule,
 } from '@quokka/protocol';
 import type { Ledger } from '../platform/ledger.ts';
-import { inferToolDiffCues } from '../proactivity/observer.ts';
+import {
+  parseRoutineWatchProbe,
+  routineSnapshotUri,
+  type RoutineWatchProbe,
+} from './check-probe.ts';
 import { describeSchedule, nextRun } from './schedule.ts';
+
+/** Needs you id for an urgent finding raised by a quiet-when-OK check routine. */
+export const urgentRoutineItemId = (routineId: string): string => `routine:urgent:${routineId}`;
 
 /** Maximum persisted runs kept per routine before oldest runs are trimmed. */
 export const ROUTINE_RUN_MAX_PER_ROUTINE = 90;
@@ -59,9 +66,11 @@ interface Row {
   last_status: 'done' | 'failed' | 'missed' | null;
   last_result: string | null;
   last_run_id?: string | null;
-  loop_stop_condition_json?: string | null;
-  loop_expires_at?: number | null;
-  loop_state_memory_json?: string | null;
+  stop_condition?: string | null;
+  expires_at?: number | null;
+  last_state_summary?: string | null;
+  is_followup?: number;
+  watch_probe?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -81,30 +90,6 @@ interface RunRow {
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
-
-function parseLoopStopSummary(raw: string | null | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const parsed = JSON.parse(raw) as { summary?: unknown };
-    return typeof parsed?.summary === 'string' && parsed.summary.trim()
-      ? parsed.summary.trim()
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function parseLoopStateSummary(raw: string | null | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const parsed = JSON.parse(raw) as { lastStateSummary?: unknown };
-    return typeof parsed?.lastStateSummary === 'string' && parsed.lastStateSummary.trim()
-      ? parsed.lastStateSummary.trim()
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function toRunSummary(row: RunRow): RoutineRunSummary {
   const quiet = row.quiet === 1;
@@ -146,13 +131,15 @@ function toRoutine(row: Row, shown: RunRow | undefined, runningSince?: number): 
   const hasLatest = row.last_run_id !== undefined && row.last_run_id !== null;
   const report = shown && toReport(shown);
   const stopCondition =
-    row.kind === 'check' ? parseLoopStopSummary(row.loop_stop_condition_json) : undefined;
+    row.kind === 'check' && row.stop_condition?.trim() ? row.stop_condition.trim() : undefined;
   const expiresAt =
-    row.kind === 'check' && row.loop_expires_at !== undefined && row.loop_expires_at !== null
-      ? iso(row.loop_expires_at)
+    row.kind === 'check' && row.expires_at !== undefined && row.expires_at !== null
+      ? iso(row.expires_at)
       : undefined;
   const lastStateSummary =
-    row.kind === 'check' ? parseLoopStateSummary(row.loop_state_memory_json) : undefined;
+    row.kind === 'check' && row.last_state_summary?.trim()
+      ? row.last_state_summary.trim()
+      : undefined;
   return {
     id: row.id,
     title: row.title,
@@ -181,12 +168,8 @@ function toRoutine(row: Row, shown: RunRow | undefined, runningSince?: number): 
 
 const ROUTINE_SELECT = `
   SELECT r.*,
-    (SELECT rr.id FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_id,
-    ol.stop_condition_json AS loop_stop_condition_json,
-    ol.expires_at AS loop_expires_at,
-    ol.state_memory_json AS loop_state_memory_json
+    (SELECT rr.id FROM routine_run rr WHERE rr.routine_id = r.id ORDER BY rr.started_at DESC, rr.seq DESC LIMIT 1) AS last_run_id
   FROM routine r
-  LEFT JOIN open_loop ol ON ol.legacy_routine_id = r.id
 `;
 
 export const BRIEF_CONFIRM_ID = 'routine:confirm-brief';
@@ -201,6 +184,8 @@ export interface NewRoutine {
   confirmed?: boolean;
   stopCondition?: string;
   expiresAt?: number;
+  isFollowup?: boolean;
+  watchProbe?: RoutineWatchProbe;
 }
 
 /** Hears each recorded run, after it is committed. */
@@ -284,11 +269,13 @@ export class RoutineStore {
     const id = randomUUID();
     return this.ledger.atomic(() => {
       const next = nextRun(input.schedule, now) ?? null;
+      const watchProbeJson =
+        input.kind === 'check' && input.watchProbe ? JSON.stringify(input.watchProbe) : null;
       this.ledger.db
         .prepare(
           `INSERT INTO routine (id, title, kind, schedule, text, enabled, quiet_when_ok, confirmed,
-             next_run_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+             next_run_at, stop_condition, expires_at, is_followup, watch_probe, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -299,32 +286,56 @@ export class RoutineStore {
           input.kind === 'check' && input.quietWhenOk === true ? 1 : 0,
           input.confirmed === false ? 0 : 1,
           next,
+          input.kind === 'check' && input.stopCondition?.trim() ? input.stopCondition.trim() : null,
+          input.kind === 'check' && input.expiresAt !== undefined ? input.expiresAt : null,
+          input.kind === 'check' && input.isFollowup === true ? 1 : 0,
+          watchProbeJson,
           now,
           now,
         );
-      if (input.kind === 'check') {
-        const cueSource = [input.title, input.text, input.stopCondition].filter(Boolean).join('\n');
-        const activationCues = inferToolDiffCues(cueSource);
-        const evalAt =
-          activationCues.length > 0 ? (next === null ? now : Math.min(now, next)) : next;
-        this.ledger.proactivity.loops.create({
-          provenance: 'explicit',
-          status: 'active',
-          title: input.title,
-          intent: input.text,
-          autonomyCeiling: 'D1',
-          legacyRoutineId: id,
-          ...(activationCues.length > 0 ? { activationCues } : {}),
-          ...(input.stopCondition?.trim()
-            ? { stopCondition: { kind: 'natural_language', summary: input.stopCondition.trim() } }
-            : {}),
-          ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
-          ...(evalAt === null ? {} : { nextEvalAt: evalAt }),
-          now,
-        });
-      }
       return this.changed(id, now)!;
     });
+  }
+
+  /** Optional structured read-only probe stored on a check routine. */
+  getWatchProbe(id: string): RoutineWatchProbe | undefined {
+    const row = this.ledger.db
+      .prepare('SELECT kind, watch_probe FROM routine WHERE id = ?')
+      .get(id) as { kind: RoutineKind; watch_probe: string | null } | undefined;
+    if (!row || row.kind !== 'check') return undefined;
+    return parseRoutineWatchProbe(row.watch_probe);
+  }
+
+  /** Disable active check routines whose `expires_at` has passed. */
+  expireOverdue(now = Date.now()): number {
+    return this.ledger.atomic(() => {
+      const rows = this.ledger.db
+        .prepare(
+          `SELECT id FROM routine
+           WHERE kind = 'check' AND enabled = 1 AND expires_at IS NOT NULL AND expires_at <= ?`,
+        )
+        .all(now) as Array<{ id: string }>;
+      for (const row of rows) {
+        this.ledger.db
+          .prepare(
+            'UPDATE routine SET enabled = 0, next_run_at = NULL, updated_at = ? WHERE id = ?',
+          )
+          .run(now, row.id);
+        this.bumpVersion(row.id);
+        this.changed(row.id, now);
+      }
+      return rows.length;
+    });
+  }
+
+  /** Count active one-off follow-up checks created via `schedule_followup`. */
+  countActiveFollowups(): number {
+    const row = this.ledger.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM routine WHERE kind = 'check' AND enabled = 1 AND is_followup = 1`,
+      )
+      .get() as { n: number };
+    return Number(row?.n ?? 0);
   }
 
   get(id: string): Routine | undefined {
@@ -391,10 +402,26 @@ export class RoutineStore {
         : routine.nextRunAt === undefined
           ? null
           : Date.parse(routine.nextRunAt);
+      const stopCondition =
+        routine.kind !== 'check'
+          ? null
+          : change.stopCondition === undefined
+            ? (routine.stopCondition ?? null)
+            : change.stopCondition === null || !change.stopCondition.trim()
+              ? null
+              : change.stopCondition.trim();
+      const expiresAt =
+        routine.kind !== 'check'
+          ? null
+          : change.expiresAt === undefined
+            ? routine.expiresAt === undefined
+              ? null
+              : Date.parse(routine.expiresAt)
+            : change.expiresAt;
       this.ledger.db
         .prepare(
           `UPDATE routine SET title = ?, text = ?, schedule = ?, enabled = ?, quiet_when_ok = ?,
-             confirmed = ?, next_run_at = ?, updated_at = ? WHERE id = ?`,
+             confirmed = ?, next_run_at = ?, stop_condition = ?, expires_at = ?, updated_at = ? WHERE id = ?`,
         )
         .run(
           title,
@@ -404,53 +431,11 @@ export class RoutineStore {
           quietWhenOk ? 1 : 0,
           (change.confirmed ?? routine.confirmed) || change.schedule !== undefined ? 1 : 0,
           next,
+          stopCondition,
+          expiresAt,
           now,
           id,
         );
-      if (routine.kind === 'check') {
-        const loop = this.ledger.proactivity.loops.getByRoutineId(id);
-        const stopPatch =
-          change.stopCondition === undefined
-            ? undefined
-            : change.stopCondition === null || !change.stopCondition.trim()
-              ? null
-              : ({ kind: 'natural_language', summary: change.stopCondition.trim() } as const);
-        if (loop) {
-          this.ledger.proactivity.loops.update(
-            loop.id,
-            {
-              title,
-              intent: text,
-              status: enabled
-                ? loop.status === 'waiting_deferred'
-                  ? 'waiting_deferred'
-                  : 'active'
-                : loop.status === 'settled' || loop.status === 'archived'
-                  ? loop.status
-                  : 'dormant',
-              ...(stopPatch === undefined ? {} : { stopCondition: stopPatch }),
-              ...(change.expiresAt === undefined ? {} : { expiresAt: change.expiresAt }),
-              nextEvalAt: next,
-            },
-            now,
-          );
-        } else {
-          this.ledger.proactivity.loops.create({
-            provenance: 'explicit',
-            status: enabled ? 'active' : 'dormant',
-            title,
-            intent: text,
-            autonomyCeiling: 'D1',
-            legacyRoutineId: id,
-            ...(stopPatch ? { stopCondition: stopPatch } : {}),
-            ...(change.expiresAt !== undefined && change.expiresAt !== null
-              ? { expiresAt: change.expiresAt }
-              : {}),
-            ...(next === null ? {} : { nextEvalAt: next }),
-            now,
-          });
-        }
-      }
       this.bumpVersion(id);
       return this.changed(id, now);
     });
@@ -466,6 +451,8 @@ export class RoutineStore {
       error?: string;
       quiet?: boolean;
       startedAt?: number;
+      stateSummary?: string;
+      settledReason?: string;
     },
     now = Date.now(),
     options: { manual?: boolean } = {},
@@ -504,28 +491,37 @@ export class RoutineStore {
       this.pruneRoutine(id, undefined, 1, ROUTINE_RUN_MAX_PER_ROUTINE);
       // A due one-off has run and finishes; preserve any still-future one-off slot (from manual
       // runNow or a reschedule that happened while this run was in flight).
+      const settled = routine.kind === 'check' && Boolean(outcome.settledReason?.trim());
       const existingNext = routine.nextRunAt ? Date.parse(routine.nextRunAt) : null;
       const keepFutureOnce =
+        !settled &&
         routine.schedule.type === 'once' &&
         routine.enabled &&
         existingNext !== null &&
         existingNext > now;
-      const next = keepFutureOnce
-        ? existingNext
-        : routine.schedule.type === 'once'
-          ? null
-          : (nextRun(routine.schedule, now) ?? null);
+      const next = settled
+        ? null
+        : keepFutureOnce
+          ? existingNext
+          : routine.schedule.type === 'once'
+            ? null
+            : (nextRun(routine.schedule, now) ?? null);
+      const nextStateSummary =
+        routine.kind === 'check' && outcome.stateSummary?.trim()
+          ? outcome.stateSummary.trim()
+          : (routine.lastStateSummary ?? null);
       this.ledger.db
         .prepare(
           `UPDATE routine SET last_run_at = ?, last_status = ?, last_result = ?, next_run_at = ?,
-             enabled = ?, updated_at = ? WHERE id = ?`,
+             enabled = ?, last_state_summary = ?, updated_at = ? WHERE id = ?`,
         )
         .run(
           now,
           outcome.status,
           outcome.result,
           next,
-          next === null ? 0 : routine.enabled ? 1 : 0,
+          settled || next === null ? 0 : routine.enabled ? 1 : 0,
+          nextStateSummary,
           now,
           id,
         );
@@ -675,7 +671,10 @@ export class RoutineStore {
                AND (started_at < ? OR (started_at = ? AND seq <= ?))`,
           )
           .run(now, routineId, row.started_at, row.started_at, row.seq);
+        this.ledger.needsYou.remove(urgentRoutineItemId(routineId), now);
         this.changed(routineId, now);
+      } else {
+        this.ledger.needsYou.remove(urgentRoutineItemId(routineId), now);
       }
       return this.getRun(routineId, runId);
     });
@@ -770,8 +769,12 @@ export class RoutineStore {
       const existing = this.get(id);
       if (!existing) return false;
       this.ledger.db.prepare('DELETE FROM routine_run WHERE routine_id = ?').run(id);
+      this.ledger.db
+        .prepare('DELETE FROM observation_snapshot WHERE entity_uri = ?')
+        .run(routineSnapshotUri(id));
       const result = this.ledger.db.prepare('DELETE FROM routine WHERE id = ?').run(id);
       if (Number(result.changes) === 0) return false;
+      this.ledger.needsYou.remove(urgentRoutineItemId(id), now);
       if (existing.kind === 'brief') {
         this.ledger.setSetting(BRIEF_SEEDED_KEY, '1');
         this.ledger.needsYou.remove(BRIEF_CONFIRM_ID);

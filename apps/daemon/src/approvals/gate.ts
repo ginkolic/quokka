@@ -169,6 +169,11 @@ export interface RequestOptions {
    * immediately without blocking in memory.
    */
   defer?: DeferredRequestSpec;
+  /**
+   * Optional explicit expiration timeout (ms) for interactive watched approvals (for example,
+   * external worker CLI permission prompts so stale cards expire cleanly if left unanswered).
+   */
+  timeoutMs?: number;
 }
 
 export type Outcome =
@@ -943,9 +948,11 @@ export class ApprovalGate {
     const defer = !options.watched ? options.defer : undefined;
     const expiresAt = defer
       ? now + Math.max(1, defer.ttlMs ?? this.deferredExpireMs)
-      : options.watched
-        ? null
-        : now + this.expireMs;
+      : options.timeoutMs !== undefined && options.timeoutMs > 0
+        ? now + Math.max(1, options.timeoutMs)
+        : options.watched
+          ? null
+          : now + this.expireMs;
     const replyTo = normalizeReplyTo(op.replyTo);
     const settled = defer
       ? undefined
@@ -1062,29 +1069,6 @@ export class ApprovalGate {
           toolArgs: defer.toolArgs,
           sessionCheckpoint: defer.checkpoint,
           ...(defer.stillCurrent ? { stillCurrent: defer.stillCurrent } : {}),
-          now,
-        });
-        if (defer.loopId) {
-          const loop = this.ledger.proactivity.loops.get(defer.loopId);
-          if (loop) {
-            this.ledger.proactivity.loops.update(
-              loop.id,
-              {
-                status: 'waiting_deferred',
-                stateMemory: { ...loop.stateMemory, deferredApprovalId: id },
-              },
-              now,
-            );
-          }
-        }
-        this.ledger.proactivity.telemetry.record({
-          ...(defer.loopId ? { loopId: defer.loopId } : {}),
-          ...(defer.stillCurrent?.kind === 'entity_fingerprint'
-            ? { entityUri: defer.stillCurrent.entityUri }
-            : {}),
-          action: 'prepare',
-          depth: 'D2',
-          artifactRef: id,
           now,
         });
       }
@@ -1224,7 +1208,12 @@ export class ApprovalGate {
     id: string,
     answer: ApprovalAnswer,
     contentOrOptions?:
-      string | { content?: string; feedback?: string; repositories?: TaskRepositoryChoice[] },
+      | string
+      | {
+          content?: string;
+          feedback?: string;
+          repositories?: TaskRepositoryChoice[];
+        },
   ): Approval {
     const content =
       typeof contentOrOptions === 'string' ? contentOrOptions : contentOrOptions?.content;
@@ -1312,7 +1301,11 @@ export class ApprovalGate {
   async decideAsync(
     id: string,
     answer: ApprovalAnswer,
-    options?: { content?: string; feedback?: string; repositories?: TaskRepositoryChoice[] },
+    options?: {
+      content?: string;
+      feedback?: string;
+      repositories?: TaskRepositoryChoice[];
+    },
   ): Promise<Approval> {
     const decided = this.decide(id, answer, options);
     const pending = this.settling.get(id);

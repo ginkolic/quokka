@@ -9,8 +9,11 @@
 import {
   approvalRuntimeLabel,
   BRIEF_CONFIRM_ID,
+  canFilterNeedsYou,
   canMarkItemDone,
+  filterNeedsYouCollections,
   needsGithubHint,
+  type NeedsYouFilter,
 } from '@quokka/client-core';
 import type { Approval, NeedsYouItem } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -30,6 +33,7 @@ import {
   EmptyState,
   KEYBOARD_DISMISS_MODE,
   OfflineBanner,
+  SegmentedControl,
   SheetItem,
   SkeletonRows,
   useSettle,
@@ -55,6 +59,7 @@ export default function NeedsYouScreen() {
   const params = useLocalSearchParams<{ approval?: string }>();
   const targetApprovalId = typeof params.approval === 'string' ? params.approval : undefined;
 
+  const [needsFilter, setNeedsFilter] = useState<NeedsYouFilter>('all');
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -91,6 +96,18 @@ export default function NeedsYouScreen() {
     }
     return { waitingApprovals: approvals, eventItems: events };
   }, [items, state.approvals]);
+
+  const showFilter = canFilterNeedsYou(waitingApprovals, eventItems);
+  const activeFilter: NeedsYouFilter = showFilter ? needsFilter : 'all';
+  const filteredNeeds = useMemo(
+    () =>
+      filterNeedsYouCollections({
+        filter: activeFilter,
+        waitingApprovals,
+        eventItems,
+      }),
+    [activeFilter, waitingApprovals, eventItems],
+  );
 
   const cleanableItems = useMemo(
     () => eventItems.filter((item) => Boolean(item.source)),
@@ -398,7 +415,21 @@ export default function NeedsYouScreen() {
           </View>
         ) : (
           <>
-            {waitingApprovals.length > 0 && (
+            {showFilter && !selecting && (
+              <SegmentedControl<NeedsYouFilter>
+                surface="grouped"
+                accessibilityLabel={t('today.filterAria')}
+                value={activeFilter}
+                onChange={setNeedsFilter}
+                options={[
+                  { value: 'all', label: t('today.filterAll') },
+                  { value: 'approvals', label: t('today.filterApprovals') },
+                  { value: 'events', label: t('today.filterEvents') },
+                ]}
+              />
+            )}
+
+            {filteredNeeds.waitingApprovals.length > 0 && (
               <View style={{ gap: theme.space['3'] }}>
                 <View style={styles.sectionHead}>
                   <Text
@@ -433,7 +464,7 @@ export default function NeedsYouScreen() {
                     opacity: selecting ? 0.48 : 1,
                   }}
                 >
-                  {waitingApprovals.map((approval, idx) => {
+                  {filteredNeeds.waitingApprovals.map((approval, idx) => {
                     const detail = approval.confirmFloor
                       ? `${floorKind(approval)} · ${t('approval.irreversible')}`
                       : `${approvalRuntimeLabel(approval)} · ${
@@ -500,7 +531,7 @@ export default function NeedsYouScreen() {
               </View>
             )}
 
-            {eventItems.length > 0 && (
+            {filteredNeeds.eventItems.length > 0 && (
               <View style={{ gap: theme.space['3'] }}>
                 <View style={styles.sectionHead}>
                   <Text
@@ -549,7 +580,7 @@ export default function NeedsYouScreen() {
                     overflow: 'hidden',
                   }}
                 >
-                  {eventItems.map((item, idx) => (
+                  {filteredNeeds.eventItems.map((item, idx) => (
                     <NeedsYouRow
                       key={item.id}
                       item={item}

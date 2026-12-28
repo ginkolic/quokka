@@ -106,6 +106,8 @@ export interface StoredMessage {
   routineId?: string;
   routineTitle?: string;
   refs?: ChatRefs;
+  /** Structural first-party reference pointer (kind & id only; never untrusted external title). */
+  about?: { kind: ChatAbout['kind']; id: string };
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -396,15 +398,36 @@ export class ChatStore {
     });
   }
 
-  /** The latest messages the user sees, oldest first. Excludes multi-MB `body` payloads. */
-  recent(limit = 200): ChatMessage[] {
-    const rows = this.ledger
-      .stmt(
-        `SELECT * FROM (SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, refs, context_scope FROM chat_message WHERE role != 'toolResult' AND internal = 0
-           ORDER BY id DESC LIMIT ?) ORDER BY id`,
-      )
-      .all(limit) as unknown as Row[];
-    if (rows.length === 0) return [];
+  /**
+   * Read a page of visible messages (excluding toolResult and internal notices), oldest first.
+   * Pass `before` (message id) to page earlier history; `hasMore` is true when older rows remain.
+   */
+  page(options?: { before?: number; limit?: number }): {
+    messages: ChatMessage[];
+    hasMore: boolean;
+  } {
+    const limit = Math.max(1, Math.min(Math.trunc(options?.limit ?? 200), 200));
+    const fetchCount = limit + 1;
+    const rawRows = (options?.before !== undefined
+      ? this.ledger
+          .stmt(
+            `SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, refs, context_scope
+               FROM chat_message
+               WHERE role != 'toolResult' AND internal = 0 AND id < ?
+               ORDER BY id DESC LIMIT ?`,
+          )
+          .all(options.before, fetchCount)
+      : this.ledger
+          .stmt(
+            `SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, refs, context_scope
+               FROM chat_message
+               WHERE role != 'toolResult' AND internal = 0
+               ORDER BY id DESC LIMIT ?`,
+          )
+          .all(fetchCount)) as unknown as Row[];
+    const hasMore = rawRows.length > limit;
+    const rows = (hasMore ? rawRows.slice(0, limit) : rawRows).reverse();
+    if (rows.length === 0) return { messages: [], hasMore: false };
     const byMessage = new Map<number, ChatAttachment[]>();
     const placeholders = rows.map(() => '?').join(', ');
     const attRows = this.ledger.db
@@ -435,7 +458,15 @@ export class ChatStore {
       list.push(toTaskProposal(prop));
       byProposal.set(prop.message_id, list);
     }
-    return rows.map((row) => toMessage(row, byMessage.get(row.id), byProposal.get(row.id)));
+    return {
+      messages: rows.map((row) => toMessage(row, byMessage.get(row.id), byProposal.get(row.id))),
+      hasMore,
+    };
+  }
+
+  /** The latest messages the user sees, oldest first. Excludes multi-MB `body` payloads. */
+  recent(limit = 200): ChatMessage[] {
+    return this.page({ limit }).messages;
   }
 
   /** One visible message by id (never a toolResult or internal notice), with its attachments and proposals. */
@@ -498,10 +529,13 @@ export class ChatStore {
       | 'routine_id'
       | 'routine_title'
       | 'refs'
-    >,
+    > &
+      Partial<Pick<Row, 'about_kind' | 'about_id'>>,
   ): StoredMessage {
     const taskIds = row.task_ids ? (JSON.parse(row.task_ids) as string[]) : [];
     const refs = row.refs ? (JSON.parse(row.refs) as ChatRefs) : undefined;
+    const about =
+      row.about_kind && row.about_id ? { kind: row.about_kind, id: row.about_id } : undefined;
     return {
       id: row.id,
       at: row.at,
@@ -513,6 +547,7 @@ export class ChatStore {
       ...(row.routine_id === null ? {} : { routineId: row.routine_id }),
       ...(row.routine_title === null ? {} : { routineTitle: row.routine_title }),
       ...(refs ? { refs } : {}),
+      ...(about ? { about } : {}),
     };
   }
 
@@ -549,7 +584,7 @@ export class ChatStore {
         ? (this.ledger.db
             .prepare(
               `SELECT * FROM (
-                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs
+                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs, about_kind, about_id
                  FROM chat_message
                  WHERE context_scope = 'main' AND id > ?
                  ORDER BY id DESC LIMIT ?
@@ -567,11 +602,13 @@ export class ChatStore {
             | 'routine_id'
             | 'routine_title'
             | 'refs'
+            | 'about_kind'
+            | 'about_id'
           >[])
         : (this.ledger.db
             .prepare(
               `SELECT * FROM (
-                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs
+                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs, about_kind, about_id
                  FROM chat_message
                  WHERE context_scope = 'main'
                  ORDER BY id DESC LIMIT ?
@@ -589,6 +626,8 @@ export class ChatStore {
             | 'routine_id'
             | 'routine_title'
             | 'refs'
+            | 'about_kind'
+            | 'about_id'
           >[]);
     return rows.map((row) => this.toStored(row));
   }

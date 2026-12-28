@@ -115,12 +115,17 @@ export function LivingQuokkaHeader({
     (anchor.runningCount > 1
       ? t('shell.hub.workingCount', { count: anchor.runningCount })
       : t('shell.hub.replying'));
+  const needsYouWorking =
+    anchor.kind === 'needs-you' && (anchor.runningCount > 0 || anchor.replying);
+  const showWorkingVisual = anchor.kind === 'working' || needsYouWorking;
 
   const accessibilityLabel =
     anchor.kind === 'offline' || anchor.kind === 'signed-out'
       ? t('shell.hub.ariaOffline')
       : anchor.kind === 'needs-you'
-        ? t('shell.hub.ariaNeedsYou', { count: needsYouCount })
+        ? needsYouWorking
+          ? t('shell.hub.ariaNeedsYouWorking', { summary: workingSummary, count: needsYouCount })
+          : t('shell.hub.ariaNeedsYou', { count: needsYouCount })
         : anchor.kind === 'working'
           ? t('shell.hub.ariaWorking', { summary: workingSummary })
           : anchor.kind === 'new-report'
@@ -164,11 +169,7 @@ export function LivingQuokkaHeader({
             },
           ]}
         >
-          {anchor.kind === 'working' ? (
-            <QuokkaEatingMark size={24} />
-          ) : (
-            <BrandMark size={22} outlined />
-          )}
+          {showWorkingVisual ? <QuokkaEatingMark size={24} /> : <BrandMark size={22} outlined />}
 
           {anchor.kind === 'offline' ? (
             <View style={[styles.inlineRow, { gap: theme.space['1'] }]}>
@@ -204,7 +205,7 @@ export function LivingQuokkaHeader({
                 {t('connection.signedOut')}
               </Text>
             </View>
-          ) : anchor.kind === 'working' ? (
+          ) : showWorkingVisual ? (
             <Text
               numberOfLines={1}
               style={[
@@ -441,8 +442,19 @@ export function MobileLeftDesk({ open, onClose }: { open: boolean; onClose: () =
 
   const items = state.items ?? [];
   const { active, ended: done } = useMemo(() => groupTasks(state.tasks), [state.tasks]);
-  // Every running task: there is no separate task list to fall back on.
-  const runningTasks = useMemo(() => active.filter((task) => task.status !== 'waiting'), [active]);
+  // Every running task plus any waiting task pushed below the top-4 Needs you preview stays
+  // reachable: there is no separate task list to fall back on.
+  const runningTasks = useMemo(() => {
+    const shownNeedsTaskIds = new Set<string>();
+    for (const item of items.slice(0, 4)) {
+      if (item.taskId && item.taskId !== 'assistant') shownNeedsTaskIds.add(item.taskId);
+      const approval = item.approvalId ? state.approvals[item.approvalId] : undefined;
+      if (approval?.taskId && approval.taskId !== 'assistant') {
+        shownNeedsTaskIds.add(approval.taskId);
+      }
+    }
+    return active.filter((task) => task.status !== 'waiting' || !shownNeedsTaskIds.has(task.id));
+  }, [active, items, state.approvals]);
   const recentEnded = useMemo(
     () => [...done].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     [done],

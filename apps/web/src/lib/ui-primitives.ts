@@ -46,7 +46,7 @@ export const switchThumbClass =
 
 export function segmentedTrackClass(surface: ControlSurface = 'page', extra?: string): string {
   const trackBg = surface === 'grouped' ? 'bg-line' : 'bg-surface-sunken';
-  const base = `inline-flex max-w-full self-start items-center gap-1 overflow-x-auto pa-no-scrollbar rounded-button p-1 ${trackBg}`;
+  const base = `inline-flex shrink-0 max-w-full self-start items-center gap-1 overflow-x-auto pa-no-scrollbar rounded-button p-1 ${trackBg}`;
   return extra ? `${base} ${extra}` : base;
 }
 

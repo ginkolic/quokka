@@ -26,6 +26,7 @@ import {
   BRIEF_CONFIRM_ID,
   buildTaskCardSummary,
   canAskAssistant,
+  canFilterNeedsYou,
   canMarkItemDone,
   clockTime,
   compactStepTitle,
@@ -34,6 +35,7 @@ import {
   decideApproval,
   duration,
   effectiveSinceLeftCutoff,
+  filterNeedsYouCollections,
   filterToolSteps,
   groupTasks,
   isAfterSinceLeftCutoff,
@@ -55,6 +57,7 @@ import {
   taskSteps,
   toNewChatMessageRefs,
   updateRoutine,
+  type NeedsYouFilter,
   type NeedsYouState,
   type RunningTimelineItem,
   type SinceLeftSeenState,
@@ -129,6 +132,7 @@ import {
   LiveElapsed,
   menuItemClass,
   menuPopupClass,
+  SegmentedControl,
   useSettle,
   WorkingRing,
   type SettleGuard,
@@ -1687,7 +1691,15 @@ function PhoneWebNeedsView({
   onBatchDone: (info: { action: 'dismiss' | 'done'; ids: string[] }) => void;
 }) {
   const [cleanupError, setCleanupError] = useState<string | undefined>();
+  const [needsFilter, setNeedsFilter] = useState<NeedsYouFilter>('all');
   const totalCount = waitingApprovals.length + eventItems.length;
+  const showFilter = canFilterNeedsYou(waitingApprovals, eventItems);
+  const activeFilter: NeedsYouFilter = showFilter ? needsFilter : 'all';
+  const filtered = filterNeedsYouCollections({
+    filter: activeFilter,
+    waitingApprovals,
+    eventItems,
+  });
   const unconfirmedBrief = state.routines?.find((r) => r.kind === 'brief' && !r.confirmed);
   const canAsk = state.assistant?.runtime !== undefined;
 
@@ -1720,13 +1732,28 @@ function PhoneWebNeedsView({
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto px-4 pt-2 pb-8">
-        {waitingApprovals.length > 0 && (
+        {showFilter && (
+          <SegmentedControl<NeedsYouFilter>
+            surface="grouped"
+            aria-label={t('today.filterAria')}
+            value={activeFilter}
+            onChange={setNeedsFilter}
+            options={[
+              { value: 'all', label: t('today.filterAll') },
+              { value: 'approvals', label: t('today.filterApprovals') },
+              { value: 'events', label: t('today.filterEvents') },
+            ]}
+            className="shrink-0 self-start"
+          />
+        )}
+
+        {filtered.waitingApprovals.length > 0 && (
           <section aria-labelledby="phone-to-approve" className="flex flex-col gap-3">
             <h2 id="phone-to-approve" className="px-1 text-heading font-semibold text-text-primary">
               {t('today.waitingApprovalSection')}
             </h2>
             <div className="divide-y divide-line overflow-hidden rounded-card bg-status-needs-you-soft">
-              {waitingApprovals.map((approval) => {
+              {filtered.waitingApprovals.map((approval) => {
                 const detail = approval.confirmFloor
                   ? `${floorKind(approval)} · ${t('approval.irreversible')}`
                   : `${approvalRuntimeLabel(approval)} · ${
@@ -1760,16 +1787,16 @@ function PhoneWebNeedsView({
           </section>
         )}
 
-        {eventItems.length > 0 && (
+        {filtered.eventItems.length > 0 && (
           <section aria-labelledby="phone-from-github" className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2 px-1">
               <h2 id="phone-from-github" className="text-heading font-semibold text-text-primary">
-                {eventItems.some((i) => i.source === 'github')
+                {filtered.eventItems.some((i) => i.source === 'github')
                   ? t('today.githubSection')
                   : t('today.otherEventsSection')}
               </h2>
               <EventCleanupMenu
-                items={eventItems}
+                items={filtered.eventItems}
                 offline={offline}
                 settle={settle}
                 onBatchDone={onBatchDone}
@@ -1778,7 +1805,7 @@ function PhoneWebNeedsView({
             </div>
             <Alert message={cleanupError} />
             <ul className="divide-y divide-line overflow-hidden rounded-card bg-surface-card">
-              {eventItems.map((item) => (
+              {filtered.eventItems.map((item) => (
                 <NeedsYouRow
                   key={item.id}
                   item={item}
@@ -1892,6 +1919,7 @@ export function TodayPage({
   const [focusedApprovalId, setFocusedApprovalId] = useState<string | null | undefined>(
     () => initialApprovalParam,
   );
+  const [needsFilter, setNeedsFilter] = useState<NeedsYouFilter>('all');
   const [showAllRows, setShowAllRows] = useState(false);
   const [phoneDecisionId, setPhoneDecisionId] = useState<string | undefined>(
     () => initialApprovalParam,
@@ -2501,122 +2529,149 @@ export function TodayPage({
       {/* ==================== DESKTOP / TABLET BODY (640px+) ==================== */}
       <div className="hidden flex-1 flex-col tablet:flex">
         <div className="flex min-w-0 flex-col gap-10">
-          {!quiet && (
-            <section aria-label={t('needsYou.list')} className="flex flex-col gap-10">
-              {(settled.length > 0 || waitingApprovals.length > 0) && (
-                <section aria-labelledby="today-approvals" className="flex flex-col gap-3">
-                  <h2
-                    id="today-approvals"
-                    className="text-secondary font-semibold text-text-secondary"
-                  >
-                    {t('today.waitingApproval')}
-                  </h2>
-                  {settled.length > 0 && (
-                    <ul className="flex flex-col gap-3">
-                      {settled.map((approval) => (
-                        <SettledCard key={approval.id} approval={approval} />
-                      ))}
-                    </ul>
+          {!quiet &&
+            (() => {
+              const showNeedsFilter = canFilterNeedsYou(waitingApprovals, eventItems);
+              const activeNeedsFilter: NeedsYouFilter = showNeedsFilter ? needsFilter : 'all';
+              const showApprovalsSection =
+                activeNeedsFilter !== 'events' &&
+                (settled.length > 0 || waitingApprovals.length > 0);
+              const showOtherSection = activeNeedsFilter !== 'approvals' && otherItems.length > 0;
+              const showGithubSection = activeNeedsFilter !== 'approvals' && githubItems.length > 0;
+              return (
+                <section aria-label={t('needsYou.list')} className="flex flex-col gap-10">
+                  {showNeedsFilter && (
+                    <SegmentedControl<NeedsYouFilter>
+                      surface="page"
+                      aria-label={t('today.filterAria')}
+                      value={activeNeedsFilter}
+                      onChange={setNeedsFilter}
+                      options={[
+                        { value: 'all', label: t('today.filterAll') },
+                        { value: 'approvals', label: t('today.filterApprovals') },
+                        { value: 'events', label: t('today.filterEvents') },
+                      ]}
+                      className="self-start"
+                    />
                   )}
 
-                  {expandedApproval && (
-                    <ul data-approval-id={expandedApproval.id} className="flex flex-col">
-                      <ApprovalCard
-                        approval={expandedApproval}
-                        taskTitle={
-                          expandedApproval.taskId === 'assistant'
-                            ? approvalSourceLabel(expandedApproval)
-                            : taskOfApproval(expandedApproval)?.title
-                        }
-                        workerSummary={(() => {
-                          if (expandedApproval.confirmFloor) return undefined;
-                          const summary = taskOfApproval(expandedApproval)?.summary?.trim();
-                          return summary && summary !== expandedApproval.what ? summary : undefined;
-                        })()}
-                        conversation={state.assistant}
-                        offline={offline}
-                        settle={settle}
-                        now={now}
-                        onDecided={handleDecided}
-                      />
-                    </ul>
+                  {showApprovalsSection && (
+                    <section aria-labelledby="today-approvals" className="flex flex-col gap-3">
+                      <h2
+                        id="today-approvals"
+                        className="text-secondary font-semibold text-text-secondary"
+                      >
+                        {t('today.waitingApproval')}
+                      </h2>
+                      {settled.length > 0 && (
+                        <ul className="flex flex-col gap-3">
+                          {settled.map((approval) => (
+                            <SettledCard key={approval.id} approval={approval} />
+                          ))}
+                        </ul>
+                      )}
+
+                      {expandedApproval && (
+                        <ul data-approval-id={expandedApproval.id} className="flex flex-col">
+                          <ApprovalCard
+                            approval={expandedApproval}
+                            taskTitle={
+                              expandedApproval.taskId === 'assistant'
+                                ? approvalSourceLabel(expandedApproval)
+                                : taskOfApproval(expandedApproval)?.title
+                            }
+                            workerSummary={(() => {
+                              if (expandedApproval.confirmFloor) return undefined;
+                              const summary = taskOfApproval(expandedApproval)?.summary?.trim();
+                              return summary && summary !== expandedApproval.what
+                                ? summary
+                                : undefined;
+                            })()}
+                            conversation={state.assistant}
+                            offline={offline}
+                            settle={settle}
+                            now={now}
+                            onDecided={handleDecided}
+                          />
+                        </ul>
+                      )}
+
+                      {collapsedApprovals.length > 0 && (
+                        <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
+                          {collapsedApprovals.map((approval) => (
+                            <CollapsedApprovalRow
+                              key={approval.id}
+                              approval={approval}
+                              now={now}
+                              settle={settle}
+                              onOpen={() => setFocusedApprovalId(approval.id)}
+                            />
+                          ))}
+                        </ul>
+                      )}
+                    </section>
                   )}
 
-                  {collapsedApprovals.length > 0 && (
-                    <ul className={`${cardClass} divide-y divide-line overflow-hidden`}>
-                      {collapsedApprovals.map((approval) => (
-                        <CollapsedApprovalRow
-                          key={approval.id}
-                          approval={approval}
-                          now={now}
-                          settle={settle}
-                          onOpen={() => setFocusedApprovalId(approval.id)}
-                        />
-                      ))}
-                    </ul>
+                  {showOtherSection && (
+                    <section aria-labelledby="today-other" className="flex flex-col gap-1">
+                      <div className="flex min-h-11 items-center justify-between gap-2">
+                        <h2
+                          id="today-other"
+                          className="text-secondary font-semibold text-text-secondary"
+                        >
+                          {t('today.otherItems')}
+                        </h2>
+                        {githubItems.length === 0 && cleanupMenu}
+                      </div>
+                      <ul className="divide-y divide-line">{otherItems.map(eventRow)}</ul>
+                    </section>
+                  )}
+
+                  {showGithubSection && (
+                    <section aria-labelledby="today-github" className="flex flex-col gap-1">
+                      <div className="flex min-h-11 items-center justify-between gap-2">
+                        <h2
+                          id="today-github"
+                          className="text-secondary font-semibold text-text-secondary"
+                        >
+                          {t('today.fromGithub')}
+                        </h2>
+                        {cleanupMenu}
+                      </div>
+                      <ul className="divide-y divide-line">{visibleGithub.map(eventRow)}</ul>
+                      {canFoldGithub && (
+                        <button
+                          type="button"
+                          aria-expanded={showAllRows}
+                          onClick={() => setShowAllRows((prev) => !prev)}
+                          className="inline-flex min-h-11 cursor-pointer items-center self-start text-secondary text-text-secondary transition-colors hover:text-text-primary"
+                        >
+                          {showAllRows
+                            ? t('today.collapseItems')
+                            : t('today.moreItems', {
+                                count: githubItems.length - visibleGithub.length,
+                              })}
+                        </button>
+                      )}
+                    </section>
+                  )}
+                  <Alert message={cleanupError} />
+                  {undoDismiss && (
+                    <div
+                      role="status"
+                      className="flex min-h-12 items-center justify-between gap-3 rounded-card border border-line bg-surface-card px-4 py-2 text-secondary shadow-overlay"
+                    >
+                      <span className="text-text-primary">
+                        {t('needsYou.dismissedMany', { count: undoDismiss.count })}
+                      </span>
+                      <Button variant="ghost" onClick={handleUndoDismiss} className="px-3">
+                        {t('audit.action.undo')}
+                      </Button>
+                    </div>
                   )}
                 </section>
-              )}
-
-              {otherItems.length > 0 && (
-                <section aria-labelledby="today-other" className="flex flex-col gap-1">
-                  <div className="flex min-h-11 items-center justify-between gap-2">
-                    <h2
-                      id="today-other"
-                      className="text-secondary font-semibold text-text-secondary"
-                    >
-                      {t('today.otherItems')}
-                    </h2>
-                    {githubItems.length === 0 && cleanupMenu}
-                  </div>
-                  <ul className="divide-y divide-line">{otherItems.map(eventRow)}</ul>
-                </section>
-              )}
-
-              {githubItems.length > 0 && (
-                <section aria-labelledby="today-github" className="flex flex-col gap-1">
-                  <div className="flex min-h-11 items-center justify-between gap-2">
-                    <h2
-                      id="today-github"
-                      className="text-secondary font-semibold text-text-secondary"
-                    >
-                      {t('today.fromGithub')}
-                    </h2>
-                    {cleanupMenu}
-                  </div>
-                  <ul className="divide-y divide-line">{visibleGithub.map(eventRow)}</ul>
-                  {canFoldGithub && (
-                    <button
-                      type="button"
-                      aria-expanded={showAllRows}
-                      onClick={() => setShowAllRows((prev) => !prev)}
-                      className="inline-flex min-h-11 cursor-pointer items-center self-start text-secondary text-text-secondary transition-colors hover:text-text-primary"
-                    >
-                      {showAllRows
-                        ? t('today.collapseItems')
-                        : t('today.moreItems', {
-                            count: githubItems.length - visibleGithub.length,
-                          })}
-                    </button>
-                  )}
-                </section>
-              )}
-              <Alert message={cleanupError} />
-              {undoDismiss && (
-                <div
-                  role="status"
-                  className="flex min-h-12 items-center justify-between gap-3 rounded-card border border-line bg-surface-card px-4 py-2 text-secondary shadow-overlay"
-                >
-                  <span className="text-text-primary">
-                    {t('needsYou.dismissedMany', { count: undoDismiss.count })}
-                  </span>
-                  <Button variant="ghost" onClick={handleUndoDismiss} className="px-3">
-                    {t('audit.action.undo')}
-                  </Button>
-                </div>
-              )}
-            </section>
-          )}
+              );
+            })()}
 
           {quiet && (
             <div className="flex min-h-54 flex-wrap items-center gap-x-8 gap-y-4 overflow-hidden rounded-card bg-surface-sunken px-8 py-6">

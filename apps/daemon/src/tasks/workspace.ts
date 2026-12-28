@@ -34,6 +34,7 @@ import type { FileId, TarMember } from '../platform/tar.ts';
 import { UserError } from '../shared/errors.ts';
 import type { StagedSkillSource } from '../skills/store.ts';
 import { REFERENCE_INLINE_MAX, type BriefReference } from './brief.ts';
+import { withRepoLock } from './locks.ts';
 import type { WorkerFileAttachment, WorkerImage } from './worker.ts';
 
 /** Run git with workspace-execution guards; resolves with trimmed output, rejects with first complaint line. */
@@ -419,6 +420,51 @@ const PRIOR_TURNS_REL = '.quokka/context/prior-turns.md';
 const REFERENCE_FILE_MAX_BYTES = 512 * 1024;
 
 /**
+ * Clamp `text` to at most `maxBytes` UTF-8 bytes without splitting multi-byte code points or
+ * UTF-16 surrogate pairs. `from === 'start'` keeps the newest tail; `'end'` keeps the head.
+ */
+function clampUtf8Bytes(text: string, maxBytes: number, from: 'start' | 'end'): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  if (maxBytes <= 0) return '';
+  const buf = Buffer.from(text, 'utf8');
+  if (from === 'start') {
+    let start = Math.max(0, buf.length - maxBytes);
+    // Advance past any UTF-8 continuation bytes (10xxxxxx) so we land on a valid character boundary.
+    while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start++;
+    return buf.subarray(start).toString('utf8');
+  }
+  let end = Math.min(buf.length, maxBytes);
+  // If `end` lands in the middle of a multi-byte UTF-8 sequence, walk back to its leading byte.
+  if (end < buf.length && (buf[end]! & 0xc0) === 0x80) {
+    while (end > 0 && (buf[end - 1]! & 0xc0) === 0x80) end--;
+    if (end > 0) end--;
+  }
+  return buf.subarray(0, end).toString('utf8');
+}
+
+function clampInlineText(text: string, maxChars: number, from: 'start' | 'end'): string {
+  if (text.length <= maxChars) return text;
+  if (from === 'start') {
+    let slice = text.slice(-(maxChars - 1));
+    // Avoid starting on an orphaned low surrogate.
+    if (slice.length > 0 && slice.charCodeAt(0) >= 0xdc00 && slice.charCodeAt(0) <= 0xdfff) {
+      slice = slice.slice(1);
+    }
+    return `…${slice.trimStart()}`;
+  }
+  let slice = text.slice(0, maxChars - 1);
+  // Avoid ending on an orphaned high surrogate.
+  if (
+    slice.length > 0 &&
+    slice.charCodeAt(slice.length - 1) >= 0xd800 &&
+    slice.charCodeAt(slice.length - 1) <= 0xdbff
+  ) {
+    slice = slice.slice(0, -1);
+  }
+  return `${slice.trimEnd()}…`;
+}
+
+/**
  * Stage structured reference blocks under `<workspace>/.quokka/context/` (pass-by-reference for
  * large content) and persist metadata in `.quokka/brief-references.json` for follow-up / fresh turns.
  */
@@ -444,6 +490,7 @@ export async function stageBriefReferences(
     const label = ref.label.trim() || `reference-${idx}`;
     const fullText = ref.fullText?.trim();
     const rawInline = ref.inlineText?.trim();
+    const truncateFrom = ref.truncateFrom ?? 'end';
     const shouldStageFile =
       Boolean(fullText) || (rawInline !== undefined && rawInline.length > REFERENCE_INLINE_MAX);
     let stagedPath: string | undefined;
@@ -451,22 +498,16 @@ export async function stageBriefReferences(
 
     if (shouldStageFile) {
       const content = fullText || rawInline || '';
-      const bounded =
-        Buffer.byteLength(content, 'utf8') > REFERENCE_FILE_MAX_BYTES
-          ? content.slice(-REFERENCE_FILE_MAX_BYTES)
-          : content;
+      const bounded = clampUtf8Bytes(content, REFERENCE_FILE_MAX_BYTES, truncateFrom);
       mkdirSync(absDir, { recursive: true });
       const desired = sanitizeFilename(ref.fileName) ?? `reference-${idx}.md`;
       const filename = uniqueFilename(used, desired);
       writeFileSync(join(absDir, filename), bounded, { mode: 0o600 });
       stagedPath = `${relDir}/${filename}`;
       if (inlineText === undefined) {
-        inlineText =
-          bounded.length > REFERENCE_INLINE_MAX
-            ? `${bounded.slice(0, REFERENCE_INLINE_MAX - 1).trimEnd()}…`
-            : bounded;
-      } else if (inlineText.length > REFERENCE_INLINE_MAX) {
-        inlineText = `${inlineText.slice(0, REFERENCE_INLINE_MAX - 1).trimEnd()}…`;
+        inlineText = clampInlineText(bounded, REFERENCE_INLINE_MAX, truncateFrom);
+      } else {
+        inlineText = clampInlineText(inlineText, REFERENCE_INLINE_MAX, truncateFrom);
       }
     }
 
@@ -663,19 +704,88 @@ export interface StagedSkill {
 
 const MAX_STAGED_SKILL_FILE_BYTES = 256 * 1024;
 const MAX_STAGED_SKILLS = 40;
+const SKILLS_MANIFEST_FILE = '.manifest.json';
+
+interface StagedSkillsManifest {
+  fingerprint: string;
+  staged: StagedSkill[];
+}
+
+function computeSkillsFingerprint(skills: readonly StagedSkillSource[]): string {
+  const parts: string[] = [];
+  for (const skill of skills.slice(0, MAX_STAGED_SKILLS)) {
+    const safeId = skill.id.replace(/[^a-zA-Z0-9._-]/g, '');
+    if (!safeId || !existsSync(skill.dir)) continue;
+    let srcRoot: string;
+    try {
+      srcRoot = realpathSync(skill.dir);
+    } catch {
+      continue;
+    }
+    const fileSigs: string[] = [];
+    for (const rel of ['SKILL.md', ...skill.files]) {
+      const cleanRel = rel.replaceAll('\\', '/');
+      if (!cleanRel || cleanRel.startsWith('/') || cleanRel.split('/').includes('..')) continue;
+      const srcFull = resolve(skill.dir, cleanRel);
+      try {
+        const st = lstatSync(srcFull);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_STAGED_SKILL_FILE_BYTES) continue;
+        const real = realpathSync(srcFull);
+        if (!real.startsWith(srcRoot + sep)) continue;
+        fileSigs.push(`${cleanRel}:${st.size}:${Math.trunc(st.mtimeMs)}`);
+      } catch {
+        // Ignore missing/unreadable files.
+      }
+    }
+    parts.push(
+      `${safeId}|${skill.name}|${skill.description}|${skill.hasScripts ? '1' : '0'}|${fileSigs.join(',')}`,
+    );
+  }
+  return parts.join('\n');
+}
+
+function readCachedSkillsManifest(
+  skillsBase: string,
+  expectedFingerprint: string,
+): StagedSkill[] | undefined {
+  const manifestPath = join(skillsBase, SKILLS_MANIFEST_FILE);
+  if (!existsSync(manifestPath)) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as Partial<StagedSkillsManifest>;
+    if (parsed.fingerprint !== expectedFingerprint || !Array.isArray(parsed.staged)) {
+      return undefined;
+    }
+    for (const item of parsed.staged) {
+      const safeId = item.id.replace(/[^a-zA-Z0-9._-]/g, '');
+      if (!safeId || !existsSync(join(skillsBase, safeId, 'SKILL.md'))) return undefined;
+    }
+    return parsed.staged;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Stage enabled Quokka skills into `<workspace>/.quokka/skills/<id>/` (excluded from git) so
  * every worker runtime (pi, Codex, Claude, ACP) can read SKILL.md, references, and sandboxed
  * scripts inside its own workspace boundary without touching host CLI directories.
+ * Skips redundant disk copies on resumed turns when enabled skill files are unchanged.
  */
 export async function stageEnabledSkills(
   workspace: Workspace,
   skills: readonly StagedSkillSource[],
 ): Promise<StagedSkill[]> {
   const skillsBase = resolve(workspace.path, '.quokka', 'skills');
+  if (skills.length === 0) {
+    rmSync(skillsBase, { recursive: true, force: true });
+    return [];
+  }
+
+  const fingerprint = computeSkillsFingerprint(skills);
+  const cached = readCachedSkillsManifest(skillsBase, fingerprint);
+  if (cached) return cached;
+
   rmSync(skillsBase, { recursive: true, force: true });
-  if (skills.length === 0) return [];
 
   const staged: StagedSkill[] = [];
   for (const skill of skills.slice(0, MAX_STAGED_SKILLS)) {
@@ -723,6 +833,16 @@ export async function stageEnabledSkills(
     }
   }
   if (staged.length > 0) {
+    try {
+      mkdirSync(skillsBase, { recursive: true });
+      writeFileSync(
+        join(skillsBase, SKILLS_MANIFEST_FILE),
+        JSON.stringify({ fingerprint, staged } satisfies StagedSkillsManifest),
+        { mode: 0o600 },
+      );
+    } catch {
+      // Best effort.
+    }
     await ensureQuokkaGitExcluded(workspace);
   }
   return staged;
@@ -768,29 +888,41 @@ async function repositoryTop(repository: string): Promise<string> {
   }
 }
 
+/** Canonical lock key for a git repository (identical from main checkout, bare repo, or any worktree). */
+export async function gitRepoLockKey(path: string): Promise<string> {
+  try {
+    return await git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  } catch {
+    return path;
+  }
+}
+
 export async function prepareReadonlyWorkspace(
   repository: string,
   path: string,
   base?: string,
 ): Promise<Workspace> {
   const top = await repositoryTop(repository);
-  let baseCommit: string;
-  try {
-    baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
-  } catch (err) {
-    if (base && base.startsWith('origin/') && base !== 'origin/HEAD') {
-      throw new UserError(t('task.noRemoteBranch', { branch: base.slice('origin/'.length) }), {
-        cause: err,
-      });
+  const lockKey = await gitRepoLockKey(top);
+  return withRepoLock(lockKey, async () => {
+    let baseCommit: string;
+    try {
+      baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
+    } catch (err) {
+      if (base && base.startsWith('origin/') && base !== 'origin/HEAD') {
+        throw new UserError(t('task.noRemoteBranch', { branch: base.slice('origin/'.length) }), {
+          cause: err,
+        });
+      }
+      throw new UserError(t('task.noBase', { base: base ?? 'HEAD' }), { cause: err });
     }
-    throw new UserError(t('task.noBase', { base: base ?? 'HEAD' }), { cause: err });
-  }
-  await git(top, ['worktree', 'prune']).catch(() => '');
-  mkdirSync(dirname(path), { recursive: true });
-  await git(top, ['worktree', 'add', '--detach', path, baseCommit]);
-  const ws: Workspace = { path, baseCommit };
-  await ensureQuokkaGitExcluded(ws);
-  return ws;
+    await git(top, ['worktree', 'prune']).catch(() => '');
+    mkdirSync(dirname(path), { recursive: true });
+    await git(top, ['worktree', 'add', '--detach', path, baseCommit]);
+    const ws: Workspace = { path, baseCommit };
+    await ensureQuokkaGitExcluded(ws);
+    return ws;
+  });
 }
 
 /** True when a git worktree has uncommitted/untracked files or commits beyond `baseCommit`. */
@@ -838,35 +970,38 @@ export async function prepareWorkspace(
   requestedBranch?: string,
 ): Promise<GitWorkspace> {
   const top = await repositoryTop(repository);
-  let baseCommit: string;
-  try {
-    baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
-  } catch (err) {
-    if (base && base.startsWith('origin/') && base !== 'origin/HEAD') {
-      throw new UserError(t('task.noRemoteBranch', { branch: base.slice('origin/'.length) }), {
-        cause: err,
-      });
+  const lockKey = await gitRepoLockKey(top);
+  return withRepoLock(lockKey, async () => {
+    let baseCommit: string;
+    try {
+      baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
+    } catch (err) {
+      if (base && base.startsWith('origin/') && base !== 'origin/HEAD') {
+        throw new UserError(t('task.noRemoteBranch', { branch: base.slice('origin/'.length) }), {
+          cause: err,
+        });
+      }
+      throw new UserError(t('task.noBase', { base: base ?? 'HEAD' }), { cause: err });
     }
-    throw new UserError(t('task.noBase', { base: base ?? 'HEAD' }), { cause: err });
-  }
-  let branch = requestedBranch?.trim() || taskBranch(taskId);
-  if (requestedBranch?.trim()) {
-    const exists = await git(top, [
-      'rev-parse',
-      '--verify',
-      '--quiet',
-      `refs/heads/${branch}`,
-    ]).then(
-      () => true,
-      () => false,
-    );
-    if (exists) branch = `${branch}-${taskId.slice(0, 6)}`;
-  }
-  mkdirSync(dirname(path), { recursive: true });
-  await git(top, ['worktree', 'add', '-b', branch, path, baseCommit]);
-  const ws: GitWorkspace = { path, branch, baseCommit };
-  await ensureQuokkaGitExcluded(ws);
-  return ws;
+    let branch = requestedBranch?.trim() || taskBranch(taskId);
+    if (requestedBranch?.trim()) {
+      const exists = await git(top, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `refs/heads/${branch}`,
+      ]).then(
+        () => true,
+        () => false,
+      );
+      if (exists) branch = `${branch}-${taskId.slice(0, 6)}`;
+    }
+    mkdirSync(dirname(path), { recursive: true });
+    await git(top, ['worktree', 'add', '-b', branch, path, baseCommit]);
+    const ws: GitWorkspace = { path, branch, baseCommit };
+    await ensureQuokkaGitExcluded(ws);
+    return ws;
+  });
 }
 
 /**
@@ -880,20 +1015,66 @@ export async function reopenWorkspace(
   baseCommit: string,
 ): Promise<GitWorkspace> {
   const top = await repositoryTop(repository);
-  // A workspace folder removed by hand still has its worktree entry; drop such entries first.
-  await git(top, ['worktree', 'prune']).catch(() => '');
-  mkdirSync(dirname(path), { recursive: true });
-  const kept = await git(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
-    () => true,
-    () => false,
-  );
-  await git(
-    top,
-    kept ? ['worktree', 'add', path, branch] : ['worktree', 'add', '-b', branch, path, baseCommit],
-  );
-  const ws: GitWorkspace = { path, branch, baseCommit };
-  await ensureQuokkaGitExcluded(ws);
-  return ws;
+  const lockKey = await gitRepoLockKey(top);
+  return withRepoLock(lockKey, async () => {
+    // A workspace folder removed by hand still has its worktree entry; drop such entries first.
+    await git(top, ['worktree', 'prune']).catch(() => '');
+    mkdirSync(dirname(path), { recursive: true });
+    const kept = await git(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
+      () => true,
+      () => false,
+    );
+    await git(
+      top,
+      kept
+        ? ['worktree', 'add', path, branch]
+        : ['worktree', 'add', '-b', branch, path, baseCommit],
+    );
+    const ws: GitWorkspace = { path, branch, baseCommit };
+    await ensureQuokkaGitExcluded(ws);
+    return ws;
+  });
+}
+
+/**
+ * Best-effort startup maintenance: prune stale git worktree administrative metadata inside every
+ * cached repository under `reposDir` (`<reposDir>/<owner>/<repo>`) using `withRepoLock`.
+ */
+export async function pruneRepoWorktrees(reposDir: string): Promise<number> {
+  if (!reposDir || !existsSync(reposDir)) return 0;
+  let pruned = 0;
+  const repoPaths: string[] = [];
+  try {
+    for (const ownerEntry of readdirSync(reposDir, { withFileTypes: true })) {
+      if (!ownerEntry.isDirectory() || ownerEntry.name.startsWith('.')) continue;
+      const ownerPath = join(reposDir, ownerEntry.name);
+      if (existsSync(join(ownerPath, '.git')) || existsSync(join(ownerPath, 'HEAD'))) {
+        repoPaths.push(ownerPath);
+        continue;
+      }
+      for (const repoEntry of readdirSync(ownerPath, { withFileTypes: true })) {
+        if (!repoEntry.isDirectory() || repoEntry.name.startsWith('.')) continue;
+        const repoPath = join(ownerPath, repoEntry.name);
+        if (existsSync(join(repoPath, '.git')) || existsSync(join(repoPath, 'HEAD'))) {
+          repoPaths.push(repoPath);
+        }
+      }
+    }
+  } catch {
+    return 0;
+  }
+  for (const repoPath of repoPaths) {
+    try {
+      const lockKey = await gitRepoLockKey(repoPath);
+      await withRepoLock(lockKey, async () => {
+        await git(repoPath, ['worktree', 'prune']);
+      });
+      pruned += 1;
+    } catch {
+      // Best-effort cleanup; skip unreadable or non-git directories.
+    }
+  }
+  return pruned;
 }
 
 export const headCommit = (path: string) => git(path, ['rev-parse', 'HEAD']);

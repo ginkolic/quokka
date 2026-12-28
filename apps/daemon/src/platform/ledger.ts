@@ -42,7 +42,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 57;
+export const LEDGER_SCHEMA = 60;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1529,6 +1529,79 @@ const MIGRATIONS: Record<number, MigrationStep> = {
       WHERE proposed_by = 'default'
         AND json_extract(spec_json, '$.interruptUtilityThreshold') = 0.2;
     `);
+  },
+  58: (db) => {
+    // Move stateful routine check fields directly onto `routine` so checks and follow-ups no
+    // longer depend on the removed `open_loop` mirror table.
+    addColumnIfMissing(db, 'routine', 'stop_condition', 'TEXT');
+    addColumnIfMissing(db, 'routine', 'expires_at', 'INTEGER');
+    addColumnIfMissing(db, 'routine', 'last_state_summary', 'TEXT');
+    addColumnIfMissing(db, 'routine', 'is_followup', 'INTEGER NOT NULL DEFAULT 0');
+    const hasOpenLoop = db
+      .prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'open_loop'`)
+      .get();
+    if (hasOpenLoop) {
+      const rows = db
+        .prepare(
+          `SELECT legacy_routine_id, stop_condition_json, expires_at, state_memory_json
+           FROM open_loop
+           WHERE legacy_routine_id IS NOT NULL`,
+        )
+        .all() as Array<{
+        legacy_routine_id: string;
+        stop_condition_json: string | null;
+        expires_at: number | null;
+        state_memory_json: string | null;
+      }>;
+      const update = db.prepare(
+        `UPDATE routine
+         SET stop_condition = COALESCE(stop_condition, ?),
+             expires_at = COALESCE(expires_at, ?),
+             last_state_summary = COALESCE(last_state_summary, ?),
+             is_followup = CASE WHEN ? = 1 THEN 1 ELSE is_followup END
+         WHERE id = ?`,
+      );
+      for (const row of rows) {
+        let stopSummary: string | null = null;
+        if (row.stop_condition_json) {
+          try {
+            const parsed = JSON.parse(row.stop_condition_json) as { summary?: unknown };
+            if (typeof parsed?.summary === 'string' && parsed.summary.trim()) {
+              stopSummary = parsed.summary.trim();
+            }
+          } catch {
+            // Ignore malformed legacy JSON.
+          }
+        }
+        let stateSummary: string | null = null;
+        let isFollowup = 0;
+        if (row.state_memory_json) {
+          try {
+            const parsed = JSON.parse(row.state_memory_json) as {
+              lastStateSummary?: unknown;
+              followup?: unknown;
+            };
+            if (typeof parsed?.lastStateSummary === 'string' && parsed.lastStateSummary.trim()) {
+              stateSummary = parsed.lastStateSummary.trim();
+            }
+            if (parsed?.followup === true) isFollowup = 1;
+          } catch {
+            // Ignore malformed legacy JSON.
+          }
+        }
+        update.run(stopSummary, row.expires_at, stateSummary, isFollowup, row.legacy_routine_id);
+      }
+    }
+  },
+  59: (db) => {
+    // Optional async synthesis wakeup mode on tasks (`'synthesize'` wakes the main assistant via
+    // EventInbox once the task settles; null / `'silent'` keeps Conversation quiet).
+    addColumnIfMissing(db, 'task', 'report_back', 'TEXT');
+  },
+  60: (db) => {
+    // Optional structured read-only probe JSON (`{ toolName, plugin?, args }`) for zero-token
+    // change detection before invoking an LLM check routine (ARCHITECTURE 5).
+    addColumnIfMissing(db, 'routine', 'watch_probe', 'TEXT');
   },
 };
 

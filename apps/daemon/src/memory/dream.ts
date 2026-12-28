@@ -13,7 +13,6 @@ import type { DreamRun, MemoryNode, MemoryOrigin, MemorySourceRef } from '@quokk
 import { t } from '@quokka/strings';
 import type { AssistantRuntime } from '../assistant/config.ts';
 import type { Ledger } from '../platform/ledger.ts';
-import { inferToolDiffCues } from '../proactivity/observer.ts';
 import { redact } from '../shared/redact.ts';
 import { normalizePiUsage } from '../usage/store.ts';
 import { type CandidateFact, cleanFact, factId, FACTS_MAX, linesToFacts } from './facts.ts';
@@ -113,13 +112,6 @@ type ConsolidationOp =
       op: 'archive';
       uri: string;
       reason?: string;
-    }
-  | {
-      op: 'upsert_loop_candidate';
-      title: string;
-      intent: string;
-      stopCondition?: string;
-      expiresInDays?: number;
     };
 
 interface DreamPlan {
@@ -137,8 +129,7 @@ export const DREAM_PROMPT = [
   '    {"op": "upsert_active", "uri": "...", "abstract": "...", "overview": "...", "origin": "explicit|task|approval", "sourceRefs": [...]},',
   '    {"op": "promote", "uri": "...", "factIds": ["..."]},',
   '    {"op": "supersede", "uri": "...", "abstract": "...", "overview": "...", "sourceRefs": [...]},',
-  '    {"op": "archive", "uri": "...", "reason": "..."},',
-  '    {"op": "upsert_loop_candidate", "title": "<=80 chars Chinese title>", "intent": "<=240 chars future intention explicitly stated by the user>", "stopCondition": "<optional plain-language completion condition>", "expiresInDays": 7}',
+  '    {"op": "archive", "uri": "...", "reason": "..."}',
   '  ]',
   '}',
   '',
@@ -175,8 +166,8 @@ export const DREAM_PROMPT = [
   '  "默认", "每次都", "记住", "always").',
   '',
   'Operations & merge rules:',
-  '- Default to restraint (high precision over recall). If nothing durable should change and no',
-  '  near-term user follow-up intention appeared, return {"summary": "没有需要更新的长期记忆", "ops": []}.',
+  '- Default to restraint (high precision over recall). If nothing durable should change, return',
+  '  {"summary": "没有需要更新的长期记忆", "ops": []}.',
   '- Emit at most ONE op per URI. Because each URI holds a single document, `upsert_active` and',
   '  `supersede` REPLACE that node’s full `abstract` and `overview`: always merge still-valid facts',
   '  from its [active] entry with the new facts so earlier memory is never lost. Never copy the facts',
@@ -197,13 +188,6 @@ export const DREAM_PROMPT = [
   '  `factIds`, and their text needs no edits (if it does, use `upsert_active` instead).',
   '- `archive`: use when an existing memory is obsolete, explicitly forgotten by the user, or violates',
   '  the "What NEVER to store" rules above (e.g. a previously saved scheduled routine).',
-  '- `upsert_loop_candidate`: use when the user’s own recent messages state a concrete near-term',
-  '  future follow-up or pre-deadline check (e.g. "下周一发版前记得核对 X", "盯一下这个 PR/Issue',
-  '  后续进展") that is NOT already tracked as a scheduled routine. This adds a short-lived',
-  '  unconfirmed candidate to Quokka’s follow-up list (`open_loop`, never into long-term `memory_node`)',
-  '  for the user to confirm or ignore. Keep `expiresInDays` bounded (1–14, default 7), and never',
-  '  emit it for already-completed past work, one-off answered questions, or text appearing only in',
-  '  assistant/tool outputs.',
   '- When the user asked to forget something, never write down what it was, in `summary` or',
   '  anywhere else: say only that a memory was removed at their request.',
   '',
@@ -300,29 +284,6 @@ export function parseDreamPlan(rawText: string): DreamPlan | undefined {
     if (!rawOp || typeof rawOp !== 'object') continue;
     const o = rawOp as Record<string, unknown>;
     const opName = o['op'];
-    if (opName === 'upsert_loop_candidate') {
-      const title =
-        typeof o['title'] === 'string' ? o['title'].replace(/\s+/g, ' ').trim().slice(0, 80) : '';
-      const intent =
-        typeof o['intent'] === 'string'
-          ? o['intent'].replace(/\s+/g, ' ').trim().slice(0, 240)
-          : '';
-      if (!title || !intent) continue;
-      const stopCondition =
-        typeof o['stopCondition'] === 'string' && o['stopCondition'].trim()
-          ? o['stopCondition'].trim().slice(0, 200)
-          : undefined;
-      const rawDays = typeof o['expiresInDays'] === 'number' ? Math.round(o['expiresInDays']) : 7;
-      const expiresInDays = Number.isFinite(rawDays) ? Math.max(1, Math.min(rawDays, 14)) : 7;
-      ops.push({
-        op: 'upsert_loop_candidate',
-        title,
-        intent,
-        ...(stopCondition ? { stopCondition } : {}),
-        expiresInDays,
-      });
-      continue;
-    }
     const uriRaw = typeof o['uri'] === 'string' ? o['uri'] : '';
     const uriParsed = parseMemoryUri(uriRaw);
     if (!uriParsed) continue;
@@ -1049,45 +1010,6 @@ export class Dreamer {
             const count = ledger.memory.archiveByUri(op.uri, finishMs);
             ledger.memory.purgeHistory(op.uri);
             if (count > 0) applied.push({ op: 'archive', uri: op.uri, count });
-          } else if (op.op === 'upsert_loop_candidate') {
-            const DAY_MS = 24 * 60 * 60_000;
-            const expiresAt = finishMs + (op.expiresInDays ?? 7) * DAY_MS;
-            const inferredCues = inferToolDiffCues(
-              [op.title, op.intent, op.stopCondition].filter(Boolean).join('\n'),
-            );
-            const existing = ledger.proactivity.loops.findInferredByTitle(op.title);
-            if (existing) {
-              ledger.proactivity.loops.update(
-                existing.id,
-                {
-                  intent: op.intent,
-                  ...(inferredCues.length > 0 && existing.activationCues.length === 0
-                    ? { activationCues: inferredCues }
-                    : {}),
-                  ...(op.stopCondition
-                    ? { stopCondition: { kind: 'natural_language', summary: op.stopCondition } }
-                    : {}),
-                  expiresAt,
-                },
-                finishMs,
-              );
-              applied.push({ op: 'upsert_loop_candidate', id: existing.id, title: op.title });
-            } else {
-              const created = ledger.proactivity.loops.create({
-                provenance: 'inferred',
-                status: 'candidate',
-                title: op.title,
-                intent: op.intent,
-                autonomyCeiling: 'D1',
-                ...(inferredCues.length > 0 ? { activationCues: inferredCues } : {}),
-                ...(op.stopCondition
-                  ? { stopCondition: { kind: 'natural_language', summary: op.stopCondition } }
-                  : {}),
-                expiresAt,
-                now: finishMs,
-              });
-              applied.push({ op: 'upsert_loop_candidate', id: created.id, title: op.title });
-            }
           }
         }
 

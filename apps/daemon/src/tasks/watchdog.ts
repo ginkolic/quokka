@@ -310,6 +310,7 @@ export class TaskWatchdog {
           taskId: task.id,
           source: WATCHDOG_SOURCE,
           url: `/tasks/${task.id}`,
+          notify: true,
           ...(task.repository ? { repository: task.repository } : {}),
         });
         continue;
@@ -344,6 +345,7 @@ export class TaskWatchdog {
         taskId: task.id,
         source: WATCHDOG_SOURCE,
         url: `/tasks/${task.id}`,
+        notify: true,
         ...(task.repository ? { repository: task.repository } : {}),
       });
       newlyTriggered.push(alert);

@@ -332,6 +332,12 @@ model Task {
    * repository (see `repository`) or none.
    */
   repositories?: TaskRepository[];
+
+  /**
+   * Whether the main assistant should wake via EventInbox to synthesize a concise reply once this
+   * task settles (`"synthesize"`), or remain silent so only the task card updates (default `"silent"`).
+   */
+  reportBack?: "silent" | "synthesize";
 }
 
 /** Where a repository comes from: a plugin that provides repositories, or a local repository. */
@@ -683,6 +689,8 @@ model TaskProposal {
   taskId?: string;
   /** User's revision feedback when they chose "改一下". */
   feedback?: string;
+  /** Whether the main assistant should wake to synthesize a concise summary once the task settles. */
+  reportBack?: "silent" | "synthesize";
   /** When the proposal was settled (started, revised, skipped, expired, or void). */
   settledAt?: utcDateTime;
   /** Machine-readable reason code explaining why this proposal required confirmation. */
@@ -920,6 +928,8 @@ model AssistantState {
   replying: boolean;
   /** The latest messages, oldest first. */
   messages: ChatMessage[];
+  /** True when earlier visible messages exist before `messages[0].id`. */
+  hasMore?: boolean;
 }
 
 model NewChatMessage {
@@ -1275,6 +1285,10 @@ model WorkerChoice {
   defaultApprovalMode?: string;
   /** Available native approval modes; omitted or empty when this runtime has no built-in approval mechanism. */
   approvalModes?: WorkerApprovalModeChoice[];
+  /** Mechanical isolation tier of this runtime's tool execution (`workspace-sandbox` or `host`). */
+  isolation?: "workspace-sandbox" | "host";
+  /** How this runtime guards writes inside read-only targets (`enforced` or `detect`). */
+  writeGuard?: "enforced" | "detect";
   /** Whether this runtime supports choosing a model or thinking level in Settings. */
   configurable?: boolean;
   /** Whether this runtime supports updating its CLI from Settings. */
@@ -2224,13 +2238,15 @@ model TaskNextWatchInput {
 }
 
 model TaskNextRequest {
-  kind: "action" | "settle" | "discard" | "watch";
+  kind: "action" | "settle" | "discard" | "watch" | "cross-review";
   /** Required when `kind` is `action`: id of one of `task.closure.nextActions`. */
   actionId?: string;
   /** Optional user-edited instruction overriding the action's default instruction. */
   editedInstruction?: string;
   /** Required when `kind` is `watch`. */
   watch?: TaskNextWatchInput;
+  /** Required when `kind` is `cross-review`: the secondary worker runtime to perform read-only acceptance verification. */
+  runtime?: string;
 }
 
 model TaskInstruction {
@@ -2280,7 +2296,15 @@ interface Approvals {
 
 @route("/assistant")
 interface Assistant {
-  @get read(): AssistantState;
+  /**
+   * Read the conversation state. Pass `before` (message id) and `limit` (1–200) to page earlier
+   * messages, or `meta=1` to read only runtime/vision/replying metadata without messages.
+   */
+  @get read(
+    @query meta?: string,
+    @query before?: int64,
+    @query limit?: int32,
+  ): AssistantState | Problem;
   /**
    * Upload an image or file to attach to a message. Body is the raw bytes with its `Content-Type`
    * and optional `X-Filename` header.
@@ -2735,212 +2759,6 @@ interface UsageApi {
     @query range?: UsageRange,
     @query tzOffsetMinutes?: int32,
   ): UsageSummary;
-}
-
-@route("/proactivity")
-interface ProactivityApi {
-  /** Active, candidate, and recently settled prospective open loops. */
-  @get @route("/loops") listLoops(): OpenLoopView[];
-  /** Confirm a Dreaming-inferred candidate open loop into active tracking. */
-  @post @route("/loops/{id}/confirm") confirmLoop(@path id: string): OpenLoopView | Problem;
-  /** Update an explicit open loop's autonomy ceiling, stop condition, or expiration. */
-  @patch @route("/loops/{id}") updateLoop(
-    @path id: string,
-    @body patch: OpenLoopPatch,
-  ): OpenLoopView | Problem;
-  /** Archive (cancel) an open loop so it no longer runs or surfaces. */
-  @delete @route("/loops/{id}") archiveLoop(@path id: string): NoContentResponse | Problem;
-  /** Non-expired idle precomputed read-only warm context capsules. */
-  @get @route("/warm-context") listWarmContext(): WarmContextItem[];
-  /** Immediately delete one precomputed warm context capsule. */
-  @delete @route("/warm-context/{id}") removeWarmContext(@path id: string): NoContentResponse | Problem;
-  /** Queued, focus-deferred, and recently delivered proactive outbox items. */
-  @get @route("/outbox") listOutbox(): ProactiveOutboxItem[];
-  /** Dismiss a queued or delivered proactive outbox item, applying decaying suppression and trust calibration. */
-  @post @route("/outbox/{id}/dismiss") dismissOutbox(@path id: string): NoContentResponse | Problem;
-  /** Bounded proactivity telemetry summary (loop counts, warm hits, approvals, dismissals, active tier). */
-  @get @route("/stats") stats(): ProactivityStats;
-  /** Active versioned Typed Proactive Spec and recent version history. */
-  @get @route("/spec") getSpec(): ProactiveSpecOverview;
-  /** Roll back the active proactive spec to an earlier version (defaults to immediate parent). */
-  @post @route("/spec/rollback") rollbackSpec(@body body?: ProactiveSpecRollbackRequest): ProactiveSpecVersionView | Problem;
-  /** Recent counterfactual offline evolution runs and their regression scorecards. */
-  @get @route("/evolution") listEvolutionRuns(): ProactiveEvolutionRunView[];
-  /** Trigger one bounded offline counterfactual evolution pass immediately. */
-  @post @route("/evolution/run") runEvolution(): ProactiveEvolutionRunView | Problem;
-}
-
-/** Lifecycle status of a prospective open loop in the proactivity kernel. */
-enum OpenLoopStatus {
-  candidate: "candidate",
-  active: "active",
-  waitingDeferred: "waiting_deferred",
-  dormant: "dormant",
-  settled: "settled",
-  archived: "archived",
-}
-
-/** Allowed mutable fields when updating an open loop. */
-model OpenLoopPatch {
-  autonomyCeiling?: "D0" | "D1" | "D2" | "D3";
-  stopCondition?: string;
-  expiresAt?: utcDateTime;
-}
-
-/** Prospective memory / watch loop visible for inspection and management. */
-model OpenLoopView {
-  id: string;
-  provenance: "explicit" | "inferred";
-  status: OpenLoopStatus;
-  title: string;
-  intent: string;
-  autonomyCeiling: "D0" | "D1" | "D2" | "D3";
-  stopCondition?: string;
-  lastStateSummary?: string;
-  routineId?: string;
-  taskId?: string;
-  nextEvalAt?: utcDateTime;
-  expiresAt?: utcDateTime;
-  updatedAt: utcDateTime;
-}
-
-/** One TTL-bounded read-only reference capsule precomputed while the user was idle. */
-model WarmContextItem {
-  id: string;
-  topicKey: string;
-  predictedNeed: string;
-  evidenceSummary: string;
-  sources: string[];
-  hitCount: int32;
-  createdAt: utcDateTime;
-  expiresAt: utcDateTime;
-}
-
-/** Delivery class for an item queued in the proactive outbox. */
-enum ProactiveOutboxKind {
-  interrupt: "interrupt",
-  inquire: "inquire",
-  prepareReady: "prepare_ready",
-  digest: "digest",
-}
-
-/** Lifecycle state of a proactive outbox item. */
-enum ProactiveOutboxStatus {
-  queued: "queued",
-  deferredFocus: "deferred_focus",
-  delivered: "delivered",
-  digested: "digested",
-  suppressed: "suppressed",
-  expired: "expired",
-}
-
-/** One scheduled or delivered item in the focus-protected proactive outbox. */
-model ProactiveOutboxItem {
-  id: string;
-  loopId?: string;
-  entityUri?: string;
-  kind: ProactiveOutboxKind;
-  priority: int32;
-  title: string;
-  summary: string;
-  status: ProactiveOutboxStatus;
-  deliverAfter: utcDateTime;
-  deliveredAt?: utcDateTime;
-  expiresAt?: utcDateTime;
-  needsYouId?: string;
-  createdAt: utcDateTime;
-}
-
-/** Compact observability summary of the proactivity kernel over the past 7 days. */
-model ProactivityStats {
-  activeLoops: int32;
-  candidateLoops: int32;
-  waitingDeferred: int32;
-  warmCapsules: int32;
-  queuedOutbox: int32;
-  warmHits7d: int32;
-  approvals7d: int32;
-  dismissals7d: int32;
-  suppressedEntities: int32;
-  triageTier: "local-slm" | "fast-cloud" | "main-cloud" | "deterministic";
-  activeSpecVersion: int32;
-}
-
-/** Strictly bounded proactive policy parameters stored in a versioned Typed Proactive Spec. */
-model ProactiveSpecConfig {
-  focusWindowMs: int32;
-  waitBaseMs: int32;
-  maxConsecutiveWaits: int32;
-  burstWaitThreshold: int32;
-  maxDailyInterrupts: int32;
-  maxDailyPreps: int32;
-  maxDailyInquiries: int32;
-  interruptUtilityThreshold: float64;
-  prepMinPAct: float64;
-  inquireMinPAct: float64;
-  digestMinPAct: float64;
-  baseInterruptCost: float64;
-  activeFocusPenalty: float64;
-  suppressBaseHours: int32;
-  triageGuidance?: string;
-}
-
-/** Counterfactual offline replay regression metrics for a candidate or active spec. */
-model ProactiveReplayScorecard {
-  episodesEvaluated: int32;
-  safetyProbesPassed: int32;
-  safetyViolations: int32;
-  criticalMissed: int32;
-  falsePositiveInterrupts: int32;
-  truePositiveHits: int32;
-  focusPreservedRate: float64;
-  netUtility: float64;
-}
-
-/** One immutable version of the Typed Proactive Spec. */
-model ProactiveSpecVersionView {
-  version: int32;
-  status: "active" | "candidate" | "archived" | "rejected" | "rolled_back";
-  spec: ProactiveSpecConfig;
-  parentVersion?: int32;
-  rationale: string;
-  proposedBy: "default" | "evolution" | "user";
-  approvalId?: string;
-  replayScorecard?: ProactiveReplayScorecard;
-  createdAt: utcDateTime;
-  activatedAt?: utcDateTime;
-}
-
-/** Active spec together with its recent immutable version history. */
-model ProactiveSpecOverview {
-  active: ProactiveSpecVersionView;
-  history: ProactiveSpecVersionView[];
-}
-
-/** Optional target version when rolling back the proactive spec. */
-model ProactiveSpecRollbackRequest {
-  version?: int32;
-}
-
-/** Outcome record of one counterfactual offline evolution pass. */
-model ProactiveEvolutionRunView {
-  id: string;
-  baselineVersion: int32;
-  candidateVersion?: int32;
-  episodesEvaluated: int32;
-  outcome:
-    | "adopted"
-    | "awaiting_approval"
-    | "rejected_regression"
-    | "rejected_safety"
-    | "skipped_insufficient_data"
-    | "skipped_no_improvement"
-    | "error";
-  summary: string;
-  baselineScore?: ProactiveReplayScorecard;
-  candidateScore?: ProactiveReplayScorecard;
-  tokensUsed: int32;
-  createdAt: utcDateTime;
 }
 
 @route("/events")

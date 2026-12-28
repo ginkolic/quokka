@@ -18,9 +18,11 @@ import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 import type {
   ApprovalAnswer,
+  ChatDraft,
   components,
   ConnectorName,
   Event,
+  TaskDraft,
   TaskRepositoryChoice,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -58,7 +60,6 @@ import { SkillError, type SkillControl } from '../skills/control.ts';
 import { MCP_GATEWAY_PATH, type QuokkaMcpGateway } from '../mcp/gateway.ts';
 import type { MemoryControl } from '../memory/control.ts';
 import { MemoryError } from '../memory/dream.ts';
-import { ProactivityError, type ProactivityControl } from '../proactivity/control.ts';
 import { sendCompressible } from './compress.ts';
 import { DEFAULT_WEB_ROOT, serveWebFile } from './web-files.ts';
 import { serveMobileUpdates, type MobileUpdatesSync } from './mobile-updates.ts';
@@ -93,6 +94,8 @@ const deviceCookie = (token: string) =>
  * Cloudflare's 100 seconds without a byte.
  */
 export const HEARTBEAT_MS = 25_000;
+/** Hard cap on queued outbound bytes per slow SSE socket before disconnecting to let EventSource resume via Last-Event-ID. */
+export const SSE_MAX_BUFFERED_BYTES = 512 * 1024;
 /** A message to the assistant: up to 8000 characters, three bytes each in the worst case. */
 const MESSAGE_BODY = 32 * 1024;
 /** An answer, with the edited content of a card such as a reply of up to 10 000 characters. */
@@ -113,8 +116,6 @@ export interface ApiOptions {
   settings?: SettingsControl;
   /** Long-term memory and Dreaming; without it, /memory is not found. */
   memory?: MemoryControl;
-  /** Anticipatory proactivity loops and warm context; without it, /proactivity is not found. */
-  proactivity?: ProactivityControl;
   /** Unified cross-agent skills; without it, /skills is not found. */
   skills?: SkillControl;
   /** Per-task loopback MCP Gateway for external workers; never exposed to remote connections. */
@@ -130,6 +131,8 @@ export interface ApiOptions {
   webRoot?: string;
   /** How often a live stream sends a comment line; HEARTBEAT_MS by default, shorter in tests. */
   heartbeatMs?: number;
+  /** Maximum buffered outbound bytes per SSE stream before closing a stalled client; SSE_MAX_BUFFERED_BYTES by default. */
+  maxSseBufferBytes?: number;
   /** Dev-only: allow loopback /api/pair and /api/devices/pairing/local for emulator debugging. */
   devLocalPairing?: boolean;
   /** Candidate directories for self-hosted Expo OTA bundles (`metadata.json`). */
@@ -155,7 +158,6 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
     routines,
     settings,
     memory,
-    proactivity,
     skills,
     mcpGateway,
     devices,
@@ -253,6 +255,7 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
         if (!stream) return json(res, ledger.events.after(after));
         return streamEvents(req, res, ledger, after, streams, caller.device, {
           heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS,
+          maxBufferBytes: options.maxSseBufferBytes ?? SSE_MAX_BUFFERED_BYTES,
           draftDelta: url.searchParams.get('draft') === 'delta',
           tasks,
           ...(assistant ? { assistant } : {}),
@@ -403,8 +406,6 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
         return settingsRoutes(req, res, path, url.searchParams, settings, caller.device);
       if (memory && (path === '/memory' || path.startsWith('/memory/')))
         return memoryRoutes(req, res, path, memory);
-      if (proactivity && (path === '/proactivity' || path.startsWith('/proactivity/')))
-        return proactivityRoutes(req, res, path, proactivity);
       if (skills && (path === '/skills' || path.startsWith('/skills/')))
         return skillRoutes(req, res, path, skills);
       if (devices && (path === '/devices' || path.startsWith('/devices/')))
@@ -602,97 +603,6 @@ function memoryRoutes(
       return failed(err);
     }
   }
-  return problem(res, 404, t('api.notFound'));
-}
-
-function proactivityRoutes(
-  req: IncomingMessage,
-  res: ServerResponse,
-  path: string,
-  proactivity: ProactivityControl,
-): void {
-  const { failed, answer, withBody } = createResponder(req, res, {
-    domainError: (err) => (err instanceof ProactivityError ? err : undefined),
-  });
-
-  if (req.method === 'GET' && path === '/proactivity/loops')
-    return answer(() => proactivity.listLoops());
-  const loopConfirm = path.match(/^\/proactivity\/loops\/([\w-]{1,64})\/confirm$/);
-  if (req.method === 'POST' && loopConfirm)
-    return answer(() => proactivity.confirmLoop(loopConfirm[1]!));
-  const loopItem = path.match(/^\/proactivity\/loops\/([\w-]{1,64})$/);
-  if (req.method === 'PATCH' && loopItem) {
-    return withBody((body) => {
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        throw new ProactivityError(400, t('proactivity.loop.badPatch'));
-      }
-      const raw = body as Record<string, unknown>;
-      return proactivity.updateLoop(loopItem[1]!, {
-        ...(typeof raw['autonomyCeiling'] === 'string'
-          ? { autonomyCeiling: raw['autonomyCeiling'] as 'D0' | 'D1' | 'D2' | 'D3' }
-          : {}),
-        ...(typeof raw['stopCondition'] === 'string'
-          ? { stopCondition: raw['stopCondition'] }
-          : {}),
-        ...(typeof raw['expiresAt'] === 'string' ? { expiresAt: raw['expiresAt'] } : {}),
-      });
-    });
-  }
-  if (req.method === 'DELETE' && loopItem) {
-    try {
-      proactivity.archiveLoop(loopItem[1]!);
-      return void res.writeHead(204).end();
-    } catch (err) {
-      return failed(err);
-    }
-  }
-
-  if (req.method === 'GET' && path === '/proactivity/warm-context')
-    return answer(() => proactivity.listWarmContext());
-  const warmDelete = path.match(/^\/proactivity\/warm-context\/([\w-]{1,64})$/);
-  if (req.method === 'DELETE' && warmDelete) {
-    try {
-      proactivity.removeWarmContext(warmDelete[1]!);
-      return void res.writeHead(204).end();
-    } catch (err) {
-      return failed(err);
-    }
-  }
-
-  if (req.method === 'GET' && path === '/proactivity/outbox')
-    return answer(() => proactivity.listOutbox());
-  const outboxDismiss = path.match(/^\/proactivity\/outbox\/([\w-]{1,64})\/dismiss$/);
-  if (req.method === 'POST' && outboxDismiss) {
-    try {
-      proactivity.dismissOutbox(outboxDismiss[1]!);
-      return void res.writeHead(204).end();
-    } catch (err) {
-      return failed(err);
-    }
-  }
-
-  if (req.method === 'GET' && path === '/proactivity/stats')
-    return answer(() => proactivity.stats());
-
-  if (req.method === 'GET' && path === '/proactivity/spec')
-    return answer(() => proactivity.getSpec());
-  if (req.method === 'POST' && path === '/proactivity/spec/rollback') {
-    return withBody((body) => {
-      const version =
-        body && typeof body === 'object' && !Array.isArray(body)
-          ? (body as Record<string, unknown>)['version']
-          : undefined;
-      if (version !== undefined && typeof version !== 'number') {
-        throw new ProactivityError(400, t('proactivity.spec.notFound'));
-      }
-      return proactivity.rollbackSpec(version);
-    });
-  }
-  if (req.method === 'GET' && path === '/proactivity/evolution')
-    return answer(() => proactivity.listEvolutionRuns());
-  if (req.method === 'POST' && path === '/proactivity/evolution/run')
-    return answer(() => proactivity.runEvolution());
-
   return problem(res, 404, t('api.notFound'));
 }
 
@@ -953,7 +863,33 @@ function assistantRoutes(
   query: URLSearchParams,
   assistant: MainAssistant,
 ): void {
-  if (req.method === 'GET' && path === '/assistant') return json(res, assistant.view());
+  if (req.method === 'GET' && path === '/assistant') {
+    const metaOnly = query.get('meta') === '1';
+    const rawBefore = query.get('before');
+    let before: number | undefined;
+    if (rawBefore !== null && rawBefore !== '') {
+      if (!/^\d+$/.test(rawBefore)) return problem(res, 400, t('api.badBody'));
+      const parsed = Number(rawBefore);
+      if (!Number.isSafeInteger(parsed) || parsed < 1) return problem(res, 400, t('api.badBody'));
+      before = parsed;
+    }
+    const rawLimit = query.get('limit');
+    let limit: number | undefined;
+    if (rawLimit !== null && rawLimit !== '') {
+      if (!/^\d+$/.test(rawLimit)) return problem(res, 400, t('api.badBody'));
+      const parsed = Number(rawLimit);
+      if (!Number.isInteger(parsed) || parsed < 1) return problem(res, 400, t('api.badBody'));
+      limit = Math.min(parsed, 200);
+    }
+    return json(
+      res,
+      assistant.view({
+        metaOnly,
+        ...(before !== undefined ? { before } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      }),
+    );
+  }
   if (req.method === 'POST' && path === '/assistant/stop') return json(res, assistant.stop());
   if (req.method === 'POST' && path === '/assistant/attachments') {
     const contentType = req.headers['content-type'] ?? '';
@@ -1133,7 +1069,7 @@ function position(text: string): number | undefined {
   return Number(text);
 }
 
-function streamEvents(
+export function streamEvents(
   req: IncomingMessage,
   res: ServerResponse,
   ledger: Ledger,
@@ -1142,11 +1078,13 @@ function streamEvents(
   device: string | undefined,
   {
     heartbeatMs,
+    maxBufferBytes = SSE_MAX_BUFFERED_BYTES,
     assistant,
     tasks,
     draftDelta = false,
   }: {
     heartbeatMs: number;
+    maxBufferBytes?: number;
     assistant?: MainAssistant;
     tasks?: TaskRunner;
     draftDelta?: boolean;
@@ -1158,29 +1096,67 @@ function streamEvents(
     'Cache-Control': 'no-store, no-transform',
     'X-Content-Type-Options': 'nosniff',
   });
-  const write = (chunk: string) => {
-    if (!res.destroyed && !res.writableEnded) res.write(chunk);
-  };
-  write('retry: 2000\n\n');
-  // If old events were pruned past what the client last saw, tell it to resync full state.
-  const oldest = ledger.events.oldest();
-  if (after > 0 && oldest !== undefined && after < oldest - 1) write('event: reset\ndata: {}\n\n');
-  let last = after;
-  const send = (event: Event) => {
-    if (event.seq <= last) return;
-    last = event.seq;
-    write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
-  };
-  // Subscribing and reading the backlog happen in one turn of the event loop, and listeners only
-  // hear committed events, so nothing falls between the two and nothing is sent twice.
-  const unsubscribe = ledger.events.subscribe(send);
-  for (let page = ledger.events.after(last); page.length > 0; page = ledger.events.after(last))
-    page.forEach(send);
-  // The reply so far, while it streams: named `draft`, with no id, so it is never replayed.
-  // When the client negotiates `?draft=delta`, pure extensions send only the appended suffix so
-  // high-frequency streaming stays tiny even on long replies.
+  let ended = false;
+  let backpressured = false;
   let lastDraftText = '';
-  const unsubscribeDrafts = assistant?.subscribeDrafts((draft) => {
+  let pendingDraft: ChatDraft | undefined;
+  const lastTaskDraftTexts = new Map<string, string>();
+  const pendingTaskDrafts = new Map<string, TaskDraft>();
+
+  let unsubscribe: (() => void) | undefined;
+  let unsubscribeDrafts: (() => void) | undefined;
+  let unsubscribeTaskDrafts: (() => void) | undefined;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+
+  const isStalled = () => res.writableLength + (res.socket?.writableLength ?? 0) >= maxBufferBytes;
+
+  const closeStream = (destroy: boolean) => {
+    if (ended) return;
+    ended = true;
+    unsubscribe?.();
+    unsubscribeDrafts?.();
+    unsubscribeTaskDrafts?.();
+    if (heartbeat) clearInterval(heartbeat);
+    res.off('drain', onDrain);
+    res.off('error', end);
+    res.off('close', end);
+    req.off('close', end);
+    streams.delete(end);
+    pendingDraft = undefined;
+    pendingTaskDrafts.clear();
+    if (destroy) {
+      if (!res.destroyed) res.destroy();
+    } else if (!res.destroyed && !res.writableEnded) {
+      res.end();
+    }
+  };
+  const end = () => closeStream(false);
+
+  /**
+   * Write one SSE frame with backpressure awareness. Durable events destroy stalled sockets
+   * that exceed `maxBufferBytes` immediately (reclaiming buffered RAM and triggering EventSource
+   * reconnect via `Last-Event-ID`); ephemeral frames (drafts/pings) coalesce or drop.
+   */
+  const write = (chunk: string, durable = true): boolean => {
+    if (ended || res.destroyed || res.writableEnded) return false;
+    if (isStalled()) {
+      if (durable) closeStream(true);
+      return false;
+    }
+    const ok = res.write(chunk);
+    if (!ok) backpressured = true;
+    return ok;
+  };
+
+  const writeDraft = (draft: ChatDraft): void => {
+    if (ended || res.destroyed || res.writableEnded) return;
+    if (backpressured || res.writableNeedDrain || isStalled()) {
+      // Coalesce ephemeral streaming tokens while socket is backpressured; reset delta baseline
+      // so the post-drain flush delivers a clean full snapshot without gaps.
+      pendingDraft = draft;
+      lastDraftText = '';
+      return;
+    }
     let payload = draft;
     if (draftDelta) {
       if (lastDraftText.length > 0 && draft.text.startsWith(lastDraftText)) {
@@ -1192,11 +1168,17 @@ function streamEvents(
         lastDraftText = draft.text;
       }
     }
-    write(`event: draft\ndata: ${JSON.stringify(payload)}\n\n`);
-  });
-  const lastTaskDraftTexts = new Map<string, string>();
-  const unsubscribeTaskDrafts = tasks?.subscribeTaskDrafts((draft) => {
+    write(`event: draft\ndata: ${JSON.stringify(payload)}\n\n`, false);
+  };
+
+  const writeTaskDraft = (draft: TaskDraft): void => {
+    if (ended || res.destroyed || res.writableEnded) return;
     const key = `${draft.taskId}:${draft.itemId}`;
+    if (backpressured || res.writableNeedDrain || isStalled()) {
+      pendingTaskDrafts.set(key, draft);
+      lastTaskDraftTexts.delete(key);
+      return;
+    }
     let payload = draft;
     if (draft.done) {
       lastTaskDraftTexts.delete(key);
@@ -1212,22 +1194,62 @@ function streamEvents(
         lastTaskDraftTexts.set(key, draft.text);
       }
     }
-    write(`event: task.draft\ndata: ${JSON.stringify(payload)}\n\n`);
-  });
-  const heartbeat = setInterval(
-    () => write(': keep-alive\nevent: ping\ndata: {}\n\n'),
-    heartbeatMs,
-  );
-  const end = () => {
-    unsubscribe();
-    unsubscribeDrafts?.();
-    unsubscribeTaskDrafts?.();
-    clearInterval(heartbeat);
-    streams.delete(end);
-    res.end();
+    write(`event: task.draft\ndata: ${JSON.stringify(payload)}\n\n`, false);
   };
-  streams.set(end, device);
+
+  const onDrain = () => {
+    if (ended) return;
+    backpressured = false;
+    if (pendingDraft) {
+      const next = pendingDraft;
+      pendingDraft = undefined;
+      writeDraft(next);
+    }
+    if (!backpressured && pendingTaskDrafts.size > 0) {
+      for (const [key, next] of [...pendingTaskDrafts.entries()]) {
+        pendingTaskDrafts.delete(key);
+        writeTaskDraft(next);
+        if (backpressured || ended) break;
+      }
+    }
+  };
+
+  res.on('drain', onDrain);
+  res.on('error', end);
+  res.on('close', end);
   req.on('close', end);
+  streams.set(end, device);
+
+  write('retry: 2000\n\n');
+  // If old events were pruned past what the client last saw, tell it to resync full state.
+  const oldest = ledger.events.oldest();
+  if (after > 0 && oldest !== undefined && after < oldest - 1) write('event: reset\ndata: {}\n\n');
+  let last = after;
+  const send = (event: Event) => {
+    if (ended || event.seq <= last) return;
+    last = event.seq;
+    write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`, true);
+  };
+  // Subscribing and reading the backlog happen in one turn of the event loop, and listeners only
+  // hear committed events, so nothing falls between the two and nothing is sent twice.
+  unsubscribe = ledger.events.subscribe(send);
+  for (
+    let page = ledger.events.after(last);
+    !ended && page.length > 0;
+    page = ledger.events.after(last)
+  ) {
+    page.forEach(send);
+  }
+  if (ended) return;
+  // The reply so far, while it streams: named `draft`, with no id, so it is never replayed.
+  // When the client negotiates `?draft=delta`, pure extensions send only the appended suffix so
+  // high-frequency streaming stays tiny even on long replies.
+  unsubscribeDrafts = assistant?.subscribeDrafts(writeDraft);
+  unsubscribeTaskDrafts = tasks?.subscribeTaskDrafts(writeTaskDraft);
+  heartbeat = setInterval(() => {
+    if (backpressured || res.writableNeedDrain || isStalled()) return;
+    write(': keep-alive\nevent: ping\ndata: {}\n\n', false);
+  }, heartbeatMs);
 }
 
 function json(
@@ -1789,7 +1811,13 @@ function taskRoutes(
       .then(async (body) => {
         const input = (body ?? {}) as Record<string, unknown>;
         const kind = input['kind'];
-        if (kind !== 'action' && kind !== 'settle' && kind !== 'discard' && kind !== 'watch') {
+        if (
+          kind !== 'action' &&
+          kind !== 'settle' &&
+          kind !== 'discard' &&
+          kind !== 'watch' &&
+          kind !== 'cross-review'
+        ) {
           return problem(res, 400, t('task.closure.badRequest'));
         }
         const rawWatch =
@@ -1803,6 +1831,7 @@ function taskRoutes(
             ...(typeof input['editedInstruction'] === 'string'
               ? { editedInstruction: input['editedInstruction'] }
               : {}),
+            ...(typeof input['runtime'] === 'string' ? { runtime: input['runtime'] } : {}),
             ...(rawWatch &&
             (rawWatch['kind'] === 'event-source' || rawWatch['kind'] === 'routine-check') &&
             typeof rawWatch['summary'] === 'string'

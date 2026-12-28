@@ -7,10 +7,12 @@ import { existsSync, lstatSync, rmSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
+import { withRepoLock } from './locks.ts';
 import { ENDED, isMultiRepo, type TaskRecord, type TaskRepoRecord } from './store.ts';
 import {
   commitsSince,
   git,
+  gitRepoLockKey,
   hasWorkspaceChanges,
   hasWorkspaceOutputs,
   headCommit,
@@ -40,17 +42,20 @@ export function isManagedWorkspacePath(workspacePath: string, workspacesRoot?: s
  * `<stateDir>/workspaces/` is never removed here: the git error is passed on instead.
  */
 async function removeWorktree(repo: string, path: string, managed: boolean): Promise<void> {
-  if (existsSync(path)) {
-    try {
-      await git(repo, ['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', path]);
-    } catch (err) {
-      if (!managed) throw err;
-      // Node removes long paths on Windows itself; retry briefly for files held open a moment.
-      rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+  const lockKey = await gitRepoLockKey(repo);
+  await withRepoLock(lockKey, async () => {
+    if (existsSync(path)) {
+      try {
+        await git(repo, ['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', path]);
+      } catch (err) {
+        if (!managed) throw err;
+        // Node removes long paths on Windows itself; retry briefly for files held open a moment.
+        rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      }
     }
-  }
-  // Forget the worktree (also when it was removed by hand or half removed above).
-  await git(repo, ['worktree', 'prune']).catch(() => '');
+    // Forget the worktree (also when it was removed by hand or half removed above).
+    await git(repo, ['worktree', 'prune']).catch(() => '');
+  });
 }
 
 /** Remove any task-scoped external worker session files (such as `<stateDir>/sessions/pi/<taskId>`) alongside the workspace. */

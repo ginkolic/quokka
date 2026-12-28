@@ -332,7 +332,10 @@ export function TaskHandoffCard({
       });
       return;
     }
-    void runDecision({ answer: 'once', ...(repositories && { repositories }) });
+    void runDecision({
+      answer: 'once',
+      ...(repositories && { repositories }),
+    });
   };
 
   return (
@@ -564,7 +567,12 @@ export function TaskHandoffCard({
           <div className="flex flex-wrap gap-x-3">
             <dt className="w-18 shrink-0 text-text-muted">{t('handoff.field.willAsk')}</dt>
             <dd className="min-w-0 flex-1 basis-50 [overflow-wrap:anywhere] text-text-primary">
-              {willAskText}
+              <span>{willAskText}</span>
+              {proposal.reportBack === 'synthesize' && (
+                <span className="mt-1 block text-caption text-text-secondary">
+                  {t('task.reportBack.synthesizeTag')}
+                </span>
+              )}
             </dd>
           </div>
           {whyAsk && (

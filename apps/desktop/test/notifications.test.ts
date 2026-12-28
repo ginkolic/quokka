@@ -453,4 +453,37 @@ test('an urgent finding notifies once; other passive events stay quiet', () => {
   assert.equal(notifications[0]?.kind, 'finding');
   assert.equal(notifications[0]?.route, '/today');
   assert.deepEqual(notifications[0]?.actions, [{ kind: 'open', label: t('notify.actionOpen') }]);
+
+  // Watched PR CI failure (`kind: 'review'` with `notify: true`) also notifies once,
+  // while ordinary completed-task review items without `notify` stay quiet.
+  const ciFailure: NeedsYouItem = {
+    id: 'review:task-ci-1',
+    kind: 'review',
+    title: 'Fix OAuth callback',
+    why: 'PR CI 检查失败：unit-tests failed',
+    taskId: 'task-ci-1',
+    notify: true,
+    createdAt: '2026-12-01T08:05:00Z',
+  };
+  const ordinaryReview: NeedsYouItem = {
+    id: 'review:task-normal-1',
+    kind: 'review',
+    title: 'Refactor helper',
+    why: '改动已完成，等待决定下一步',
+    taskId: 'task-normal-1',
+    createdAt: '2026-12-01T08:06:00Z',
+  };
+  tracker.applyEvent({
+    seq: 4,
+    at: ciFailure.createdAt,
+    data: { type: 'needs-you.added', item: ciFailure },
+  });
+  tracker.applyEvent({
+    seq: 5,
+    at: ordinaryReview.createdAt,
+    data: { type: 'needs-you.added', item: ordinaryReview },
+  });
+  assert.equal(notifications.length, 2);
+  assert.equal(notifications[1]?.kind, 'finding');
+  assert.equal(notifications[1]?.title, t('notify.findingTitle', { what: 'Fix OAuth callback' }));
 });

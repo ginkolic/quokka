@@ -6,6 +6,7 @@ import type { ApprovalGate } from '../approvals/gate.ts';
 import type { NeedsYouActions } from '../needs-you/actions.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import type { PluginHost } from '../plugins/host.ts';
+import { normalizeWatchProbeInput } from '../routines/check-probe.ts';
 import { describeSchedule } from '../routines/schedule.ts';
 import { BRIEF_CONFIRM_ID } from '../routines/store.ts';
 import type { RoutineKind, RoutineSchedule } from '@quokka/protocol';
@@ -194,14 +195,9 @@ export class DeferredCallManager {
       const doneNow = this.now();
       if (auditId > 0) gate.settle(auditId, 'done');
       ledger.proactivity.deferred.setState(approvalId, 'resumed', doneNow);
-      ledger.proactivity.telemetry.setOutcomeByArtifactRef(
-        approvalId,
-        editedContent === undefined ? 'approved' : 'edited',
-        doneNow,
-      );
       const note =
         result.said.trim() || t('proactivity.deferred.resumedNote', { what: approval.what });
-      this.recordFollowupNote(record, note, doneNow, result.settledReason);
+      this.recordFollowupNote(record, note, doneNow);
       this.options.onSettled?.(approvalId, 'resumed');
     } catch (err) {
       const doneNow = this.now();
@@ -227,11 +223,6 @@ export class DeferredCallManager {
     if (!spec || spec.kind === 'none') return true;
     if (this.options.verifyStillCurrent) {
       return await this.options.verifyStillCurrent(spec, record);
-    }
-    if (spec.kind === 'entity_fingerprint') {
-      const snap = this.options.ledger.proactivity.snapshots.get(spec.entityUri);
-      if (!snap) return false;
-      return snap.fingerprint === spec.expected;
     }
     if (spec.kind === 'push_fingerprint') {
       const task = this.options.ledger.tasks.get(spec.taskId);
@@ -279,64 +270,19 @@ export class DeferredCallManager {
     record: DeferredCallRecord,
     state: DeferredCallRecord['state'],
     note: string,
-    outcome: 'dismissed' | 'expired' | 'resolved_elsewhere' | undefined,
+    _outcome: 'dismissed' | 'expired' | 'resolved_elsewhere' | undefined,
     now: number,
   ): void {
     const { ledger } = this.options;
     ledger.proactivity.deferred.setState(record.approvalId, state, now);
-    if (outcome) {
-      // Apply a 24h decaying suppression window when the user explicitly denies a proactive card.
-      const suppressUntil = outcome === 'dismissed' ? now + 24 * 60 * 60_000 : undefined;
-      ledger.proactivity.telemetry.setOutcomeByArtifactRef(
-        record.approvalId,
-        outcome,
-        now,
-        suppressUntil,
-      );
-    }
     this.recordFollowupNote(record, note, now);
     this.options.onSettled?.(record.approvalId, state);
   }
 
-  private recordFollowupNote(
-    record: DeferredCallRecord,
-    note: string,
-    now: number,
-    settledReason?: string,
-  ): void {
+  private recordFollowupNote(record: DeferredCallRecord, note: string, now: number): void {
     const { ledger } = this.options;
     if (record.routineId && record.runStartedAt !== undefined) {
       ledger.routines.addRunNote(record.routineId, record.runStartedAt, note, now);
-    }
-    if (record.loopId) {
-      const loop = ledger.proactivity.loops.get(record.loopId);
-      if (loop) {
-        const notes = [...(loop.stateMemory.notes ?? []).slice(-9), note];
-        const nextMem = { ...loop.stateMemory, notes };
-        delete nextMem.deferredApprovalId;
-        if (settledReason) {
-          ledger.proactivity.loops.update(
-            loop.id,
-            {
-              status: 'settled',
-              stateMemory: nextMem,
-              nextEvalAt: null,
-              settledAt: now,
-              settledReason,
-            },
-            now,
-          );
-        } else {
-          ledger.proactivity.loops.update(
-            loop.id,
-            {
-              status: loop.status === 'waiting_deferred' ? 'active' : loop.status,
-              stateMemory: nextMem,
-            },
-            now,
-          );
-        }
-      }
     }
   }
 }
@@ -379,38 +325,17 @@ export function registerBuiltinDeferredHandlers(
       typeof args['expiresAt'] === 'number' && Number.isFinite(args['expiresAt'])
         ? args['expiresAt']
         : undefined;
-    const created = ledger.routines.create({
+    const watchProbe = kind === 'check' ? normalizeWatchProbeInput(args['watchProbe']) : undefined;
+    ledger.routines.create({
       title,
       kind,
       schedule,
       text,
       ...(quietWhenOk ? { quietWhenOk: true } : {}),
+      ...(kind === 'check' && stopCondition ? { stopCondition } : {}),
+      ...(kind === 'check' && expiresAt !== undefined ? { expiresAt } : {}),
+      ...(watchProbe ? { watchProbe } : {}),
     });
-    if (kind === 'check' && (stopCondition || expiresAt !== undefined)) {
-      const existing = ledger.proactivity.loops.getByRoutineId(created.id);
-      if (existing) {
-        ledger.proactivity.loops.update(existing.id, {
-          ...(stopCondition
-            ? { stopCondition: { kind: 'natural_language', summary: stopCondition } }
-            : {}),
-          ...(expiresAt !== undefined ? { expiresAt } : {}),
-        });
-      } else {
-        ledger.proactivity.loops.create({
-          provenance: 'explicit',
-          status: 'active',
-          title,
-          intent: text,
-          autonomyCeiling: 'D1',
-          legacyRoutineId: created.id,
-          ...(stopCondition
-            ? { stopCondition: { kind: 'natural_language', summary: stopCondition } }
-            : {}),
-          ...(expiresAt !== undefined ? { expiresAt } : {}),
-          ...(created.nextRunAt ? { nextEvalAt: Date.parse(created.nextRunAt) } : {}),
-        });
-      }
-    }
     return { said: t('routine.notice.created', { title, when: describeSchedule(schedule) }) };
   });
 

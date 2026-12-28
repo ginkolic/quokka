@@ -20,6 +20,7 @@ import { TaskRunner, type RunnerOptions } from './tasks/runner.ts';
 import { createClosureJudge } from './tasks/closure-suggester.ts';
 import { TaskWatchReconciler } from './tasks/watch-reconciler.ts';
 import { TaskWatchdog, type WatchdogOptions } from './tasks/watchdog.ts';
+import { originRepoName } from './tasks/workspace.ts';
 import { NeedsYouActions } from './needs-you/actions.ts';
 import type { FeishuOptions } from '@quokka/plugin-feishu';
 import type { RunGh } from '@quokka/plugin-github';
@@ -49,6 +50,7 @@ import {
   type AssistantRuntime,
 } from './assistant/config.ts';
 import { RepoTasks } from './tasks/repo-tasks.ts';
+import { RoutineCheckPreGate } from './routines/check-probe.ts';
 import { ensureBrief, Scheduler } from './routines/scheduler.ts';
 import { RoutineControl } from './routines/control.ts';
 import { SettingsControl, workspaceDays } from './settings/control.ts';
@@ -63,28 +65,7 @@ import { DevicesControl } from './devices/control.ts';
 import { CloudflareTunnel, ledgerStore, type CloudflaredCommand } from './devices/cloudflare.ts';
 import { TailscaleServe, type CheckReach, type RunTailscale } from './devices/tailscale.ts';
 import { InboxWorker } from './proactivity/inbox.ts';
-import { ToolDiffObserver } from './proactivity/observer.ts';
-import { OpenLoopEngine, type OpenLoopEngineOptions } from './proactivity/loops.ts';
 import { DeferredCallManager, registerBuiltinDeferredHandlers } from './proactivity/deferred.ts';
-import { WarmPrecomputer, type WarmPrecomputerOptions } from './proactivity/warm-precompute.ts';
-import { QuarantinedReader } from './proactivity/camel.ts';
-import {
-  ProactiveDecisionEngine,
-  type ProactiveDecisionEngineOptions,
-} from './proactivity/decision.ts';
-import { TrackBPreparer } from './proactivity/preparer.ts';
-import {
-  OutboxDispatcher,
-  PROACTIVE_NEEDS_YOU_SOURCE,
-  type OutboxDispatcherOptions,
-} from './proactivity/outbox.ts';
-import {
-  registerSpecActivationHandler,
-  SPEC_ACTIVATE_DEFERRED_TOOL,
-  SpecEvolutionEngine,
-  type SpecEvolutionEngineOptions,
-} from './proactivity/evolution.ts';
-import { ProactivityControl } from './proactivity/control.ts';
 
 export interface Daemon {
   readonly paths: StatePaths;
@@ -97,19 +78,12 @@ export interface Daemon {
   readonly mcpGateway: QuokkaMcpGateway;
   readonly assistant: MainAssistant;
   readonly scheduler: Scheduler;
+  readonly routinePreGate: RoutineCheckPreGate;
   readonly dreamer: Dreamer;
   readonly watchdog: TaskWatchdog;
   readonly watchReconciler: TaskWatchReconciler;
   readonly inboxWorker: InboxWorker;
-  readonly observer: ToolDiffObserver;
-  readonly openLoopEngine: OpenLoopEngine;
   readonly deferredCalls: DeferredCallManager;
-  readonly warmPrecomputer: WarmPrecomputer;
-  readonly quarantinedReader: QuarantinedReader;
-  readonly decisionEngine: ProactiveDecisionEngine;
-  readonly trackBPreparer: TrackBPreparer;
-  readonly outboxDispatcher: OutboxDispatcher;
-  readonly specEvolution: SpecEvolutionEngine;
   /** Where the daemon listens, such as http://127.0.0.1:4747. The API is under /api. */
   readonly url: string;
   /** A link that signs a browser in to the web app, valid for ten minutes. */
@@ -157,9 +131,13 @@ export interface DaemonOptions {
   runProgram?: RunProgram;
   /** Replaces agy's ACP turn, for tests. */
   runTurn?: typeof runAcpTurn;
+  /** Override max tool-calling turns per main assistant reply (default 20, mainly for tests). */
+  assistantMaxToolTurns?: number;
+  /** Override external plugin/MCP tool deferral threshold (default 20, mainly for tests). */
+  assistantDeferToolThreshold?: number;
   /** Replaces the model set up with `quokka assistant`, for tests. */
   assistantRuntime?: () => Promise<AssistantRuntime | undefined>;
-  /** Replaces the optional background fast model (judge, closure, triage, summaries), for tests. */
+  /** Replaces the optional background fast model (judge, closure, summaries), for tests. */
   fastRuntime?: () => Promise<AssistantRuntime | undefined>;
   /**
    * The approval model for Auto; by default the main assistant's model. null leaves Auto
@@ -176,22 +154,6 @@ export interface DaemonOptions {
   housekeepingFirstMs?: number;
   /** Overrides for background Dreaming schedule/thresholds (used in tests). */
   dream?: Omit<DreamerOptions, 'ledger' | 'runtime' | 'isBusy'>;
-  /** Overrides for the background Open Loop engine (used in tests). */
-  openLoops?: Omit<OpenLoopEngineOptions, 'ledger' | 'observer'>;
-  /** Overrides for Track A Warm Precomputer (used in tests). */
-  warmPrecompute?: Omit<
-    WarmPrecomputerOptions,
-    'ledger' | 'plugins' | 'fastRuntime' | 'runtime' | 'isBusy'
-  >;
-  /** Overrides for the Constrained POMDP decision engine (used in tests). */
-  decision?: Omit<
-    ProactiveDecisionEngineOptions,
-    'ledger' | 'reader' | 'outbox' | 'preparer' | 'isAssistantBusy'
-  >;
-  /** Overrides for the focus-protected Outbox dispatcher (used in tests). */
-  outbox?: Omit<OutboxDispatcherOptions, 'ledger' | 'isAssistantBusy'>;
-  /** Overrides for the weekly counterfactual Spec Evolution engine (used in tests). */
-  evolution?: Omit<SpecEvolutionEngineOptions, 'ledger' | 'gate' | 'runtime' | 'isBusy'>;
   /** Overrides for the background Task Watchdog schedule/thresholds (used in tests). */
   watchdog?: Omit<WatchdogOptions, 'ledger' | 'onAlert'>;
   /** Override daemon-side Closure Judge; null disables it in tests. */
@@ -289,24 +251,25 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const apiToken = ensureApiToken(paths);
     const opened = ledger;
     const assistantRuntime = options.assistantRuntime ?? (() => loadRuntime(opened, paths.secrets));
-    const fastRuntime =
+    const fastRuntime = options.fastRuntime ?? (() => loadFastRuntime(opened, paths.secrets));
+    const judgeRuntime =
       options.fastRuntime ??
       options.assistantRuntime ??
-      (() => loadFastRuntime(opened, paths.secrets));
+      (() => loadFastRuntime(opened, paths.secrets, { fallbackToMain: true }));
     // A model is set up: always so when tests replace it.
     const assistantReady = () =>
       options.assistantRuntime !== undefined || readyLabel(opened, paths.secrets) !== undefined;
-    const fastReady = () =>
+    const judgeReady = () =>
       options.fastRuntime !== undefined ||
       options.assistantRuntime !== undefined ||
-      readyFastLabel(opened, paths.secrets) !== undefined;
+      readyFastLabel(opened, paths.secrets, { fallbackToMain: true }) !== undefined;
     const judge =
       options.judge === null
         ? undefined
         : (options.judge ??
           piJudge({
-            runtime: fastRuntime,
-            ready: fastReady,
+            runtime: judgeRuntime,
+            ready: judgeReady,
             failed: t('approval.why.judgeFailed'),
             onUsage: ({ provider, model, usage: rawUsage }) => {
               const usage = normalizePiUsage(rawUsage);
@@ -382,12 +345,16 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               });
             },
           }));
+    const attachments = new AttachmentStore(ledger, paths.attachments);
     const tasks = new TaskRunner({
       ledger,
       gate,
       workspaces: paths.workspaces,
+      reposDir: paths.repos,
+      attachments,
       runtimes,
       skills,
+      inbox: ledger.inbox,
       get mcpGateway() {
         return mcpGatewayRef;
       },
@@ -481,27 +448,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       reposDir: paths.repos,
       provider: () => plugins.repositories(),
     });
-    let outboxDispatcherRef: OutboxDispatcher | undefined;
     const actions = new NeedsYouActions({
       ledger,
       gate,
       plugins,
-      onAct: (item) => {
-        if (item.source === PROACTIVE_NEEDS_YOU_SOURCE) {
-          outboxDispatcherRef?.recordEngagement({ needsYouId: item.id }, 'acted');
-        }
-      },
-      onDismiss: (item) => {
-        if (item.source === PROACTIVE_NEEDS_YOU_SOURCE) {
-          outboxDispatcherRef?.recordDismissal({ needsYouId: item.id });
-        }
-      },
     });
-    const attachments = new AttachmentStore(ledger, paths.attachments);
     const open = ledger;
     let schedulerRef: Scheduler | undefined;
-    let warmPrecomputerRef: WarmPrecomputer | undefined;
-    let openLoopEngineRef: OpenLoopEngine | undefined;
     const assistant = new MainAssistant({
       ledger,
       gate,
@@ -518,23 +471,26 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (!routine || !schedulerRef) return;
         void schedulerRef.runNow(id);
       },
-      onUserMessage: () => warmPrecomputerRef?.abortCurrent(),
-      onEngageNeedsYouItem: (itemId) => {
-        outboxDispatcherRef?.recordEngagement({ needsYouId: itemId }, 'acted');
-      },
       runtime: assistantRuntime,
       fastRuntime,
       label: () => readyLabel(open, paths.secrets),
       vision: () => readyVision(open, paths.secrets),
+      ...(options.assistantMaxToolTurns === undefined
+        ? {}
+        : { maxToolTurns: options.assistantMaxToolTurns }),
+      ...(options.assistantDeferToolThreshold === undefined
+        ? {}
+        : { deferToolThreshold: options.assistantDeferToolThreshold }),
     });
     assistantRef = assistant;
     if (options.createBrief !== false) ensureBrief(ledger);
     let watchReconcilerRef: TaskWatchReconciler | undefined;
+    const routinePreGate = new RoutineCheckPreGate({ ledger, plugins });
     const scheduler = new Scheduler({
       ledger,
       runCheck: (routine, context) => assistant.runRoutine(routine, context),
+      preGate: routinePreGate,
       onRoutineRan: (routine, outcome, now) => {
-        openLoopEngineRef?.onRoutineRan(routine, outcome, now);
         watchReconcilerRef?.onRoutineRan(routine, outcome, now);
       },
       ...(options.routineIntervalMs === undefined ? {} : { intervalMs: options.routineIntervalMs }),
@@ -582,96 +538,55 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       isBusy: () => assistant.isWorking(),
       ...options.dream,
     });
-    const observer = new ToolDiffObserver({ ledger, plugins });
-    const openLoopEngine = new OpenLoopEngine({
-      ledger,
-      observer,
-      ...options.openLoops,
-    });
-    openLoopEngineRef = openLoopEngine;
     const deferredCalls = new DeferredCallManager({
       ledger,
       gate,
       plugins,
-      onSettled: (approvalId, state) => {
-        if (state !== 'denied' && state !== 'expired' && state !== 'void') return;
-        const call = open.proactivity.deferred.get(approvalId);
-        if (call?.toolName === SPEC_ACTIVATE_DEFERRED_TOOL) {
-          const candidateVersion = Number(call.toolArgs['candidateVersion']);
-          if (Number.isInteger(candidateVersion)) {
-            open.proactivity.specs.reject(candidateVersion);
-          }
-        }
-      },
     });
     registerBuiltinDeferredHandlers(deferredCalls, { ledger, actions });
-    registerSpecActivationHandler(deferredCalls, ledger);
-    const warmPrecomputer = new WarmPrecomputer({
-      ledger,
-      plugins,
-      fastRuntime,
-      runtime: assistantRuntime,
-      isBusy: () => assistant.isWorking(),
-      ...options.warmPrecompute,
-    });
-    warmPrecomputerRef = warmPrecomputer;
-    const quarantinedReader = new QuarantinedReader({
-      ledger,
-      fastRuntime,
-      fallbackRuntime: assistantRuntime,
-      allowMainFallback: false,
-    });
-    const outboxDispatcher = new OutboxDispatcher({
-      ledger,
-      isAssistantBusy: () => assistant.isWorking(),
-      ...options.outbox,
-    });
-    outboxDispatcherRef = outboxDispatcher;
-    const trackBPreparer = new TrackBPreparer({
-      ledger,
-      gate,
-      plugins,
-      outbox: outboxDispatcher,
-      fastRuntime,
-      fallbackRuntime: assistantRuntime,
-      allowMainFallback: false,
-    });
-    const decisionEngine = new ProactiveDecisionEngine({
-      ledger,
-      reader: quarantinedReader,
-      outbox: outboxDispatcher,
-      preparer: trackBPreparer,
-      isAssistantBusy: () => assistant.isWorking(),
-      ...options.decision,
-    });
-    const specEvolution = new SpecEvolutionEngine({
-      ledger,
-      gate,
-      runtime: assistantRuntime,
-      isBusy: () => assistant.isWorking(),
-      ...options.evolution,
-    });
     const inboxWorker = new InboxWorker({
       inbox: ledger.inbox,
       handlers: {
         approval_resolved: (event) => deferredCalls.handleApprovalResolved(event),
-        observer_delta: async (event) => {
-          await decisionEngine.handleInboxEvent(event);
-        },
-        timer_due: async (event) => {
-          await decisionEngine.handleInboxEvent(event);
-        },
-        task_ended: () => {
-          outboxDispatcher.flushDue();
+        task_ended: async (event) => {
+          const payload = event.payload as { taskId?: unknown };
+          const taskId = typeof payload.taskId === 'string' ? payload.taskId : undefined;
+          if (!taskId) return;
+          const task = opened.tasks.get(taskId);
+          if (!task) return;
+          if (!task.prUrl && task.branch && task.pushState === 'pushed') {
+            const provider = pluginsRef?.repositories();
+            if (provider?.findPullRequestForBranch) {
+              let repoSlug: string | undefined;
+              if (
+                task.repoName &&
+                !task.repoName.startsWith('mount:') &&
+                /^[^/\s]+\/[^/\s]+$/.test(task.repoName)
+              ) {
+                repoSlug = task.repoName;
+              } else if (task.workspace && existsSync(task.workspace)) {
+                const origin = await originRepoName(task.workspace).catch(() => undefined);
+                if (origin && /^[^/\s]+\/[^/\s]+$/.test(origin)) repoSlug = origin;
+              }
+              if (repoSlug) {
+                const foundUrl = await provider
+                  .findPullRequestForBranch({ repository: repoSlug, head: task.branch })
+                  .catch(() => undefined);
+                if (foundUrl) {
+                  const latest = opened.tasks.get(taskId);
+                  if (latest && !latest.prUrl) {
+                    opened.tasks.update(taskId, { prUrl: foundUrl });
+                  }
+                }
+              }
+            }
+          }
+          const latestTask = opened.tasks.get(taskId);
+          if (latestTask?.reportBack === 'synthesize') {
+            await assistantRef?.synthesizeTaskResult(taskId);
+          }
         },
       },
-    });
-    const proactivity = new ProactivityControl({
-      ledger,
-      gate,
-      outbox: outboxDispatcher,
-      evolution: specEvolution,
-      triageTier: () => decisionEngine.currentTier(),
     });
     const memory = new MemoryControl({ ledger, gate, dreamer });
     const skillControl = new SkillControl({ registry: skills, gate, ledger });
@@ -705,7 +620,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       routines: new RoutineControl({ ledger, gate, scheduler }),
       settings,
       memory,
-      proactivity,
       skills: skillControl,
       mcpGateway,
       devices,
@@ -754,7 +668,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const watchReconciler = new TaskWatchReconciler({
       ledger,
       repoProvider: () => plugins.repositories(),
-      observer,
     });
     watchReconcilerRef = watchReconciler;
     let stopping: Promise<void> | undefined;
@@ -771,13 +684,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         stopWatchdogEvents();
         await watchdog.stop();
         await housekeeping.stop();
-        await specEvolution.stop();
-        await warmPrecomputer.stop();
         await dreamer.stop();
-        await openLoopEngine.stop();
         await scheduler.stop();
         await inboxWorker.stop();
-        await outboxDispatcher.stop();
         gate.closeTimers();
         settings.close();
         await assistant.close();
@@ -791,16 +700,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       })());
     lock.setStopHandler(token, stop);
     plugins.start();
-    outboxDispatcher.start();
     inboxWorker.start();
-    openLoopEngine.start();
     scheduler.start();
     housekeeping.start();
     watchdog.start();
     watchReconciler.start();
     dreamer.start();
-    warmPrecomputer.start();
-    specEvolution.start();
     const signInUrl = () => api.url + signInPath(apiToken);
     return {
       paths,
@@ -812,19 +717,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       mcpGateway,
       assistant,
       scheduler,
+      routinePreGate,
       dreamer,
       watchdog,
       watchReconciler,
       inboxWorker,
-      observer,
-      openLoopEngine,
       deferredCalls,
-      warmPrecomputer,
-      quarantinedReader,
-      decisionEngine,
-      trackBPreparer,
-      outboxDispatcher,
-      specEvolution,
       url: api.url,
       signInUrl,
       stopped,

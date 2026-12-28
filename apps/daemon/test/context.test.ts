@@ -24,6 +24,7 @@ import type { AssistantRuntime } from '../src/assistant/config.ts';
 import { startDaemon } from '../src/daemon.ts';
 import { MAX_MCP_TEXT_CHARS, mcpPlugin } from '../src/mcp/plugin.ts';
 import { Ledger, ledgerSnapshot } from '../src/platform/ledger.ts';
+import { stageBriefReferences } from '../src/tasks/workspace.ts';
 import { tempDir } from './helpers.ts';
 
 function openLedger(t: TestContext): Ledger {
@@ -678,4 +679,197 @@ test('end-to-end: routine check is isolated from main context, systemPrompt stay
     running.assistant.view().messages.some((m) => m.text === '查到了火星一号和调研报告。'),
     'turn 2 reply succeeded',
   );
+});
+
+test('buildAssistantContext keeps historical task notice byte-identical as task progresses while attaching live state to the final user turn', (t) => {
+  const ledger = openLedger(t);
+  const model = makeModel(100_000);
+  const t0 = 1_700_000_000_000;
+
+  const task = ledger.tasks.create(
+    {
+      title: '构建并验证',
+      goal: '运行测试',
+      runtime: 'pi',
+      repository: '',
+    },
+    t0,
+  );
+  ledger.tasks.update(task.id, { status: 'running', currentStep: '步骤 1：安装依赖' }, t0 + 100);
+
+  appendTurn(ledger, '帮我跑一下测试', '好的，已启动任务。', { at: t0 + 200 });
+  ledger.chat.append(
+    {
+      role: 'notice',
+      body: { text: '已启动任务「构建并验证」', timestamp: t0 + 300 },
+      text: '已启动任务「构建并验证」',
+      taskIds: [task.id],
+    },
+    t0 + 300,
+  );
+  ledger.chat.append(
+    {
+      role: 'user',
+      body: { role: 'user', content: '顺便看下进度', timestamp: t0 + 400 },
+      text: '顺便看下进度',
+    },
+    t0 + 400,
+  );
+
+  const snap1 = buildAssistantContext({ ledger, model, nowMs: t0 + 500 });
+  const notice1 = snap1.messages.find(
+    (m) => m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('[notice] '),
+  );
+  const tail1 = snap1.messages.at(-1)!;
+  assert.equal(notice1?.content, '[notice] 已启动任务「构建并验证」');
+  assert.match(String(tail1.content), /<task-result[^>]+status="running"/);
+  assert.match(String(tail1.content), /步骤 1：安装依赖/);
+
+  // Task progresses and finishes; another turn arrives. The earlier notice row MUST stay byte-identical.
+  ledger.tasks.update(
+    task.id,
+    { status: 'done', currentStep: '', summary: '全部 42 个测试通过' },
+    t0 + 1_000,
+  );
+  const snap2 = buildAssistantContext({ ledger, model, nowMs: t0 + 1_100 });
+  const notice2 = snap2.messages.find(
+    (m) => m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('[notice] '),
+  );
+  const tail2 = snap2.messages.at(-1)!;
+  assert.equal(
+    notice2?.content,
+    notice1?.content,
+    'historical notice must remain byte-identical across task progress updates for KV cache hits',
+  );
+  assert.match(String(tail2.content), /<task-result[^>]+status="done"/);
+  assert.match(String(tail2.content), /全部 42 个测试通过/);
+});
+
+test('stageBriefReferences preserves newest tail with truncateFrom=start and clamps CJK UTF-8 bytes cleanly', async (t) => {
+  const wsPath = tempDir(t);
+  const oldPrefix = `EARLY_CONTEXT ${'旧历史消息内容。'.repeat(500)}`;
+  const newestTail = '\nUSER_TRIGGERING_TURN: 请把刚才最新的报错修复并补上单测！';
+  const bigTranscript = `${oldPrefix}${newestTail}`;
+  // Over 512 KB in UTF-8 bytes using 3-byte CJK chars to verify byte-accurate clamping without mojibake.
+  const hugeCjk = `${'前'.repeat(200_000)}TAIL_MARKER_最新结论`;
+
+  const staged = await stageBriefReferences({ path: wsPath }, [
+    {
+      label: 'conversation-history',
+      inlineText: bigTranscript,
+      fileName: 'conversation.md',
+      untrusted: false,
+      truncateFrom: 'start',
+    },
+    {
+      label: 'huge-cjk',
+      fullText: hugeCjk,
+      fileName: 'huge-cjk.md',
+      untrusted: true,
+      truncateFrom: 'start',
+    },
+  ]);
+
+  assert.equal(staged.length, 2);
+  assert.equal(staged[0]!.untrusted, false);
+  assert.ok(
+    staged[0]!.inlineText?.includes('USER_TRIGGERING_TURN'),
+    'inline excerpt for conversation-history must preserve newest tail',
+  );
+  assert.ok(
+    !staged[0]!.inlineText?.includes('EARLY_CONTEXT'),
+    'oldest head should be trimmed first when truncateFrom is start',
+  );
+
+  const hugeOnDisk = readFileSync(join(wsPath, staged[1]!.stagedPath!), 'utf8');
+  assert.ok(
+    Buffer.byteLength(hugeOnDisk, 'utf8') <= 512 * 1024,
+    'staged file must stay within 512 KiB UTF-8 byte cap',
+  );
+  assert.ok(hugeOnDisk.endsWith('TAIL_MARKER_最新结论'));
+  assert.equal(
+    hugeOnDisk.includes('\uFFFD'),
+    false,
+    'UTF-8 byte clamping must never split multi-byte characters into U+FFFD',
+  );
+});
+
+test('mcpPlugin auto-reconnects with bounded backoff after transient connection failure', async () => {
+  let initCalls = 0;
+  const plugin = mcpPlugin(
+    {
+      id: 'flaky',
+      name: 'Flaky',
+      summary: 'flaky',
+      official: true,
+      services: ['https://flaky.example'],
+      effects: ['read-only'],
+      server: { transport: 'http', url: 'https://flaky.example/mcp', auth: 'none' },
+    },
+    {
+      reconnectDelaysMs: [20, 40],
+      fetch: async (_url, init) => {
+        const req = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method?: string };
+        if (req.method === 'initialize') {
+          initCalls++;
+          if (initCalls === 1) {
+            return new Response('transient upstream outage', { status: 503 });
+          }
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: req.id,
+              result: {
+                protocolVersion: '2025-06-18',
+                capabilities: { tools: {} },
+                serverInfo: { name: 'flaky', version: '1.0' },
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (req.method === 'notifications/initialized') return new Response(null, { status: 202 });
+        if (req.method === 'tools/list') {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: req.id,
+              result: {
+                tools: [
+                  {
+                    name: 'ping',
+                    description: 'Ping',
+                    inputSchema: { type: 'object', properties: {} },
+                    annotations: { readOnlyHint: true },
+                  },
+                ],
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response('unexpected', { status: 500 });
+      },
+    },
+  );
+  const activated = plugin.activate({
+    config: () => undefined,
+    redact: (s: string) => s,
+    items: { reconcile: () => {}, get: () => undefined, act: () => ({ id: '', title: '' }) },
+    tasks: { start: () => ({ id: '', title: '' }) },
+    run: async () => ({ code: 0, stdout: '', stderr: '' }),
+  } as never);
+  const source = activated.sources![0]!;
+  source.start();
+  try {
+    const deadline = Date.now() + 2_000;
+    while (source.health?.().status !== 'ok' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(initCalls, 2, 'plugin should recover on retry after transient 503');
+    assert.equal(source.health?.().status, 'ok');
+    assert.equal(activated.tools?.length, 1);
+  } finally {
+    await source.stop();
+  }
 });

@@ -137,7 +137,7 @@ function harness(
       return { ok: true, status: 200, headers: { get: () => null }, json: async () => [] };
     if (url.endsWith('/settings'))
       return { ok: true, status: 200, headers: { get: () => null }, json: async () => settingsNow };
-    if (url.endsWith('/assistant'))
+    if (url.endsWith('/assistant') || url.endsWith('/assistant?meta=1'))
       return {
         ok: true,
         status: 200,

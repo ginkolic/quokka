@@ -835,6 +835,7 @@ export class ResearchTracker {
   private fileData: ParsedResearchFile | undefined;
   private hasLoadedFile = false;
   private lastReadAt: number | undefined;
+  private lastCheckedDir: string | undefined;
   private lastStat: { mtimeMs: number; size: number } | undefined;
   private current: TaskResearch | undefined;
 
@@ -864,6 +865,7 @@ export class ResearchTracker {
       if (existing.status === 'ok') {
         this.fileData = existing.data;
         this.hasLoadedFile = true;
+        this.lastCheckedDir = this.workspacePath;
         this.lastStat = { mtimeMs: existing.mtimeMs, size: existing.size };
       }
     }
@@ -901,28 +903,32 @@ export class ResearchTracker {
   }
 
   /**
-   * Check `<workspace>/.quokka/research.json`.
+   * Check `<workspace>/.quokka/research.json` (or an active copy workspace directory when running
+   * isolated/parallel copies).
    * - When `force` is false (step end): throttled to at most one read every 2 seconds, and skipped
    *   when mtime & size have not changed since the last read.
    * - When `force` is true (turn end): bypasses the 2-second throttle so final updates are never lost.
    */
-  checkFile(options: { force?: boolean } = {}): void {
+  checkFile(options: { force?: boolean; workspacePath?: string } = {}): void {
+    const targetDir = options.workspacePath ?? this.workspacePath;
+    const switchedDir = targetDir !== this.lastCheckedDir;
     const now = this.now();
     if (
       !options.force &&
+      !switchedDir &&
       this.lastReadAt !== undefined &&
       now - this.lastReadAt < RESEARCH_FILE_THROTTLE_MS
     ) {
       return;
     }
 
-    const filePath = join(this.workspacePath, '.quokka', 'research.json');
+    const filePath = join(targetDir, '.quokka', 'research.json');
     let st;
     try {
       st = lstatSync(filePath);
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-        if (this.hasLoadedFile) {
+        if (this.hasLoadedFile && targetDir === this.workspacePath) {
           this.fileData = undefined;
           this.hasLoadedFile = false;
           this.lastStat = undefined;
@@ -936,6 +942,7 @@ export class ResearchTracker {
 
     if (
       !options.force &&
+      !switchedDir &&
       this.lastStat &&
       st.mtimeMs === this.lastStat.mtimeMs &&
       st.size === this.lastStat.size
@@ -944,14 +951,19 @@ export class ResearchTracker {
     }
 
     this.lastReadAt = now;
+    this.lastCheckedDir = targetDir;
     this.lastStat = { mtimeMs: st.mtimeMs, size: st.size };
 
-    const result = readResearchFile(this.workspacePath, this.onDebug);
+    const result = readResearchFile(targetDir, this.onDebug);
     if (result.status === 'ok') {
       this.fileData = result.data;
       this.hasLoadedFile = true;
       this.emitIfChanged();
-    } else if (result.status === 'missing' && this.hasLoadedFile) {
+    } else if (
+      result.status === 'missing' &&
+      this.hasLoadedFile &&
+      targetDir === this.workspacePath
+    ) {
       this.fileData = undefined;
       this.hasLoadedFile = false;
       this.lastStat = undefined;

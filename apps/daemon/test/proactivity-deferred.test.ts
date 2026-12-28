@@ -186,13 +186,9 @@ test('unattended check defers confirm-floor plugin write, releases lane, survive
 
   const auditEntry = restarted.ledger.audit.list().find((e) => e.approvalId === survived.id);
   assert.equal(auditEntry?.outcome, 'done');
-  const telemetry = restarted.ledger.proactivity.telemetry
-    .list(20)
-    .find((row) => row.artifactRef === survived.id);
-  assert.equal(telemetry?.outcome, 'edited');
 });
 
-test('deferred approval voids automatically when stillCurrent entity fingerprint changed before approval', async (t) => {
+test('deferred approval voids automatically when stillCurrent task is stopped before approval', async (t) => {
   const stateDir = tempDir(t);
   const running = await startDaemon({
     stateDir,
@@ -209,19 +205,17 @@ test('deferred approval voids automatically when stillCurrent entity fingerprint
     return { said: '已执行合并' };
   });
 
-  // Establish initial snapshot fingerprint v1.
-  running.ledger.proactivity.snapshots.upsert({
-    entityUri: 'pr:acme/app#99',
-    observerKind: 'tool_diff',
-    fingerprint: 'fp-v1',
-    stateJson: '{"sha":"aaa"}',
-    observedAt: Date.now(),
-    changedAt: Date.now(),
+  const task = running.ledger.tasks.create({
+    title: '准备推送 PR #99',
+    goal: '提交分支',
+    runtime: 'pi',
+    repository: stateDir,
+    repoName: 'acme/app',
   });
 
   const outcome = await running.gate.request(
     {
-      taskId: 'assistant',
+      taskId: task.id,
       runtime: 'pi',
       actor: 'assistant',
       tool: 'custom.merge',
@@ -238,9 +232,8 @@ test('deferred approval voids automatically when stillCurrent entity fingerprint
         toolArgs: { pr: 99 },
         checkpoint: { note: 'merge when ready' },
         stillCurrent: {
-          kind: 'entity_fingerprint',
-          entityUri: 'pr:acme/app#99',
-          expected: 'fp-v1',
+          kind: 'push_fingerprint',
+          taskId: task.id,
         },
       },
     },
@@ -249,15 +242,8 @@ test('deferred approval voids automatically when stillCurrent entity fingerprint
   assert.equal(outcome.reason, 'deferred');
   const approvalId = outcome.approvalId!;
 
-  // World changes before the user taps Approve!
-  running.ledger.proactivity.snapshots.upsert({
-    entityUri: 'pr:acme/app#99',
-    observerKind: 'tool_diff',
-    fingerprint: 'fp-v2-new-commits',
-    stateJson: '{"sha":"bbb"}',
-    observedAt: Date.now() + 1000,
-    changedAt: Date.now() + 1000,
-  });
+  // Task stops before the user taps Approve!
+  running.ledger.tasks.update(task.id, { status: 'stopped' });
 
   running.gate.decide(approvalId, 'once');
   await running.inboxWorker.drain();
@@ -318,8 +304,4 @@ test('deferred approval expires fail-closed past its TTL without executing', asy
   assert.equal(executed, 0);
   assert.equal(running.gate.read(approvalId)?.state, 'expired');
   assert.equal(running.ledger.proactivity.deferred.get(approvalId)?.state, 'expired');
-  const telemetry = running.ledger.proactivity.telemetry
-    .list(20)
-    .find((row) => row.artifactRef === approvalId);
-  assert.equal(telemetry?.outcome, 'expired');
 });

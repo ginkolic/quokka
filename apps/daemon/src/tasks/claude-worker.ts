@@ -24,6 +24,12 @@ import { findCommand, probeCliVersion, runCliUpdate, spawnCli } from './cli.ts';
 import { autonomousAudit, toOperation, workspacePath, type WorkerContext } from './permissions.ts';
 import { extractObservedSourcesFromTool } from './research.ts';
 import {
+  classifyWorkerFailure,
+  DEFAULT_WORKER_STARTUP_TIMEOUT_MS,
+  detectStartupGate,
+  formatWorkerDiagnostic,
+} from './worker-diagnostics.ts';
+import {
   SessionResumeError,
   type Allowed,
   type TurnResult,
@@ -92,6 +98,8 @@ export interface ClaudeCliConfig {
   env?: NodeJS.ProcessEnv;
   /** Override availability check for tests. */
   available?: () => boolean;
+  /** Max time to wait for `system/init` before aborting a hung startup (default 45s). */
+  startupTimeoutMs?: number;
 }
 
 export type ClaudeNativeApprovalMode = 'default' | 'acceptEdits' | 'auto' | 'bypassPermissions';
@@ -144,7 +152,9 @@ function openSession(
     cwd: string;
     args?: readonly string[];
     env?: NodeJS.ProcessEnv;
+    trackPid?: WorkerTurn['trackPid'];
     onMessage: (message: Json) => void;
+    onStderr?: (chunk: string, full: string) => void;
     onEnd: (error: Error) => void;
   },
 ): ClaudeSession {
@@ -167,10 +177,13 @@ function openSession(
     ],
     { cwd: options.cwd, env },
   );
+  const untrackPid = child.pid !== undefined ? options.trackPid?.(child.pid, command) : undefined;
 
   let stderr = '';
   child.stderr.on('data', (chunk: Buffer) => {
-    stderr = (stderr + chunk.toString('utf8')).slice(-4000);
+    const text = chunk.toString('utf8');
+    stderr = (stderr + text).slice(-8000);
+    options.onStderr?.(text, stderr);
   });
 
   const decoder = new StringDecoder('utf8');
@@ -195,15 +208,18 @@ function openSession(
   });
 
   child.stdin.on('error', () => {}); // It exited while being written to; `close` below reports it.
-  child.once('error', (err) =>
-    options.onEnd(new Error(t('worker.notStarted', { command, detail: err.message }))),
-  );
+  child.once('error', (err) => {
+    untrackPid?.();
+    options.onEnd(new Error(t('worker.notStarted', { command, detail: err.message })));
+  });
   // `close` rather than `exit`: everything it printed has been read by then.
   const closed = new Promise<void>((resolve) => {
     child.once('error', () => resolve());
     child.once('close', (code) => {
+      untrackPid?.();
       readLine(buffer + decoder.end());
-      const detail = redact(stderr.trim().split('\n').at(-1) ?? '');
+      const diag = classifyWorkerFailure(stderr);
+      const detail = formatWorkerDiagnostic(diag.category, diag.detail);
       options.onEnd(new Error(t('worker.exited', { code: String(code), detail })));
       resolve();
     });
@@ -466,6 +482,14 @@ export async function runClaudeTurn(
   let started = false;
   let mainSessionId: string | undefined;
   let effectiveModel = turn.model;
+  let stderrSeen = '';
+  let startupTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearStartupTimer = () => {
+    if (startupTimer) {
+      clearTimeout(startupTimer);
+      startupTimer = undefined;
+    }
+  };
 
   let finish!: (result: Json) => void;
   let fail!: (error: Error) => void;
@@ -497,8 +521,20 @@ export async function runClaudeTurn(
 
   const onInit = (message: Json) => {
     if (started) return;
-    started = true;
+    clearStartupTimer();
     const sessionId = asString(message['session_id']);
+    // Resume honesty: if `--resume <id>` silently started a different session, abort before the
+    // model executes a bare follow-up prompt without the task brief or prior history.
+    if (resuming && sessionId && sessionId !== turn.sessionId) {
+      session.endNow();
+      fail(
+        new SessionResumeError(
+          `Claude started fresh session ${sessionId} instead of resuming ${turn.sessionId}`,
+        ),
+      );
+      return;
+    }
+    started = true;
     mainSessionId = sessionId;
     turn.onSessionState?.(resuming ? 'resumed' : 'fresh');
     if (sessionId) turn.onSessionId?.(sessionId);
@@ -655,6 +691,7 @@ export async function runClaudeTurn(
 
   const session = openSession(config, {
     cwd: turn.cwd,
+    ...(turn.trackPid ? { trackPid: turn.trackPid } : {}),
     args: [
       '--include-partial-messages',
       '--permission-prompt-tool',
@@ -700,6 +737,7 @@ export async function runClaudeTurn(
         if (message['parent_tool_use_id']) return;
         const resultSessionId = asString(message['session_id']);
         if (mainSessionId && resultSessionId && resultSessionId !== mainSessionId) return;
+        clearStartupTimer();
         finish(message);
       } else if (type === 'control_request') {
         const requestId = asString(message['request_id']);
@@ -718,11 +756,40 @@ export async function runClaudeTurn(
         asking.add(answering);
       }
     },
-    onEnd: (error) => fail(error),
+    onStderr: (_chunk, full) => {
+      stderrSeen = full;
+      if (started) return;
+      const gate = detectStartupGate(full);
+      if (gate?.category === 'trust_gate') {
+        clearStartupTimer();
+        session.endNow();
+        fail(new Error(formatWorkerDiagnostic(gate.category, gate.detail)));
+      }
+    },
+    onEnd: (error) => {
+      clearStartupTimer();
+      fail(error);
+    },
   });
+
+  const startupTimeoutMs = config.startupTimeoutMs ?? DEFAULT_WORKER_STARTUP_TIMEOUT_MS;
+  if (startupTimeoutMs > 0) {
+    startupTimer = setTimeout(() => {
+      if (started) return;
+      session.endNow();
+      const diag = classifyWorkerFailure(stderrSeen, { timedOut: true });
+      const detail = formatWorkerDiagnostic(
+        diag.category,
+        diag.detail || 'Claude CLI timed out waiting to initialize',
+      );
+      fail(new Error(detail));
+    }, startupTimeoutMs);
+    startupTimer.unref();
+  }
 
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   const onAbort = () => {
+    clearStartupTimer();
     session.send({
       type: 'control_request',
       request_id: randomUUID(),
@@ -764,6 +831,7 @@ export async function runClaudeTurn(
       result = await finished;
     } catch (err) {
       if (turn.signal.aborted) return { stopReason: 'cancelled', text: lastText };
+      if (err instanceof SessionResumeError) throw err;
       if (resuming && !started) throw new SessionResumeError((err as Error).message);
       throw err;
     }
@@ -788,6 +856,7 @@ export async function runClaudeTurn(
       throw new Error(redact(errors || said || t('claudeWorker.noReply')));
     return { stopReason: 'end_turn', text: lastText || (said ?? '') };
   } finally {
+    clearStartupTimer();
     turn.signal.removeEventListener('abort', onAbort);
     await session.close();
     clearTimeout(killTimer);

@@ -11,8 +11,6 @@ import type { RepoProvider } from '@quokka/plugin-sdk';
 import type { Routine, TaskClosure } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
-import { fingerprintObservation, type ToolDiffObserver } from '../proactivity/observer.ts';
-import { boundStateJson } from '../proactivity/state-diff.ts';
 import type { RoutineOutcome } from '../routines/scheduler.ts';
 import { redact } from '../shared/redact.ts';
 import { REVIEW_ITEM_RANK, reviewItemId } from './closure.ts';
@@ -24,8 +22,6 @@ const FIRST_DELAY_MS = 15_000;
 export interface WatchReconcilerOptions {
   ledger: Ledger;
   repoProvider?: () => RepoProvider | undefined;
-  /** Optional ToolDiffObserver so non-terminal PR progress deltas flow into EventInbox & ProactiveDecisionEngine. */
-  observer?: ToolDiffObserver;
   intervalMs?: number;
   firstMs?: number;
 }
@@ -110,7 +106,7 @@ export class TaskWatchReconciler {
           reviewItemId: reviewItemId(task.id),
           updatedAt: nowIso,
         };
-        this.pullBackToPendingNext(task, closure, now);
+        this.pullBackToPendingNext(task, closure, now, { notify: true });
         continue;
       }
 
@@ -138,7 +134,9 @@ export class TaskWatchReconciler {
         reviewItemId: reviewItemId(task.id),
         updatedAt: nowIso,
       };
-      this.pullBackToPendingNext(task, closure, now);
+      this.pullBackToPendingNext(task, closure, now, {
+        notify: outcome.urgent === true,
+      });
     }
   }
 
@@ -174,58 +172,6 @@ export class TaskWatchReconciler {
         continue;
       }
       if (!status) continue;
-
-      const entityUri = `pr:${task.repoName}:${watch.url}`;
-      const observedPayload = {
-        state: status.state,
-        checks: status.checks ?? null,
-        detail: status.detail ?? null,
-      };
-      const existingLoop = ledger.proactivity.loops.getByTaskId(task.id);
-      const taskLoop =
-        existingLoop ??
-        ledger.proactivity.loops.create({
-          provenance: 'explicit',
-          status: 'active',
-          title: task.title,
-          intent: watch.summary,
-          autonomyCeiling: 'D1',
-          taskId: task.id,
-          activationCues: [{ entityUri, kind: 'event' }],
-          stopCondition: { kind: 'natural_language', summary: 'PR merged or closed' },
-          now,
-        });
-
-      const handledByClosureFlow =
-        status.state === 'merged' || status.state === 'closed' || status.checks === 'failed';
-      if (this.options.observer && !handledByClosureFlow) {
-        // Non-terminal, non-failing open PR updates (e.g. pending -> passed or review changes)
-        // flow through ToolDiffObserver -> EventInbox -> ProactiveDecisionEngine without
-        // duplicating review:<taskId> cards.
-        this.options.observer.recordObservation({
-          entityUri,
-          observerKind: 'plugin_source',
-          rawResult: observedPayload,
-          loopId: taskLoop.id,
-          plugin: 'github',
-          now,
-        });
-      } else {
-        const { normalizedJson, fingerprint } = fingerprintObservation(observedPayload);
-        const prevSnap = ledger.proactivity.snapshots.get(entityUri);
-        if (!prevSnap || prevSnap.fingerprint !== fingerprint) {
-          ledger.proactivity.snapshots.upsert({
-            entityUri,
-            observerKind: 'plugin_source',
-            fingerprint,
-            stateJson: boundStateJson(normalizedJson, 4096),
-            observedAt: now,
-            changedAt: now,
-          });
-        } else {
-          ledger.proactivity.snapshots.touchObserved(entityUri, now);
-        }
-      }
 
       if (status.state === 'merged' || status.state === 'closed') {
         const headline = t(
@@ -263,7 +209,6 @@ export class TaskWatchReconciler {
             },
             now,
           );
-          ledger.proactivity.loops.settle(taskLoop.id, headline, now);
         });
         continue;
       }
@@ -292,8 +237,7 @@ export class TaskWatchReconciler {
           reviewItemId: reviewItemId(task.id),
           updatedAt: nowIso,
         };
-        this.pullBackToPendingNext(task, closure, now);
-        ledger.proactivity.loops.mergeStateMemory(taskLoop.id, { lastStateSummary: headline }, now);
+        this.pullBackToPendingNext(task, closure, now, { notify: true });
         continue;
       }
 
@@ -319,16 +263,16 @@ export class TaskWatchReconciler {
           },
           now,
         );
-        ledger.proactivity.loops.mergeStateMemory(
-          taskLoop.id,
-          { lastStateSummary: nextDetail },
-          now,
-        );
       }
     }
   }
 
-  private pullBackToPendingNext(task: TaskRecord, closure: TaskClosure, now: number): void {
+  private pullBackToPendingNext(
+    task: TaskRecord,
+    closure: TaskClosure,
+    now: number,
+    options: { notify?: boolean } = {},
+  ): void {
     const { ledger } = this.options;
     const primary = closure.nextActions.find((a) => a.primary) ?? closure.nextActions[0];
     ledger.atomic(() => {
@@ -352,6 +296,7 @@ export class TaskWatchReconciler {
           why: closure.headline,
           createdAt: closure.updatedAt,
           taskId: task.id,
+          ...(options.notify ? { notify: true } : {}),
           ...(primary ? { suggestion: primary.label } : {}),
           ...(task.repoName ? { repository: task.repoName } : {}),
         },

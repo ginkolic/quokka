@@ -21,6 +21,7 @@ import {
   type TaskTurn,
   type TaskUsageSummary,
 } from '@quokka/protocol';
+import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
 import { redact } from '../shared/redact.ts';
 import { validateTaskClosure } from './closure.ts';
@@ -37,6 +38,14 @@ const DETAIL_MAX = 4000;
 const PROSE_DETAIL_MAX = 120_000;
 
 export const ENDED: readonly TaskStatus[] = ['done', 'failed', 'stopped'];
+
+/** True when a task was cut short by an abrupt daemon restart/crash rather than a worker error. */
+export function isCrashInterruptedTask(task: {
+  status: TaskStatus;
+  error?: string | null;
+}): boolean {
+  return task.status === 'failed' && task.error === t('task.interrupted');
+}
 
 interface Row {
   id: string;
@@ -73,6 +82,7 @@ interface Row {
   project: string | null;
   /** The part a task with several agents is on; null for any other task. */
   assignment: number | null;
+  report_back: NonNullable<Task['reportBack']> | null;
 }
 
 /** How many agents one task can be handed between. */
@@ -394,7 +404,9 @@ function toRecord(
   const repoDisplay = displayRepo(row.repo_name, row.repository);
   const canRunAgain = Boolean(row.workspace || (row.repository && row.base_commit));
   const canResume =
-    row.status === 'stopped' && Boolean(row.workspace) && row.workspace_state !== 'cleaned';
+    (row.status === 'stopped' || isCrashInterruptedTask(row)) &&
+    Boolean(row.workspace) &&
+    row.workspace_state !== 'cleaned';
   return {
     id: row.id,
     title: row.title,
@@ -440,6 +452,7 @@ function toRecord(
     ...(closure ? { closure } : {}),
     ...(row.project ? { project: row.project } : {}),
     ...(extra.repos && extra.repos.length > 0 ? { repos: extra.repos } : {}),
+    ...(row.report_back === 'synthesize' ? { reportBack: 'synthesize' } : {}),
   };
 }
 
@@ -521,6 +534,7 @@ export class TaskStore {
         base?: string;
       }[];
       assignments?: StoredAssignment[];
+      reportBack?: Task['reportBack'];
     },
     now = Date.now(),
   ): TaskRecord {
@@ -530,8 +544,8 @@ export class TaskStore {
         .prepare(
           `INSERT INTO task
              (id, title, goal, status, runtime, model, thinking, repository, repo_name, base, branch, intent, origin,
-              project, assignment, created_at, updated_at, started_at, duration_ms)
-           VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+              project, assignment, report_back, created_at, updated_at, started_at, duration_ms)
+           VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         )
         .run(
           id,
@@ -550,6 +564,7 @@ export class TaskStore {
           input.assignments && input.assignments.length > 0
             ? stageAround(input.assignments, 0).end
             : null,
+          input.reportBack === 'synthesize' ? 'synthesize' : null,
           now,
           now,
           now,
@@ -1398,14 +1413,28 @@ export class TaskStore {
     });
   }
 
-  /** Mark a specific turn as stopped before completion (#192). */
-  stopTurn(taskId: string, num: number, now = Date.now()): void {
+  /** Mark a specific turn as stopped before completion (#192), optionally preserving partial output. */
+  stopTurn(taskId: string, num: number, now = Date.now(), partialReply?: string): void {
     this.ledger.atomic(() => {
+      const preserved = partialReply?.trim() || null;
       this.ledger.db
         .prepare(
-          'UPDATE task_turn SET stopped = 1, finished_at = COALESCE(finished_at, ?) WHERE task_id = ? AND num = ?',
+          `UPDATE task_turn
+           SET stopped = 1,
+               reply = COALESCE(reply, ?),
+               finished_at = COALESCE(finished_at, ?)
+           WHERE task_id = ? AND num = ?`,
         )
-        .run(now, taskId, num);
+        .run(preserved, now, taskId, num);
+      if (preserved) {
+        const task = this.get(taskId);
+        const turn = this.ledger.db
+          .prepare('SELECT prompt FROM task_turn WHERE task_id = ? AND num = ?')
+          .get(taskId, num) as { prompt: string } | undefined;
+        if (task && turn) {
+          this.indexTurn(taskId, num, task.title, turn.prompt, preserved, now);
+        }
+      }
     });
   }
 

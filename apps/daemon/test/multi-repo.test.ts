@@ -158,6 +158,20 @@ test('a project brings all its repositories; a task can leave some out but not a
   assert.throws(() => resolveRepoSet(ledger, undefined, [{ repo: 'nope' }]), /找不到仓库「nope」/);
   assert.throws(() => resolveRepoSet(ledger, '没有这个', undefined), /没有名为「没有这个」的项目/);
   assert.equal(resolveRepoSet(ledger, undefined, undefined), undefined);
+
+  // Explicit readonly on a non-git local mount must stay readonly and never escalate to write.
+  const mixed = resolveRepoSet(ledger, undefined, [
+    { repo: 'acme/api', readonly: false },
+    { repo: 'notes', readonly: true },
+  ])!;
+  assert.deepEqual(
+    mixed.repos.map((r) => [r.name, r.access]),
+    [
+      ['acme/api', 'write'],
+      ['notes', 'readonly'],
+    ],
+  );
+  assert.equal(mixed.hasInPlaceWrite, undefined);
 });
 
 test('a task on several repositories works in one folder and pushes them on one card', async (t) => {

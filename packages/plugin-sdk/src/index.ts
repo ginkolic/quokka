@@ -136,6 +136,12 @@ export interface TaskReferenceInput {
   fileName?: string;
   /** True when content comes from an untrusted external source (logs, GitHub, web, etc.). */
   untrusted: boolean;
+  /**
+   * Which end to trim when content exceeds inline or staged-file caps.
+   * Defaults to `'end'` (keep the beginning); pass `'start'` for chronological logs or
+   * conversation transcripts so the newest turns at the tail are preserved.
+   */
+  truncateFrom?: 'start' | 'end';
 }
 
 export interface RepoTask {

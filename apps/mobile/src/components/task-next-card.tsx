@@ -2,11 +2,11 @@
 // Mirrors web's TaskNextCard using native Expo tokens: amber-bordered card for `pending-next`
 // with full-width primary dynamic action, quiet alternative rows, and two-column universal
 // closure buttons (settle / discard); quiet external-wait card for `watching`.
-import { pendingHandover } from '@quokka/client-core';
+import { pendingHandover, pickCrossReviewRuntime } from '@quokka/client-core';
 import type { DynamicNextAction, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import * as WebBrowser from 'expo-web-browser';
-import { ArrowRight, ArrowSquareOut, Clock, LockSimple } from 'phosphor-react-native';
+import { ArrowRight, ArrowSquareOut, Clock, LockSimple, ShieldCheck } from 'phosphor-react-native';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useQuokka } from '../state/quokka.tsx';
@@ -32,11 +32,12 @@ function actionBadgeLabel(action: DynamicNextAction): string | undefined {
 
 export function MobileTaskNextCard({ task, offline = false }: MobileTaskNextCardProps) {
   const theme = useTheme();
-  const { client } = useQuokka();
+  const { client, state } = useQuokka();
   const closure = task.closure;
   const [busyId, setBusyId] = useState<string | undefined>();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const crossReviewRuntime = pickCrossReviewRuntime(task, state.settings?.workers.runtimes);
 
   // Waiting between two agents is one row above the composer, not a choice at the end.
   if (!closure || pendingHandover(task)) return null;
@@ -364,6 +365,65 @@ export function MobileTaskNextCard({ task, offline = false }: MobileTaskNextCard
             </Pressable>
           );
         })}
+
+        {crossReviewRuntime && (
+          <Pressable
+            accessibilityRole="button"
+            disabled={offline || busy}
+            onPress={() =>
+              void run('cross-review', (c) =>
+                c.advanceTaskNext(task.id, {
+                  kind: 'cross-review',
+                  runtime: crossReviewRuntime,
+                }),
+              )
+            }
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              minHeight: theme.size.touch,
+              paddingHorizontal: theme.space['3'],
+              paddingVertical: theme.space['2'],
+              borderRadius: theme.radius.row,
+              borderWidth: 1,
+              borderColor: theme.color.line,
+              backgroundColor: pressed
+                ? theme.color['surface.sunken']
+                : theme.color['surface.card'],
+              opacity: offline || busy ? 0.6 : 1,
+              gap: theme.space['2'],
+            })}
+          >
+            <View style={[styles.flex1, { gap: 2 }]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space['1'] }}>
+                <ShieldCheck size={15} color={theme.color['text.secondary']} />
+                <Text
+                  style={[
+                    textStyle(theme, 'secondary', 'semibold'),
+                    styles.flex1,
+                    { color: theme.color['text.primary'] },
+                  ]}
+                >
+                  {t('task.crossReview.button', { runtime: crossReviewRuntime })}
+                </Text>
+              </View>
+              <Text
+                style={[
+                  textStyle(theme, 'caption', 'regular'),
+                  { color: theme.color['text.secondary'] },
+                ]}
+              >
+                {t('task.crossReview.summary', { runtime: crossReviewRuntime })}
+              </Text>
+            </View>
+            {busyId === 'cross-review' ? (
+              <WorkingRing size={16} />
+            ) : (
+              <ArrowRight size={16} color={theme.color['text.muted']} />
+            )}
+          </Pressable>
+        )}
 
         {error && <Alert message={error} />}
 
