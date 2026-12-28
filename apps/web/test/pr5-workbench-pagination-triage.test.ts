@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
 import type { NeedsYouState } from '@quokka/client-core';
-import type { Approval, NeedsYouItem, Settings, Task } from '@quokka/protocol';
+import type { Approval, NeedsYouItem, Settings } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -17,24 +17,20 @@ import { loadWebModule } from './ssr-loader.ts';
 type ChatModule = typeof import('../src/pages/chat.tsx');
 type ArtifactsModule = typeof import('../src/components/task-artifacts.tsx');
 type TodayModule = typeof import('../src/pages/today.tsx');
-type TaskModule = typeof import('../src/pages/task.tsx');
 
 let ChatPage: ChatModule['ChatPage'];
 let FilePreview: ArtifactsModule['FilePreview'];
 let TodayPage: TodayModule['TodayPage'];
-let TaskPage: TaskModule['TaskPage'];
 
 before(async () => {
-  const [chatMod, artMod, todayMod, taskMod] = await Promise.all([
+  const [chatMod, artMod, todayMod] = await Promise.all([
     loadWebModule<ChatModule>('/src/pages/chat.tsx'),
     loadWebModule<ArtifactsModule>('/src/components/task-artifacts.tsx'),
     loadWebModule<TodayModule>('/src/pages/today.tsx'),
-    loadWebModule<TaskModule>('/src/pages/task.tsx'),
   ]);
   ChatPage = chatMod.ChatPage;
   FilePreview = artMod.FilePreview;
   TodayPage = todayMod.TodayPage;
-  TaskPage = taskMod.TaskPage;
 });
 
 function baseSettings(): Settings {
@@ -62,7 +58,7 @@ function baseSettings(): Settings {
   } as unknown as Settings;
 }
 
-describe('PR 5: resizable panel, pagination, rich workbench previews, save-as-routine, and triage filter', () => {
+describe('PR 5: resizable panel, pagination, rich workbench previews, and triage filter', () => {
   test('panel-width helpers clamp against viewport and handle keyboard navigation', () => {
     assert.equal(PANEL_DEFAULT_WIDTH, 420);
     assert.equal(maxDetailPanelWidth(1440), 760);
@@ -230,42 +226,5 @@ describe('PR 5: resizable panel, pagination, rich workbench previews, save-as-ro
       }),
     );
     assert.equal(approvalsOnlyHtml.includes(t('today.filterAria')), false);
-  });
-
-  test('TaskPage offers Save as Routine action on completed tasks and omits it on running tasks', () => {
-    const doneTask: Task = {
-      id: 'task-done',
-      title: '巡检每周依赖更新',
-      goal: '检查过时依赖并列出升级建议',
-      status: 'done',
-      runtime: 'codex',
-      repository: 'acme/web',
-      summary: '已整理 3 个待升级依赖。',
-      createdAt: '2026-12-01T08:00:00Z',
-      startedAt: '2026-12-01T08:00:00Z',
-      updatedAt: '2026-12-01T08:02:00Z',
-    };
-    const runningTask: Task = {
-      ...doneTask,
-      id: 'task-run',
-      status: 'running',
-      currentStep: '正在扫描依赖',
-    };
-    const state: NeedsYouState = {
-      items: [],
-      approvals: {},
-      settled: {},
-      tasks: [doneTask, runningTask],
-      routines: [],
-      settings: baseSettings(),
-      assistant: { runtime: 'pi · test', replying: false, draft: '', messages: [] },
-      connection: 'live',
-    };
-
-    const doneHtml = renderToStaticMarkup(createElement(TaskPage, { id: 'task-done', state }));
-    assert.ok(doneHtml.includes(t('task.saveAsRoutine')));
-
-    const runningHtml = renderToStaticMarkup(createElement(TaskPage, { id: 'task-run', state }));
-    assert.equal(runningHtml.includes(t('task.saveAsRoutine')), false);
   });
 });

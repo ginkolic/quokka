@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Approval, AssistantState, ChatMessage, NeedsYouItem, Task } from '@quokka/protocol';
+import type { Approval, AssistantState, ChatMessage, NeedsYouItem } from '@quokka/protocol';
 import {
-  buildSaveTaskAsRoutinePrompt,
   canFilterNeedsYou,
   classifyRichTextFile,
   createWatcher,
@@ -187,7 +186,7 @@ test('formatJsonPreview and classifyRichTextFile classify and format files safel
   assert.equal(failed.formatted, broken);
 });
 
-test('Needs You triage filter helpers and Save Task as Routine prompt builder behave consistently', () => {
+test('Needs You triage filter helpers behave consistently', () => {
   const approval = { id: 'a1' } as Approval;
   const eventItem = { id: 'e1' } as NeedsYouItem;
 
@@ -219,21 +218,4 @@ test('Needs You triage filter helpers and Save Task as Routine prompt builder be
     }),
     { waitingApprovals: [approval], eventItems: [eventItem] },
   );
-
-  const repoTask: Pick<Task, 'title' | 'goal' | 'repository' | 'project'> = {
-    title: '巡检慢查询日志',
-    goal: '检查本周慢查询并输出优化建议',
-    repository: 'acme/api',
-  };
-  const withRepo = buildSaveTaskAsRoutinePrompt(repoTask);
-  assert.match(withRepo, /acme\/api/);
-  assert.match(withRepo, /巡检慢查询日志/);
-  assert.match(withRepo, /检查本周慢查询并输出优化建议/);
-
-  const standalone = buildSaveTaskAsRoutinePrompt({
-    title: '每周竞品摘要',
-    goal: '整理最新竞品动态',
-  });
-  assert.match(standalone, /每周竞品摘要/);
-  assert.match(standalone, /整理最新竞品动态/);
 });

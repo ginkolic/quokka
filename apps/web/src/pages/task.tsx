@@ -9,7 +9,6 @@ import {
   assignmentGroups,
   attachmentUrl,
   auditPage,
-  buildSaveTaskAsRoutinePrompt,
   buildTaskSessionStream,
   canAskAssistant,
   cancelQueuedInstruction,
@@ -78,7 +77,6 @@ import {
   LockSimple,
   MagnifyingGlassMinus,
   Paperclip,
-  Repeat,
   ShieldCheck,
   SidebarSimple,
   Stop,
@@ -1720,15 +1718,6 @@ export function TaskPage({
     navigateTo(PATHS.chat);
   };
 
-  const handleSaveAsRoutine = () => {
-    setAssistantPrefill(buildSaveTaskAsRoutinePrompt(task), {
-      kind: 'task',
-      id: task.id,
-      title: task.title,
-    });
-    navigateTo(PATHS.chat);
-  };
-
   const openWorkbench = (tab: ArtifactTab, index = 0) => {
     setWorkbench({ tab, index });
   };
@@ -1978,11 +1967,6 @@ export function TaskPage({
                       effectiveBack={effectiveBack}
                       originChatMsg={originChatMsg}
                       onOpenSteps={() => openWorkbench('steps', 0)}
-                      onSaveAsRoutine={
-                        task.status === 'done' && showAsk && !offline
-                          ? handleSaveAsRoutine
-                          : undefined
-                      }
                     />
                   </header>
                   <div ref={headerSentinelRef} aria-hidden className="h-px w-full" />
@@ -2326,7 +2310,7 @@ export function TaskPage({
                   !offline &&
                   cards.length === 0 &&
                   !isPendingNextTask(task) &&
-                  (showAsk || Boolean(crossReviewRuntime)) && (
+                  Boolean(crossReviewRuntime) && (
                     <div className="flex flex-wrap items-center justify-end gap-2">
                       {crossReviewRuntime && (
                         <Button
@@ -2350,16 +2334,6 @@ export function TaskPage({
                           <span>
                             {t('task.crossReview.button', { runtime: crossReviewRuntime })}
                           </span>
-                        </Button>
-                      )}
-                      {showAsk && (
-                        <Button
-                          variant="ghost"
-                          onClick={handleSaveAsRoutine}
-                          className="gap-1.5 px-3 text-text-secondary"
-                        >
-                          <Repeat aria-hidden size={16} />
-                          <span>{t('task.saveAsRoutine')}</span>
                         </Button>
                       )}
                     </div>

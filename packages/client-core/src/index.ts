@@ -295,7 +295,6 @@ export {
   type TaskStepsSummaryView,
   type TaskTurnEntry,
   type TaskTurnView,
-  buildSaveTaskAsRoutinePrompt,
   canFilterNeedsYou,
   filterNeedsYouCollections,
   pickCrossReviewRuntime,

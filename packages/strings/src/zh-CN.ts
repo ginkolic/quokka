@@ -3443,11 +3443,6 @@ export const zhCN = {
   'task.artifact.tableCaption': '{path} 表格预览，共 {rows} 行 {cols} 列',
   'task.artifact.tableTruncated': '仅预览前 {shown} 行（共 {total} 行）',
   'task.artifact.tableEmpty': '表格为空',
-  'task.saveAsRoutine': '设为定期例行',
-  'task.saveAsRoutinePrompt':
-    '把任务「{title}」固化为定期例行（请先问我频率和执行时间）。原目标：{goal}',
-  'task.saveAsRoutinePromptWithRepo':
-    '把在 {repo} 上的任务「{title}」固化为定期例行（请先问我频率和执行时间）。原目标：{goal}',
   'today.filterAria': '筛选需要你处理的项目',
   'today.filterAll': '全部',
   'today.filterApprovals': '待确认',

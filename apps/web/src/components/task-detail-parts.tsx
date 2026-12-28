@@ -39,7 +39,6 @@ import {
   DownloadSimple,
   Info,
   LockSimple,
-  Repeat,
   Trash,
   Warning,
   X,
@@ -1114,7 +1113,6 @@ export function TaskHeaderMetaStrip({
   effectiveBack,
   originChatMsg,
   onOpenSteps,
-  onSaveAsRoutine,
 }: {
   task: Task;
   /** The agents in turn, in place of the one worker, for a task with several. */
@@ -1129,8 +1127,6 @@ export function TaskHeaderMetaStrip({
   effectiveBack?: PagePlace | undefined;
   originChatMsg?: ChatMessage | undefined;
   onOpenSteps: () => void;
-  /** Optional 1-click handoff to Conversation to turn a completed task into a recurring Routine. */
-  onSaveAsRoutine?: (() => void) | undefined;
 }) {
   const [expandedDetail, setExpandedDetail] = useState<'usage' | 'limit' | 'audit' | null>(null);
   const [branchCopied, setBranchCopied] = useState(false);
@@ -1440,16 +1436,6 @@ export function TaskHeaderMetaStrip({
                 </span>
               ))}
           </div>
-        )}
-        {task.status === 'done' && onSaveAsRoutine && (
-          <button
-            type="button"
-            onClick={onSaveAsRoutine}
-            className="-mx-1 inline-flex cursor-pointer items-center gap-1 rounded-mark px-1.5 py-0.5 text-caption font-medium text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary pointer-coarse:min-h-11"
-          >
-            <Repeat aria-hidden size={13} className="shrink-0" />
-            <span>{t('task.saveAsRoutine')}</span>
-          </button>
         )}
       </div>
 

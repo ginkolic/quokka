@@ -3455,28 +3455,6 @@ export function filterNeedsYouCollections<
   return { waitingApprovals, eventItems };
 }
 
-/**
- * Build a pre-filled Conversation prompt to convert a finished task into a recurring Routine.
- * Goes through the main assistant + approval gate so the user reviews schedule & scope before creation.
- */
-export function buildSaveTaskAsRoutinePrompt(
-  task: Pick<Task, 'title' | 'goal' | 'repository' | 'project'>,
-): string {
-  const goal = plainGoalPreview(task.goal) || task.title;
-  const repo = task.repository ? repositoryLabel(task.repository) : task.project;
-  if (repo) {
-    return t('task.saveAsRoutinePromptWithRepo', {
-      repo,
-      title: task.title,
-      goal,
-    });
-  }
-  return t('task.saveAsRoutinePrompt', {
-    title: task.title,
-    goal,
-  });
-}
-
 export interface TaskCardSummaryView {
   /** One-sentence structured conclusion (omitted if empty or too short; never truncated prose). */
   conclusion?: string;
