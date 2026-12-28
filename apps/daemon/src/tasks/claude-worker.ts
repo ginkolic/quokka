@@ -152,6 +152,7 @@ function openSession(
     cwd: string;
     args?: readonly string[];
     env?: NodeJS.ProcessEnv;
+    trackPid?: WorkerTurn['trackPid'];
     onMessage: (message: Json) => void;
     onStderr?: (chunk: string, full: string) => void;
     onEnd: (error: Error) => void;
@@ -176,6 +177,7 @@ function openSession(
     ],
     { cwd: options.cwd, env },
   );
+  const untrackPid = child.pid !== undefined ? options.trackPid?.(child.pid, command) : undefined;
 
   let stderr = '';
   child.stderr.on('data', (chunk: Buffer) => {
@@ -206,13 +208,15 @@ function openSession(
   });
 
   child.stdin.on('error', () => {}); // It exited while being written to; `close` below reports it.
-  child.once('error', (err) =>
-    options.onEnd(new Error(t('worker.notStarted', { command, detail: err.message }))),
-  );
+  child.once('error', (err) => {
+    untrackPid?.();
+    options.onEnd(new Error(t('worker.notStarted', { command, detail: err.message })));
+  });
   // `close` rather than `exit`: everything it printed has been read by then.
   const closed = new Promise<void>((resolve) => {
     child.once('error', () => resolve());
     child.once('close', (code) => {
+      untrackPid?.();
       readLine(buffer + decoder.end());
       const diag = classifyWorkerFailure(stderr);
       const detail = formatWorkerDiagnostic(diag.category, diag.detail);
@@ -687,6 +691,7 @@ export async function runClaudeTurn(
 
   const session = openSession(config, {
     cwd: turn.cwd,
+    ...(turn.trackPid ? { trackPid: turn.trackPid } : {}),
     args: [
       '--include-partial-messages',
       '--permission-prompt-tool',

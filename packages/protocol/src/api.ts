@@ -2991,6 +2991,12 @@ export interface components {
              *     repository (see `repository`) or none.
              */
             repositories?: components["schemas"]["TaskRepository"][];
+            /**
+             * @description Whether the main assistant should wake via EventInbox to synthesize a concise reply once this
+             *     task settles (`"synthesize"`), or remain silent so only the task card updates (default `"silent"`).
+             * @enum {string}
+             */
+            reportBack?: "silent" | "synthesize";
         };
         /** @description One concrete job the main assistant hands to a worker.One agent's part of a task that several agents work on in turn. */
         TaskAssignment: {
@@ -3139,13 +3145,15 @@ export interface components {
         };
         TaskNextRequest: {
             /** @enum {string} */
-            kind: "action" | "settle" | "discard" | "watch";
+            kind: "action" | "settle" | "discard" | "watch" | "cross-review";
             /** @description Required when `kind` is `action`: id of one of `task.closure.nextActions`. */
             actionId?: string;
             /** @description Optional user-edited instruction overriding the action's default instruction. */
             editedInstruction?: string;
             /** @description Required when `kind` is `watch`. */
             watch?: components["schemas"]["TaskNextWatchInput"];
+            /** @description Required when `kind` is `cross-review`: the secondary worker runtime to perform read-only acceptance verification. */
+            runtime?: string;
         };
         TaskNextWatchInput: {
             /** @enum {string} */
@@ -3221,6 +3229,11 @@ export interface components {
             taskId?: string;
             /** @description User's revision feedback when they chose "改一下". */
             feedback?: string;
+            /**
+             * @description Whether the main assistant should wake to synthesize a concise summary once the task settles.
+             * @enum {string}
+             */
+            reportBack?: "silent" | "synthesize";
             /**
              * Format: date-time
              * @description When the proposal was settled (started, revised, skipped, expired, or void).
@@ -3580,6 +3593,16 @@ export interface components {
             defaultApprovalMode?: string;
             /** @description Available native approval modes; omitted or empty when this runtime has no built-in approval mechanism. */
             approvalModes?: components["schemas"]["WorkerApprovalModeChoice"][];
+            /**
+             * @description Mechanical isolation tier of this runtime's tool execution (`workspace-sandbox` or `host`).
+             * @enum {string}
+             */
+            isolation?: "workspace-sandbox" | "host";
+            /**
+             * @description How this runtime guards writes inside read-only targets (`enforced` or `detect`).
+             * @enum {string}
+             */
+            writeGuard?: "enforced" | "detect";
             /** @description Whether this runtime supports choosing a model or thinking level in Settings. */
             configurable?: boolean;
             /** @description Whether this runtime supports updating its CLI from Settings. */

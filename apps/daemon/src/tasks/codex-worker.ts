@@ -124,6 +124,7 @@ function openCodexSession(
   options: {
     cwd: string;
     mcpGateway?: WorkerMcpGatewayInfo;
+    trackPid?: WorkerTurn['trackPid'];
     onNotification?: (method: string, params: Record<string, unknown>) => void;
     onRequest?: (id: string | number, method: string, params: Record<string, unknown>) => void;
     onExit?: (code: number | null, stderr: string) => void;
@@ -147,6 +148,7 @@ function openCodexSession(
     cwd: options.cwd,
     ...(env ? { env } : {}),
   });
+  const untrackPid = child.pid !== undefined ? options.trackPid?.(child.pid, command) : undefined;
 
   const endNow = () => {
     if (child.pid === undefined) return;
@@ -181,12 +183,14 @@ function openCodexSession(
   };
 
   child.once('error', (err) => {
+    untrackPid?.();
     const wrapped = new Error(t('worker.notStarted', { command, detail: err.message }));
     failPending(wrapped);
     options.onError?.(wrapped);
   });
 
   child.once('exit', (code) => {
+    untrackPid?.();
     const diag = classifyWorkerFailure(stderr);
     const detail = formatWorkerDiagnostic(diag.category, diag.detail);
     failPending(new Error(t('worker.exited', { code: String(code), detail })));
@@ -996,6 +1000,7 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
   session = openCodexSession(config, {
     cwd: turn.cwd,
     ...(turn.mcpGateway ? { mcpGateway: turn.mcpGateway } : {}),
+    ...(turn.trackPid ? { trackPid: turn.trackPid } : {}),
     onNotification: (method, params) => {
       // `codex app-server` auto-subscribes this stdio connection to child threads spawned by
       // subagents (`spawn_agent`). Keep turn lifecycle, plan, and assistant text/thought streams

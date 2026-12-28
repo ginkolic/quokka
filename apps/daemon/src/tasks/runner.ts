@@ -86,6 +86,7 @@ import {
   awaitsHandover,
   ENDED,
   ASSIGNMENTS_MAX,
+  isCrashInterruptedTask,
   isMultiRepo,
   stageAround,
   type TaskChange,
@@ -116,7 +117,9 @@ import { createTurnContextTools, type SubmittedTurnReceipt } from './context-too
 import { HAND_OVER_TOOL, handOverTool, type HandOver } from './hand-over.ts';
 import { DirectoryLeasePool, TaskConcurrencyLimiter } from './locks.ts';
 import { reachesOutside } from './outside-workspace.ts';
+import { WorkerPidTracker } from './pid-tracker.ts';
 import type { EventInboxStore } from '../proactivity/inbox.ts';
+import type { AttachmentStore } from '../assistant/attachments.ts';
 import {
   collectNewWorkspaceImages,
   commitLog,
@@ -136,6 +139,7 @@ import {
   prepareReadonlyWorkspace,
   prepareStandaloneWorkspace,
   prepareWorkspace,
+  pruneRepoWorktrees,
   pushBranch,
   pushFingerprint,
   pushRefspec,
@@ -223,6 +227,11 @@ export interface TaskInput {
     repository?: string;
     base?: string;
   }[];
+  /**
+   * Whether the main assistant should wake via EventInbox to synthesize a concise summary when
+   * this task settles (`'synthesize'`), or keep Conversation quiet (`'silent'`, default).
+   */
+  reportBack?: 'silent' | 'synthesize';
 }
 
 export interface RunnerOptions {
@@ -230,6 +239,10 @@ export interface RunnerOptions {
   gate: ApprovalGate;
   /** Where workspaces live: the state directory's workspaces/. */
   workspaces: string;
+  /** Optional cached repositories directory for best-effort startup `git worktree prune`. */
+  reposDir?: string;
+  /** Optional conversation attachment store for rehydrating persisted queued attachments after restarts. */
+  attachments?: AttachmentStore;
   runtimes: Record<string, WorkerRuntime>;
   /** The runtime a task uses when it names none; read when the task starts. */
   defaultRuntime: () => string;
@@ -294,6 +307,8 @@ export class TaskRunner {
   private readonly dirLeases = new DirectoryLeasePool();
   /** Bounded FIFO concurrency semaphore preventing runaway worker fan-out. */
   private readonly slotLimiter: TaskConcurrencyLimiter;
+  /** Per-daemon child PID registry for reaping orphaned worker processes after an abrupt crash. */
+  private readonly pidTracker: WorkerPidTracker;
   private readonly creatingPr = new Set<string>();
   private readonly directNextControllers = new Map<string, AbortController>();
   private readonly closing = new AbortController();
@@ -414,7 +429,29 @@ export class TaskRunner {
 
   constructor(options: RunnerOptions) {
     this.options = options;
-    this.schedule = new TaskSchedule(options.ledger.tasks);
+    this.pidTracker = new WorkerPidTracker(options.workspaces);
+    this.pidTracker.reapOrphans();
+    this.schedule = new TaskSchedule(options.ledger.tasks, {
+      ...(options.attachments
+        ? {
+            rehydrateAttachments: (metas) => {
+              const restored: TaskAttachmentInput[] = [];
+              for (const meta of metas) {
+                const loaded = options.attachments?.readFile(meta.id);
+                if (!loaded) continue;
+                restored.push({
+                  meta: loaded.meta,
+                  ...(loaded.meta.kind ? { kind: loaded.meta.kind } : {}),
+                  ...(loaded.meta.filename ? { filename: loaded.meta.filename } : {}),
+                  mimeType: loaded.meta.mimeType,
+                  bytes: loaded.bytes,
+                });
+              }
+              return restored;
+            },
+          }
+        : {}),
+    });
     this.slotLimiter = new TaskConcurrencyLimiter(options.maxConcurrentTasks);
     // Tasks that were running when the daemon stopped have lost their worker.
     for (const task of options.ledger.tasks.interrupted()) {
@@ -445,6 +482,9 @@ export class TaskRunner {
       for (const name of readdirSync(options.workspaces))
         if (name.endsWith('.copies'))
           rmSync(join(options.workspaces, name), { recursive: true, force: true, maxRetries: 3 });
+    if (options.reposDir) {
+      void pruneRepoWorktrees(options.reposDir).catch(() => {});
+    }
   }
 
   private resolveRuntime(name: string): WorkerRuntime | undefined {
@@ -540,6 +580,7 @@ export class TaskRunner {
       ...(input.project ? { project: input.project } : {}),
       ...(input.repos && input.repos.length > 0 ? { repos: input.repos } : {}),
       ...(assignments ? { assignments } : {}),
+      ...(input.reportBack ? { reportBack: input.reportBack } : {}),
     });
     const firstTurnMetas = attachmentMetas(input.attachments);
     const firstTurn = this.options.ledger.tasks.startTurn(task.id, input.goal, {
@@ -781,6 +822,61 @@ export class TaskRunner {
     });
   }
 
+  /**
+   * Launch a read-only cross-harness acceptance verification pass by a second worker runtime
+   * (SoduWork pattern): audits diffs, objective QFS checks (`stale_after_edits`), and acceptance
+   * criteria in an isolated snapshot copy whenever supported so the implementer's workspace stays
+   * untouched.
+   */
+  startCrossReview(id: string, reviewerRuntime: string): TaskRecord {
+    const { ledger } = this.options;
+    const task = ledger.tasks.get(id);
+    if (!task) throw new UserError(t('task.notFound'));
+    const trimmed = reviewerRuntime.trim();
+    if (!trimmed || trimmed === task.runtime) {
+      throw new UserError(t('task.crossReview.sameRuntime'));
+    }
+    this.usableRuntime(trimmed);
+    if (this.running.has(id) || awaitsHandover(task)) {
+      throw new UserError(t('task.closure.notPending'));
+    }
+    const canIsolateCopy =
+      !isMultiRepo(task) && !(task.workspace !== undefined && this.worksInPlace(task));
+    const reviewPart: TaskAssignment = {
+      title: t('task.crossReview.title'),
+      instruction: buildCrossReviewInstruction(task.goal),
+      runtime: trimmed,
+      ...(canIsolateCopy ? { isolation: 'copy' } : {}),
+    };
+    const now = Date.now();
+    const auditId = ledger.audit.record(
+      {
+        taskId: id,
+        actor: 'user',
+        tool: 'task.cross_review',
+        effect: 'read-only',
+        what: t('task.crossReview.auditWhat', { runtime: trimmed, title: task.title }),
+        target: task.repoName ?? task.title,
+        decision: 'allowed',
+        decidedBy: 'user',
+      },
+      now,
+    );
+    try {
+      const updated = this.assign(id, [reviewPart]);
+      ledger.audit.settle(auditId, 'done', undefined, Date.now());
+      return updated;
+    } catch (err) {
+      ledger.audit.settle(
+        auditId,
+        'failed',
+        err instanceof Error ? err.message : String(err),
+        Date.now(),
+      );
+      throw err;
+    }
+  }
+
   /** The parts with the models they will use. Throws when the task cannot take them. */
   private checkAdded(task: TaskRecord, parts: readonly TaskAssignment[]): TaskAssignment[] {
     if (parts.length === 0) throw new UserError(t('task.badInput'));
@@ -1017,7 +1113,7 @@ export class TaskRunner {
     const { ledger } = this.options;
     const task = ledger.tasks.get(id);
     if (!task) throw new UserError(t('task.notFound'));
-    if (task.status !== 'stopped' || this.running.has(id)) {
+    if ((task.status !== 'stopped' && !isCrashInterruptedTask(task)) || this.running.has(id)) {
       throw new UserError(t('task.resume.notStopped'));
     }
     if (ledger.tasks.unfinishedTogether(id).length > 0 && existsSync(task.workspace ?? ''))
@@ -1579,6 +1675,12 @@ export class TaskRunner {
       });
     }
 
+    if (request.kind === 'cross-review') {
+      const reviewerRuntime = request.runtime?.trim();
+      if (!reviewerRuntime) throw new UserError(t('task.closure.badRequest'));
+      return this.startCrossReview(id, reviewerRuntime);
+    }
+
     if (request.kind === 'action') {
       const actionId = request.actionId?.trim();
       const action = actionId
@@ -1909,6 +2011,8 @@ export class TaskRunner {
     configurable: boolean;
     hasVersion: boolean;
     updatable: boolean;
+    isolation: 'workspace-sandbox' | 'host';
+    writeGuard: 'enforced' | 'detect';
     approvalModes?: readonly import('@quokka/protocol').WorkerApprovalModeChoice[];
     defaultApprovalMode?: string;
   }[] {
@@ -1926,6 +2030,8 @@ export class TaskRunner {
         configurable,
         hasVersion,
         updatable,
+        isolation: runtime.isolation ?? 'host',
+        writeGuard: runtime.writeGuard ?? 'detect',
         ...(approvalModes !== undefined ? { approvalModes } : {}),
         ...(runtime.defaultApprovalMode
           ? { defaultApprovalMode: runtime.defaultApprovalMode }
@@ -2188,9 +2294,15 @@ export class TaskRunner {
       /** Turn an instruction into this task's next turn. The loop then runs it. */
       const startPending = async (
         pending: PendingInstruction,
-        options: { cutShort?: boolean; summary?: string } = {},
+        options: { cutShort?: boolean; summary?: string; partialReply?: string } = {},
       ): Promise<void> => {
-        if (options.cutShort) tasks.finishTurn(task.id, turnNum, t('task.turnInterruptedReply'));
+        if (options.cutShort) {
+          const partial = options.partialReply?.trim();
+          const interruptedReply = partial
+            ? `${partial}\n\n---\n${t('task.turnInterruptedPartialNote')}`
+            : t('task.turnInterruptedReply');
+          tasks.finishTurn(task.id, turnNum, interruptedReply);
+        }
         const latest = tasks.get(task.id)!;
         const next = tasks.startTurn(task.id, pending.text || latest.goal, {
           ...(pending.interrupting ? { interruptedPrev: true } : {}),
@@ -2692,7 +2804,13 @@ export class TaskRunner {
                 ? control.inbox.nextInterrupt()
                 : undefined;
             if (duringRun) {
-              await startPending(duringRun, { cutShort: true });
+              const partialReply = extractPartialTurnText(
+                turn?.text,
+                tasks.steps(task.id),
+                turnNum,
+                turnWorkspace.path,
+              );
+              await startPending(duringRun, { cutShort: true, partialReply });
               shouldContinueLoop = true;
             } else {
               const completedTurn = turn!;
@@ -2937,7 +3055,13 @@ export class TaskRunner {
         (err instanceof Error && err.name === 'AbortError') ||
         signal.aborted
       ) {
-        tasks.stopTurn(task.id, turnNum);
+        const partialReply = extractPartialTurnText(
+          undefined,
+          tasks.steps(task.id),
+          turnNum,
+          tasks.get(task.id)?.workspace,
+        );
+        tasks.stopTurn(task.id, turnNum, Date.now(), partialReply || undefined);
         // With several agents, an earlier agent's finished turn does not make the task finished.
         const hasPriorDone =
           !tasks.get(task.id)?.assignments && tasks.hasCompletedTurn(task.id, turnNum);
@@ -3913,6 +4037,13 @@ export class TaskRunner {
         : {}),
       watched,
       hasAskRule: (tool) => gate.hasAskRuleForTool(tool),
+      trackPid: (pid, command) =>
+        this.pidTracker.track({
+          pid,
+          taskId,
+          runtime: runtime.name,
+          ...(command ? { command } : {}),
+        }),
       recordWorkspaceAudit: (entry) => {
         const outsideWorkspace = reachesOutside(workspace.path, [entry.what, entry.scope]);
         const auditId = ledger.audit.record({
@@ -4451,6 +4582,43 @@ export function endedWithoutResult(
   }
   if (own.some((step) => step.kind === 'text' || step.kind === 'message')) return false;
   return !own.some((step) => step.kind === 'tool' && step.status === 'done');
+}
+
+/**
+ * Extract any partial assistant prose emitted during `turnNum` before an interrupt or stop so
+ * valuable intermediate findings are preserved instead of wiped.
+ */
+export function extractPartialTurnText(
+  turnText: string | undefined,
+  steps: readonly Pick<TaskStep, 'kind' | 'detail' | 'turn'>[],
+  turnNum: number,
+  workspacePath?: string,
+): string {
+  const direct = turnText?.trim();
+  const raw =
+    direct ||
+    steps
+      .filter(
+        (step) => step.turn === turnNum && step.kind === 'text' && Boolean(step.detail?.trim()),
+      )
+      .map((step) => step.detail!.trim())
+      .join('\n\n')
+      .trim();
+  if (!raw) return '';
+  return workspacePath ? rewriteWorkspaceMarkdownImagePaths(raw, workspacePath) : raw;
+}
+
+/**
+ * Build a concise, bounded read-only cross-harness acceptance review instruction (SoduWork
+ * pattern) for a secondary worker runtime verifying the prior worker's changes and checks.
+ */
+export function buildCrossReviewInstruction(goal: string): string {
+  const clippedGoal =
+    goal.trim().length > 260 ? `${goal.trim().slice(0, 259).trimEnd()}…` : goal.trim();
+  return [
+    `Independently review and verify the prior worker's changes against the task goal: ${clippedGoal}`,
+    'Audit `git diff`, inspect `.quokka/context/state.yaml` (especially checks and `stale_after_edits`), run read-only verification/tests if needed, and report a concise acceptance verdict (Pass / Issues Found with exact file/line findings). Do not modify project files.',
+  ].join('\n');
 }
 
 /**

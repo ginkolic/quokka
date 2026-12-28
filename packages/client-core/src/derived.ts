@@ -24,10 +24,11 @@ import {
   type TaskStep,
   type TaskStepCategory,
   type TaskTurn,
+  type WorkerChoice,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import type { ConversationState, NeedsYouState } from './needs-you.ts';
-import { listeningRuntime, openTurnNums, taskRounds } from './lineup.ts';
+import { listeningRuntime, openTurnNums, pendingHandover, taskRounds } from './lineup.ts';
 import { isConversationApproval } from './task-handoff.ts';
 import { clockTime, duration, relativeTime } from './time.ts';
 
@@ -3956,4 +3957,72 @@ export function approvalAnswerLabel(approval: Approval): string {
   if (approval.effect === 'public') return t('approval.confirm.public');
   if (approval.effect === 'money') return t('approval.confirm.money');
   return t('approval.confirm');
+}
+
+export interface WorkerPostureSummary {
+  /** Honest safety boundary tier derived from isolation + native approval capability. */
+  tone: 'sandbox' | 'host' | 'caution';
+  hasNativeApproval: boolean;
+  label: string;
+}
+
+/**
+ * Derive an honest, concise safety posture summary for an external worker CLI from its
+ * daemon-declared isolation tier and native approval modes (never fabricating protection).
+ */
+export function workerPostureSummary(
+  runtime: Pick<WorkerChoice, 'isolation' | 'approvalModes'>,
+): WorkerPostureSummary {
+  const hasNativeApproval = Boolean(runtime.approvalModes && runtime.approvalModes.length > 0);
+  if (!hasNativeApproval) {
+    return {
+      tone: 'caution',
+      hasNativeApproval: false,
+      label: t('settings.workers.postureHostNoApproval'),
+    };
+  }
+  if (runtime.isolation === 'workspace-sandbox') {
+    return {
+      tone: 'sandbox',
+      hasNativeApproval: true,
+      label: t('settings.workers.postureSandboxApproval'),
+    };
+  }
+  return {
+    tone: 'host',
+    hasNativeApproval: true,
+    label: t('settings.workers.postureHostApproval'),
+  };
+}
+
+/**
+ * Pick the best secondary ready worker runtime for 1-click read-only cross-harness acceptance
+ * verification (SoduWork pattern), or `undefined` when unavailable or ineligible.
+ */
+export function pickCrossReviewRuntime(
+  task: Task,
+  runtimes: readonly WorkerChoice[] | undefined,
+): string | undefined {
+  if (!runtimes || runtimes.length < 2) return undefined;
+  if (task.canRunAgain === false || task.workspaceState === 'cleaned') return undefined;
+  if ((task.assignments?.length ?? 1) >= 5) return undefined;
+  if (pendingHandover(task)) return undefined;
+  const eligibleStatus = task.status === 'done' || isPendingNextTask(task);
+  if (!eligibleStatus) return undefined;
+  const readyOthers = runtimes.filter(
+    (rt) => rt.unavailable === undefined && rt.name !== task.runtime,
+  );
+  if (readyOthers.length === 0) return undefined;
+  const seenRuntimes = new Set([
+    task.runtime,
+    ...(task.assignments ?? []).map((part) => part.runtime),
+  ]);
+  const score = (rt: WorkerChoice): number => {
+    let s = 0;
+    if (!seenRuntimes.has(rt.name)) s += 10;
+    if (rt.approvalModes && rt.approvalModes.length > 0) s += 4;
+    if (rt.isolation === 'workspace-sandbox') s += 2;
+    return s;
+  };
+  return [...readyOthers].sort((a, b) => score(b) - score(a))[0]?.name;
 }

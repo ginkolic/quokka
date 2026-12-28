@@ -5,7 +5,7 @@
 import { advanceTaskNext, pendingHandover } from '@quokka/client-core';
 import type { DynamicNextAction, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { ArrowRight, ArrowSquareOut, Clock, LockSimple } from '@phosphor-icons/react';
+import { ArrowRight, ArrowSquareOut, Clock, LockSimple, ShieldCheck } from '@phosphor-icons/react';
 import { useState } from 'react';
 import { Alert, Button, cardClass, WorkingRing, type SettleGuard } from './ui.tsx';
 
@@ -13,6 +13,8 @@ export interface TaskNextCardProps {
   task: Task;
   offline?: boolean | undefined;
   settle?: SettleGuard | undefined;
+  /** Optional secondary ready worker runtime offered for 1-click read-only cross-harness review. */
+  crossReviewRuntime?: string | undefined;
 }
 
 function actionBadgeLabel(action: DynamicNextAction): string | undefined {
@@ -27,7 +29,12 @@ function actionBadgeLabel(action: DynamicNextAction): string | undefined {
   return undefined;
 }
 
-export function TaskNextCard({ task, offline = false, settle }: TaskNextCardProps) {
+export function TaskNextCard({
+  task,
+  offline = false,
+  settle,
+  crossReviewRuntime,
+}: TaskNextCardProps) {
   const closure = task.closure;
   const [busyId, setBusyId] = useState<string | undefined>();
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -177,7 +184,7 @@ export function TaskNextCard({ task, offline = false, settle }: TaskNextCardProp
           </div>
         )}
 
-        {actions.length > 0 && (
+        {(actions.length > 0 || Boolean(crossReviewRuntime)) && (
           <div className="flex flex-col gap-2">
             {primaryAction &&
               (() => {
@@ -259,6 +266,41 @@ export function TaskNextCard({ task, offline = false, settle }: TaskNextCardProp
                 </button>
               );
             })}
+
+            {crossReviewRuntime && (
+              <button
+                type="button"
+                disabled={offline || busy}
+                onClick={guard(
+                  () =>
+                    void runAction('cross-review', () =>
+                      advanceTaskNext(task.id, {
+                        kind: 'cross-review',
+                        runtime: crossReviewRuntime,
+                      }),
+                    ),
+                  true,
+                )}
+                className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 rounded-row border border-line bg-surface-card px-3.5 py-2.5 text-left transition-colors hover:bg-surface-sunken focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-body font-semibold text-text-primary">
+                    <ShieldCheck aria-hidden size={16} className="shrink-0 text-text-secondary" />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      {t('task.crossReview.button', { runtime: crossReviewRuntime })}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-caption [overflow-wrap:anywhere] text-text-secondary">
+                    {t('task.crossReview.summary', { runtime: crossReviewRuntime })}
+                  </p>
+                </div>
+                {busyId === 'cross-review' ? (
+                  <WorkingRing size="sm" tone="accent" />
+                ) : (
+                  <ArrowRight aria-hidden size={16} className="shrink-0 text-text-muted" />
+                )}
+              </button>
+            )}
           </div>
         )}
 

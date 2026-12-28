@@ -1036,6 +1036,47 @@ export async function reopenWorkspace(
   });
 }
 
+/**
+ * Best-effort startup maintenance: prune stale git worktree administrative metadata inside every
+ * cached repository under `reposDir` (`<reposDir>/<owner>/<repo>`) using `withRepoLock`.
+ */
+export async function pruneRepoWorktrees(reposDir: string): Promise<number> {
+  if (!reposDir || !existsSync(reposDir)) return 0;
+  let pruned = 0;
+  const repoPaths: string[] = [];
+  try {
+    for (const ownerEntry of readdirSync(reposDir, { withFileTypes: true })) {
+      if (!ownerEntry.isDirectory() || ownerEntry.name.startsWith('.')) continue;
+      const ownerPath = join(reposDir, ownerEntry.name);
+      if (existsSync(join(ownerPath, '.git')) || existsSync(join(ownerPath, 'HEAD'))) {
+        repoPaths.push(ownerPath);
+        continue;
+      }
+      for (const repoEntry of readdirSync(ownerPath, { withFileTypes: true })) {
+        if (!repoEntry.isDirectory() || repoEntry.name.startsWith('.')) continue;
+        const repoPath = join(ownerPath, repoEntry.name);
+        if (existsSync(join(repoPath, '.git')) || existsSync(join(repoPath, 'HEAD'))) {
+          repoPaths.push(repoPath);
+        }
+      }
+    }
+  } catch {
+    return 0;
+  }
+  for (const repoPath of repoPaths) {
+    try {
+      const lockKey = await gitRepoLockKey(repoPath);
+      await withRepoLock(lockKey, async () => {
+        await git(repoPath, ['worktree', 'prune']);
+      });
+      pruned += 1;
+    } catch {
+      // Best-effort cleanup; skip unreadable or non-git directories.
+    }
+  }
+  return pruned;
+}
+
 export const headCommit = (path: string) => git(path, ['rev-parse', 'HEAD']);
 
 /** How many commits the task made on its branch. */

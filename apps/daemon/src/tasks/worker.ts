@@ -153,6 +153,8 @@ export interface WorkerTurn {
   onSources?(sources: readonly ObservedSource[]): void;
   /** Report normalized token usage consumed by one model step or one worker turn. */
   onUsage?(usage: WorkerUsageSample): void;
+  /** Register a spawned external CLI child PID for crash-orphan cleanup; returns an untrack callback. */
+  trackPid?(pid: number, command?: string): () => void;
 }
 
 export interface TurnResult {

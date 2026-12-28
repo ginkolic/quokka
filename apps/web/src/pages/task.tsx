@@ -4,6 +4,7 @@
 // bottom composer.
 import { Dialog } from '@base-ui/react/dialog';
 import {
+  advanceTaskNext,
   agentTurnHeadings,
   assignmentGroups,
   attachmentUrl,
@@ -30,6 +31,7 @@ import {
   otherRuntime,
   parseDiffFiles,
   pendingHandover,
+  pickCrossReviewRuntime,
   promoteQueuedInstruction,
   taskLine,
   resolveTaskLivePhase,
@@ -78,6 +80,7 @@ import {
   MagnifyingGlassMinus,
   Paperclip,
   Repeat,
+  ShieldCheck,
   SidebarSimple,
   Stop,
   X,
@@ -1346,6 +1349,10 @@ export function TaskPage({
       (state.settings?.workers.runtimes ?? []).filter((w) => !w.unavailable).map((w) => w.name),
     );
   }, [state.settings, task]);
+  const crossReviewRuntime = useMemo(
+    () => (task ? pickCrossReviewRuntime(task, state.settings?.workers.runtimes) : undefined),
+    [state.settings, task],
+  );
 
   const hasDiff = Boolean(
     effectiveDiff &&
@@ -2292,7 +2299,12 @@ export function TaskPage({
 
                 <TaskSettledCards state={state} taskId={task.id} />
 
-                <TaskNextCard task={task} offline={offline} settle={actionSettle} />
+                <TaskNextCard
+                  task={task}
+                  offline={offline}
+                  settle={actionSettle}
+                  crossReviewRuntime={crossReviewRuntime}
+                />
 
                 <TaskRecoveryCard
                   task={task}
@@ -2328,19 +2340,45 @@ export function TaskPage({
                 />
 
                 {task.status === 'done' &&
-                  showAsk &&
                   !offline &&
                   cards.length === 0 &&
-                  !isPendingNextTask(task) && (
-                    <div className="flex items-center justify-end">
-                      <Button
-                        variant="ghost"
-                        onClick={handleSaveAsRoutine}
-                        className="gap-1.5 px-3 text-text-secondary"
-                      >
-                        <Repeat aria-hidden size={16} />
-                        <span>{t('task.saveAsRoutine')}</span>
-                      </Button>
+                  !isPendingNextTask(task) &&
+                  (showAsk || Boolean(crossReviewRuntime)) && (
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {crossReviewRuntime && (
+                        <Button
+                          variant="ghost"
+                          loading={actionBusy === 'cross-review'}
+                          loadingLabel={t('task.crossReview.starting')}
+                          disabled={actionBusy !== undefined}
+                          onClick={actionSettle.guard(
+                            () =>
+                              void runAction('cross-review', () =>
+                                advanceTaskNext(task.id, {
+                                  kind: 'cross-review',
+                                  runtime: crossReviewRuntime,
+                                }),
+                              ),
+                            { moves: true },
+                          )}
+                          className="gap-1.5 px-3 text-text-secondary"
+                        >
+                          <ShieldCheck aria-hidden size={16} />
+                          <span>
+                            {t('task.crossReview.button', { runtime: crossReviewRuntime })}
+                          </span>
+                        </Button>
+                      )}
+                      {showAsk && (
+                        <Button
+                          variant="ghost"
+                          onClick={handleSaveAsRoutine}
+                          className="gap-1.5 px-3 text-text-secondary"
+                        >
+                          <Repeat aria-hidden size={16} />
+                          <span>{t('task.saveAsRoutine')}</span>
+                        </Button>
+                      )}
                     </div>
                   )}
 

@@ -343,10 +343,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               });
             },
           }));
+    const attachments = new AttachmentStore(ledger, paths.attachments);
     const tasks = new TaskRunner({
       ledger,
       gate,
       workspaces: paths.workspaces,
+      reposDir: paths.repos,
+      attachments,
       runtimes,
       skills,
       inbox: ledger.inbox,
@@ -448,7 +451,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       gate,
       plugins,
     });
-    const attachments = new AttachmentStore(ledger, paths.attachments);
     const open = ledger;
     let schedulerRef: Scheduler | undefined;
     const assistant = new MainAssistant({
@@ -547,28 +549,38 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const taskId = typeof payload.taskId === 'string' ? payload.taskId : undefined;
           if (!taskId) return;
           const task = opened.tasks.get(taskId);
-          if (!task || task.prUrl || !task.branch || task.pushState !== 'pushed') return;
-          const provider = pluginsRef?.repositories();
-          if (!provider?.findPullRequestForBranch) return;
-          let repoSlug: string | undefined;
-          if (
-            task.repoName &&
-            !task.repoName.startsWith('mount:') &&
-            /^[^/\s]+\/[^/\s]+$/.test(task.repoName)
-          ) {
-            repoSlug = task.repoName;
-          } else if (task.workspace && existsSync(task.workspace)) {
-            const origin = await originRepoName(task.workspace).catch(() => undefined);
-            if (origin && /^[^/\s]+\/[^/\s]+$/.test(origin)) repoSlug = origin;
+          if (!task) return;
+          if (!task.prUrl && task.branch && task.pushState === 'pushed') {
+            const provider = pluginsRef?.repositories();
+            if (provider?.findPullRequestForBranch) {
+              let repoSlug: string | undefined;
+              if (
+                task.repoName &&
+                !task.repoName.startsWith('mount:') &&
+                /^[^/\s]+\/[^/\s]+$/.test(task.repoName)
+              ) {
+                repoSlug = task.repoName;
+              } else if (task.workspace && existsSync(task.workspace)) {
+                const origin = await originRepoName(task.workspace).catch(() => undefined);
+                if (origin && /^[^/\s]+\/[^/\s]+$/.test(origin)) repoSlug = origin;
+              }
+              if (repoSlug) {
+                const foundUrl = await provider
+                  .findPullRequestForBranch({ repository: repoSlug, head: task.branch })
+                  .catch(() => undefined);
+                if (foundUrl) {
+                  const latest = opened.tasks.get(taskId);
+                  if (latest && !latest.prUrl) {
+                    opened.tasks.update(taskId, { prUrl: foundUrl });
+                  }
+                }
+              }
+            }
           }
-          if (!repoSlug) return;
-          const foundUrl = await provider
-            .findPullRequestForBranch({ repository: repoSlug, head: task.branch })
-            .catch(() => undefined);
-          if (!foundUrl) return;
-          const latest = opened.tasks.get(taskId);
-          if (!latest || latest.prUrl) return;
-          opened.tasks.update(taskId, { prUrl: foundUrl });
+          const latestTask = opened.tasks.get(taskId);
+          if (latestTask?.reportBack === 'synthesize') {
+            await assistantRef?.synthesizeTaskResult(taskId);
+          }
         },
       },
     });

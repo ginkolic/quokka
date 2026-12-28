@@ -332,6 +332,12 @@ model Task {
    * repository (see `repository`) or none.
    */
   repositories?: TaskRepository[];
+
+  /**
+   * Whether the main assistant should wake via EventInbox to synthesize a concise reply once this
+   * task settles (`"synthesize"`), or remain silent so only the task card updates (default `"silent"`).
+   */
+  reportBack?: "silent" | "synthesize";
 }
 
 /** Where a repository comes from: a plugin that provides repositories, or a local repository. */
@@ -679,6 +685,8 @@ model TaskProposal {
   taskId?: string;
   /** User's revision feedback when they chose "改一下". */
   feedback?: string;
+  /** Whether the main assistant should wake to synthesize a concise summary once the task settles. */
+  reportBack?: "silent" | "synthesize";
   /** When the proposal was settled (started, revised, skipped, expired, or void). */
   settledAt?: utcDateTime;
   /** Machine-readable reason code explaining why this proposal required confirmation. */
@@ -1278,6 +1286,10 @@ model WorkerChoice {
   defaultApprovalMode?: string;
   /** Available native approval modes; omitted or empty when this runtime has no built-in approval mechanism. */
   approvalModes?: WorkerApprovalModeChoice[];
+  /** Mechanical isolation tier of this runtime's tool execution (`workspace-sandbox` or `host`). */
+  isolation?: "workspace-sandbox" | "host";
+  /** How this runtime guards writes inside read-only targets (`enforced` or `detect`). */
+  writeGuard?: "enforced" | "detect";
   /** Whether this runtime supports choosing a model or thinking level in Settings. */
   configurable?: boolean;
   /** Whether this runtime supports updating its CLI from Settings. */
@@ -2227,13 +2239,15 @@ model TaskNextWatchInput {
 }
 
 model TaskNextRequest {
-  kind: "action" | "settle" | "discard" | "watch";
+  kind: "action" | "settle" | "discard" | "watch" | "cross-review";
   /** Required when `kind` is `action`: id of one of `task.closure.nextActions`. */
   actionId?: string;
   /** Optional user-edited instruction overriding the action's default instruction. */
   editedInstruction?: string;
   /** Required when `kind` is `watch`. */
   watch?: TaskNextWatchInput;
+  /** Required when `kind` is `cross-review`: the secondary worker runtime to perform read-only acceptance verification. */
+  runtime?: string;
 }
 
 model TaskInstruction {

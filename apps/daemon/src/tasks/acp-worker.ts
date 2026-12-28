@@ -407,6 +407,7 @@ export async function runAcpTurn(
       available: string[];
     }) => void;
     onUsage?: WorkerTurn['onUsage'];
+    trackPid?: WorkerTurn['trackPid'];
     mcpGateway?: WorkerMcpGatewayInfo;
     signal: AbortSignal;
     hooks: TurnHooks;
@@ -418,6 +419,8 @@ export async function runAcpTurn(
     cwd: options.cwd,
     ...(env ? { env } : {}),
   });
+  const untrackPid =
+    child.pid !== undefined ? options.trackPid?.(child.pid, runtime.command) : undefined;
   // The agent and everything it started, so nothing is left holding the workspace. On Windows only
   // while the agent runs: once it has exited its id may belong to another program, and taskkill
   // can no longer find its children anyway.
@@ -430,10 +433,12 @@ export async function runAcpTurn(
   let stderr = '';
   child.stderr.on('data', (data) => (stderr = (stderr + String(data)).slice(-4000)));
   const exited = new Promise<never>((_, reject) => {
-    child.once('error', (err) =>
-      reject(new Error(t('worker.notStarted', { command: runtime.command, detail: err.message }))),
-    );
+    child.once('error', (err) => {
+      untrackPid?.();
+      reject(new Error(t('worker.notStarted', { command: runtime.command, detail: err.message })));
+    });
     child.once('exit', (code) => {
+      untrackPid?.();
       const last = stderr.trim().split('\n').at(-1) ?? '';
       reject(new Error(t('worker.exited', { code: String(code), detail: last })));
     });
@@ -714,6 +719,11 @@ export async function runAcpTurn(
               emitAcpUsage(response.usage ?? response._meta?.usage);
             }
             return { stopReason: response.stopReason, text: text.trim() || lastText };
+          } catch (err) {
+            if (options.signal.aborted) {
+              return { stopReason: 'cancelled' as const, text: text.trim() || lastText };
+            }
+            throw err;
           } finally {
             options.signal.removeEventListener('abort', cancel);
           }
@@ -786,12 +796,18 @@ export async function runAcpTurn(
             emitAcpUsage(response.usage ?? response._meta?.usage);
           }
           return { stopReason: response.stopReason, text: text.trim() || lastText };
+        } catch (err) {
+          if (options.signal.aborted) {
+            return { stopReason: 'cancelled' as const, text: text.trim() || lastText };
+          }
+          throw err;
         } finally {
           options.signal.removeEventListener('abort', cancel);
         }
       }),
     ]);
   } finally {
+    untrackPid?.();
     end();
   }
 }
@@ -905,6 +921,7 @@ export function acpRuntime(
           });
         },
         ...(turn.onUsage ? { onUsage: turn.onUsage } : {}),
+        ...(turn.trackPid ? { trackPid: turn.trackPid } : {}),
         ...(turn.mcpGateway ? { mcpGateway: turn.mcpGateway } : {}),
         signal: turn.signal,
         hooks: {

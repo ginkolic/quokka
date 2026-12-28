@@ -281,6 +281,8 @@ export class SettingsControl {
             ...(cfg.approvalMode ? { approvalMode: cfg.approvalMode } : {}),
             ...(rt.defaultApprovalMode ? { defaultApprovalMode: rt.defaultApprovalMode } : {}),
             ...(rt.approvalModes !== undefined ? { approvalModes: [...rt.approvalModes] } : {}),
+            isolation: rt.isolation,
+            writeGuard: rt.writeGuard,
             ...(rt.configurable ? { configurable: true } : {}),
             ...(rt.updatable ? { updatable: true } : {}),
             ...(this.workerUpdateInFlight.has(rt.name)

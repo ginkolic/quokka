@@ -481,6 +481,10 @@ async function runPiSession(
         : {}),
     },
   });
+  const untrackPid =
+    child.pid !== undefined ? turn.trackPid?.(child.pid, config.command) : undefined;
+  child.once('error', () => untrackPid?.());
+  child.once('exit', () => untrackPid?.());
 
   const endProcess = () => {
     if (child.pid === undefined) return;
@@ -1021,18 +1025,19 @@ async function runPiSession(
       await Promise.allSettled([...gateTasks]);
     }
 
+    const partialText =
+      (lastAssistant ? extractTextFromContent(lastAssistant.content) : '') || lastAssistantText;
     if (turn.signal.aborted || outcome.aborted) {
-      return { stopReason: 'cancelled', text: '', resumed };
+      return { stopReason: 'cancelled', text: partialText, resumed };
     }
     if (lastAssistant?.stopReason === 'error') {
       throw new Error(redact(lastAssistant.errorMessage ?? t('piWorker.noReply')));
     }
     if (lastAssistant?.stopReason === 'aborted') {
-      return { stopReason: 'cancelled', text: '', resumed };
+      return { stopReason: 'cancelled', text: partialText, resumed };
     }
 
-    let finalText = lastAssistant ? extractTextFromContent(lastAssistant.content) : '';
-    if (!finalText) finalText = lastAssistantText;
+    let finalText = partialText;
     if (!finalText) {
       const lastRes = await sendRpc({ type: 'get_last_assistant_text' }, 5000).catch(
         () => undefined,

@@ -29,7 +29,12 @@ import { UserError } from '../shared/errors.ts';
 import type { RepoTasks } from '../tasks/repo-tasks.ts';
 import { resolveRepoSet, type RepoChoice } from '../tasks/repo-set.ts';
 import { listCachedRepos } from '../tasks/repos.ts';
-import { INSTRUCTION_MAX, type PushSettlement, type TaskRunner } from '../tasks/runner.ts';
+import {
+  buildCrossReviewInstruction,
+  INSTRUCTION_MAX,
+  type PushSettlement,
+  type TaskRunner,
+} from '../tasks/runner.ts';
 import { validateConstraints, validateFocusPaths } from '../tasks/context-fs.ts';
 import {
   assignmentAt,
@@ -1002,6 +1007,18 @@ const startParams = obj({
         'Optional enabled skill ids relevant to this task so only matched skills are highlighted in the worker prompt.',
     }),
   ),
+  reviewRuntime: opt(
+    str({
+      description:
+        'Optional secondary worker runtime (distinct from `runtime`) to automatically perform a read-only cross-harness acceptance review in an isolated copy once the primary worker finishes. Only pass when the user asked for cross-review or independent verification; omit if `assignments` is provided.',
+    }),
+  ),
+  reportBack: opt(
+    StringEnum(['silent', 'synthesize'], {
+      description:
+        'Defaults to "silent" (only the task card updates; Conversation stays quiet). Pass "synthesize" ONLY when the user explicitly asks you to report back, summarize, or draw conclusions in Conversation once the background task settles.',
+    }),
+  ),
 });
 const itemParams = obj({
   itemId: str({ description: 'The Needs you item id, from list_needs_you.' }),
@@ -1747,6 +1764,8 @@ function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
           attachmentIds?: string[];
           contextTaskIds?: string[];
           skillIds?: string[];
+          reviewRuntime?: string;
+          reportBack?: 'silent' | 'synthesize';
         };
         const title = cut(p.title, TITLE_MAX);
         const goal = p.goal.trim();
@@ -1889,7 +1908,34 @@ function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
         const savedCfg = readWorkerConfig(ledger, runtime);
         const model = requestedModel || savedCfg.model;
         const thinking = requestedThinking || savedCfg.thinking;
-        const assignments = p.assignments && p.assignments.length > 1 ? p.assignments : [];
+        const rawReviewRuntime = p.reviewRuntime?.trim() || undefined;
+        let assignments = p.assignments && p.assignments.length > 1 ? p.assignments : [];
+        if (rawReviewRuntime && assignments.length === 0) {
+          if (rawReviewRuntime === runtime) {
+            throw new Error(t('task.crossReview.sameRuntime'));
+          }
+          const reviewer = allRuntimes.find((r) => r.name === rawReviewRuntime);
+          if (!reviewer) throw new Error(t('task.unknownRuntime', { runtime: rawReviewRuntime }));
+          if (reviewer.unavailable) throw new Error(reviewer.unavailable);
+          const canIsolateCopy = multi === undefined && resolvedMount?.mode !== 'read-write';
+          assignments = [
+            {
+              title: cut(title, ASSIGNMENT_TITLE_MAX),
+              instruction: cut(goal, ASSIGNMENT_INSTRUCTION_MAX),
+              runtime,
+              ...(requestedModel ? { model: requestedModel } : {}),
+              ...(requestedThinking ? { thinking: requestedThinking } : {}),
+            },
+            {
+              title: t('task.crossReview.title'),
+              instruction: buildCrossReviewInstruction(goal),
+              runtime: rawReviewRuntime,
+              ...(canIsolateCopy ? { isolation: 'copy' as const } : {}),
+            },
+          ];
+        }
+        const reportBack =
+          !deps.routine && p.reportBack === 'synthesize' ? ('synthesize' as const) : undefined;
         if (assignments.length > ASSIGNMENTS_MAX)
           throw new Error(t('task.assignment.tooMany', { max: ASSIGNMENTS_MAX }));
         const lineup = readAssignments(deps, assignments);
@@ -2038,6 +2084,7 @@ function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
           ...(contextPreview ? { context: contextPreview } : {}),
           willAsk,
           ...(contextItems.length > 0 ? { contextItems } : {}),
+          ...(reportBack ? { reportBack } : {}),
           handoffMeta: {
             ...(inPlaceWrite ? { inPlaceWrite: true } : {}),
             ...(resolvedMount ? { mount: resolvedMount.alias } : {}),
@@ -2045,6 +2092,7 @@ function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
             ...(resolvedAttachmentIds.length > 0 ? { attachmentIds: resolvedAttachmentIds } : {}),
             ...(contextTaskIds.length > 0 ? { contextTaskIds } : {}),
             ...(selectedConversation ? { contextMessageIds: selectedConversation.ids } : {}),
+            ...(reportBack ? { reportBack } : {}),
           },
         };
         return gated(
@@ -2127,6 +2175,7 @@ function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
               ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
               ...(contextTaskIds.length > 0 ? { contextTaskIds } : {}),
               ...(skillIds.length > 0 ? { skillIds } : {}),
+              ...(reportBack ? { reportBack } : {}),
             };
             // One local folder (a repository on its own branch, an ordinary folder in place), or none.
             const startLocal = (mount: typeof resolvedMount, project: string | undefined) =>

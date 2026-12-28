@@ -42,7 +42,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 57;
+export const LEDGER_SCHEMA = 58;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1570,6 +1570,11 @@ const MIGRATIONS: Record<number, MigrationStep> = {
         update.run(stopSummary, row.expires_at, stateSummary, isFollowup, row.legacy_routine_id);
       }
     }
+  },
+  58: (db) => {
+    // Optional async synthesis wakeup mode on tasks (`'synthesize'` wakes the main assistant via
+    // EventInbox once the task settles; null / `'silent'` keeps Conversation quiet).
+    addColumnIfMissing(db, 'task', 'report_back', 'TEXT');
   },
 };
 

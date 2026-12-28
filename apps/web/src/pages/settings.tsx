@@ -32,6 +32,7 @@ import {
   setWorkerConfig,
   updateWorker,
   workerModels,
+  workerPostureSummary,
   type NeedsYouState,
 } from '@quokka/client-core';
 import type {
@@ -1175,6 +1176,82 @@ export const CONFIRM_FLOOR_KEYS = [
   'settings.approvals.confirmFloor.credentials',
 ] as const;
 
+/**
+ * Compact 2-row unified Safety Posture overview (DESIGN 2, 5): bridges Quokka's global approval
+ * mode + Confirm Floor with the default external worker's actual sandbox & approval posture
+ * without duplicating any controls (a setting keeps one home).
+ */
+export function SafetyPostureSummary({
+  approvals,
+  workers,
+}: {
+  approvals: Settings['approvals'];
+  workers: Settings['workers'];
+}) {
+  const defaultWorker = workers.runtimes.find(
+    (rt) => rt.name === workers.runtime && rt.unavailable === undefined,
+  );
+  const posture = defaultWorker ? workerPostureSummary(defaultWorker) : undefined;
+  const quokkaModeLabel = t(`settings.mode.${approvals.mode}`);
+
+  return (
+    <div
+      aria-label={t('settings.approvals.postureTitle')}
+      className={`${cardClass} flex flex-col divide-y divide-line overflow-hidden`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 tablet:px-6">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="text-secondary font-medium text-text-primary">
+            {t('settings.approvals.postureQuokka')}
+          </span>
+          <span className="inline-flex items-center gap-1 text-caption text-text-muted">
+            <Lock aria-hidden size={13} className="shrink-0" />
+            <span>{t('settings.approvals.postureFloorNote')}</span>
+          </span>
+        </div>
+        <span className="rounded-mark bg-surface-sunken px-2.5 py-1 text-caption font-medium text-text-primary">
+          {quokkaModeLabel}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 tablet:px-6">
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-secondary font-medium text-text-primary">
+            {defaultWorker
+              ? t('settings.approvals.postureWorker', { runtime: defaultWorker.name })
+              : t('settings.approvals.postureWorkerNone')}
+          </span>
+          {posture && (
+            <span
+              className={
+                'inline-flex w-fit items-center gap-1 rounded-mark px-2 py-0.5 text-caption font-medium ' +
+                (posture.tone === 'caution'
+                  ? 'bg-status-needs-you-soft text-status-needs-you'
+                  : 'bg-surface-sunken text-text-secondary')
+              }
+            >
+              {posture.tone === 'caution' ? (
+                <Warning aria-hidden size={13} className="shrink-0" />
+              ) : (
+                <ShieldCheck aria-hidden size={13} className="shrink-0" />
+              )}
+              <span>{posture.label}</span>
+            </span>
+          )}
+        </div>
+        <a
+          href={settingsPath('workers')}
+          onClick={onReplaceLinkClick(settingsPath('workers'))}
+          className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-button px-2 text-secondary font-medium text-accent transition-opacity hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <span>{t('settings.approvals.postureManageWorker')}</span>
+          <CaretRight aria-hidden size={14} className="shrink-0" />
+        </a>
+      </div>
+    </div>
+  );
+}
+
 /** Always-visible explanation of confirm-floor operations (Settings board, PRODUCT 5, #117). */
 export function ConfirmFloorCard() {
   return (
@@ -1747,6 +1824,8 @@ function WorkerChoices({ workers }: { workers: Settings['workers'] }) {
             const versionLabel = runtime.version
               ? `v${runtime.version.replace(/^v/i, '')}`
               : undefined;
+            const posture =
+              runtime.unavailable === undefined ? workerPostureSummary(runtime) : undefined;
             return (
               <div key={runtime.name} className="flex flex-col">
                 <div
@@ -1791,8 +1870,30 @@ function WorkerChoices({ workers }: { workers: Settings['workers'] }) {
                             {t('settings.workers.ready')}
                           </span>
                         )}
+                        {posture && (
+                          <span
+                            className={
+                              'inline-flex items-center gap-1 rounded-mark px-2 py-0.5 text-caption font-medium ' +
+                              (posture.tone === 'caution'
+                                ? 'bg-status-needs-you-soft text-status-needs-you'
+                                : 'bg-surface-sunken text-text-secondary')
+                            }
+                          >
+                            {posture.tone === 'caution' ? (
+                              <Warning aria-hidden size={14} className="shrink-0" />
+                            ) : (
+                              <ShieldCheck aria-hidden size={14} className="shrink-0" />
+                            )}
+                            <span>{posture.label}</span>
+                          </span>
+                        )}
                       </span>
                       <span className={noteClass}>{t(body ?? 'settings.workers.other')}</span>
+                      {posture?.tone === 'caution' && (
+                        <span className="text-caption [overflow-wrap:anywhere] text-status-needs-you">
+                          {t('settings.workers.noApprovalCaution')}
+                        </span>
+                      )}
                       {canConfigure && (
                         <span className="font-mono text-caption break-words text-text-muted">
                           {workerConfigSummary(runtime)}
@@ -3837,6 +3938,7 @@ export function SettingsPage({
               title={t('settings.nav.approvals')}
               subtitle={t('settings.approvals.subtitle')}
             >
+              <SafetyPostureSummary approvals={settings.approvals} workers={settings.workers} />
               <ApprovalModes approvals={settings.approvals} />
               <div className="flex flex-col gap-3">
                 <h3 className="text-secondary font-semibold text-text-secondary">

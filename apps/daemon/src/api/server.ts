@@ -1822,7 +1822,13 @@ function taskRoutes(
       .then(async (body) => {
         const input = (body ?? {}) as Record<string, unknown>;
         const kind = input['kind'];
-        if (kind !== 'action' && kind !== 'settle' && kind !== 'discard' && kind !== 'watch') {
+        if (
+          kind !== 'action' &&
+          kind !== 'settle' &&
+          kind !== 'discard' &&
+          kind !== 'watch' &&
+          kind !== 'cross-review'
+        ) {
           return problem(res, 400, t('task.closure.badRequest'));
         }
         const rawWatch =
@@ -1836,6 +1842,7 @@ function taskRoutes(
             ...(typeof input['editedInstruction'] === 'string'
               ? { editedInstruction: input['editedInstruction'] }
               : {}),
+            ...(typeof input['runtime'] === 'string' ? { runtime: input['runtime'] } : {}),
             ...(rawWatch &&
             (rawWatch['kind'] === 'event-source' || rawWatch['kind'] === 'routine-check') &&
             typeof rawWatch['summary'] === 'string'
