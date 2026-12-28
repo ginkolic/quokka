@@ -8,6 +8,7 @@ import {
   cleanStepTitle,
   inferTaskStepCategory,
   processStepPreview,
+  type LiveTurnActivity,
   type TaskSessionBlock,
 } from '@quokka/client-core';
 import type { Task, TaskStep, TaskStepCategory, TaskTurn } from '@quokka/protocol';
@@ -27,7 +28,7 @@ import {
   X,
   XCircle,
 } from '@phosphor-icons/react';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { isImageChatAttachment } from '../lib/image.ts';
 import { useSmoothStream } from '../lib/use-smooth-stream.ts';
 import { RichText } from './rich-text.tsx';
@@ -493,4 +494,138 @@ export function TaskSessionBlockItem({
         />
       );
   }
+}
+
+/**
+ * Calm, collapsed-by-default 1-line live activity strip for an in-flight worker turn (DESIGN 4, 11).
+ * Keeps resting streams free of raw step paths or thoughts; expands in-place on click to show live
+ * thought excerpt, latest tool steps, and trimmed command output tail, then disappears when settled.
+ */
+export function TaskLiveActivityStrip({
+  activity,
+  onOpenAllSteps,
+  defaultOpen = false,
+}: {
+  activity: LiveTurnActivity;
+  onOpenAllSteps?: (() => void) | undefined;
+  /** Initial disclosure state (collapsed by default so resting streams stay calm). */
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const panelId = useId();
+
+  const summaryLabel =
+    open && activity.runningStep
+      ? t('task.liveActivity.running', {
+          step: activity.runningStep.title,
+          count: activity.totalSteps,
+        })
+      : activity.totalSteps > 0
+        ? t('task.liveActivity.summary', { count: activity.totalSteps })
+        : t('task.liveActivity.thinking');
+
+  const activeOutputTail =
+    activity.runningStep?.outputTail ??
+    activity.recentSteps.findLast((step) => Boolean(step.outputTail))?.outputTail;
+
+  return (
+    <div
+      data-live-activity=""
+      className="min-w-0 rounded-row border border-line bg-surface-card/70 px-3 py-1 text-caption"
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
+        aria-label={t('task.liveActivity.aria')}
+        onClick={() => setOpen((prev) => !prev)}
+        className="flex min-h-11 w-full cursor-pointer items-center gap-2 text-left text-caption text-text-secondary transition-colors hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent tablet:min-h-9"
+      >
+        <span className="flex size-4 shrink-0 items-center justify-center">
+          {activity.runningStep ? (
+            <WorkingRing size="xs" tone="accent" />
+          ) : (
+            <Brain aria-hidden size={14} className="text-text-muted" />
+          )}
+        </span>
+        <span className="min-w-0 flex-1 truncate">{summaryLabel}</span>
+        <CaretRight
+          aria-hidden
+          size={13}
+          className={
+            'shrink-0 text-text-muted transition-transform motion-reduce:transition-none ' +
+            (open ? 'rotate-90' : '')
+          }
+        />
+      </button>
+
+      {open && (
+        <div
+          id={panelId}
+          className="mt-1 flex min-w-0 flex-col gap-2 border-t border-line pt-2 pb-1.5"
+        >
+          {activity.thought && (
+            <div className="flex min-w-0 items-start gap-2 text-caption text-text-secondary">
+              <Brain aria-hidden size={14} className="mt-0.5 shrink-0 text-text-muted" />
+              <p className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {activity.thought}
+              </p>
+            </div>
+          )}
+
+          {activity.recentSteps.length > 0 && (
+            <ul className="flex min-w-0 flex-col gap-1">
+              {activity.recentSteps.map((step) => {
+                const isFailed = step.status === 'failed';
+                const isRunning = step.status === 'running';
+                return (
+                  <li key={step.id} className="flex min-w-0 items-center gap-2 py-0.5">
+                    <span className="flex size-4 shrink-0 items-center justify-center">
+                      <StepCategoryIcon kind="tool" category={step.category} status={step.status} />
+                    </span>
+                    <span
+                      title={step.title}
+                      className={
+                        'min-w-0 flex-1 truncate ' +
+                        (isFailed
+                          ? 'text-status-failed'
+                          : isRunning
+                            ? 'font-medium text-text-primary'
+                            : 'text-text-secondary')
+                      }
+                    >
+                      {step.title}
+                    </span>
+                    {step.outsideWorkspace && <OutsideWorkspaceTag />}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {activeOutputTail && (
+            <pre
+              tabIndex={0}
+              className="max-h-36 overflow-auto rounded-mark bg-surface-sunken px-2.5 py-1.5 font-mono text-caption whitespace-pre-wrap [overflow-wrap:anywhere] text-text-secondary"
+            >
+              {activeOutputTail}
+            </pre>
+          )}
+
+          {onOpenAllSteps && activity.totalSteps > 0 && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={onOpenAllSteps}
+                className="inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-row px-2 text-caption font-medium text-accent transition-colors hover:bg-surface-sunken"
+              >
+                <span>{t('task.liveActivity.openAllSteps')}</span>
+                <CaretRight aria-hidden size={12} />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }

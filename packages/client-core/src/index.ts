@@ -144,6 +144,7 @@ export {
   approvalReplyToView,
   buildTaskCardSummary,
   buildTaskSessionStream,
+  deriveLiveTurnActivity,
   resultCardsTurn,
   canAskAssistant,
   canContinueTaskResult,
@@ -271,6 +272,8 @@ export {
   type GroupedConversation,
   type LiveReplyPhase,
   type LiveReplyPhaseKind,
+  type LiveTurnActivity,
+  type LiveTurnActivityStep,
   type NeedsYouSegment,
   type ParsedDiff,
   type PhoneNeedsPreview,
@@ -403,6 +406,14 @@ export {
 } from './mcp-config.ts';
 
 export { onChatJump, requestChatJump, takeChatJump } from './chat-jump.ts';
+export {
+  buildSplitDiffRows,
+  disambiguateFilePaths,
+  tokenizeCodeLine,
+  type CodeToken,
+  type CodeTokenKind,
+  type SplitDiffRow,
+} from './diff.ts';
 export {
   buildManualMemoryUri,
   memoryDisplayLabel,

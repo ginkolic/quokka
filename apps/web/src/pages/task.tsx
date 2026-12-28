@@ -2,6 +2,7 @@
 // inline artifact cards, direct zero-modal split workbench on desktop (in-place sub-view on the
 // 420px side panel and phone), compact inline header metadata, and a unified 1-click Stop/Send
 // bottom composer.
+import { Dialog } from '@base-ui/react/dialog';
 import {
   agentTurnHeadings,
   assignmentGroups,
@@ -15,6 +16,7 @@ import {
   composerPlaceholder,
   dayAndTime,
   dayKey,
+  deriveLiveTurnActivity,
   EMPTY_TASK_DRAFTS,
   filterProcessSteps,
   filterToolSteps,
@@ -115,14 +117,20 @@ import {
   StatusMark,
   StatusWord,
 } from '../components/task-parts.tsx';
-import { TaskSessionBlockItem, TaskTurnUserBubble } from '../components/task-session-blocks.tsx';
+import {
+  TaskLiveActivityStrip,
+  TaskSessionBlockItem,
+  TaskTurnUserBubble,
+} from '../components/task-session-blocks.tsx';
 import {
   Alert,
   AttachmentGallery,
+  backdropClass,
   BackLink,
   Button,
   cardClass,
   CollapsibleText,
+  dialogPopupMotionClass,
   ImagePreviewDialog,
   OfflineBanner,
   ScrollToBottomButton,
@@ -355,8 +363,11 @@ function useDiff(
   return diff;
 }
 
-/** Read workspace files for standalone (non-repository) tasks. */
-function useWorkspaceFiles(task: Task | undefined): TaskFile[] | undefined {
+/** Read workspace files for standalone (non-repository) tasks, refreshing live as tools finish. */
+function useWorkspaceFiles(
+  task: Task | undefined,
+  steps?: TaskStep[] | undefined,
+): TaskFile[] | undefined {
   const [files, setFiles] = useState<TaskFile[] | undefined>();
   const id = task?.id;
   const standalone = Boolean(
@@ -365,6 +376,10 @@ function useWorkspaceFiles(task: Task | undefined): TaskFile[] | undefined {
   const status = task?.status;
   const count = task?.turnCount ?? 0;
   const ws = task?.workspaceState;
+  const toolDoneCount = useMemo(
+    () => (steps ?? []).filter((s) => s.kind === 'tool' && s.status === 'done').length,
+    [steps],
+  );
   useEffect(() => {
     if (!id || !standalone || ws === 'cleaned') {
       setFiles(undefined);
@@ -378,6 +393,23 @@ function useWorkspaceFiles(task: Task | undefined): TaskFile[] | undefined {
       current = false;
     };
   }, [id, standalone, status, count, ws]);
+
+  useEffect(() => {
+    if (!id || !standalone || ws === 'cleaned' || status !== 'running' || toolDoneCount === 0) {
+      return;
+    }
+    let current = true;
+    const timer = window.setTimeout(() => {
+      void taskFiles(id).then((result) => {
+        if (current && result.ok) setFiles(result.value);
+      });
+    }, 1200);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [id, standalone, ws, status, toolDoneCount]);
+
   return files;
 }
 
@@ -467,7 +499,13 @@ export function parseDiffStatFiles(raw: string | undefined): ParsedDiff {
 }
 
 /** Soft-amber short approval card for phone task detail (PhoneTask, Today redesign §5.2/§5.6). */
-function PhoneTaskApprovalCard({ approval }: { approval: Approval }) {
+function PhoneTaskApprovalCard({
+  approval,
+  onReview,
+}: {
+  approval: Approval;
+  onReview?: (() => void) | undefined;
+}) {
   const irreversible = approval.confirmFloor || !approval.reversible;
   const effectText = t(irreversible ? 'approval.irreversible' : 'approval.reversible');
   const meta = approval.why
@@ -498,13 +536,23 @@ function PhoneTaskApprovalCard({ approval }: { approval: Approval }) {
           <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]">{meta}</span>
         </span>
       </div>
-      <a
-        href={href}
-        onClick={onLinkClick(href, openedFrom() ?? 'chat')}
-        className="flex min-h-12 items-center justify-center rounded-full bg-accent text-body font-semibold text-accent-on transition-opacity hover:opacity-90"
-      >
-        {t('task.p4.reviewAndDecide')}
-      </a>
+      {onReview ? (
+        <button
+          type="button"
+          onClick={onReview}
+          className="flex min-h-12 cursor-pointer items-center justify-center rounded-full bg-accent text-body font-semibold text-accent-on transition-opacity hover:opacity-90"
+        >
+          {t('task.p4.reviewAndDecide')}
+        </button>
+      ) : (
+        <a
+          href={href}
+          onClick={onLinkClick(href, openedFrom() ?? 'chat')}
+          className="flex min-h-12 items-center justify-center rounded-full bg-accent text-body font-semibold text-accent-on transition-opacity hover:opacity-90"
+        >
+          {t('task.p4.reviewAndDecide')}
+        </a>
+      )}
     </article>
   );
 }
@@ -1052,17 +1100,23 @@ function TaskPendingCards({
   cards,
   taskTitle,
   conversation,
+  onReviewPhone,
 }: {
   cards: readonly Approval[];
   taskTitle: string;
   conversation: NeedsYouState['assistant'];
+  onReviewPhone?: ((approvalId: string) => void) | undefined;
 }) {
   if (cards.length === 0) return null;
   return (
     <>
       <section aria-label={t('task.waitingHere')} className="flex flex-col gap-3 tablet:hidden">
         {cards.map((approval) => (
-          <PhoneTaskApprovalCard key={approval.id} approval={approval} />
+          <PhoneTaskApprovalCard
+            key={approval.id}
+            approval={approval}
+            onReview={onReviewPhone ? () => onReviewPhone(approval.id) : undefined}
+          />
         ))}
       </section>
       <section aria-label={t('task.waitingHere')} className="hidden flex-col gap-3 tablet:flex">
@@ -1124,6 +1178,7 @@ export function TaskPage({
   const { taskDraftStore: shellTaskDraftStore, setTopBarSlot } = useShell();
   const taskDrafts = useTaskDrafts(id, taskDraftStoreProp ?? shellTaskDraftStore);
   const [workbench, setWorkbench] = useState<ArtifactWorkbenchState | null>(null);
+  const [decisionApprovalId, setDecisionApprovalId] = useState<string | undefined>();
   const [quotedLine, setQuotedLine] = useState<QuotedDiffLine | null>(null);
   const [composerFocusToken, setComposerFocusToken] = useState(0);
   const [browserFrom, setBrowserFrom] = useState<PagePlace | undefined>(() =>
@@ -1219,7 +1274,7 @@ export function TaskPage({
     const fromStat = parseDiffStatFiles(effectiveDiff.stat);
     return fromStat.files.length > 0 ? fromStat : undefined;
   }, [effectiveDiff]);
-  const files = useWorkspaceFiles(task);
+  const files = useWorkspaceFiles(task, steps);
   const outputFiles = useMemo(() => (task ? taskOutputFiles(task, files) : []), [task, files]);
   // A link in a reply to a file this page can show opens it here, in the diff or among the files.
   const markdownMedia = useMemo(() => {
@@ -1258,6 +1313,7 @@ export function TaskPage({
 
   useEffect(() => {
     setWorkbench(null);
+    setDecisionApprovalId(undefined);
     setQuotedLine(null);
     setConfirmClean(false);
     setRawLogOpen(false);
@@ -1794,6 +1850,10 @@ export function TaskPage({
     </div>
   );
 
+  const activeDecisionApproval = decisionApprovalId
+    ? cards.find((a) => a.id === decisionApprovalId)
+    : undefined;
+
   return (
     <MarkdownMediaProvider value={markdownMedia}>
       <div
@@ -1820,6 +1880,10 @@ export function TaskPage({
               toolSteps={processSteps}
               liveStepOutputs={liveStepOutputs}
               stepHeadings={stepHeadings}
+              pendingApprovalsCount={cards.length}
+              onOpenPendingApproval={
+                cards[0] ? () => setDecisionApprovalId(cards[0]!.id) : undefined
+              }
               onSelectTab={(tab) => setWorkbench({ tab, index: 0 })}
               onSelectIndex={(index) =>
                 setWorkbench((prev) => (prev ? { ...prev, index } : { tab: 'diff', index }))
@@ -1949,6 +2013,9 @@ export function TaskPage({
                                   turn: turn.num,
                                 })
                               : undefined;
+                            const liveActivity = isInFlight
+                              ? deriveLiveTurnActivity(entry)
+                              : undefined;
                             const showLiveIndicator = Boolean(
                               isInFlight &&
                               livePhase &&
@@ -2040,6 +2107,15 @@ export function TaskPage({
                                       step={taskLine(task)}
                                       since={turnStartedAt}
                                       delayMs={liveDelayMs}
+                                    />
+                                  )}
+
+                                  {liveActivity && (
+                                    <TaskLiveActivityStrip
+                                      activity={liveActivity}
+                                      onOpenAllSteps={
+                                        hasSteps ? () => openWorkbench('steps', 0) : undefined
+                                      }
                                     />
                                   )}
 
@@ -2195,6 +2271,7 @@ export function TaskPage({
                   cards={cards}
                   taskTitle={task.title}
                   conversation={state.assistant}
+                  onReviewPhone={setDecisionApprovalId}
                 />
 
                 <TaskSettledCards state={state} taskId={task.id} />
@@ -2269,6 +2346,47 @@ export function TaskPage({
             }
           />
         )}
+
+        {/* In-place decision sheet for phone-width task detail (keeps Diff/scroll position intact). */}
+        <Dialog.Root
+          open={Boolean(activeDecisionApproval)}
+          onOpenChange={(open) => {
+            if (!open) setDecisionApprovalId(undefined);
+          }}
+        >
+          <Dialog.Portal>
+            <Dialog.Backdrop className={backdropClass} />
+            <Dialog.Popup
+              data-phone-decision-sheet=""
+              className={`fixed inset-x-0 bottom-0 z-50 flex max-h-[88dvh] flex-col overflow-hidden rounded-t-sheet border-t border-line bg-surface-page text-text-primary shadow-overlay tablet:inset-auto tablet:top-1/2 tablet:left-1/2 tablet:w-[min(calc(100vw-32px),520px)] tablet:-translate-x-1/2 tablet:-translate-y-1/2 tablet:rounded-sheet tablet:border ${dialogPopupMotionClass}`}
+            >
+              <div className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-2">
+                <Dialog.Title className="truncate text-heading font-semibold text-text-primary">
+                  {t('task.decisionSheetTitle')}
+                </Dialog.Title>
+                <Dialog.Close
+                  aria-label={t('task.decisionSheetClose')}
+                  title={t('task.decisionSheetClose')}
+                  className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                >
+                  <X aria-hidden size={20} />
+                </Dialog.Close>
+              </div>
+              <div className="min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 pb-[calc(env(safe-area-inset-bottom)+16px)]">
+                {activeDecisionApproval && (
+                  <ul className="flex flex-col gap-3">
+                    <ApprovalCard
+                      approval={activeDecisionApproval}
+                      taskTitle={task.title}
+                      onTaskPage
+                      conversation={state.assistant}
+                    />
+                  </ul>
+                )}
+              </div>
+            </Dialog.Popup>
+          </Dialog.Portal>
+        </Dialog.Root>
 
         <ImagePreviewDialog
           src={previewSrc}

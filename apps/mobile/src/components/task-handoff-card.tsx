@@ -21,7 +21,7 @@ import { t } from '@quokka/strings';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import { ArrowBendUpLeft, CaretDown, CaretRight, ListChecks, Warning } from 'phosphor-react-native';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   filterVisibleProposals,
@@ -63,6 +63,8 @@ export interface TaskHandoffCardProps {
   tasks: readonly Task[];
   resultCardTaskIds?: ReadonlySet<string> | undefined;
   anchoredTaskIds?: ReadonlySet<string> | undefined;
+  /** Ready worker runtime names offered for 1-click inline switching before starting. */
+  availableRuntimes?: readonly string[] | undefined;
   now?: number | undefined;
   replying: boolean;
   offline: boolean;
@@ -77,6 +79,7 @@ export function TaskHandoffCard({
   tasks,
   resultCardTaskIds,
   anchoredTaskIds,
+  availableRuntimes,
   now,
   replying,
   offline,
@@ -85,7 +88,7 @@ export function TaskHandoffCard({
 }: TaskHandoffCardProps) {
   const theme = useTheme();
   const router = useRouter();
-  const { session } = useQuokka();
+  const { session, state } = useQuokka();
   const localSettle = useSettle();
   const settle = sharedSettle ?? localSettle;
 
@@ -100,12 +103,37 @@ export function TaskHandoffCard({
   const [goalDraft, setGoalDraft] = useState(persisted.goal);
   const [error, setError] = useState<string | undefined>();
   const [repoEdits, setRepoEdits] = useState(() => initialRepoEdits(persisted.repositories ?? []));
+  const [selectedRuntime, setSelectedRuntime] = useState(persisted.runtime);
 
   const proposal = resolveLiveProposal(persisted, {
     waiting: approvals?.[persisted.approvalId],
     settled: settled?.[persisted.approvalId],
     local: localProposal,
   });
+
+  const runtimeChoices = useMemo(() => {
+    if (proposal.assignments && proposal.assignments.length > 0) return [];
+    const source =
+      availableRuntimes ??
+      (state.settings?.workers.runtimes ?? []).filter((r) => !r.unavailable).map((r) => r.name);
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const name of source) {
+      const trimmed = name.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        list.push(trimmed);
+      }
+    }
+    if (proposal.runtime && !seen.has(proposal.runtime)) {
+      list.unshift(proposal.runtime);
+    }
+    return list;
+  }, [availableRuntimes, state.settings?.workers.runtimes, proposal.assignments, proposal.runtime]);
+
+  useEffect(() => {
+    setSelectedRuntime(proposal.runtime);
+  }, [proposal.approvalId, proposal.runtime]);
 
   // Engage the 500ms settle guard whenever the card collapses out of the waiting state, including
   // when settled from another device over SSE.
@@ -300,6 +328,8 @@ export function TaskHandoffCard({
   const trimmedDraft = goalDraft.trim();
   const isGoalModified =
     editingGoal && trimmedDraft.length > 0 && trimmedDraft !== proposal.goal.trim();
+  const runtimeOverride = selectedRuntime !== proposal.runtime ? selectedRuntime : undefined;
+  const isCardModified = isGoalModified || Boolean(runtimeOverride);
   const sidePad = theme.space['4'] + theme.space['1'];
 
   const repositories = repoChoices(repoEdits, proposal.repositories ?? []);
@@ -313,10 +343,15 @@ export function TaskHandoffCard({
         answer: 'once',
         ...(trimmedDraft !== proposal.goal.trim() && { content: trimmedDraft }),
         ...(repositories && { repositories }),
+        ...(runtimeOverride && { runtime: runtimeOverride }),
       });
       return;
     }
-    void runDecision({ answer: 'once', ...(repositories && { repositories }) });
+    void runDecision({
+      answer: 'once',
+      ...(repositories && { repositories }),
+      ...(runtimeOverride && { runtime: runtimeOverride }),
+    });
   };
 
   return (
@@ -374,20 +409,82 @@ export function TaskHandoffCard({
                 style={[
                   styles.fieldLabel,
                   textStyle(theme, 'secondary', 'regular'),
-                  { color: theme.color['text.muted'] },
+                  {
+                    color: theme.color['text.muted'],
+                    paddingTop: runtimeChoices.length > 1 ? theme.space['1'] : 0,
+                  },
                 ]}
               >
                 {t('handoff.field.worker')}
               </Text>
-              <Text
-                style={[
-                  styles.fieldValue,
-                  textStyle(theme, 'secondary', 'regular'),
-                  { color: theme.color['text.primary'] },
-                ]}
-              >
-                {workerText}
-              </Text>
+              {runtimeChoices.length > 1 ? (
+                <View style={[styles.fieldValue, { gap: theme.space['1'] }]}>
+                  <View
+                    accessibilityLabel={t('handoff.runtimePickerAria')}
+                    style={[styles.wrapRow, { gap: theme.space['1'] }]}
+                  >
+                    {runtimeChoices.map((name) => {
+                      const active = selectedRuntime === name;
+                      return (
+                        <Pressable
+                          key={name}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: active, disabled: busy || offline }}
+                          disabled={busy || offline}
+                          onPress={() => {
+                            void Haptics.selectionAsync().catch(() => {});
+                            setSelectedRuntime(name);
+                          }}
+                          style={({ pressed }) => ({
+                            minHeight: 34,
+                            paddingHorizontal: theme.space['3'],
+                            paddingVertical: theme.space['1'],
+                            borderRadius: theme.radius.button,
+                            borderWidth: StyleSheet.hairlineWidth,
+                            borderColor: active ? theme.color.accent : theme.color.line,
+                            backgroundColor: active
+                              ? theme.color['accent.soft']
+                              : theme.color['surface.sunken'],
+                            justifyContent: 'center',
+                            opacity: pressed ? 0.75 : 1,
+                          })}
+                        >
+                          <Text
+                            style={[
+                              textStyle(theme, 'caption', active ? 'semibold' : 'medium'),
+                              {
+                                color: active ? theme.color.accent : theme.color['text.secondary'],
+                              },
+                            ]}
+                          >
+                            {name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  {selectedRuntime === proposal.runtime && (proposal.model || proposal.thinking) ? (
+                    <Text
+                      style={[
+                        textStyle(theme, 'caption', 'regular'),
+                        { color: theme.color['text.muted'] },
+                      ]}
+                    >
+                      {[proposal.model, proposal.thinking].filter(Boolean).join(' · ')}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : (
+                <Text
+                  style={[
+                    styles.fieldValue,
+                    textStyle(theme, 'secondary', 'regular'),
+                    { color: theme.color['text.primary'] },
+                  ]}
+                >
+                  {workerText}
+                </Text>
+              )}
             </View>
 
             <View style={[styles.detailRow, { columnGap: theme.space['3'] }]}>
@@ -827,7 +924,7 @@ export function TaskHandoffCard({
               disabled={busy || offline}
               onPress={handleStart}
             >
-              {t(isGoalModified ? 'handoff.startEdited' : 'handoff.start')}
+              {t(isCardModified ? 'handoff.startEdited' : 'handoff.start')}
             </Button>
             <Button
               variant="secondary"
@@ -948,6 +1045,7 @@ export function TaskHandoffList({
   tasks,
   resultCardTaskIds,
   anchoredTaskIds,
+  availableRuntimes,
   now,
   replying,
   offline,
@@ -960,6 +1058,7 @@ export function TaskHandoffList({
   tasks: readonly Task[];
   resultCardTaskIds?: ReadonlySet<string> | undefined;
   anchoredTaskIds?: ReadonlySet<string> | undefined;
+  availableRuntimes?: readonly string[] | undefined;
   now?: number | undefined;
   replying: boolean;
   offline: boolean;
@@ -985,6 +1084,7 @@ export function TaskHandoffList({
           tasks={tasks}
           resultCardTaskIds={resultCardTaskIds}
           anchoredTaskIds={anchoredTaskIds}
+          availableRuntimes={availableRuntimes}
           now={now}
           replying={replying}
           offline={offline}

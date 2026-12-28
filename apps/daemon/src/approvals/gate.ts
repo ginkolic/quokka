@@ -1183,7 +1183,13 @@ export class ApprovalGate {
     id: string,
     answer: ApprovalAnswer,
     contentOrOptions?:
-      string | { content?: string; feedback?: string; repositories?: TaskRepositoryChoice[] },
+      | string
+      | {
+          content?: string;
+          feedback?: string;
+          repositories?: TaskRepositoryChoice[];
+          runtime?: string;
+        },
   ): Approval {
     const content =
       typeof contentOrOptions === 'string' ? contentOrOptions : contentOrOptions?.content;
@@ -1191,6 +1197,8 @@ export class ApprovalGate {
       typeof contentOrOptions === 'string' ? undefined : contentOrOptions?.feedback;
     const chosenRepos =
       typeof contentOrOptions === 'string' ? undefined : contentOrOptions?.repositories;
+    const chosenRuntime =
+      typeof contentOrOptions === 'string' ? undefined : contentOrOptions?.runtime;
     const row = this.row(id);
     if (!row) throw new ApprovalError(404, t('approval.notFound'));
     if (row.state !== 'waiting') throw new ApprovalError(409, t('approval.settled'));
@@ -1198,7 +1206,7 @@ export class ApprovalGate {
     if (answer === 'revise') {
       if (!hasProposal || row.routine_id)
         throw new ApprovalError(400, t('taskProposal.reviseOnlyProposal'));
-      if (content !== undefined || chosenRepos !== undefined)
+      if (content !== undefined || chosenRepos !== undefined || chosenRuntime !== undefined)
         throw new ApprovalError(400, t('approval.notEditable'));
       const feedback = rawFeedback?.trim() ?? '';
       if (!feedback) throw new ApprovalError(400, t('taskProposal.feedbackEmpty'));
@@ -1227,6 +1235,7 @@ export class ApprovalGate {
       if (edited === baseline) edited = undefined;
     }
     if (chosenRepos !== undefined) this.chooseRepositories(id, answer, chosenRepos);
+    if (chosenRuntime !== undefined) this.chooseRuntime(id, answer, chosenRuntime);
     const closed = this.close(
       id,
       answer === 'deny' ? 'denied' : 'approved',
@@ -1235,6 +1244,27 @@ export class ApprovalGate {
       edited,
     )!;
     return this.toPublicApproval(closed);
+  }
+
+  /**
+   * The worker runtime the user picked on a single-agent task proposal card, for this task alone.
+   * When switching runtimes, clears any prior runtime-specific model/thinking override so the new
+   * runtime starts cleanly with its own defaults.
+   */
+  private chooseRuntime(id: string, answer: ApprovalAnswer, rawRuntime: string): void {
+    const proposal = this.proposal(id);
+    if (answer !== 'once' || !proposal) throw new ApprovalError(400, t('approval.notEditable'));
+    if (proposal.assignments && proposal.assignments.length > 0) {
+      throw new ApprovalError(400, t('handoff.runtimeFixedLineup'));
+    }
+    const picked = rawRuntime.trim();
+    if (!picked) throw new ApprovalError(400, t('approval.badAnswer'));
+    if (picked === proposal.runtime) return;
+    this.ledger.db
+      .prepare(
+        'UPDATE task_proposal SET runtime = ?, model = NULL, thinking = NULL WHERE approval_id = ?',
+      )
+      .run(picked, id);
   }
 
   /**
@@ -1271,7 +1301,12 @@ export class ApprovalGate {
   async decideAsync(
     id: string,
     answer: ApprovalAnswer,
-    options?: { content?: string; feedback?: string; repositories?: TaskRepositoryChoice[] },
+    options?: {
+      content?: string;
+      feedback?: string;
+      repositories?: TaskRepositoryChoice[];
+      runtime?: string;
+    },
   ): Promise<Approval> {
     const decided = this.decide(id, answer, options);
     const pending = this.settling.get(id);

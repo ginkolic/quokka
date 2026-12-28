@@ -15,6 +15,7 @@ import {
   composerPlaceholder,
   dayAndTime,
   dayKey,
+  deriveLiveTurnActivity,
   duration,
   ended,
   filterProcessSteps,
@@ -132,6 +133,7 @@ import {
 } from '../../src/components/task-lineup.tsx';
 import { MobileTaskNextCard } from '../../src/components/task-next-card.tsx';
 import {
+  MobileTaskLiveActivityStrip,
   MobileTaskSessionBlockItem,
   MobileTaskStepsInfoRow,
   MobileTaskTurnUserBubble,
@@ -2474,6 +2476,9 @@ export default function TaskDetailScreen() {
                                     turn: turn.num,
                                   })
                                 : undefined;
+                              const liveActivity = isInFlight
+                                ? deriveLiveTurnActivity(entry)
+                                : undefined;
                               const showLiveIndicator = Boolean(
                                 isInFlight &&
                                 livePhase &&
@@ -2579,6 +2584,17 @@ export default function TaskDetailScreen() {
                                       step={taskLine(task)}
                                       since={turnStartedAt}
                                       delayMs={liveDelayMs}
+                                    />
+                                  )}
+
+                                  {liveActivity && (
+                                    <MobileTaskLiveActivityStrip
+                                      activity={liveActivity}
+                                      onOpenAllSteps={
+                                        processSteps.length > 0
+                                          ? () => setDetailsOpen(true)
+                                          : undefined
+                                      }
                                     />
                                   )}
 

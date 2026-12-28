@@ -20,7 +20,7 @@ export const HANDOFF_FEEDBACK_MAX = 2000;
 export const HANDOFF_GOAL_MAX = 4000;
 
 export type HandoffDecisionPayload =
-  | { answer: 'once'; content?: string; repositories?: TaskRepositoryChoice[] }
+  | { answer: 'once'; content?: string; repositories?: TaskRepositoryChoice[]; runtime?: string }
   | { answer: 'deny' }
   | { answer: 'revise'; feedback: string };
 
@@ -270,6 +270,7 @@ export function submitProposalDecision(
     ...options,
     ...(decision.content !== undefined && { content: decision.content }),
     ...(decision.repositories && { repositories: decision.repositories }),
+    ...(decision.runtime !== undefined && { runtime: decision.runtime }),
   });
 }
 

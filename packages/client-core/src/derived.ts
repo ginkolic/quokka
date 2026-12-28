@@ -2128,6 +2128,108 @@ export function resultCardsTurn(task: Task, turns: readonly TaskSessionTurn[]): 
   return turns[open - 1]?.turn.num;
 }
 
+export interface LiveTurnActivityStep {
+  id: number;
+  title: string;
+  status: TaskStep['status'];
+  category: TaskStepCategory | undefined;
+  outsideWorkspace?: boolean;
+  outputTail?: string;
+}
+
+export interface LiveTurnActivity {
+  /** Latest non-empty thought excerpt for this in-flight turn. */
+  thought?: string;
+  /** Currently running tool step, if any. */
+  runningStep?: LiveTurnActivityStep;
+  /** Most recent tool steps (chronological, up to `recentLimit`). */
+  recentSteps: LiveTurnActivityStep[];
+  /** Total tool steps observed in this turn so far. */
+  totalSteps: number;
+  /** Completed (non-running) tool steps observed in this turn so far. */
+  completedSteps: number;
+  /** True when any tool step in this turn failed. */
+  hasFailure: boolean;
+}
+
+const LIVE_THOUGHT_MAX_CHARS = 600;
+const LIVE_OUTPUT_MAX_LINES = 6;
+const LIVE_OUTPUT_MAX_CHARS = 420;
+
+function trimLiveOutputTail(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const lines = trimmed.split(/\r?\n/);
+  let tail =
+    lines.length > LIVE_OUTPUT_MAX_LINES ? lines.slice(-LIVE_OUTPUT_MAX_LINES).join('\n') : trimmed;
+  if (tail.length > LIVE_OUTPUT_MAX_CHARS) {
+    tail = `…${tail.slice(-(LIVE_OUTPUT_MAX_CHARS - 1)).trimStart()}`;
+  } else if (lines.length > LIVE_OUTPUT_MAX_LINES) {
+    tail = `…\n${tail}`;
+  }
+  return tail;
+}
+
+/**
+ * Extract calm, bounded live observability data (latest thought excerpt, running step, recent tool
+ * steps, and trimmed command output tail) for an in-flight turn without altering the main stream
+ * prose selection (DESIGN 4). Returns undefined once a turn settles or when no live activity exists.
+ */
+export function deriveLiveTurnActivity(
+  entry: TaskSessionTurn,
+  options: { recentLimit?: number } = {},
+): LiveTurnActivity | undefined {
+  if (entry.isSettled || (!entry.isInFlight && !entry.isWaiting)) return undefined;
+  const recentLimit = options.recentLimit ?? 5;
+
+  let latestThought: string | undefined;
+  const allSteps: LiveTurnActivityStep[] = [];
+
+  for (const block of entry.blocks) {
+    if (block.kind === 'thought') {
+      const cleaned = block.text.trim();
+      if (cleaned) {
+        latestThought =
+          cleaned.length > LIVE_THOUGHT_MAX_CHARS
+            ? `${cleaned.slice(0, LIVE_THOUGHT_MAX_CHARS).trimEnd()}…`
+            : cleaned;
+      }
+      continue;
+    }
+    if (block.kind === 'tool-group') {
+      for (const step of block.steps) {
+        const rawOutput = block.liveOutputs?.[step.id] ?? step.detail;
+        const outputTail = trimLiveOutputTail(rawOutput);
+        allSteps.push({
+          id: step.id,
+          title: cleanStepTitle(step.title),
+          status: step.status,
+          category: inferTaskStepCategory(step),
+          ...(step.outsideWorkspace ? { outsideWorkspace: true } : {}),
+          ...(outputTail ? { outputTail } : {}),
+        });
+      }
+    }
+  }
+
+  if (!latestThought && allSteps.length === 0) return undefined;
+
+  const runningStep = allSteps.findLast((step) => step.status === 'running');
+  const recentSteps = allSteps.length > recentLimit ? allSteps.slice(-recentLimit) : allSteps;
+  const completedSteps = allSteps.filter((step) => step.status !== 'running').length;
+  const hasFailure = allSteps.some((step) => step.status === 'failed');
+
+  return {
+    ...(latestThought ? { thought: latestThought } : {}),
+    ...(runningStep ? { runningStep } : {}),
+    recentSteps,
+    totalSteps: allSteps.length,
+    completedSteps,
+    hasFailure,
+  };
+}
+
 /** Maximum number of recent tool steps shown inline while a task is active before folding earlier ones. */
 export const TASK_RECENT_STEPS_LIMIT = 3;
 

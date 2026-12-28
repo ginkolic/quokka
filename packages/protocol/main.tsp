@@ -780,6 +780,11 @@ model ApprovalDecision {
    * card; at least one must be changed.
    */
   repositories?: TaskRepositoryChoice[];
+  /**
+   * Only for `once` on a single-agent task proposal card: the worker runtime the user picked on
+   * the card, for this task alone. Must name a configured ready worker runtime.
+   */
+  runtime?: string;
 }
 
 /** One repository kept on a task proposal card, and whether this task may change it. */

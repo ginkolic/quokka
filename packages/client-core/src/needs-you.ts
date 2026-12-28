@@ -1200,6 +1200,7 @@ export type DecideResult =
 /** `content`: on an editable card answered once, the text as the person changed it. */
 /** `feedback`: on a task proposal card answered with `revise`, the user's requested changes. */
 /** `repositories`: on a task proposal card of several repositories, the ones the person kept. */
+/** `runtime`: on a single-agent task proposal card, the worker runtime the user picked inline. */
 export async function decideApproval(
   id: string,
   answer: ApprovalAnswer,
@@ -1207,6 +1208,7 @@ export async function decideApproval(
     content?: string;
     feedback?: string;
     repositories?: TaskRepositoryChoice[];
+    runtime?: string;
   } = {},
 ): Promise<DecideResult> {
   const fetchFn = options.fetch ?? globalThis.fetch;
@@ -1216,6 +1218,7 @@ export async function decideApproval(
       ...(options.content === undefined ? {} : { content: options.content }),
       ...(options.feedback === undefined ? {} : { feedback: options.feedback }),
       ...(options.repositories === undefined ? {} : { repositories: options.repositories }),
+      ...(options.runtime === undefined ? {} : { runtime: options.runtime }),
     };
     const response = await fetchFn(
       `${options.base ?? '/api'}/approvals/${encodeURIComponent(id)}/decision`,
@@ -1644,6 +1647,7 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
         content?: string;
         feedback?: string;
         repositories?: TaskRepositoryChoice[];
+        runtime?: string;
       },
     ) => decideApproval(id, answer, opts(o)),
     uploadAttachment: (

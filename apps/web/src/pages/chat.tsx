@@ -769,6 +769,7 @@ const Message = memo(function Message({
   approvals,
   settledApprovals,
   resultCardTaskIds,
+  availableRuntimes,
   replying = false,
   offline = false,
   settle,
@@ -798,6 +799,7 @@ const Message = memo(function Message({
   approvals?: Readonly<Record<string, Approval>> | undefined;
   settledApprovals?: Readonly<Record<string, Approval>> | undefined;
   resultCardTaskIds?: ReadonlySet<string> | undefined;
+  availableRuntimes?: readonly string[] | undefined;
   replying?: boolean;
   offline?: boolean;
   settle?: SettleGuard | undefined;
@@ -1085,6 +1087,7 @@ const Message = memo(function Message({
           settled={settledApprovals}
           tasks={tasks}
           resultCardTaskIds={resultCardTaskIds}
+          availableRuntimes={availableRuntimes}
           now={now}
           replying={replying}
           offline={offline}
@@ -1113,6 +1116,7 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
   approvals,
   settledApprovals,
   resultCardTaskIds,
+  availableRuntimes,
   tasks,
   taskLinkIds,
   now,
@@ -1136,6 +1140,7 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
   approvals?: Readonly<Record<string, Approval>> | undefined;
   settledApprovals?: Readonly<Record<string, Approval>> | undefined;
   resultCardTaskIds?: ReadonlySet<string> | undefined;
+  availableRuntimes?: readonly string[] | undefined;
   tasks: Task[];
   taskLinkIds?: string[] | undefined;
   now: number;
@@ -1326,6 +1331,7 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
           settled={settledApprovals}
           tasks={tasks}
           resultCardTaskIds={resultCardTaskIds}
+          availableRuntimes={availableRuntimes}
           now={now}
           replying={replying}
           offline={offline}
@@ -1713,11 +1719,21 @@ const LiveReplySection = memo(function LiveReplySection({
             </RichText>
           </div>
           {!offline && livePhase.hasRunningTool && (
-            <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
+            <ConversationLiveIndicator
+              phase={livePhase}
+              since={replyStartedAt}
+              activities={rawLiveActivities}
+            />
           )}
         </>
       ) : (
-        !offline && <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
+        !offline && (
+          <ConversationLiveIndicator
+            phase={livePhase}
+            since={replyStartedAt}
+            activities={rawLiveActivities}
+          />
+        )
       )}
       {offline && Boolean(liveDraft.text) && (
         <span className="text-secondary text-text-muted">{t('chat.live.offlineCut')}</span>
@@ -1792,6 +1808,13 @@ const Conversation = memo(
     const [stoppedAtId, setStoppedAtId] = useState<number | undefined>();
     const [previewSrc, setPreviewSrc] = useState<string | undefined>();
     const markdownMedia = useMemo(() => ({ onPreviewImage: setPreviewSrc }), []);
+    const availableRuntimes = useMemo(
+      () =>
+        (state.settings?.workers.runtimes ?? [])
+          .filter((worker) => !worker.unavailable)
+          .map((worker) => worker.name),
+      [state.settings?.workers.runtimes],
+    );
     const [outlineOpen, setOutlineOpen] = useState(false);
     const [scrolledFromTop, setScrolledFromTop] = useState(false);
     const [activeOutlineId, setActiveOutlineId] = useState('');
@@ -3427,6 +3450,7 @@ const Conversation = memo(
                                 resultCardTaskIds={
                                   needsApprovals ? taskCards.resultCardTaskIds : undefined
                                 }
+                                availableRuntimes={needsApprovals ? availableRuntimes : undefined}
                                 tasks={needsTasks ? state.tasks : EMPTY_TASKS}
                                 taskLinkIds={entryTaskLinkIds}
                                 now={needsTasks ? now : 0}
@@ -3488,6 +3512,7 @@ const Conversation = memo(
                               resultCardTaskIds={
                                 hasProposals ? taskCards.resultCardTaskIds : undefined
                               }
+                              availableRuntimes={hasProposals ? availableRuntimes : undefined}
                               replying={needsLiveFlags ? replying : false}
                               offline={needsLiveFlags ? offline : false}
                               settle={hasProposals ? settle : undefined}
@@ -3611,6 +3636,7 @@ const Conversation = memo(
                       tasks={state.tasks}
                       resultCardTaskIds={taskCards.resultCardTaskIds}
                       anchoredTaskIds={taskCards.cardAnchoredTaskIds}
+                      availableRuntimes={availableRuntimes}
                       now={now}
                       replying={replying}
                       offline={offline}

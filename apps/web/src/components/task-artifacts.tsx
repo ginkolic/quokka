@@ -5,8 +5,10 @@
 //   on desktop (zero modals) or pushes into an in-place sub-view inside the 420px side panel and
 //   on phones, keeping the live composer ready for `+ 提问` line citations.
 import {
+  buildSplitDiffRows,
   classifyTaskFilePreview,
   defaultDiffPreviewMode,
+  disambiguateFilePaths,
   isProseFile,
   parseDiffLines,
   previewableSourceFilePath,
@@ -16,7 +18,10 @@ import {
   taskFile,
   taskFileDownloadUrl,
   taskImageUrl,
+  tokenizeCodeLine,
+  type CodeTokenKind,
   type DiffFile,
+  type DiffLine,
   type ParsedDiff,
 } from '@quokka/client-core';
 import type {
@@ -119,6 +124,79 @@ function MdModeToggle({
   );
 }
 
+function DiffLayoutToggle({
+  layout,
+  onChange,
+}: {
+  layout: 'unified' | 'split';
+  onChange: (next: 'unified' | 'split') => void;
+}) {
+  return (
+    <SegmentedControl
+      surface="page"
+      aria-label={t('task.artifact.diffLayoutAria')}
+      value={layout}
+      onChange={onChange}
+      options={[
+        { value: 'unified', label: t('task.artifact.diffUnified') },
+        { value: 'split', label: t('task.artifact.diffSplit') },
+      ]}
+      className="shrink-0"
+    />
+  );
+}
+
+/** Semantic token mapping for code tokens (DESIGN 5: tokens only, AA legible in both themes). */
+function tokenClass(kind: CodeTokenKind, tone: 'context' | 'diff'): string | undefined {
+  if (tone === 'diff') {
+    if (kind === 'keyword') return 'font-semibold';
+    if (kind === 'comment') return 'italic opacity-75';
+    return undefined;
+  }
+  switch (kind) {
+    case 'keyword':
+      return 'font-medium text-accent';
+    case 'string':
+      return 'text-status-done';
+    case 'comment':
+      return 'italic text-text-muted';
+    case 'number':
+      return 'text-status-needs-you';
+    case 'type':
+      return 'font-medium text-text-primary';
+    default:
+      return undefined;
+  }
+}
+
+function HighlightedCodeLine({
+  text,
+  filePath,
+  tone,
+}: {
+  text: string;
+  filePath: string;
+  tone: 'context' | 'diff';
+}) {
+  const tokens = useMemo(() => tokenizeCodeLine(text, filePath), [text, filePath]);
+  if (tokens.length === 0) return <> </>;
+  if (tokens.length === 1 && tokens[0]!.kind === 'plain') return <>{tokens[0]!.text}</>;
+  return (
+    <>
+      {tokens.map((tok, idx) => {
+        const cls = tokenClass(tok.kind, tone);
+        return cls ? (
+          <span key={idx} className={cls}>
+            {tok.text}
+          </span>
+        ) : (
+          tok.text
+        );
+      })}
+    </>
+  );
+}
+
 function PatchBlock({
   path,
   lines,
@@ -134,6 +212,7 @@ function PatchBlock({
   return (
     <div
       tabIndex={0}
+      data-diff-layout="unified"
       className={
         'bg-surface-card py-2 font-mono text-caption ' +
         (wrapLines ? 'overflow-x-hidden' : 'overflow-x-auto')
@@ -151,6 +230,14 @@ function PatchBlock({
                 : line.kind === 'hunk'
                   ? 'bg-surface-sunken text-text-muted'
                   : 'text-text-primary';
+          const codeText =
+            line.kind === 'add' || line.kind === 'remove' || line.kind === 'context'
+              ? line.text.slice(1)
+              : line.text;
+          const prefix =
+            line.kind === 'add' || line.kind === 'remove' || line.kind === 'context'
+              ? line.text.slice(0, 1)
+              : '';
           return (
             <div
               key={i}
@@ -175,7 +262,18 @@ function PatchBlock({
                     : 'flex-1 whitespace-pre') + ' pr-2'
                 }
               >
-                {line.text || ' '}
+                {line.kind === 'hunk' ? (
+                  line.text || ' '
+                ) : (
+                  <>
+                    {prefix}
+                    <HighlightedCodeLine
+                      text={codeText}
+                      filePath={path}
+                      tone={line.kind === 'context' ? 'context' : 'diff'}
+                    />
+                  </>
+                )}
               </span>
               {canQuote && lineNum !== undefined && (
                 <button
@@ -196,6 +294,103 @@ function PatchBlock({
             </div>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+function SplitDiffCell({
+  side,
+  line,
+  path,
+  onQuoteLine,
+}: {
+  side: 'left' | 'right';
+  line: DiffLine | undefined;
+  path: string;
+  onQuoteLine?: ((quote: QuotedDiffLine) => void) | undefined;
+}) {
+  if (!line) {
+    return <div aria-hidden className="min-w-0 bg-surface-sunken/50 px-2.5 py-0.5" />;
+  }
+  const num = side === 'left' ? line.oldNum : line.newNum;
+  const canQuote = Boolean(onQuoteLine && num !== undefined);
+  const cellCls =
+    line.kind === 'add'
+      ? 'bg-diff-added/10 text-diff-added'
+      : line.kind === 'remove'
+        ? 'bg-diff-removed/10 text-diff-removed'
+        : 'text-text-primary';
+  const prefix = line.text.slice(0, 1);
+  const codeText = line.text.slice(1);
+  return (
+    <div className={`qk-diff-line group flex min-w-0 items-start px-2.5 py-0.5 ${cellCls}`}>
+      <span
+        aria-hidden
+        className="w-8 shrink-0 pr-2 text-right text-text-muted/70 tabular-nums select-none"
+      >
+        {num ?? ''}
+      </span>
+      <span className="min-w-0 flex-1 pr-1.5 whitespace-pre-wrap [overflow-wrap:anywhere]">
+        {prefix}
+        <HighlightedCodeLine
+          text={codeText}
+          filePath={path}
+          tone={line.kind === 'context' ? 'context' : 'diff'}
+        />
+      </span>
+      {canQuote && num !== undefined && (
+        <button
+          type="button"
+          aria-label={t('task.artifact.quoteLineAria', { path, line: num })}
+          onClick={() =>
+            onQuoteLine?.({
+              path,
+              line: num,
+              code: line.text.trim(),
+            })
+          }
+          className="qk-quote-btn shrink-0 cursor-pointer rounded-mark border border-line bg-surface-card px-1.5 font-sans text-caption font-medium text-accent transition-opacity hover:bg-accent-soft motion-reduce:transition-none"
+        >
+          {t('task.artifact.quoteLine')}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function SplitPatchBlock({
+  path,
+  lines,
+  onQuoteLine,
+}: {
+  path: string;
+  lines: string[];
+  onQuoteLine?: ((quote: QuotedDiffLine) => void) | undefined;
+}) {
+  const rows = useMemo(() => buildSplitDiffRows(parseDiffLines(lines)), [lines]);
+  return (
+    <div
+      tabIndex={0}
+      data-diff-layout="split"
+      className="overflow-x-auto bg-surface-card py-2 font-mono text-caption"
+    >
+      <div className="min-w-[600px]">
+        {rows.map((row, idx) =>
+          row.kind === 'hunk' ? (
+            <div
+              key={idx}
+              className="border-y border-line/60 bg-surface-sunken px-3 py-0.5 text-caption text-text-muted"
+            >
+              {row.text}
+            </div>
+          ) : (
+            <div key={idx} className="grid grid-cols-2 divide-x divide-line/70">
+              <SplitDiffCell side="left" line={row.left} path={path} onQuoteLine={onQuoteLine} />
+              <SplitDiffCell side="right" line={row.right} path={path} onQuoteLine={onQuoteLine} />
+            </div>
+          ),
+        )}
       </div>
     </div>
   );
@@ -286,6 +481,14 @@ export function TaskInlineArtifactCards({
 
   const sources = researchData?.sources ?? [];
   const sourcesWindow = useMemo(() => selectTaskSourcesWindow(sources.length), [sources.length]);
+  const diffFileLabels = useMemo(
+    () => disambiguateFilePaths((parsedDiff?.files ?? []).map((f) => f.path)),
+    [parsedDiff],
+  );
+  const outputFileLabels = useMemo(
+    () => disambiguateFilePaths(outputFiles.map((f) => f.path)),
+    [outputFiles],
+  );
 
   useEffect(() => {
     setSourcesExpanded(false);
@@ -477,7 +680,7 @@ export function TaskInlineArtifactCards({
               }
             >
               {parsedDiff.files.slice(0, DIFF_CHIPS_SHOWN).map((file, idx) => {
-                const { name } = splitFilePath(file.path);
+                const label = diffFileLabels[idx] ?? splitFilePath(file.path).name;
                 const activeFile = diffActive && activeWorkbench?.index === idx;
                 return (
                   <button
@@ -492,7 +695,7 @@ export function TaskInlineArtifactCards({
                         : 'bg-surface-card text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
                     }
                   >
-                    <span className="max-w-44 truncate">{name}</span>
+                    <span className="max-w-52 truncate">{label}</span>
                     <DiffCounts added={file.added} removed={file.removed} />
                   </button>
                 );
@@ -584,7 +787,9 @@ export function TaskInlineArtifactCards({
                     : 'bg-surface-card text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
                 }
               >
-                <span className="truncate">{splitFilePath(file.path).name}</span>
+                <span className="truncate">
+                  {outputFileLabels[idx] ?? splitFilePath(file.path).name}
+                </span>
               </button>
             ))}
             {outputFiles.length > DIFF_CHIPS_SHOWN && (
@@ -742,6 +947,8 @@ export function TaskArtifactWorkbench({
   toolSteps,
   liveStepOutputs,
   stepHeadings,
+  pendingApprovalsCount = 0,
+  onOpenPendingApproval,
   onSelectTab,
   onSelectIndex,
   onClose,
@@ -760,12 +967,16 @@ export function TaskArtifactWorkbench({
   toolSteps: readonly TaskStep[];
   liveStepOutputs?: Readonly<Record<number, string>> | undefined;
   stepHeadings?: ReadonlyMap<number, string> | undefined;
+  /** Number of pending approvals on this task, surfaced as an in-place cue when inspecting Diff on narrow screens. */
+  pendingApprovalsCount?: number | undefined;
+  onOpenPendingApproval?: (() => void) | undefined;
   onSelectTab: (tab: ArtifactTab) => void;
   onSelectIndex: (index: number) => void;
   onClose: () => void;
   onQuoteLine?: ((quote: QuotedDiffLine) => void) | undefined;
 }) {
   const [previewModes, setPreviewModes] = useState<Record<string, boolean>>({});
+  const [diffLayout, setDiffLayout] = useState<'unified' | 'split'>('unified');
   const [previewCache, setPreviewCache] = useState<Record<string, PreviewCacheEntry>>({});
   const requestedPreviewsRef = useRef<Set<string>>(new Set());
   const bodyScrollRef = useRef<HTMLDivElement>(null);
@@ -773,6 +984,11 @@ export function TaskArtifactWorkbench({
 
   const files = parsedDiff?.files ?? [];
   const sources = researchData?.sources ?? [];
+  const diffFileLabels = useMemo(() => disambiguateFilePaths(files.map((f) => f.path)), [files]);
+  const outputFileLabels = useMemo(
+    () => disambiguateFilePaths(outputFiles.map((f) => f.path)),
+    [outputFiles],
+  );
   const hasDiff = Boolean(
     diff && parsedDiff && (files.length > 0 || diff.stat.trim() || diff.patch.trim()),
   );
@@ -787,10 +1003,16 @@ export function TaskArtifactWorkbench({
     ? classifyTaskFilePreview(activeOutput.path) === 'image'
     : false;
 
+  // Reset mode preferences only when switching to a different task; keep user's view toggles sticky
+  // across turn/status transitions while refreshing stale cached file contents.
+  useEffect(() => {
+    setPreviewModes({});
+    setDiffLayout('unified');
+  }, [task.id]);
+
   useEffect(() => {
     requestedPreviewsRef.current = new Set();
     setPreviewCache({});
-    setPreviewModes({});
   }, [task.id, task.turnCount, task.status]);
 
   useEffect(() => {
@@ -926,14 +1148,24 @@ export function TaskArtifactWorkbench({
 
   const isInPlace = mode !== 'desktop-split';
   const showMdToggle = Boolean(activeFile && isMarkdownDiffFile(activeFile));
+  const showSplitToggle = Boolean(
+    mode === 'desktop-split' &&
+    workbench.tab === 'diff' &&
+    activeFile &&
+    activeFile.lines.length > 0 &&
+    !(showMdToggle && activeFilePreviewMode),
+  );
+  const useSplitView = showSplitToggle && diffLayout === 'split';
   const externalSourceUrl = activeSource ? safeSourceExternalUrl(activeSource.url) : undefined;
+  const activeFileParts = activeFile ? splitFilePath(activeFile.path) : undefined;
 
   return (
     <aside
       aria-label={t('task.artifact.workbenchLabel')}
       className={
         mode === 'desktop-split'
-          ? 'flex h-full min-h-0 w-[54%] max-w-[780px] min-w-88 shrink-0 flex-col overflow-hidden border-l border-line bg-surface-card'
+          ? 'flex h-full min-h-0 min-w-88 shrink-0 flex-col overflow-hidden border-l border-line bg-surface-card ' +
+            (useSplitView ? 'w-[58%] max-w-[920px]' : 'w-[54%] max-w-[780px]')
           : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-card'
       }
     >
@@ -1003,6 +1235,8 @@ export function TaskArtifactWorkbench({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {showSplitToggle && <DiffLayoutToggle layout={diffLayout} onChange={setDiffLayout} />}
+
           {showMdToggle && activeFile && (
             <MdModeToggle
               previewMode={activeFilePreviewMode}
@@ -1051,6 +1285,26 @@ export function TaskArtifactWorkbench({
         </div>
       </div>
 
+      {isInPlace && pendingApprovalsCount > 0 && onOpenPendingApproval && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-status-needs-you-soft px-3 py-1.5">
+          <span className="inline-flex min-w-0 items-center gap-2 text-caption font-medium text-text-primary">
+            <span aria-hidden className="size-2 shrink-0 rounded-full bg-status-needs-you" />
+            <span className="truncate">
+              {pendingApprovalsCount === 1
+                ? t('task.artifact.pendingBannerOne')
+                : t('task.artifact.pendingBanner', { count: pendingApprovalsCount })}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={onOpenPendingApproval}
+            className="inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-button bg-accent px-3 text-caption font-medium text-accent-on transition-opacity hover:opacity-90"
+          >
+            {t('task.artifact.pendingAction')}
+          </button>
+        </div>
+      )}
+
       {/* Horizontal File / Source Switcher Strip */}
       {workbench.tab === 'diff' && files.length > 0 && (
         <nav
@@ -1061,7 +1315,7 @@ export function TaskArtifactWorkbench({
           className="pa-no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-surface-page px-3 py-1.5"
         >
           {files.map((file, idx) => {
-            const { name } = splitFilePath(file.path);
+            const label = diffFileLabels[idx] ?? splitFilePath(file.path).name;
             const selected = idx === Math.min(workbench.index, files.length - 1);
             return (
               <button
@@ -1077,7 +1331,7 @@ export function TaskArtifactWorkbench({
                     : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
                 }
               >
-                <span className="max-w-44 truncate font-mono">{name}</span>
+                <span className="max-w-56 truncate font-mono">{label}</span>
                 <DiffCounts added={file.added} removed={file.removed} />
               </button>
             );
@@ -1109,7 +1363,9 @@ export function TaskArtifactWorkbench({
                     : 'text-text-secondary hover:bg-surface-sunken hover:text-text-primary')
                 }
               >
-                <span className="truncate">{splitFilePath(file.path).name}</span>
+                <span className="truncate">
+                  {outputFileLabels[idx] ?? splitFilePath(file.path).name}
+                </span>
               </button>
             );
           })}
@@ -1157,10 +1413,17 @@ export function TaskArtifactWorkbench({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-page/50 px-4 py-2">
               <div className="flex min-w-0 items-center gap-2">
                 <span
-                  className="min-w-0 font-mono text-caption font-medium break-all text-text-primary"
+                  className="min-w-0 font-mono text-caption break-all text-text-primary"
                   title={activeFile.path}
                 >
-                  {activeFile.path}
+                  {activeFileParts?.dir ? (
+                    <>
+                      <span className="text-text-muted">{activeFileParts.dir}</span>
+                      <span className="font-semibold">{activeFileParts.name}</span>
+                    </>
+                  ) : (
+                    <span className="font-semibold">{activeFile.path}</span>
+                  )}
                 </span>
                 {activeFile.status === 'added' && (
                   <span className="shrink-0 rounded-mark bg-diff-added/10 px-1.5 py-0.5 text-caption text-diff-added">
@@ -1205,12 +1468,20 @@ export function TaskArtifactWorkbench({
               </div>
             ) : activeFile.lines.length > 0 ? (
               <>
-                <PatchBlock
-                  path={activeFile.path}
-                  lines={activeFile.lines}
-                  wrapLines={isProseFile(activeFile.path)}
-                  onQuoteLine={onQuoteLine}
-                />
+                {useSplitView ? (
+                  <SplitPatchBlock
+                    path={activeFile.path}
+                    lines={activeFile.lines}
+                    onQuoteLine={onQuoteLine}
+                  />
+                ) : (
+                  <PatchBlock
+                    path={activeFile.path}
+                    lines={activeFile.lines}
+                    wrapLines={isProseFile(activeFile.path)}
+                    onQuoteLine={onQuoteLine}
+                  />
+                )}
                 {onQuoteLine && (
                   <p className="hidden border-t border-line bg-surface-page px-4 py-2 text-caption text-text-muted desktop:block">
                     {t('task.artifact.quoteLineHint')}

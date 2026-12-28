@@ -317,17 +317,20 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
         void readJson(req, DECISION_BODY)
           .then(
             async (body) => {
-              const { answer, content, feedback, repositories } = (body ?? {}) as {
+              const { answer, content, feedback, repositories, runtime } = (body ?? {}) as {
                 answer?: unknown;
                 content?: unknown;
                 feedback?: unknown;
                 repositories?: unknown;
+                runtime?: unknown;
               };
               if (!ANSWERS.includes(answer as ApprovalAnswer))
                 return problem(res, 400, t('approval.badAnswer'));
               if (content !== undefined && typeof content !== 'string')
                 return problem(res, 400, t('approval.badAnswer'));
               if (feedback !== undefined && typeof feedback !== 'string')
+                return problem(res, 400, t('approval.badAnswer'));
+              if (runtime !== undefined && (typeof runtime !== 'string' || !runtime.trim()))
                 return problem(res, 400, t('approval.badAnswer'));
               if (
                 repositories !== undefined &&
@@ -342,6 +345,13 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
                   ))
               )
                 return problem(res, 400, t('approval.badAnswer'));
+              const chosenRuntime = typeof runtime === 'string' ? runtime.trim() : undefined;
+              if (chosenRuntime !== undefined && tasks) {
+                const ready = tasks
+                  .runtimes()
+                  .some((item) => item.name === chosenRuntime && !item.unavailable);
+                if (!ready) return problem(res, 400, t('handoff.runtimeUnavailable'));
+              }
               if (answer === 'revise' && assistant?.isReplying())
                 return problem(res, 409, t('assistant.busy'));
               try {
@@ -351,6 +361,7 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
                   ...(repositories !== undefined
                     ? { repositories: repositories as TaskRepositoryChoice[] }
                     : {}),
+                  ...(chosenRuntime !== undefined ? { runtime: chosenRuntime } : {}),
                 });
                 json(res, decided);
               } catch (err) {

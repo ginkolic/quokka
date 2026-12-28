@@ -120,6 +120,14 @@ function anchorAriaLabel(
     return t('shell.hub.ariaOffline');
   }
   if (anchor.kind === 'needs-you') {
+    if (anchor.runningCount > 0 || anchor.replying) {
+      const summary =
+        anchor.workingTitle ??
+        (anchor.runningCount > 1
+          ? t('shell.hub.workingCount', { count: anchor.runningCount })
+          : t('shell.hub.replying'));
+      return t('shell.hub.ariaNeedsYouWorking', { summary, count: anchor.needsYouCount });
+    }
     return t('shell.hub.ariaNeedsYou', { count: anchor.needsYouCount });
   }
   if (anchor.kind === 'working') {
@@ -138,8 +146,9 @@ function splitHubData(state: NeedsYouState) {
   const items = state.items ?? [];
   const { active, ended: done } = groupTasks(state.tasks);
   const runningTasks = active.filter((task) => task.status !== 'waiting');
+  const waitingTasks = active.filter((task) => task.status === 'waiting');
   const recentEnded = [...done].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  return { items, runningTasks, recentEnded };
+  return { items, runningTasks, waitingTasks, recentEnded };
 }
 
 function itemLabel(item: NeedsYouItem, approvals: Record<string, Approval>): string {
@@ -337,7 +346,10 @@ function HubOverviewBody({
   onClose: () => void;
 }) {
   const { openTaskPanel, openReport } = useShell();
-  const { items, runningTasks, recentEnded } = useMemo(() => splitHubData(state), [state]);
+  const { items, runningTasks, waitingTasks, recentEnded } = useMemo(
+    () => splitHubData(state),
+    [state],
+  );
   const reports = useMemo(() => routineReports(state.routines), [state.routines]);
 
   const maxNeedsYou = compact ? 2 : 4;
@@ -353,8 +365,22 @@ function HubOverviewBody({
   const groupGithub = !compact && grouped.length > 2;
   const single = groupGithub ? items.filter((item) => !grouped.includes(item)) : items;
   const shownNeeds = single.slice(0, maxNeedsYou);
-  // The full hub lists every running task: there is no separate task list to fall back on.
-  const shownRunning = compact ? runningTasks.slice(0, 2) : runningTasks;
+  // Waiting tasks whose Needs you card sits below the top preview slice stay reachable in Active
+  // instead of vanishing from the hub (DESIGN 2).
+  const shownNeedsTaskIds = new Set<string>();
+  for (const item of shownNeeds) {
+    if (item.taskId && item.taskId !== 'assistant') shownNeedsTaskIds.add(item.taskId);
+    const approval = item.approvalId ? state.approvals[item.approvalId] : undefined;
+    if (approval?.taskId && approval.taskId !== 'assistant') {
+      shownNeedsTaskIds.add(approval.taskId);
+    }
+  }
+  const activeHubTasks = [
+    ...runningTasks,
+    ...waitingTasks.filter((task) => !shownNeedsTaskIds.has(task.id)),
+  ];
+  // The full hub lists every active task: there is no separate task list to fall back on.
+  const shownRunning = compact ? activeHubTasks.slice(0, 2) : activeHubTasks;
   // Every unread report has its row; read ones only fill up to the usual four.
   const unreadReports = reports.filter((r) => r.report.unread).length;
   const shownReports = reports.slice(
@@ -948,9 +974,12 @@ export function QuokkaTopBar({
   const isMacInset = titleBar === 'mac-inset';
   const frameless = Boolean(titleBar && titleBar !== 'native');
   const hasInlineTitle = Boolean(topBar?.title);
+  const needsYouWorking =
+    anchor.kind === 'needs-you' && (anchor.runningCount > 0 || anchor.replying);
+  const showWorkingVisual = anchor.kind === 'working' || needsYouWorking;
   const showRimActivity =
     anchor.kind === 'working' ||
-    ((anchor.kind === 'idle' || anchor.kind === 'new-report') && Boolean(anchor.anyWorking));
+    (anchor.kind !== 'offline' && anchor.kind !== 'signed-out' && Boolean(anchor.anyWorking));
   const workingSummary =
     anchor.workingTitle ??
     (anchor.runningCount > 1
@@ -959,11 +988,7 @@ export function QuokkaTopBar({
 
   const anchorContent = (
     <>
-      {anchor.kind === 'working' ? (
-        <QuokkaEatingMark size={24} />
-      ) : (
-        <BrandMark size={22} outlined />
-      )}
+      {showWorkingVisual ? <QuokkaEatingMark size={24} /> : <BrandMark size={22} outlined />}
       {anchor.kind === 'offline' ? (
         <span className="flex min-w-0 items-center gap-1.5 text-secondary font-medium text-status-needs-you">
           <WorkingRing size="xs" tone="needsYou" />
@@ -974,8 +999,13 @@ export function QuokkaTopBar({
           <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-status-failed" />
           <span className="truncate">{t('connection.signedOut')}</span>
         </span>
-      ) : anchor.kind === 'working' ? (
-        <span className="max-w-52 truncate text-secondary font-medium text-text-primary tablet:max-w-72">
+      ) : showWorkingVisual ? (
+        <span
+          className={
+            'truncate text-secondary font-medium text-text-primary ' +
+            (needsYouWorking ? 'max-w-40 tablet:max-w-60' : 'max-w-52 tablet:max-w-72')
+          }
+        >
           {workingSummary}
         </span>
       ) : anchor.kind === 'new-report' ? (
