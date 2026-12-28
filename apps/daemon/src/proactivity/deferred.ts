@@ -6,6 +6,7 @@ import type { ApprovalGate } from '../approvals/gate.ts';
 import type { NeedsYouActions } from '../needs-you/actions.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import type { PluginHost } from '../plugins/host.ts';
+import { normalizeWatchProbeInput } from '../routines/check-probe.ts';
 import { describeSchedule } from '../routines/schedule.ts';
 import { BRIEF_CONFIRM_ID } from '../routines/store.ts';
 import type { RoutineKind, RoutineSchedule } from '@quokka/protocol';
@@ -324,6 +325,7 @@ export function registerBuiltinDeferredHandlers(
       typeof args['expiresAt'] === 'number' && Number.isFinite(args['expiresAt'])
         ? args['expiresAt']
         : undefined;
+    const watchProbe = kind === 'check' ? normalizeWatchProbeInput(args['watchProbe']) : undefined;
     ledger.routines.create({
       title,
       kind,
@@ -332,6 +334,7 @@ export function registerBuiltinDeferredHandlers(
       ...(quietWhenOk ? { quietWhenOk: true } : {}),
       ...(kind === 'check' && stopCondition ? { stopCondition } : {}),
       ...(kind === 'check' && expiresAt !== undefined ? { expiresAt } : {}),
+      ...(watchProbe ? { watchProbe } : {}),
     });
     return { said: t('routine.notice.created', { title, when: describeSchedule(schedule) }) };
   });

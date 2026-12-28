@@ -50,6 +50,7 @@ import {
   type AssistantRuntime,
 } from './assistant/config.ts';
 import { RepoTasks } from './tasks/repo-tasks.ts';
+import { RoutineCheckPreGate } from './routines/check-probe.ts';
 import { ensureBrief, Scheduler } from './routines/scheduler.ts';
 import { RoutineControl } from './routines/control.ts';
 import { SettingsControl, workspaceDays } from './settings/control.ts';
@@ -77,6 +78,7 @@ export interface Daemon {
   readonly mcpGateway: QuokkaMcpGateway;
   readonly assistant: MainAssistant;
   readonly scheduler: Scheduler;
+  readonly routinePreGate: RoutineCheckPreGate;
   readonly dreamer: Dreamer;
   readonly watchdog: TaskWatchdog;
   readonly watchReconciler: TaskWatchReconciler;
@@ -483,9 +485,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     assistantRef = assistant;
     if (options.createBrief !== false) ensureBrief(ledger);
     let watchReconcilerRef: TaskWatchReconciler | undefined;
+    const routinePreGate = new RoutineCheckPreGate({ ledger, plugins });
     const scheduler = new Scheduler({
       ledger,
       runCheck: (routine, context) => assistant.runRoutine(routine, context),
+      preGate: routinePreGate,
       onRoutineRan: (routine, outcome, now) => {
         watchReconcilerRef?.onRoutineRan(routine, outcome, now);
       },
@@ -713,6 +717,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       mcpGateway,
       assistant,
       scheduler,
+      routinePreGate,
       dreamer,
       watchdog,
       watchReconciler,

@@ -3475,4 +3475,5 @@ export const zhCN = {
   'settings.approvals.postureWorkerNone': '未配置默认执行器',
   'settings.approvals.postureManageWorker': '调整执行器',
   'settings.approvals.postureFloorNote': '确认底线始终生效',
+  'routine.check.unchangedQuiet': '状态无变化，跳过本次检查',
 } as const;

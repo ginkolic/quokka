@@ -1548,9 +1548,9 @@ export function reportAbout(routine: Pick<Routine, 'id' | 'title'>, runId: strin
 export const isReminderItem = (item: NeedsYouItem): boolean =>
   item.source === 'routine' && item.kind === 'event' && item.url === '/assistant';
 
-/** Something Quokka was watching that changed and should not wait (PRODUCT 3.3). */
+/** Something Quokka was watching that changed urgently and should not wait (PRODUCT 3.2, 3.3). */
 export const isUrgentFindingItem = (item: NeedsYouItem): boolean =>
-  item.kind === 'event' && item.notify === true;
+  (item.kind === 'event' || item.kind === 'review') && item.notify === true;
 
 export type RoutineWithReport = Routine & { report: NonNullable<Routine['report']> };
 

@@ -10,8 +10,9 @@ import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
 import { redact } from '../shared/redact.ts';
 import { composeBrief } from './brief.ts';
+import type { RoutineCheckPreGate, RoutineObservedDelta } from './check-probe.ts';
 import { describeSchedule } from './schedule.ts';
-import { BRIEF_CONFIRM_ID, BRIEF_SEEDED_KEY } from './store.ts';
+import { BRIEF_CONFIRM_ID, BRIEF_SEEDED_KEY, urgentRoutineItemId } from './store.ts';
 
 export { BRIEF_CONFIRM_ID };
 
@@ -25,7 +26,9 @@ export type RoutineOutcome =
       error?: string;
       /** True when a quiet-when-OK check found nothing notable to alert the user about. */
       quiet?: boolean;
-      /** Compact state summary carried into the next run via `open_loop`. */
+      /** True when a quiet-when-OK check explicitly flagged an urgent finding that cannot wait. */
+      urgent?: boolean;
+      /** Compact state summary carried into the next run on `routine.last_state_summary`. */
       stateSummary?: string;
       /** Non-empty when the check's `stopCondition` was satisfied and it should settle & stop. */
       settledReason?: string;
@@ -37,12 +40,16 @@ export interface CheckRunContext {
   scheduledAt?: number;
   /** Wall-clock timestamp in ms when this run begins. */
   now: number;
+  /** Optional zero-token read-only probe snapshot or field-level diff from `RoutineCheckPreGate`. */
+  observed?: RoutineObservedDelta;
 }
 
 export interface SchedulerOptions {
   ledger: Ledger;
   /** Carries out a check; 'busy' when it cannot start now and should be tried again soon. */
   runCheck: (routine: Routine, context?: CheckRunContext) => Promise<RoutineOutcome>;
+  /** Optional zero-token read-only probe pre-gate for checks with `watchProbe`. */
+  preGate?: RoutineCheckPreGate;
   /** Optional hook invoked after a routine run finishes with `done` or `failed`. */
   onRoutineRan?: (routine: Routine, outcome: Exclude<RoutineOutcome, 'busy'>, now: number) => void;
   intervalMs?: number;
@@ -236,16 +243,36 @@ export class Scheduler {
     const startVersion = ledger.routines.mutationVersion(routine.id);
     ledger.routines.markRunning(routine.id, startedAt);
     let outcome: RoutineOutcome;
+    let commitSnapshot: ((commitNow?: number) => void) | undefined;
     try {
-      outcome =
-        routine.kind === 'check'
-          ? await this.options.runCheck(routine, {
-              ...(scheduledAt === undefined ? {} : { scheduledAt }),
+      if (routine.kind === 'check') {
+        const pre = this.options.preGate
+          ? await this.options.preGate.evaluate(routine, {
+              manual: scheduledAt === undefined,
               now,
             })
-          : routine.kind === 'brief'
+          : { kind: 'run' as const };
+        if (pre.kind === 'unchanged') {
+          outcome = {
+            status: 'done',
+            result: pre.summary,
+            content: pre.summary,
+            quiet: true,
+          };
+        } else {
+          commitSnapshot = pre.commitSnapshot;
+          outcome = await this.options.runCheck(routine, {
+            ...(scheduledAt === undefined ? {} : { scheduledAt }),
+            now,
+            ...(pre.observed ? { observed: pre.observed } : {}),
+          });
+        }
+      } else {
+        outcome =
+          routine.kind === 'brief'
             ? this.brief(routine, now)
             : this.remind(routine, scheduledAt, now);
+      }
     } catch (err) {
       console.error(err);
       const message = redact((err as Error).message);
@@ -278,19 +305,53 @@ export class Scheduler {
     } else {
       this.postponedSlots.delete(routine.id);
       const elapsed = Math.max(0, Date.now() - wallStart);
+      const finishedAt = startedAt + elapsed;
+      if (outcome.status === 'done') {
+        try {
+          commitSnapshot?.(finishedAt);
+        } catch (err) {
+          console.error(redact(err instanceof Error ? err.message : String(err)));
+        }
+      }
       const updated = ledger.routines.ran(
         routine.id,
         {
           ...outcome,
           startedAt,
         },
-        startedAt + elapsed,
+        finishedAt,
         { manual: scheduledAt === undefined },
       );
       ledger.routines.clearRunning(routine.id, false);
+      if (
+        updated &&
+        routine.kind === 'check' &&
+        outcome.status === 'done' &&
+        !outcome.quiet &&
+        outcome.urgent === true
+      ) {
+        const summary = (updated.report?.summary ?? outcome.result).trim().slice(0, 160);
+        const url = updated.lastRunId
+          ? `/routines/${routine.id}/runs/${updated.lastRunId}`
+          : '/routines';
+        ledger.needsYou.put(
+          {
+            id: urgentRoutineItemId(routine.id),
+            kind: 'event',
+            rank: 15,
+            title: routine.title,
+            why: summary,
+            createdAt: new Date(finishedAt).toISOString(),
+            source: 'routine',
+            url,
+            notify: true,
+          },
+          finishedAt,
+        );
+      }
       if (updated) {
         try {
-          this.options.onRoutineRan?.(updated, outcome, startedAt + elapsed);
+          this.options.onRoutineRan?.(updated, outcome, finishedAt);
         } catch (err) {
           console.error(redact(err instanceof Error ? err.message : String(err)));
         }

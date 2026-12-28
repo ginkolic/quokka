@@ -106,7 +106,7 @@ export class TaskWatchReconciler {
           reviewItemId: reviewItemId(task.id),
           updatedAt: nowIso,
         };
-        this.pullBackToPendingNext(task, closure, now);
+        this.pullBackToPendingNext(task, closure, now, { notify: true });
         continue;
       }
 
@@ -134,7 +134,9 @@ export class TaskWatchReconciler {
         reviewItemId: reviewItemId(task.id),
         updatedAt: nowIso,
       };
-      this.pullBackToPendingNext(task, closure, now);
+      this.pullBackToPendingNext(task, closure, now, {
+        notify: outcome.urgent === true,
+      });
     }
   }
 
@@ -235,7 +237,7 @@ export class TaskWatchReconciler {
           reviewItemId: reviewItemId(task.id),
           updatedAt: nowIso,
         };
-        this.pullBackToPendingNext(task, closure, now);
+        this.pullBackToPendingNext(task, closure, now, { notify: true });
         continue;
       }
 
@@ -265,7 +267,12 @@ export class TaskWatchReconciler {
     }
   }
 
-  private pullBackToPendingNext(task: TaskRecord, closure: TaskClosure, now: number): void {
+  private pullBackToPendingNext(
+    task: TaskRecord,
+    closure: TaskClosure,
+    now: number,
+    options: { notify?: boolean } = {},
+  ): void {
     const { ledger } = this.options;
     const primary = closure.nextActions.find((a) => a.primary) ?? closure.nextActions[0];
     ledger.atomic(() => {
@@ -289,6 +296,7 @@ export class TaskWatchReconciler {
           why: closure.headline,
           createdAt: closure.updatedAt,
           taskId: task.id,
+          ...(options.notify ? { notify: true } : {}),
           ...(primary ? { suggestion: primary.label } : {}),
           ...(task.repoName ? { repository: task.repoName } : {}),
         },

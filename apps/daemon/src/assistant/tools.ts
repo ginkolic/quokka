@@ -9,7 +9,7 @@ import { existsSync, statSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
-import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema';
+import { arr, bool, int, map, obj, opt, str, unknown } from '@earendil-works/pi-schema';
 import { StringEnum } from '@earendil-works/pi-ai';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { ChatActivity, ChatActivityTarget, TaskAssignment } from '@quokka/protocol';
@@ -19,6 +19,11 @@ import { formatReasonForAssistant } from '../approvals/reason.ts';
 import type { NeedsYouActions } from '../needs-you/actions.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import { pluginDeferredToolName } from '../proactivity/deferred.ts';
+import {
+  normalizeWatchProbeInput,
+  RoutineCheckPreGate,
+  type RoutineWatchProbe,
+} from '../routines/check-probe.ts';
 import {
   MAX_ACTIVE_FOLLOWUPS,
   MAX_FOLLOWUP_HORIZON_DAYS,
@@ -1034,6 +1039,26 @@ const startParams = obj({
 const itemParams = obj({
   itemId: str({ description: 'The Needs you item id, from list_needs_you.' }),
 });
+const watchProbeSchema = opt(
+  obj(
+    {
+      toolName: str({
+        description:
+          'Exact name of an enabled read-only plugin tool to poll before waking the model (for example "read_github_item" or "list_github_ci_runs").',
+      }),
+      plugin: opt(str({ description: 'Optional plugin id (for example "github").' })),
+      args: opt(
+        map(unknown(), {
+          description: 'Deterministic JSON arguments passed to the read-only probe tool.',
+        }),
+      ),
+    },
+    {
+      description:
+        'For change-triggered checks (typically with quietWhenOk: true) only: runs this read-only tool with zero LLM tokens first and skips the LLM call whenever the normalized output is unchanged. Omit for time-based or open-ended multi-source checks.',
+    },
+  ),
+);
 const routineParams = obj({
   title: str({ description: 'A short name, in the user’s language.' }),
   kind: StringEnum(['reminder', 'check'], {
@@ -1058,6 +1083,7 @@ const routineParams = obj({
         'For checks only: optional ISO 8601 expiration timestamp after which this check automatically stops.',
     }),
   ),
+  watchProbe: watchProbeSchema,
   at: opt(str({ description: 'Once, at this local date-time, ISO 8601 with offset.' })),
   daily: opt(str({ description: 'Every day at this local time, HH:MM.' })),
   weekdaysOnly: opt(bool({ description: 'With daily: Monday to Friday only.' })),
@@ -1088,6 +1114,7 @@ const scheduleFollowupParams = obj({
         'Optional hard expiration timestamp (ISO 8601 with offset, at most 7 days from now).',
     }),
   ),
+  watchProbe: watchProbeSchema,
 });
 const routineIdParams = obj({ id: str({ description: 'The routine id, from list_routines.' }) });
 /** A daily schedule from a tool call, checked by `parseSchedule`. */
@@ -2742,6 +2769,7 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
           quietWhenOk?: boolean;
           stopCondition?: string;
           expiresAt?: string;
+          watchProbe?: unknown;
           at?: string;
           daily?: string;
           weekdaysOnly?: boolean;
@@ -2770,6 +2798,13 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
           if (!Number.isFinite(parsedExp) || parsedExp <= Date.now())
             throw new Error(t('routine.inThePast'));
           expiresAtMs = parsedExp;
+        }
+        let watchProbe: RoutineWatchProbe | undefined;
+        if (p.kind === 'check' && p.watchProbe !== undefined) {
+          const normalizedProbe = normalizeWatchProbeInput(p.watchProbe);
+          if (!normalizedProbe) throw new Error(t('routine.badInput'));
+          await new RoutineCheckPreGate({ ledger, plugins }).assertReadOnly(normalizedProbe);
+          watchProbe = normalizedProbe;
         }
         const when = describeSchedule(schedule);
         const quietWhenOk = p.kind === 'check' && p.quietWhenOk === true;
@@ -2800,6 +2835,7 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
               ...(quietWhenOk ? { quietWhenOk: true } : {}),
               ...(stopCondition ? { stopCondition } : {}),
               ...(expiresAtMs === undefined ? {} : { expiresAt: expiresAtMs }),
+              ...(watchProbe ? { watchProbe } : {}),
             });
             return { said: t('routine.notice.created', { title, when }) };
           },
@@ -2814,6 +2850,7 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
               ...(quietWhenOk ? { quietWhenOk: true } : {}),
               ...(stopCondition ? { stopCondition } : {}),
               ...(expiresAtMs === undefined ? {} : { expiresAt: expiresAtMs }),
+              ...(watchProbe ? { watchProbe } : {}),
             },
           },
         );
@@ -2832,6 +2869,7 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
           at: string;
           stopCondition?: string;
           expiresAt?: string;
+          watchProbe?: unknown;
         };
         const now = Date.now();
         const title = cut(p.title, TITLE_MAX);
@@ -2858,6 +2896,13 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
             );
           }
           expiresAtMs = parsedExp;
+        }
+        let watchProbe: RoutineWatchProbe | undefined;
+        if (p.watchProbe !== undefined) {
+          const normalizedProbe = normalizeWatchProbeInput(p.watchProbe);
+          if (!normalizedProbe) throw new Error(t('proactivity.followup.badInput'));
+          await new RoutineCheckPreGate({ ledger, plugins }).assertReadOnly(normalizedProbe);
+          watchProbe = normalizedProbe;
         }
         ledger.routines.expireOverdue(now);
         if (ledger.routines.countActiveFollowups() >= MAX_ACTIVE_FOLLOWUPS) {
@@ -2887,6 +2932,7 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
               ...(stopCondition ? { stopCondition } : {}),
               expiresAt: expiresAtMs,
               isFollowup: true,
+              ...(watchProbe ? { watchProbe } : {}),
             });
             return { said: t('proactivity.followup.created', { title, when }) };
           },

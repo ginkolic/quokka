@@ -12,7 +12,15 @@ import type {
   RoutineSchedule,
 } from '@quokka/protocol';
 import type { Ledger } from '../platform/ledger.ts';
+import {
+  parseRoutineWatchProbe,
+  routineSnapshotUri,
+  type RoutineWatchProbe,
+} from './check-probe.ts';
 import { describeSchedule, nextRun } from './schedule.ts';
+
+/** Needs you id for an urgent finding raised by a quiet-when-OK check routine. */
+export const urgentRoutineItemId = (routineId: string): string => `routine:urgent:${routineId}`;
 
 /** Maximum persisted runs kept per routine before oldest runs are trimmed. */
 export const ROUTINE_RUN_MAX_PER_ROUTINE = 90;
@@ -62,6 +70,7 @@ interface Row {
   expires_at?: number | null;
   last_state_summary?: string | null;
   is_followup?: number;
+  watch_probe?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -176,6 +185,7 @@ export interface NewRoutine {
   stopCondition?: string;
   expiresAt?: number;
   isFollowup?: boolean;
+  watchProbe?: RoutineWatchProbe;
 }
 
 /** Hears each recorded run, after it is committed. */
@@ -259,11 +269,13 @@ export class RoutineStore {
     const id = randomUUID();
     return this.ledger.atomic(() => {
       const next = nextRun(input.schedule, now) ?? null;
+      const watchProbeJson =
+        input.kind === 'check' && input.watchProbe ? JSON.stringify(input.watchProbe) : null;
       this.ledger.db
         .prepare(
           `INSERT INTO routine (id, title, kind, schedule, text, enabled, quiet_when_ok, confirmed,
-             next_run_at, stop_condition, expires_at, is_followup, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             next_run_at, stop_condition, expires_at, is_followup, watch_probe, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -277,11 +289,21 @@ export class RoutineStore {
           input.kind === 'check' && input.stopCondition?.trim() ? input.stopCondition.trim() : null,
           input.kind === 'check' && input.expiresAt !== undefined ? input.expiresAt : null,
           input.kind === 'check' && input.isFollowup === true ? 1 : 0,
+          watchProbeJson,
           now,
           now,
         );
       return this.changed(id, now)!;
     });
+  }
+
+  /** Optional structured read-only probe stored on a check routine. */
+  getWatchProbe(id: string): RoutineWatchProbe | undefined {
+    const row = this.ledger.db
+      .prepare('SELECT kind, watch_probe FROM routine WHERE id = ?')
+      .get(id) as { kind: RoutineKind; watch_probe: string | null } | undefined;
+    if (!row || row.kind !== 'check') return undefined;
+    return parseRoutineWatchProbe(row.watch_probe);
   }
 
   /** Disable active check routines whose `expires_at` has passed. */
@@ -649,7 +671,10 @@ export class RoutineStore {
                AND (started_at < ? OR (started_at = ? AND seq <= ?))`,
           )
           .run(now, routineId, row.started_at, row.started_at, row.seq);
+        this.ledger.needsYou.remove(urgentRoutineItemId(routineId), now);
         this.changed(routineId, now);
+      } else {
+        this.ledger.needsYou.remove(urgentRoutineItemId(routineId), now);
       }
       return this.getRun(routineId, runId);
     });
@@ -744,8 +769,12 @@ export class RoutineStore {
       const existing = this.get(id);
       if (!existing) return false;
       this.ledger.db.prepare('DELETE FROM routine_run WHERE routine_id = ?').run(id);
+      this.ledger.db
+        .prepare('DELETE FROM observation_snapshot WHERE entity_uri = ?')
+        .run(routineSnapshotUri(id));
       const result = this.ledger.db.prepare('DELETE FROM routine WHERE id = ?').run(id);
       if (Number(result.changes) === 0) return false;
+      this.ledger.needsYou.remove(urgentRoutineItemId(id), now);
       if (existing.kind === 'brief') {
         this.ledger.setSetting(BRIEF_SEEDED_KEY, '1');
         this.ledger.needsYou.remove(BRIEF_CONFIRM_ID);
