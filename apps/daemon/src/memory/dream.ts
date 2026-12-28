@@ -15,6 +15,7 @@ import type { AssistantRuntime } from '../assistant/config.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import { redact } from '../shared/redact.ts';
 import { normalizePiUsage } from '../usage/store.ts';
+import { type CandidateFact, cleanFact, factId, FACTS_MAX, linesToFacts } from './facts.ts';
 import {
   ABSTRACT_MAX,
   OVERVIEW_MAX,
@@ -82,9 +83,9 @@ type ConsolidationOp =
   | {
       op: 'upsert_candidate';
       uri: string;
-      abstract: string;
-      overview: string;
-      sourceRefs: MemorySourceRef[];
+      abstract?: string;
+      facts: { id?: string; text?: string; sourceRefs: MemorySourceRef[] }[];
+      drop: string[];
     }
   | {
       op: 'upsert_active';
@@ -97,6 +98,8 @@ type ConsolidationOp =
   | {
       op: 'promote';
       uri: string;
+      /** The facts the user confirmed; all of the candidate's when left out. */
+      factIds?: string[];
     }
   | {
       op: 'supersede';
@@ -122,9 +125,9 @@ export const DREAM_PROMPT = [
   '{',
   '  "summary": "<one concise Chinese sentence describing what was consolidated, no exclamation marks>",',
   '  "ops": [',
-  '    {"op": "upsert_candidate", "uri": "user/profile | repos/owner/name | repos/local/alias | projects/slug | topics/slug", "abstract": "<=100 chars", "overview": "<=1800 chars", "sourceRefs": [{"kind": "chat|task|approval", "id": "..."}]},',
+  '    {"op": "upsert_candidate", "uri": "user/profile | repos/owner/name | repos/local/alias | projects/slug | topics/slug", "abstract": "<=100 chars", "facts": [{"text": "<one new fact, <=200 chars>", "sourceRefs": [{"kind": "chat|task|approval", "id": "..."}]}, {"id": "<id of an existing fact seen again>", "sourceRefs": [...]}], "drop": ["<id of an existing fact that proved wrong>"]},',
   '    {"op": "upsert_active", "uri": "...", "abstract": "...", "overview": "...", "origin": "explicit|task|approval", "sourceRefs": [...]},',
-  '    {"op": "promote", "uri": "..."},',
+  '    {"op": "promote", "uri": "...", "factIds": ["..."]},',
   '    {"op": "supersede", "uri": "...", "abstract": "...", "overview": "...", "sourceRefs": [...]},',
   '    {"op": "archive", "uri": "...", "reason": "..."}',
   '  ]',
@@ -165,20 +168,24 @@ export const DREAM_PROMPT = [
   'Operations & merge rules:',
   '- Default to restraint (high precision over recall). If nothing durable should change, return',
   '  {"summary": "没有需要更新的长期记忆", "ops": []}.',
-  '- Emit at most ONE op per URI. Because each URI holds a single document, `upsert_active`,',
-  '  `supersede`, and `upsert_candidate` REPLACE that node’s full `abstract` and `overview`: always',
-  '  merge still-valid facts from <existing-memory> with new facts so earlier memory is never lost.',
+  '- Emit at most ONE op per URI. Because each URI holds a single document, `upsert_active` and',
+  '  `supersede` REPLACE that node’s full `abstract` and `overview`: always merge still-valid facts',
+  '  from its [active] entry with the new facts so earlier memory is never lost. Never copy the facts',
+  '  of a [candidate] into them unless the user has now confirmed those facts.',
   '- `upsert_active`: use ONLY when the user explicitly stated a durable preference/rule (`origin`:',
   '  `"explicit"`), confirmed a concrete repo/workflow convention in a task (`"task"`), or stated a',
   '  reusable rule via an approval denial/edit (`"approval"`).',
   '- `supersede`: use when a new durable fact contradicts an existing active node at the same URI',
   '  (keep any other still-valid facts at that URI).',
-  '- `upsert_candidate`: use for tentative cross-turn observations or to reinforce an existing',
-  '  candidate with new signals and `sourceRefs` (the engine auto-promotes candidates once reinforced',
-  '  across multiple days). When proposing a candidate addition to a URI that already has an active',
-  '  node, include the still-valid active facts so later promotion never drops them.',
-  '- `promote`: use ONLY when the user explicitly confirms an existing candidate and its text needs',
-  '  no edits (if wording/facts also change, use `upsert_active` instead).',
+  '- `upsert_candidate`: use for tentative cross-turn observations. Send only what is new: one entry',
+  '  of `facts` per separate statement, each with the `sourceRefs` that show that very statement.',
+  '  When a new signal shows an existing candidate fact again, send its `id` with the new',
+  '  `sourceRefs` instead of rewording it; a different statement is never evidence for it. Facts you',
+  '  leave out stay as they are. The engine counts evidence per fact and adds a fact to the active',
+  '  entry once it recurs across several days, so never repeat active facts here, and never propose',
+  '  one that contradicts an active fact.',
+  '- `promote`: use ONLY when the user explicitly confirms existing candidate facts, named in',
+  '  `factIds`, and their text needs no edits (if it does, use `upsert_active` instead).',
   '- `archive`: use when an existing memory is obsolete, explicitly forgotten by the user, or violates',
   '  the "What NEVER to store" rules above (e.g. a previously saved scheduled routine).',
   '- When the user asked to forget something, never write down what it was, in `summary` or',
@@ -226,6 +233,35 @@ function parseSourceRefs(raw: unknown): MemorySourceRef[] {
   return out.slice(0, 12);
 }
 
+const parseIds = (raw: unknown): string[] =>
+  Array.isArray(raw)
+    ? raw.filter((id): id is string => typeof id === 'string' && /^[0-9a-f]{8}$/.test(id))
+    : [];
+
+/** The facts of a candidate op. A document instead of a list is read as one fact per line. */
+function parseCandidateFacts(o: Record<string, unknown>) {
+  const facts: { id?: string; text?: string; sourceRefs: MemorySourceRef[] }[] = [];
+  if (Array.isArray(o['facts'])) {
+    for (const raw of o['facts'].slice(0, FACTS_MAX)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const { id, text, sourceRefs } = raw as Record<string, unknown>;
+      const [known] = parseIds([id]);
+      const clean = typeof text === 'string' ? cleanFact(text) : '';
+      if (!known && !clean) continue;
+      facts.push({
+        ...(known ? { id: known } : {}),
+        ...(clean ? { text: clean } : {}),
+        sourceRefs: parseSourceRefs(sourceRefs),
+      });
+    }
+  } else if (typeof o['overview'] === 'string') {
+    const sourceRefs = parseSourceRefs(o['sourceRefs']);
+    for (const text of linesToFacts(o['overview']).slice(0, FACTS_MAX))
+      facts.push({ text, sourceRefs });
+  }
+  return facts;
+}
+
 /** Parse and validate the consolidation JSON emitted by the model. Invalid ops are dropped safely. */
 export function parseDreamPlan(rawText: string): DreamPlan | undefined {
   const start = rawText.indexOf('{');
@@ -253,7 +289,14 @@ export function parseDreamPlan(rawText: string): DreamPlan | undefined {
     if (!uriParsed) continue;
 
     if (opName === 'promote') {
-      ops.push({ op: 'promote', uri: uriParsed.uri });
+      const factIds = parseIds(o['factIds']);
+      // Ids that are all malformed must not turn into "everything".
+      if (Array.isArray(o['factIds']) && o['factIds'].length > 0 && factIds.length === 0) continue;
+      ops.push({
+        op: 'promote',
+        uri: uriParsed.uri,
+        ...(factIds.length > 0 ? { factIds } : {}),
+      });
       continue;
     }
     if (opName === 'archive') {
@@ -261,7 +304,24 @@ export function parseDreamPlan(rawText: string): DreamPlan | undefined {
       ops.push({ op: 'archive', uri: uriParsed.uri, ...(reason ? { reason } : {}) });
       continue;
     }
-    if (opName === 'upsert_candidate' || opName === 'upsert_active' || opName === 'supersede') {
+    if (opName === 'upsert_candidate') {
+      const facts = parseCandidateFacts(o);
+      const drop = parseIds(o['drop']);
+      if (facts.length === 0 && drop.length === 0) continue;
+      const abstract =
+        typeof o['abstract'] === 'string'
+          ? o['abstract'].replace(/\s+/g, ' ').trim().slice(0, ABSTRACT_MAX)
+          : '';
+      ops.push({
+        op: 'upsert_candidate',
+        uri: uriParsed.uri,
+        ...(abstract ? { abstract } : {}),
+        facts,
+        drop,
+      });
+      continue;
+    }
+    if (opName === 'upsert_active' || opName === 'supersede') {
       const abstract =
         typeof o['abstract'] === 'string'
           ? o['abstract'].replace(/\s+/g, ' ').trim().slice(0, ABSTRACT_MAX)
@@ -270,9 +330,7 @@ export function parseDreamPlan(rawText: string): DreamPlan | undefined {
         typeof o['overview'] === 'string' ? o['overview'].trim().slice(0, OVERVIEW_MAX) : '';
       if (!abstract || !overview) continue;
       const sourceRefs = parseSourceRefs(o['sourceRefs']);
-      if (opName === 'upsert_candidate') {
-        ops.push({ op: 'upsert_candidate', uri: uriParsed.uri, abstract, overview, sourceRefs });
-      } else if (opName === 'supersede') {
+      if (opName === 'supersede') {
         ops.push({ op: 'supersede', uri: uriParsed.uri, abstract, overview, sourceRefs });
       } else {
         const rawOrigin = o['origin'];
@@ -353,6 +411,7 @@ export function formatExistingMemoryForDream(
   existingNodes: readonly MemoryNode[],
   signalText: string,
   maxChars = EXISTING_MEMORY_MAX_CHARS,
+  factsOf: (node: MemoryNode) => readonly CandidateFact[] = () => [],
 ): string {
   if (existingNodes.length === 0) return '(none)';
   const signalLower = signalText.toLowerCase();
@@ -366,8 +425,17 @@ export function formatExistingMemoryForDream(
     return lastSegment.length >= 3 && signalLower.includes(lastSegment);
   };
 
+  const content = (n: MemoryNode) => {
+    const facts = n.status === 'candidate' ? factsOf(n) : [];
+    if (facts.length === 0) return `overview: ${n.overview}`;
+    const lines = facts.map(
+      (fact) =>
+        `    - id=${factId(fact.text)} evidence=${fact.evidence} firstSeen=${isoDate(fact.firstSeenAt)} lastSeen=${isoDate(fact.lastSeenAt)}: ${fact.text}`,
+    );
+    return ['facts:', ...lines].join('\n');
+  };
   const fullLine = (n: MemoryNode) =>
-    `- [${n.status}] ${n.uri} (evidence=${n.evidenceCount}, firstSeen=${n.firstSeenAt.slice(0, 10)}, lastSeen=${n.lastSeenAt.slice(0, 10)})\n  abstract: ${n.abstract}\n  overview: ${n.overview}`;
+    `- [${n.status}] ${n.uri} (evidence=${n.evidenceCount}, firstSeen=${n.firstSeenAt.slice(0, 10)}, lastSeen=${n.lastSeenAt.slice(0, 10)})\n  abstract: ${n.abstract}\n  ${content(n)}`;
   const compactLine = (n: MemoryNode) =>
     `- [${n.status}] ${n.uri} (evidence=${n.evidenceCount}, lastSeen=${n.lastSeenAt.slice(0, 10)}; abstract-only to fit budget): ${n.abstract}`;
 
@@ -804,6 +872,7 @@ export class Dreamer {
       existingNodes,
       gathered.text,
       EXISTING_MEMORY_MAX_CHARS,
+      (node) => ledger.memory.candidateFacts(node.id),
     );
 
     const userPrompt = [
@@ -891,27 +960,24 @@ export class Dreamer {
         const applied: Record<string, unknown>[] = [];
         for (const op of plan.ops) {
           if (op.op === 'upsert_candidate') {
-            const { node } = ledger.memory.upsert({
+            const node = ledger.memory.observe({
               uri: op.uri,
-              abstract: op.abstract,
-              overview: op.overview,
-              status: 'candidate',
-              origin: 'dream',
-              sourceRefs: filterValidRefs(op.sourceRefs),
+              ...(op.abstract ? { abstract: op.abstract } : {}),
+              // A fact nothing in these signals shows is the model's own, not an observation.
+              facts: op.facts.flatMap((fact) => {
+                const sourceRefs = filterValidRefs(fact.sourceRefs);
+                return sourceRefs.length > 0 ? [{ ...fact, sourceRefs }] : [];
+              }),
+              drop: op.drop,
               now: finishMs,
             });
+            if (!node) continue;
             applied.push({ op: 'upsert_candidate', uri: node.uri, id: node.id });
-            // Auto-promote candidate once it has recurring evidence (>= 2) across >= promoteSpanMs.
-            const firstSeenMs = Date.parse(node.firstSeenAt);
-            if (
-              node.status === 'candidate' &&
-              node.evidenceCount >= 2 &&
-              Number.isFinite(firstSeenMs) &&
-              finishMs - firstSeenMs >= promoteSpanMs
-            ) {
-              const promoted = ledger.memory.promote(node.id, finishMs);
-              applied.push({ op: 'auto_promote', uri: promoted.uri, id: promoted.id });
-            }
+            // Only the facts that recurred on their own, across at least promoteSpanMs, go active.
+            const proven = ledger.memory.provenFacts(node.id, promoteSpanMs);
+            const promoted =
+              proven.length > 0 ? ledger.memory.promoteFacts(node.id, proven, finishMs) : undefined;
+            if (promoted) applied.push({ op: 'auto_promote', uri: promoted.uri, id: promoted.id });
           } else if (op.op === 'upsert_active') {
             const { node, changed } = ledger.memory.upsert({
               uri: op.uri,
@@ -937,8 +1003,8 @@ export class Dreamer {
           } else if (op.op === 'promote') {
             const candidate = ledger.memory.candidateByUri(op.uri);
             if (candidate) {
-              const promoted = ledger.memory.promote(candidate.id, finishMs);
-              applied.push({ op: 'promote', uri: promoted.uri, id: promoted.id });
+              const promoted = ledger.memory.promoteFacts(candidate.id, op.factIds, finishMs);
+              if (promoted) applied.push({ op: 'promote', uri: promoted.uri, id: promoted.id });
             }
           } else if (op.op === 'archive') {
             const count = ledger.memory.archiveByUri(op.uri, finishMs);

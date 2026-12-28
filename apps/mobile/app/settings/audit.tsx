@@ -90,6 +90,7 @@ function decisionLabel(entry: AuditEntry): string {
   if (entry.decidedBy === 'user') return t('settings.audit.byUser');
   if (entry.decidedBy === 'grant') return t('settings.audit.byGrant');
   if (entry.decidedBy === 'approval-model') return t('settings.audit.byModel');
+  if (entry.decidedBy === 'request') return t('settings.audit.byRequest');
   return t('settings.audit.byMode');
 }
 

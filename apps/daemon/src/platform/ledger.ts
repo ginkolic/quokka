@@ -42,7 +42,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 58;
+export const LEDGER_SCHEMA = 59;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1509,6 +1509,28 @@ const MIGRATIONS: Record<number, MigrationStep> = {
     `);
   },
   57: (db) => {
+    // An urgent finding sends a system notification; other events wait to be seen.
+    addColumnIfMissing(db, 'needs_you', 'notify', 'INTEGER');
+    // A candidate's separate observations, each with its own evidence (JSON, memory/facts.ts).
+    addColumnIfMissing(db, 'memory_node', 'facts', 'TEXT');
+    // The user asked for this entry or edited it, so it is never archived for age.
+    addColumnIfMissing(db, 'memory_node', 'user_saved', 'INTEGER NOT NULL DEFAULT 0');
+    addColumnIfMissing(db, 'memory_node', 'last_used_at', 'INTEGER');
+    db.exec(`
+      -- Tidying used to replace the origin of an entry the user had saved, so older versions count.
+      UPDATE memory_node SET user_saved = 1
+      WHERE uri IN (SELECT uri FROM memory_node WHERE origin = 'explicit' AND status != 'candidate')
+        AND status != 'candidate';
+
+      -- The built-in policy never let a high-severity change through before the first feedback.
+      -- Only the built-in one is corrected: one the user accepted or that was tuned stays as it is.
+      UPDATE proactive_spec
+      SET spec_json = json_set(spec_json, '$.interruptUtilityThreshold', 0.15)
+      WHERE proposed_by = 'default'
+        AND json_extract(spec_json, '$.interruptUtilityThreshold') = 0.2;
+    `);
+  },
+  58: (db) => {
     // Move stateful routine check fields directly onto `routine` so checks and follow-ups no
     // longer depend on the removed `open_loop` mirror table.
     addColumnIfMissing(db, 'routine', 'stop_condition', 'TEXT');
@@ -1571,7 +1593,7 @@ const MIGRATIONS: Record<number, MigrationStep> = {
       }
     }
   },
-  58: (db) => {
+  59: (db) => {
     // Optional async synthesis wakeup mode on tasks (`'synthesize'` wakes the main assistant via
     // EventInbox once the task settles; null / `'silent'` keeps Conversation quiet).
     addColumnIfMissing(db, 'task', 'report_back', 'TEXT');
@@ -1756,9 +1778,9 @@ export class Ledger {
 }
 
 export type AuditDecision = ProtocolAuditDecision;
-/** timeout: nobody answered in time; gate: raised a proposal/confirmation card. */
+/** request: the user asked for exactly this in the message being answered; timeout: nobody answered in time; gate: raised a proposal/confirmation card. */
 export type AuditDecider =
-  'user' | 'approval-model' | 'grant' | 'mode' | 'rule' | 'timeout' | 'gate';
+  'user' | 'approval-model' | 'grant' | 'mode' | 'request' | 'rule' | 'timeout' | 'gate';
 
 export interface AuditEntry {
   taskId?: string;

@@ -28,6 +28,7 @@ import {
   gatherFirstPartySignals,
 } from '../src/memory/dream.ts';
 import { parseMemoryUri, WORKER_MEMORY_MAX_TOKENS } from '../src/memory/store.ts';
+import { factId } from '../src/memory/facts.ts';
 import { Ledger } from '../src/platform/ledger.ts';
 import { parseRemoteRepoName } from '../src/tasks/workspace.ts';
 import { tempDir } from './helpers.ts';
@@ -477,6 +478,10 @@ test('Dreamer runs 4-phase consolidation, auto-promotes candidates across 2 days
   assert.ok(run1 && run1.status === 'done');
   assert.equal(ledger.memory.activeByUri('repos/acme/web')?.abstract, '合并 PR 使用 squash');
   assert.equal(ledger.memory.candidateByUri('topics/rust-cli')?.status, 'candidate');
+  const [firstFact] = ledger.memory.candidateFacts(
+    ledger.memory.candidateByUri('topics/rust-cli')!.id,
+  );
+  const seenFact = factId(firstFact!.text);
   // Candidate must NOT appear in frozen L0 Memory Index yet.
   const index1 = ledger.memory.frozenIndex({ nowMs: clock });
   assert.match(index1, /repos\/acme\/web/);
@@ -529,8 +534,13 @@ test('Dreamer runs 4-phase consolidation, auto-promotes candidates across 2 days
               op: 'upsert_candidate',
               uri: 'topics/rust-cli',
               abstract: 'Rust CLI 重构计划启动',
-              overview: '2026-11-23：用户确认下周正式开始 Rust CLI 重构。',
-              sourceRefs: [{ kind: 'chat', id: String(msg4.id) }],
+              facts: [
+                { id: seenFact, sourceRefs: [{ kind: 'chat', id: String(msg4.id) }] },
+                {
+                  text: '计划下周正式开始 Rust CLI 重构',
+                  sourceRefs: [{ kind: 'chat', id: String(msg4.id) }],
+                },
+              ],
             },
           ],
         }),
@@ -541,12 +551,21 @@ test('Dreamer runs 4-phase consolidation, auto-promotes candidates across 2 days
   const run2 = await dreamer.tick();
   assert.ok(run2 && run2.status === 'done');
   assert.equal(ledger.memory.activeByUri('repos/acme/web')?.abstract, '合并 PR 改用 rebase');
-  // Candidate was reinforced across >= 2 days -> auto-promoted to active and now in L0 index!
+  // Only the fact seen again across >= 2 days goes active; the new one stays a candidate.
   const promoted = ledger.memory.activeByUri('topics/rust-cli');
-  assert.ok(promoted && promoted.status === 'active');
+  assert.equal(promoted?.overview, '2026-11-20：提到在关注 Rust CLI 重构方向。');
+  assert.equal(promoted?.evidenceCount, 2);
+  assert.deepEqual(
+    promoted?.sourceRefs.map((ref) => ref.id),
+    [String(msg2.id), String(msg4.id)],
+  );
+  assert.equal(
+    ledger.memory.candidateByUri('topics/rust-cli')?.overview,
+    '计划下周正式开始 Rust CLI 重构',
+  );
   const index2 = ledger.memory.frozenIndex({ nowMs: clock });
   assert.match(index2, /repos\/acme\/web: 合并 PR 改用 rebase/);
-  assert.match(index2, /topics\/rust-cli: Rust CLI 重构计划启动/);
+  assert.match(index2, /topics\/rust-cli: 2026-11-20：提到在关注 Rust CLI 重构方向。/);
 });
 
 test('end-to-end: save_memory blocks prompt injection in Auto mode, preserves frozen Prompt Cache, injects worker L1 memory & contextTaskIds, and exposes /api/memory*', async (t) => {
@@ -777,7 +796,8 @@ test('DREAM_PROMPT excludes scheduled routines, assistant-only echoes, and specu
   assert.match(DREAM_PROMPT, /list_routines/);
   assert.doesNotMatch(DREAM_PROMPT, /recurring rule\/routine/i);
   assert.match(DREAM_PROMPT, /appear ONLY in `assistant` replies/);
-  assert.match(DREAM_PROMPT, /merge still-valid facts from <existing-memory>/);
+  assert.match(DREAM_PROMPT, /always merge still-valid facts/);
+  assert.match(DREAM_PROMPT, /counts evidence per fact/);
   assert.match(DREAM_PROMPT, /Speculative inferences/);
 });
 
@@ -932,7 +952,7 @@ test('save_memory and forget_memory forbid standing grants, record visible trigg
     fauxAssistantMessage([fauxText('已弹出审批卡。')]),
   ]);
 
-  const sent = await running.assistant.send('以后回复尽量用简洁中文，帮我记住');
+  const sent = await running.assistant.send('以后回复尽量用简洁中文');
   await running.assistant.whenIdle();
   const saveCard = running.gate.list().find((a) => a.where === 'user/profile');
   assert.ok(saveCard, 'save_memory should raise an approval card');

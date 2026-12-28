@@ -1569,7 +1569,7 @@ export interface components {
          * @description Machine-readable reason code explaining why the approval gate asked the user or auto-allowed an action (#183).
          * @enum {string}
          */
-        ApprovalReasonCode: "blocked_by_rule" | "auto_allowed_workspace" | "auto_allowed_read_only" | "auto_allowed_grant" | "auto_allowed_full_access" | "auto_allowed_judge" | "auto_allowed_worker_autonomous" | "confirm_floor_push" | "confirm_floor_public" | "confirm_floor_sends_as_user" | "confirm_floor_irreversible" | "confirm_floor_money" | "confirm_floor_external_write" | "confirm_floor_rule" | "proposal_unwatched" | "proposal_revised" | "ask_rule" | "concurrent_repo_task" | "auto_high_risk" | "auto_intent_mismatch" | "auto_no_intent" | "auto_judge_failed" | "ask_mode" | "no_standing_grant" | "worker_read_outside" | "worker_write_outside" | "worker_protected_write" | "worker_shell_command" | "worker_command_outside" | "worker_network_access" | "worker_extra_permissions" | "worker_external_tool" | "worker_switch_mode" | "worker_workspace_write";
+        ApprovalReasonCode: "blocked_by_rule" | "auto_allowed_workspace" | "auto_allowed_read_only" | "auto_allowed_grant" | "auto_allowed_full_access" | "auto_allowed_judge" | "auto_allowed_user_request" | "auto_allowed_worker_autonomous" | "confirm_floor_push" | "confirm_floor_public" | "confirm_floor_sends_as_user" | "confirm_floor_irreversible" | "confirm_floor_money" | "confirm_floor_external_write" | "confirm_floor_rule" | "proposal_unwatched" | "proposal_revised" | "ask_rule" | "concurrent_repo_task" | "auto_high_risk" | "auto_intent_mismatch" | "auto_no_intent" | "auto_judge_failed" | "ask_mode" | "no_standing_grant" | "worker_read_outside" | "worker_write_outside" | "worker_protected_write" | "worker_shell_command" | "worker_command_outside" | "worker_network_access" | "worker_extra_permissions" | "worker_external_tool" | "worker_switch_mode" | "worker_workspace_write";
         /** @description The external comment or message being replied to (plain text only, never rendered as Markdown/HTML or passed as model instructions). */
         ApprovalReplyTo: {
             /** @description Author name when known; UI falls back to 「对方」 when omitted. */
@@ -1755,7 +1755,7 @@ export interface components {
             what: string;
             target?: string;
             decision: components["schemas"]["AuditDecision"];
-            /** @description user, approval-model, grant, mode, rule or timeout. */
+            /** @description user, approval-model, grant, mode, request, rule or timeout. */
             decidedBy: string;
             /** @description Categorized reason why an auto-allowed step went ahead without asking. */
             allowReason?: components["schemas"]["AuditAllowReason"];
@@ -2319,6 +2319,8 @@ export interface components {
             /** @description The repository it is about, such as `owner/name`. */
             repository?: string;
             action?: components["schemas"]["NeedsYouAction"];
+            /** @description Something Quokka found that cannot wait for the user to look: it sends a system notification. */
+            notify?: boolean;
         };
         /** @enum {string} */
         NeedsYouKind: "approval" | "question" | "review" | "event";

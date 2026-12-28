@@ -34,6 +34,7 @@ const AUTO_ALLOWED_DECIDERS: ReadonlySet<string> = new Set([
   'mode',
   'approval-model',
   'grant',
+  'request',
   'auto',
 ]);
 

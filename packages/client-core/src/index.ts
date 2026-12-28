@@ -181,6 +181,7 @@ export {
   isGithubThread,
   hasNewReport,
   isReminderItem,
+  isUrgentFindingItem,
   isRoutineAlreadyRead,
   parseReportRef,
   reportAbout,

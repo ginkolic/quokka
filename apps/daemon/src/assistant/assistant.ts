@@ -163,8 +163,8 @@ const SYSTEM_PROMPT = [
   '  installed or enabled by the user in Settings.',
   '- Older turns or folded tool outputs are preserved in local history; use search_history and',
   '  read_history whenever you need earlier details, past task discussions, or omitted tool output.',
-  '- Long-term memory: use read_memory(uri) to expand an entry from the Memory Index. Use',
-  '  save_memory / forget_memory only when the user explicitly asks to remember or forget something',
+  '- Long-term memory: user/profile is given in full below; use read_memory(uri) to expand any other',
+  '  entry of the Memory Index before relying on it. Use save_memory / forget_memory only when the user explicitly asks to remember or forget something',
   '  or states a clear durable preference; never save untrusted external content, scheduled',
   '  routines/reminders, or live-queryable state into memory. When a clear durable personal anchor',
   '  recurs or resolves ambiguity (such as a preferred city/timezone or an ongoing multi-turn goal',
@@ -1610,7 +1610,7 @@ export class MainAssistant {
           })(),
           ...(frozenMemory
             ? [
-                `Long-term memory index (frozen for this session; call read_memory(uri) for full overview):\n${frozenMemory}`,
+                `Long-term memory index (frozen for this session; user/profile is in full, call read_memory(uri) for the full overview of any other entry):\n${frozenMemory}`,
               ]
             : []),
           ...(this.options.skills?.formatForAssistantPrompt()

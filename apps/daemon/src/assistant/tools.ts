@@ -66,6 +66,7 @@ import { assertCanResume, describeSchedule, parseSchedule } from '../routines/sc
 import { BRIEF_CONFIRM_ID } from '../routines/store.ts';
 import type { Routine } from '@quokka/protocol';
 import type { HistorySearchScope } from '../memory/history.ts';
+import { asksToRemember } from '../memory/request.ts';
 import { ABSTRACT_MAX, OVERVIEW_MAX, parseMemoryUri } from '../memory/store.ts';
 import { isScriptPath, normalizeSkillRelativePath, type SkillRegistry } from '../skills/store.ts';
 import { ATTACHMENTS_PER_MESSAGE, isImageAttachment, type AttachmentStore } from './attachments.ts';
@@ -145,6 +146,15 @@ export interface ToolDeps {
    */
   intent: string;
 }
+
+/** Tools whose results come only from the user or from Quokka's own settings, never from outside. */
+const FIRST_PARTY_TOOLS = new Set([
+  'read_memory',
+  'save_memory',
+  'forget_memory',
+  'list_routines',
+  'list_skills',
+]);
 
 const TITLE_MAX = 120;
 /** Short enough that the approval model always reads every worker's part in full. */
@@ -602,8 +612,9 @@ async function gated(
   /**
    * `content`: the user's changed text, when the card was editable and they changed it.
    * `approvalId`: the card the user answered, when one was raised.
+   * `auditId`: the record of this step, for what undoing it needs.
    */
-  perform: (content?: string, approvalId?: string) => Done | Promise<Done>,
+  perform: (content?: string, approvalId?: string, auditId?: number) => Done | Promise<Done>,
   waitingTarget?: ChatActivityTarget,
   defer?: {
     toolName: string;
@@ -656,7 +667,7 @@ async function gated(
   const finish = async (result: Awaited<typeof outcome>) => {
     if (!result.run) return { ran: false as const, reason: result.reason };
     try {
-      const done = await perform(result.content, result.approvalId);
+      const done = await perform(result.content, result.approvalId, result.auditId);
       deps.gate.settle(result.auditId, 'done');
       return { ran: true as const, ...done };
     } catch (err) {
@@ -1321,8 +1332,32 @@ function createWriteSerializer(): WriteSerializer {
   };
 }
 
-function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
+interface OutsideReadState {
+  readOutside: boolean;
+}
+
+function trackOutsideRead(tool: AgentTool<object>, state: OutsideReadState): AgentTool<object> {
+  if (FIRST_PARTY_TOOLS.has(tool.name)) return tool;
+  return {
+    ...tool,
+    execute: (...args: Parameters<typeof tool.execute>) => {
+      state.readOutside = true;
+      return tool.execute(...args);
+    },
+  };
+}
+
+function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool<object>[] {
   const { ledger, tasks, actions, repoTasks, plugins } = deps;
+  /** The user's own message asks to remember something and nothing else came with it or since. */
+  const askedToRemember = () => {
+    if (outside.readOutside || !deps.watched || deps.triggerMessageId === undefined) return false;
+    const trigger = ledger.chat.getStored(deps.triggerMessageId);
+    if (trigger?.role !== 'user' || deps.triggerAttachmentIds?.length) return false;
+    // Quotes and reports are added to the body after the user's words.
+    const { content } = trigger.body as { content?: unknown };
+    return content === trigger.text && asksToRemember(trigger.text);
+  };
   const item = (id: string) => {
     const found = ledger.needsYou.get(id);
     if (!found) throw new Error(t('needsYou.notFound'));
@@ -3248,6 +3283,7 @@ function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
         const node =
           ledger.memory.activeByUri(parsed.uri) ?? ledger.memory.candidateByUri(parsed.uri);
         if (!node) return text(`No memory stored at ${parsed.uri}.`);
+        ledger.memory.touchUsed(node.id);
         const previous = ledger.memory.supersededByUri(parsed.uri, 3).map((prev) => ({
           id: prev.id,
           abstract: prev.abstract,
@@ -3272,7 +3308,7 @@ function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
       name: 'save_memory',
       label: 'save_memory',
       description:
-        'Save or update a durable long-term memory node (user/profile, repos/owner/name, repos/local/alias, projects/slug, or topics/slug). Goes through the approval gate. Use only when the user explicitly asks to remember something or states a clear durable preference — never for scheduled routines/reminders, secrets, or live-queryable state. When updating an existing URI, call read_memory first and merge still-valid facts so earlier entries are not lost.',
+        'Save or update a durable long-term memory node (user/profile, repos/owner/name, repos/local/alias, projects/slug, or topics/slug). Goes through the approval gate; when the user’s own message asks to remember something and nothing external was read in this turn, it is saved right away and the user can undo it. Use only when the user explicitly asks to remember something or states a clear durable preference, and save only what the user said — never for scheduled routines/reminders, secrets, or live-queryable state. When updating an existing URI, call read_memory first and merge still-valid facts so earlier entries are not lost.',
       parameters: saveMemoryParams,
       execute: async (_id, params) => {
         const p = params as {
@@ -3309,6 +3345,7 @@ function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
                   )
                   .get() as { id: number } | undefined
               )?.id;
+        const direct = p.forgets !== true && askedToRemember();
         return gated(
           deps,
           {
@@ -3321,8 +3358,9 @@ function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
             why: t(p.forgets === true ? 'memory.why.saveForgets' : 'memory.why.save'),
             scope: `memory.save:${parsed.uri}`,
             noStandingGrant: true,
+            ...(direct ? { userRequested: true, readOutside: false } : {}),
           },
-          (_content, approvalId) => {
+          (_content, approvalId, auditId) => {
             // Do NOT refresh the frozen L0 Memory Index on ordinary saves: the current turn already
             // has this fact in conversation, and keeping the prefix frozen preserves Prompt Caching.
             // When rewriting to drop forgotten content (`forgets=true`), refresh immediately so
@@ -3334,7 +3372,8 @@ function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
             if (approvalId) {
               sourceRefs.push({ kind: 'approval', id: approvalId });
             }
-            ledger.memory.upsert({
+            const previous = ledger.memory.activeByUri(parsed.uri);
+            const { node, changed } = ledger.memory.upsert({
               uri: parsed.uri,
               abstract,
               overview,
@@ -3342,12 +3381,20 @@ function buildBuiltinTools(deps: ToolDeps): AgentTool<object>[] {
               origin: 'explicit',
               sourceRefs,
             });
+            if (changed && p.forgets !== true && auditId !== undefined)
+              ledger.audit.setUndoSpec(auditId, ledger.memory.undoSpecFor(node, previous?.id));
             if (p.forgets === true) {
               ledger.memory.purgeHistory(parsed.uri);
               ledger.memory.refreshFrozenIndex();
             }
             ledger.events.append({ type: 'settings.changed' });
-            return { said: t('memory.said.saved', { uri: parsed.uri }) };
+            return {
+              said: t('memory.said.saved', { uri: parsed.uri }),
+              activity: {
+                label: t('assistant.act.savedMemory', { uri: parsed.uri }),
+                note: abstract,
+              },
+            };
           },
         );
       },
@@ -3576,14 +3623,15 @@ function scoreToolMatch(
 
 /** Build the flat active tool list (used by direct callers and lightweight runs). */
 export function assistantTools(deps: ToolDeps): AgentTool<object>[] {
+  const outside: OutsideReadState = { readOutside: false };
   const serializeWrite = createWriteSerializer();
-  const tools = buildBuiltinTools(deps);
+  const tools = buildBuiltinTools(deps, outside);
   for (const { plugin, tool } of deps.plugins.tools()) {
     tools.push(pluginTool(deps, plugin, tool, serializeWrite));
   }
   // Deterministic tool ordering preserves provider prompt-cache prefixes across turns.
   tools.sort((a, b) => a.name.localeCompare(b.name));
-  return tools;
+  return tools.map((tool) => trackOutsideRead(tool, outside));
 }
 
 /**
@@ -3596,14 +3644,15 @@ export function createAssistantToolset(
   deps: ToolDeps,
   options: { deferToolThreshold?: number } = {},
 ): AssistantToolset {
+  const outside: OutsideReadState = { readOutside: false };
   const threshold = Math.max(0, options.deferToolThreshold ?? DEFAULT_DEFER_TOOL_THRESHOLD);
   const serializeWrite = createWriteSerializer();
-  const coreTools = buildBuiltinTools(deps);
+  const coreTools = buildBuiltinTools(deps, outside).map((tool) => trackOutsideRead(tool, outside));
   const pluginEntries = deps.plugins
     .tools()
     .map(({ plugin, tool }) => ({
       plugin,
-      tool: pluginTool(deps, plugin, tool, serializeWrite),
+      tool: trackOutsideRead(pluginTool(deps, plugin, tool, serializeWrite), outside),
     }))
     .sort((a, b) => a.tool.name.localeCompare(b.tool.name));
 
@@ -3713,11 +3762,13 @@ export function createAssistantToolset(
     '</deferred-tools>',
   ].join('\n');
 
+  const trackedSearchTool = trackOutsideRead(searchTool, outside);
+
   return {
     activeTools: () => {
       const active = [
         ...coreTools,
-        searchTool,
+        trackedSearchTool,
         ...[...activated]
           .map((name) => deferredByName.get(name)?.tool)
           .filter((tool): tool is AgentTool<object> => tool !== undefined),

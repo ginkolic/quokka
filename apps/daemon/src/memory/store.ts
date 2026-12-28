@@ -1,7 +1,7 @@
 // Local path-scoped long-term memory store (L0/L1/L2) and Dreaming run log, stored inside
 // ledger.sqlite. Keeps a frozen L0 Memory Index so mid-conversation memory writes never bust the
 // active Prompt Cache prefix, and provides bounded L1 memory slices for external CLI workers.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
   DreamRun,
   MemoryNode,
@@ -12,9 +12,21 @@ import type {
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { escapeClosingTag, estimateTextTokens, IDLE_FOLD_MS } from '../assistant/context.ts';
+import type { MemoryUndoSpec } from '../approvals/undo.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import { UserError } from '../shared/errors.ts';
 import { redact } from '../shared/redact.ts';
+import {
+  type CandidateFact,
+  cleanFact,
+  FACTS_MAX,
+  factId,
+  isProven,
+  linesToFacts,
+  parseFacts,
+  renderFacts,
+  saysFact,
+} from './facts.ts';
 
 export const ABSTRACT_MAX = 160;
 export const OVERVIEW_MAX = 2000;
@@ -50,6 +62,9 @@ interface RawMemoryRow {
   source_refs: string;
   created_at: number;
   updated_at: number;
+  facts: string | null;
+  user_saved: number;
+  last_used_at: number | null;
 }
 
 interface RawDreamRow {
@@ -160,6 +175,10 @@ function mergeRefs(
   // Keep newest refs within a compact bound.
   return out.slice(-24);
 }
+
+/** What an entry says, so an undo can tell whether it still says it. */
+const contentDigest = (row: { abstract: string; overview: string }): string =>
+  createHash('sha256').update(`${row.abstract}\n${row.overview}`).digest('hex').slice(0, 16);
 
 function toNode(row: RawMemoryRow): MemoryNode {
   return {
@@ -328,7 +347,7 @@ export class MemoryStore {
   /**
    * Create or update a memory node.
    * - Active writes supersede any different existing active node at the same URI (bi-temporal).
-   * - Candidate writes reinforce an existing candidate at the same URI, incrementing evidenceCount.
+   * - Candidate writes are observations, one per line of the overview (see `observe`).
    * Does NOT mutate the frozen L0 index unless the caller explicitly calls `refreshFrozenIndex()`.
    */
   upsert(input: {
@@ -349,47 +368,13 @@ export class MemoryStore {
 
     return this.ledger.atomic(() => {
       if (input.status === 'candidate') {
-        const existing = this.ledger.db
-          .prepare(
-            "SELECT * FROM memory_node WHERE uri = ? AND status = 'candidate' ORDER BY updated_at DESC LIMIT 1",
-          )
-          .get(parsed.uri) as unknown as RawMemoryRow | undefined;
-        if (existing) {
-          const merged = mergeRefs(parseRefs(existing.source_refs), refs);
-          const nextEvidence = existing.evidence_count + 1;
-          this.ledger.db
-            .prepare(
-              `UPDATE memory_node
-               SET abstract = ?, overview = ?, evidence_count = ?, last_seen_at = ?, source_refs = ?, updated_at = ?
-               WHERE id = ?`,
-            )
-            .run(abstract, overview, nextEvidence, now, JSON.stringify(merged), now, existing.id);
-          return { node: this.get(existing.id)!, changed: true };
-        }
-        const id = randomUUID();
-        this.ledger.db
-          .prepare(
-            `INSERT INTO memory_node (
-               id, uri, scope, abstract, overview, status, origin,
-               evidence_count, first_seen_at, last_seen_at, valid_from,
-               superseded_at, superseded_by, source_refs, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, 'candidate', ?, 1, ?, ?, ?, NULL, NULL, ?, ?, ?)`,
-          )
-          .run(
-            id,
-            parsed.uri,
-            parsed.scope,
-            abstract,
-            overview,
-            input.origin,
-            now,
-            now,
-            now,
-            JSON.stringify(refs),
-            now,
-            now,
-          );
-        return { node: this.get(id)!, changed: true };
+        const node = this.observe({
+          uri: parsed.uri,
+          abstract,
+          facts: linesToFacts(overview).map((text) => ({ text, sourceRefs: refs })),
+          now,
+        });
+        return { node: node ?? this.activeByUri(parsed.uri)!, changed: node !== undefined };
       }
 
       // Active node write: check existing active at the same URI.
@@ -404,10 +389,12 @@ export class MemoryStore {
         this.ledger.db
           .prepare(
             `UPDATE memory_node
-             SET evidence_count = evidence_count + 1, last_seen_at = ?, source_refs = ?, updated_at = ?
+             SET evidence_count = evidence_count + 1, last_seen_at = ?, source_refs = ?,
+                 user_saved = MAX(user_saved, ?), updated_at = ?
              WHERE id = ?`,
           )
-          .run(now, JSON.stringify(merged), now, current.id);
+          .run(now, JSON.stringify(merged), input.origin === 'explicit' ? 1 : 0, now, current.id);
+        this.settleCandidates(parsed.uri, current.overview, current.id, now);
         const refreshed = this.get(current.id)!;
         this.indexNode(refreshed, now);
         return { node: refreshed, changed: false };
@@ -423,8 +410,8 @@ export class MemoryStore {
           `INSERT INTO memory_node (
              id, uri, scope, abstract, overview, status, origin,
              evidence_count, first_seen_at, last_seen_at, valid_from,
-             superseded_at, superseded_by, source_refs, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)`,
+             superseded_at, superseded_by, source_refs, created_at, updated_at, user_saved
+           ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -440,6 +427,8 @@ export class MemoryStore {
           JSON.stringify(merged),
           now,
           now,
+          // What the user asked for stays theirs when tidying rewrites it.
+          input.origin === 'explicit' || current?.user_saved === 1 ? 1 : 0,
         );
 
       if (current) {
@@ -453,14 +442,7 @@ export class MemoryStore {
         this.ledger.history.remove('memory', current.id);
       }
 
-      // Clear any redundant candidate at the same URI once active exists.
-      this.ledger.db
-        .prepare(
-          `UPDATE memory_node
-           SET status = 'superseded', superseded_at = ?, superseded_by = ?, updated_at = ?
-           WHERE uri = ? AND status = 'candidate'`,
-        )
-        .run(now, id, now, parsed.uri);
+      this.settleCandidates(parsed.uri, overview, id, now);
 
       const created = this.get(id)!;
       this.indexNode(created, now);
@@ -468,42 +450,253 @@ export class MemoryStore {
     });
   }
 
-  /** Promote a candidate node to active, superseding any existing active node at the same URI. */
-  promote(id: string, now = Date.now()): MemoryNode {
-    return this.ledger.atomic(() => {
-      const target = this.ledger.db
-        .prepare('SELECT * FROM memory_node WHERE id = ?')
-        .get(id) as unknown as RawMemoryRow | undefined;
-      if (!target) throw new UserError(t('memory.notFound'));
-      if (target.status === 'active') return toNode(target);
+  /** The separate facts of a candidate; none for any other entry. */
+  candidateFacts(id: string): CandidateFact[] {
+    const row = this.rawById(id);
+    return row?.status === 'candidate' ? this.factsOf(row) : [];
+  }
 
-      const current = this.ledger.db
+  private rawById(id: string): RawMemoryRow | undefined {
+    return this.ledger.db.prepare('SELECT * FROM memory_node WHERE id = ?').get(id) as unknown as
+      RawMemoryRow | undefined;
+  }
+
+  /**
+   * A candidate written before facts were kept apart is one document whose count says nothing about
+   * its lines, so each line starts over with the evidence of one sighting.
+   */
+  private factsOf(row: RawMemoryRow): CandidateFact[] {
+    const facts = parseFacts(row.facts);
+    if (facts) return facts;
+    const active = this.activeByUri(row.uri);
+    return linesToFacts(row.overview)
+      .filter((text) => !active || !saysFact(active.overview, text))
+      .map((text) => ({
+        text,
+        evidence: 1,
+        firstSeenAt: row.first_seen_at,
+        lastSeenAt: row.last_seen_at,
+        sourceRefs: parseRefs(row.source_refs),
+      }));
+  }
+
+  private writeFacts(id: string, facts: readonly CandidateFact[], now: number): void {
+    const kept = [...facts]
+      .sort((a, b) => b.evidence - a.evidence || b.lastSeenAt - a.lastSeenAt)
+      .slice(0, FACTS_MAX);
+    while (kept.length > 1 && renderFacts(kept).length > OVERVIEW_MAX) kept.pop();
+    const shown = facts.filter((fact) => kept.includes(fact));
+    this.ledger.db
+      .prepare(
+        `UPDATE memory_node
+         SET facts = ?, overview = ?, evidence_count = ?, first_seen_at = ?, last_seen_at = ?,
+             source_refs = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        JSON.stringify(shown),
+        renderFacts(shown),
+        Math.max(...shown.map((fact) => fact.evidence)),
+        Math.min(...shown.map((fact) => fact.firstSeenAt)),
+        Math.max(...shown.map((fact) => fact.lastSeenAt)),
+        JSON.stringify(
+          shown.reduce<MemorySourceRef[]>((all, f) => mergeRefs(all, f.sourceRefs), []),
+        ),
+        now,
+        id,
+      );
+  }
+
+  /**
+   * Record tentative observations about a URI. A fact seen again gains evidence only from a source
+   * it does not have yet. Undefined when nothing is left to observe: all of it is already active, or
+   * the last facts were dropped.
+   */
+  observe(input: {
+    uri: string;
+    abstract?: string;
+    facts: readonly { id?: string; text?: string; sourceRefs: readonly MemorySourceRef[] }[];
+    /** Ids of facts that turned out wrong. */
+    drop?: readonly string[];
+    now?: number;
+  }): MemoryNode | undefined {
+    const parsed = parseMemoryUri(input.uri);
+    if (!parsed) throw new UserError(t('memory.badUri'));
+    const now = input.now ?? Date.now();
+    return this.ledger.atomic(() => {
+      const active = this.activeByUri(parsed.uri);
+      const existing = this.ledger.db
         .prepare(
-          "SELECT * FROM memory_node WHERE uri = ? AND status = 'active' AND id != ? ORDER BY updated_at DESC LIMIT 1",
+          "SELECT * FROM memory_node WHERE uri = ? AND status = 'candidate' ORDER BY updated_at DESC LIMIT 1",
         )
-        .get(target.uri, id) as unknown as RawMemoryRow | undefined;
-      if (current) {
+        .get(parsed.uri) as unknown as RawMemoryRow | undefined;
+      const dropped = new Set(input.drop ?? []);
+      const facts = (existing ? this.factsOf(existing) : []).filter(
+        (fact) => !dropped.has(factId(fact.text)),
+      );
+      for (const seen of input.facts) {
+        const text = seen.text === undefined ? '' : cleanFact(redact(seen.text));
+        const refs = mergeRefs([], seen.sourceRefs);
+        const known = facts.find(
+          (fact) => factId(fact.text) === (seen.id ?? (text ? factId(text) : undefined)),
+        );
+        if (known) {
+          const had = new Set(known.sourceRefs.map((ref) => `${ref.kind}:${ref.id}`));
+          if (refs.every((ref) => had.has(`${ref.kind}:${ref.id}`))) continue;
+          known.sourceRefs = mergeRefs(known.sourceRefs, refs);
+          known.evidence += 1;
+          known.lastSeenAt = now;
+          continue;
+        }
+        if (!text || (active && saysFact(active.overview, text))) continue;
+        facts.push({ text, evidence: 1, firstSeenAt: now, lastSeenAt: now, sourceRefs: refs });
+      }
+      if (facts.length === 0) {
+        if (existing) this.archive(existing.id, now);
+        return undefined;
+      }
+      const abstract = sanitizeText(
+        (input.abstract?.trim() || existing?.abstract || facts[0]!.text).replace(/\s+/g, ' '),
+        OVERVIEW_MAX,
+      ).slice(0, ABSTRACT_MAX);
+      const id = existing?.id ?? randomUUID();
+      if (existing) {
+        this.ledger.db
+          .prepare('UPDATE memory_node SET abstract = ? WHERE id = ?')
+          .run(abstract, id);
+      } else {
         this.ledger.db
           .prepare(
-            `UPDATE memory_node
-             SET status = 'superseded', superseded_at = ?, superseded_by = ?, updated_at = ?
-             WHERE id = ?`,
+            `INSERT INTO memory_node (
+               id, uri, scope, abstract, overview, status, origin,
+               evidence_count, first_seen_at, last_seen_at, valid_from,
+               superseded_at, superseded_by, source_refs, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, '', 'candidate', 'dream', 1, ?, ?, ?, NULL, NULL, '[]', ?, ?)`,
           )
-          .run(now, id, now, current.id);
-        this.ledger.history.remove('memory', current.id);
+          .run(id, parsed.uri, parsed.scope, abstract, now, now, now, now, now);
       }
+      this.writeFacts(id, facts, now);
+      return this.get(id)!;
+    });
+  }
 
+  /** The ids of a candidate's facts with enough evidence of their own. */
+  provenFacts(id: string, minSpanMs: number): string[] {
+    return this.candidateFacts(id)
+      .filter((fact) => isProven(fact, minSpanMs))
+      .map((fact) => factId(fact.text));
+  }
+
+  /**
+   * Make some facts of a candidate active (all of them by default) by adding them to what the URI
+   * already says. The others stay candidates. Undefined when there is nothing to add or no room.
+   */
+  promoteFacts(id: string, ids?: readonly string[], now = Date.now()): MemoryNode | undefined {
+    return this.ledger.atomic(() => {
+      const row = this.rawById(id);
+      if (row?.status !== 'candidate') return undefined;
+      const facts = this.factsOf(row);
+      const chosen = ids ? facts.filter((fact) => ids.includes(factId(fact.text))) : facts;
+      if (chosen.length === 0) return undefined;
+      const current = this.activeByUri(row.uri);
+      const added = chosen.filter((fact) => !current || !saysFact(current.overview, fact.text));
+      const overview = current
+        ? [current.overview, ...added.map((fact) => `- ${fact.text}`)].join('\n')
+        : renderFacts(chosen);
+      if (overview.length > OVERVIEW_MAX) return undefined;
+      // The index shows only the abstract, so it names what was added while there is room. A
+      // candidate's own abstract may speak of facts that are still unproven.
+      let abstract = current?.abstract ?? '';
+      if (!current && chosen.length === facts.length) abstract = row.abstract;
+      else
+        for (const fact of added) {
+          const next = abstract ? `${abstract}；${fact.text}` : fact.text.slice(0, ABSTRACT_MAX);
+          if (next.length <= ABSTRACT_MAX) abstract = next;
+        }
+      // Keep the facts of an older candidate apart, so those not chosen survive the write below.
+      if (row.facts === null) this.writeFacts(id, facts, now);
+      const { node } = this.upsert({
+        uri: row.uri,
+        abstract,
+        overview,
+        status: 'active',
+        origin: 'dream',
+        sourceRefs: chosen.flatMap((fact) => fact.sourceRefs),
+        now,
+      });
+      if (!current)
+        this.ledger.db
+          .prepare('UPDATE memory_node SET evidence_count = ?, first_seen_at = ? WHERE id = ?')
+          .run(
+            Math.max(...chosen.map((fact) => fact.evidence)),
+            Math.min(...chosen.map((fact) => fact.firstSeenAt)),
+            node.id,
+          );
+      return this.get(node.id)!;
+    });
+  }
+
+  /** Once an entry is active, its candidate keeps only the facts the entry does not say yet. */
+  private settleCandidates(uri: string, overview: string, activeId: string, now: number): void {
+    const rows = this.ledger.db
+      .prepare("SELECT * FROM memory_node WHERE uri = ? AND status = 'candidate'")
+      .all(uri) as unknown as RawMemoryRow[];
+    for (const row of rows) {
+      const rest = (parseFacts(row.facts) ?? []).filter((fact) => !saysFact(overview, fact.text));
+      if (rest.length > 0) {
+        this.writeFacts(row.id, rest, now);
+        continue;
+      }
       this.ledger.db
         .prepare(
           `UPDATE memory_node
-           SET status = 'active', valid_from = ?, superseded_at = NULL, superseded_by = NULL, last_seen_at = ?, updated_at = ?
+           SET status = 'superseded', superseded_at = ?, superseded_by = ?, updated_at = ?
            WHERE id = ?`,
         )
-        .run(now, now, now, id);
-      const updated = this.get(id)!;
-      this.indexNode(updated, now);
-      return updated;
+        .run(now, activeId, now, row.id);
+    }
+  }
+
+  /** What an undo of this save needs to know, taken right after it. */
+  undoSpecFor(node: MemoryNode, previousId?: string): MemoryUndoSpec {
+    return {
+      kind: 'memory.restore',
+      nodeId: node.id,
+      digest: contentDigest(node),
+      ...(previousId ? { previousId } : {}),
+    };
+  }
+
+  /** Why a save cannot be taken back: the entry says something else now, or what it replaced is gone. */
+  undoSaveBlocked(spec: MemoryUndoSpec): 'changed' | 'no-history' | undefined {
+    const row = this.rawById(spec.nodeId);
+    if (row?.status !== 'active' || contentDigest(row) !== spec.digest) return 'changed';
+    if (spec.previousId && this.rawById(spec.previousId)?.status !== 'superseded')
+      return 'no-history';
+    return undefined;
+  }
+
+  /** Take back a save: delete what it wrote and make the version before it, if any, current again. */
+  undoSave(spec: MemoryUndoSpec, now = Date.now()): void {
+    this.ledger.atomic(() => {
+      this.remove(spec.nodeId);
+      if (spec.previousId) {
+        this.ledger.db
+          .prepare(
+            `UPDATE memory_node
+             SET status = 'active', superseded_at = NULL, superseded_by = NULL, last_seen_at = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(now, now, spec.previousId);
+        this.indexNode(this.get(spec.previousId)!, now);
+      }
+      this.refreshFrozenIndex(now);
     });
+  }
+
+  /** The assistant opened this entry, so it is still of use however long ago it was written. */
+  touchUsed(id: string, now = Date.now()): void {
+    this.ledger.db.prepare('UPDATE memory_node SET last_used_at = ? WHERE id = ?').run(now, id);
   }
 
   /** Inline user edit of abstract/overview and/or status transition (active/archived). */
@@ -527,6 +720,34 @@ export class MemoryStore {
           ? existing.overview
           : sanitizeText(change.overview, OVERVIEW_MAX);
       const nextStatus: MemoryStatus = change.status ?? existing.status;
+
+      if (existing.status === 'candidate' && nextStatus !== 'archived') {
+        // The user's wording replaces the separate facts; what they confirm joins what is active.
+        if (change.overview !== undefined && overview !== existing.overview) {
+          const refs = parseRefs(existing.source_refs);
+          this.writeFacts(
+            id,
+            linesToFacts(overview).map((text) => ({
+              text,
+              evidence: 1,
+              firstSeenAt: now,
+              lastSeenAt: now,
+              sourceRefs: refs,
+            })),
+            now,
+          );
+        }
+        this.ledger.db
+          .prepare('UPDATE memory_node SET abstract = ?, updated_at = ? WHERE id = ?')
+          .run(abstract, now, id);
+        if (nextStatus === 'candidate') return this.get(id)!;
+        const promoted = this.promoteFacts(id, undefined, now);
+        if (!promoted) throw new UserError(t('memory.tooLong'));
+        this.ledger.db
+          .prepare('UPDATE memory_node SET user_saved = 1 WHERE id = ?')
+          .run(promoted.id);
+        return promoted;
+      }
 
       if (nextStatus === 'active' && existing.status !== 'active') {
         const current = this.ledger.db
@@ -560,10 +781,23 @@ export class MemoryStore {
                valid_from = CASE WHEN ? = 'active' AND status != 'active' THEN ? ELSE valid_from END,
                superseded_at = CASE WHEN ? = 'active' THEN NULL ELSE superseded_at END,
                superseded_by = CASE WHEN ? = 'active' THEN NULL ELSE superseded_by END,
+               user_saved = CASE WHEN ? = 'active' THEN 1 ELSE user_saved END,
                last_seen_at = ?, updated_at = ?
            WHERE id = ?`,
         )
-        .run(abstract, overview, nextStatus, nextStatus, now, nextStatus, nextStatus, now, now, id);
+        .run(
+          abstract,
+          overview,
+          nextStatus,
+          nextStatus,
+          now,
+          nextStatus,
+          nextStatus,
+          nextStatus,
+          now,
+          now,
+          id,
+        );
 
       const updated = this.get(id)!;
       if (updated.status === 'active') this.indexNode(updated, now);
@@ -659,7 +893,10 @@ export class MemoryStore {
     });
   }
 
-  /** Archive stale topics (>30d inactive) and unconfirmed candidates (>14d with evidence < 2). */
+  /**
+   * Archive topics nobody saved or read for 30 days, unless the user asked for them, and drop
+   * candidate facts seen once and not again for 14 days.
+   */
   pruneStale(now = Date.now()): number {
     const topicCutoff = now - 30 * 24 * 60 * 60_000;
     const candidateCutoff = now - 14 * 24 * 60 * 60_000;
@@ -667,10 +904,21 @@ export class MemoryStore {
       const stale = this.ledger.db
         .prepare(
           `SELECT id FROM memory_node
-           WHERE (scope = 'topic' AND status = 'active' AND last_seen_at < ?)
-              OR (status = 'candidate' AND evidence_count < 2 AND last_seen_at < ?)`,
+           WHERE scope = 'topic' AND status = 'active' AND user_saved = 0
+             AND MAX(last_seen_at, COALESCE(last_used_at, 0)) < ?`,
         )
-        .all(topicCutoff, candidateCutoff) as { id: string }[];
+        .all(topicCutoff) as { id: string }[];
+      const candidates = this.ledger.db
+        .prepare("SELECT * FROM memory_node WHERE status = 'candidate'")
+        .all() as unknown as RawMemoryRow[];
+      for (const row of candidates) {
+        const facts = this.factsOf(row);
+        const rest = facts.filter(
+          (fact) => fact.evidence >= 2 || fact.lastSeenAt >= candidateCutoff,
+        );
+        if (rest.length === 0) stale.push({ id: row.id });
+        else if (rest.length < facts.length) this.writeFacts(row.id, rest, now);
+      }
       for (const row of stale) {
         this.ledger.db
           .prepare("UPDATE memory_node SET status = 'archived', updated_at = ? WHERE id = ?")
@@ -681,7 +929,11 @@ export class MemoryStore {
     });
   }
 
-  /** Deterministically compile the L0 Memory Index from all active nodes, capped at 1,500 tokens. */
+  /**
+   * Deterministically compile the L0 Memory Index from all active nodes, capped at 1,500 tokens.
+   * `user/profile` comes in full on top of that (at most `OVERVIEW_MAX` characters): what the user
+   * prefers matters on every turn, and a line of it does not tell the assistant to look further.
+   */
   compileIndex(): string {
     const active = this.list({ statuses: ['active'] });
     if (active.length === 0) return '';
@@ -701,12 +953,9 @@ export class MemoryStore {
     let tokens = 0;
 
     for (const n of user) {
-      const line = format(n);
-      const cost = estimateTextTokens(line) + 2;
-      if (tokens + cost <= MEMORY_INDEX_MAX_TOKENS) {
-        lines.push(line);
-        tokens += cost;
-      }
+      lines.push(format(n));
+      if (n.overview !== n.abstract)
+        lines.push(...n.overview.split('\n').map((line) => `  ${line}`.trimEnd()));
     }
 
     // Reserve up to 30% of remaining budget for active topics so many repos never starve topics,

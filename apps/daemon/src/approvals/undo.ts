@@ -13,7 +13,18 @@ import { redact } from '../shared/redact.ts';
 import { git, remoteBranchCommit } from '../tasks/workspace.ts';
 import type { Operation } from './gate.ts';
 
-export type AuditUndoSpec = {
+export type AuditUndoSpec = GitUndoSpec | MemoryUndoSpec;
+
+/** Take back a memory save: the version before it, or nothing, is current again. */
+export interface MemoryUndoSpec {
+  kind: 'memory.restore';
+  nodeId: string;
+  /** What was saved; undo refuses once the entry says something else. */
+  digest: string;
+  previousId?: string;
+}
+
+export type GitUndoSpec = {
   kind: 'git.delete_remote_branch';
   taskId: string;
   branch: string;
@@ -138,6 +149,14 @@ export function assessAuditUndo(
     }
     return { canUndo: true };
   }
+  if (spec.kind === 'memory.restore') {
+    const blocked = ledger.memory.undoSaveBlocked(spec);
+    if (!blocked) return { canUndo: true };
+    return {
+      canUndo: false,
+      reason: t(blocked === 'changed' ? 'audit.undo.memoryChanged' : 'audit.undo.memoryNoHistory'),
+    };
+  }
   return { canUndo: false, reason: t('audit.undo.notSupported') };
 }
 
@@ -152,6 +171,16 @@ export async function executeAuditUndo(
   ledger: Ledger,
   options: ExecuteAuditUndoOptions = {},
 ): Promise<void> {
+  if (spec.kind === 'memory.restore') {
+    const blocked = ledger.memory.undoSaveBlocked(spec);
+    if (blocked)
+      throw new UserError(
+        t(blocked === 'changed' ? 'audit.undo.memoryChanged' : 'audit.undo.memoryNoHistory'),
+      );
+    ledger.memory.undoSave(spec);
+    ledger.events.append({ type: 'settings.changed' });
+    return;
+  }
   if (spec.kind !== 'git.delete_remote_branch') {
     throw new UserError(t('audit.undo.notSupported'));
   }

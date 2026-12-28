@@ -220,10 +220,13 @@ The user can split one task between agents in plain language: "let claude draft 
 - **Memory** holds durable preferences, repository and project conventions and ongoing topics, stored locally, with links back to the conversations, tasks or approvals they came from. Users can inspect, add, edit, promote, archive and delete entries in Settings → Memory, and find active entries via global search.
 - Forgetting an entry, rewriting it to drop something the user asked to forget, archiving via Dreaming, or deleting it permanently also deletes its older versions and what tidying runs wrote about it.
 - When the main assistant saves or forgets something, that goes through the approval gate without standing grants (`once` / `deny` only), so content from web pages or GitHub cannot write to memory without the user's intent.
+  - One case needs no card: the user's own message asks to remember something, and nothing from outside came with it or was read while answering. The entry is saved at once, is listed in the audit trail, and can be undone there. Asking again would only repeat what the user just said, while tidying writes with no card at all. Forgetting always asks.
+- The main assistant always has the user's profile in full, and a one-line index of everything else that it opens when needed.
+- What the user saved or edited is never archived because of its age. Other topics are archived after 30 days in which nobody saved or read them.
 - **Dreaming** tidies memory in the background while the user is idle.
   - It learns only from first-party signals: the user's own messages, task goals and summaries, and approvals the user denied or edited. Never from tool outputs, web pages or quotes.
   - A choice made for one request never becomes a rule, however often it recurs, unless the user says it applies from now on.
-  - Tentative observations stay candidates until something confirms them. A contradicted fact is superseded, and its history stays.
+  - Tentative observations stay candidates until something confirms them. Each one is confirmed on its own: seeing one thing again is never evidence for another. A contradicted fact is superseded, and its history stays.
   - It is on by default once a model is set up. In Settings the user can turn it off, run it, and inspect, add, edit, promote and delete what it wrote.
 - Starting a worker task automatically passes the user's active profile memory and (for repository tasks) each repository's memory and its project's memory as bounded reference context, with explicit precedence given to the repository's own `AGENTS.md` and the current task goal. This personal memory is distinct from the v2 Knowledge base (document ingestion and search over external files).
 
@@ -375,7 +378,7 @@ Sending messages on the user's behalf, payments, deleting cloud data (and other 
   - A message written while disconnected waits above the composer and survives closing the app. After a restart it is marked 没发送 and goes out only when the user presses 立即发送. Signing the device out clears it.
   - Sending while a decision card waits keeps the new message and its reply in view, with the card below them.
   - A decision opens on its own page with its answers fixed at the bottom.
-  - Notifications and the lock screen only open the app at the item; no decision is made inside a notification. Only things that need a decision and reminders are notified, never a report. Push to the phone is **(not built yet)**, see section 9.
+  - Notifications and the lock screen only open the app at the item; no decision is made inside a notification. Only things that need a decision, reminders and watched changes that cannot wait are notified, never a report. Push to the phone is **(not built yet)**, see section 9.
 - **Multiple devices:** every device other than the computer Quokka runs on joins by pairing. Settings shows a QR code and link that work once, for five minutes; the user allows the new device on the screen that showed it. Each device gets its own credential, is listed in Settings → Devices with when and through which connection it was last seen, and can be revoked on its own from any other device or the command line; revoking ends its open connections at once. Pairing and revoking are the user's own actions and go into the audit trail; the main assistant can do neither.
 - **Remote access** goes over HTTPS through a connection the user already has, or on desktop over the user's own OpenSSH tunnel, never through a service of ours. Quokka listens only on the computer itself.
   - Settings detects Tailscale and Cloudflare Tunnel and walks the user through turning one on. Tailscale Serve is the default: private to the user's own devices, and readable by no one else.

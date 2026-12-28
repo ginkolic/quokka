@@ -60,6 +60,11 @@ export interface EnqueueInboxInput {
   coalesceWindowMs?: number;
   /** Optional delivery delay in ms from `now` (e.g. short debounce window). Defaults to 0. */
   delayMs?: number;
+  /** What the merged row carries when this event joins a pending one. By default this payload. */
+  mergePayload?: (
+    pending: Record<string, unknown>,
+    latest: Record<string, unknown>,
+  ) => Record<string, unknown>;
   now?: number;
 }
 
@@ -175,8 +180,19 @@ export class EventInboxStore {
           } catch {
             prevCount = 1;
           }
+          let latest = input.payload;
+          if (input.mergePayload) {
+            try {
+              latest = input.mergePayload(
+                JSON.parse(pending.payload_json) as Record<string, unknown>,
+                input.payload,
+              );
+            } catch {
+              latest = input.payload;
+            }
+          }
           const mergedPayload = {
-            ...input.payload,
+            ...latest,
             coalescedCount: prevCount + 1,
           };
           // Never upgrade an untrusted event to first_party during coalescing.
