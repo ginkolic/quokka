@@ -1,14 +1,13 @@
-// PR 3 UX & Live Observability tests (DESIGN 2, 3, 4, 5):
+// PR 3 UX & Workbench tests (DESIGN 2, 3, 4, 5):
 // - Decoupled Living Quokka anchor (Working + NeedsYou coexist with one count badge only)
 // - Hub waiting-task overflow visibility
-// - Inline collapsible live tool & worker activity strips
 // - Disambiguated diff file paths, Unified/Split diff toggle, semantic token highlighting
 // - Inline worker runtime picker on waiting TaskHandoffCard
 // - In-place phone approval review button & workbench pending cue bar
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
 import type { NeedsYouState } from '@quokka/client-core';
-import type { Approval, ChatActivity, NeedsYouItem, Task, TaskProposal } from '@quokka/protocol';
+import type { Approval, NeedsYouItem, Task, TaskProposal } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -17,8 +16,6 @@ import { loadWebModule } from './ssr-loader.ts';
 
 type HubModule = typeof import('../src/components/quokka-hub.tsx');
 type PartsModule = typeof import('../src/components/parts.tsx');
-type ActivityModule = typeof import('../src/components/chat-activity.tsx');
-type SessionBlocksModule = typeof import('../src/components/task-session-blocks.tsx');
 type ArtifactsModule = typeof import('../src/components/task-artifacts.tsx');
 type HandoffModule = typeof import('../src/components/task-handoff-card.tsx');
 type TaskPageModule = typeof import('../src/pages/task.tsx');
@@ -50,11 +47,9 @@ function makeBaseState(overrides: Partial<NeedsYouState> = {}): NeedsYouState {
   };
 }
 
-describe('PR 3 UX observability and workbench upgrades', () => {
+describe('PR 3 UX and workbench upgrades', () => {
   let hubMod: HubModule;
   let partsMod: PartsModule;
-  let activityMod: ActivityModule;
-  let blocksMod: SessionBlocksModule;
   let artifactsMod: ArtifactsModule;
   let handoffMod: HandoffModule;
   let taskPageMod: TaskPageModule;
@@ -62,8 +57,6 @@ describe('PR 3 UX observability and workbench upgrades', () => {
   before(async () => {
     hubMod = await loadWebModule<HubModule>('/src/components/quokka-hub.tsx');
     partsMod = await loadWebModule<PartsModule>('/src/components/parts.tsx');
-    activityMod = await loadWebModule<ActivityModule>('/src/components/chat-activity.tsx');
-    blocksMod = await loadWebModule<SessionBlocksModule>('/src/components/task-session-blocks.tsx');
     artifactsMod = await loadWebModule<ArtifactsModule>('/src/components/task-artifacts.tsx');
     handoffMod = await loadWebModule<HandoffModule>('/src/components/task-handoff-card.tsx');
     taskPageMod = await loadWebModule<TaskPageModule>('/src/pages/task.tsx');
@@ -155,108 +148,6 @@ describe('PR 3 UX observability and workbench upgrades', () => {
     assert.ok(deskHtml.includes('等待审批任务 5'));
     // Tasks 1..4 are already in NeedsYou and must not duplicate in Active.
     assert.ok(!deskHtml.includes('等待审批任务 1'));
-  });
-
-  test('ConversationLiveIndicator renders collapsible live tool strip while replying and ChatActivityGroup stays quiet', () => {
-    const activities: ChatActivity[] = [
-      { tool: 'get_status', label: '检查当前状态', status: 'done', durationMs: 120 },
-      { tool: 'read_task', label: '查看任务详情', status: 'running' },
-    ];
-    const collapsedHtml = renderToStaticMarkup(
-      createElement(activityMod.ConversationLiveIndicator, {
-        phase: {
-          kind: 'searching',
-          label: t('assistant.livePhase.searching'),
-          hasRunningTool: true,
-        },
-        since: Date.now(),
-        delayMs: 0,
-        activities,
-      }),
-    );
-    assert.match(collapsedHtml, /data-live-tools=""/);
-    assert.match(collapsedHtml, /aria-expanded="false"/);
-    assert.ok(
-      collapsedHtml.includes(t('assistant.liveToolsCurrent', { label: '查看任务详情', count: 2 })),
-    );
-    assert.ok(
-      !collapsedHtml.includes('检查当前状态'),
-      'collapsed resting DOM omits finished tools',
-    );
-
-    const expandedHtml = renderToStaticMarkup(
-      createElement(activityMod.ConversationLiveIndicator, {
-        phase: {
-          kind: 'searching',
-          label: t('assistant.livePhase.searching'),
-          hasRunningTool: true,
-        },
-        since: Date.now(),
-        delayMs: 0,
-        activities,
-        defaultOpen: true,
-      }),
-    );
-    assert.match(expandedHtml, /aria-expanded="true"/);
-    assert.ok(expandedHtml.includes('检查当前状态'));
-    assert.equal(
-      renderToStaticMarkup(createElement(activityMod.ChatActivityGroup, { activities })),
-      '',
-    );
-  });
-
-  test('TaskLiveActivityStrip stays calm when collapsed and reveals live thought, steps, and output tail when expanded', () => {
-    const activity = {
-      thought: 'Comparing tokenizer output against edge cases.',
-      runningStep: {
-        id: 2,
-        title: '运行 pnpm test',
-        status: 'running' as const,
-        category: 'command' as const,
-        outputTail: 'ok 12 tests passed',
-      },
-      recentSteps: [
-        { id: 1, title: '读取 src/diff.ts', status: 'done' as const, category: 'read' as const },
-        {
-          id: 2,
-          title: '运行 pnpm test',
-          status: 'running' as const,
-          category: 'command' as const,
-          outputTail: 'ok 12 tests passed',
-        },
-      ],
-      totalSteps: 2,
-      completedSteps: 1,
-      hasFailure: false,
-    };
-
-    const collapsedHtml = renderToStaticMarkup(
-      createElement(blocksMod.TaskLiveActivityStrip, {
-        activity,
-        onOpenAllSteps: () => {},
-      }),
-    );
-    assert.match(collapsedHtml, /data-live-activity=""/);
-    assert.match(collapsedHtml, /aria-expanded="false"/);
-    assert.ok(collapsedHtml.includes(t('task.liveActivity.summary', { count: 2 })));
-    assert.ok(!collapsedHtml.includes('Comparing tokenizer output against edge cases.'));
-    assert.ok(!collapsedHtml.includes('读取 src/diff.ts'));
-    assert.ok(!collapsedHtml.includes('ok 12 tests passed'));
-
-    const expandedHtml = renderToStaticMarkup(
-      createElement(blocksMod.TaskLiveActivityStrip, {
-        activity,
-        onOpenAllSteps: () => {},
-        defaultOpen: true,
-      }),
-    );
-    assert.match(expandedHtml, /aria-expanded="true"/);
-    assert.ok(
-      expandedHtml.includes(t('task.liveActivity.running', { step: '运行 pnpm test', count: 2 })),
-    );
-    assert.ok(expandedHtml.includes('Comparing tokenizer output against edge cases.'));
-    assert.ok(expandedHtml.includes('ok 12 tests passed'));
-    assert.ok(expandedHtml.includes(t('task.liveActivity.openAllSteps')));
   });
 
   test('TaskArtifactWorkbench disambiguates colliding paths, highlights tokens, offers Split toggle on desktop, and shows pending cue on phone', () => {

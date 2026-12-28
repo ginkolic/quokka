@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import type { Task, TaskStep, TaskTurn } from '@quokka/protocol';
 import {
   buildSplitDiffRows,
-  buildTaskSessionStream,
-  deriveLiveTurnActivity,
   disambiguateFilePaths,
   parseDiffLines,
   submitProposalDecision,
@@ -107,107 +104,6 @@ describe('tokenizeCodeLine', () => {
 
     const md = tokenizeCodeLine('const notCode = 123;', 'README.md');
     assert.deepEqual(md, [{ text: 'const notCode = 123;', kind: 'plain' }]);
-  });
-});
-
-describe('deriveLiveTurnActivity', () => {
-  const baseTask: Task = {
-    id: 'task-live-1',
-    title: 'Fix parser',
-    goal: 'Fix parser edge case',
-    status: 'running',
-    runtime: 'claude',
-    createdAt: '2026-12-27T10:00:00Z',
-    updatedAt: '2026-12-27T10:01:00Z',
-  };
-
-  const baseTurn: TaskTurn = {
-    num: 1,
-    at: '2026-12-27T10:00:00Z',
-    prompt: 'Fix parser edge case',
-  };
-
-  test('extracts thought, running step, recent steps, and trimmed live output tail for in-flight turns', () => {
-    const steps: TaskStep[] = [
-      {
-        id: 1,
-        taskId: baseTask.id,
-        turn: 1,
-        kind: 'thought',
-        title: '思考',
-        detail: 'Checking lexer edge cases before running tests.',
-        status: 'done',
-        at: '2026-12-27T10:00:10Z',
-      },
-      {
-        id: 2,
-        taskId: baseTask.id,
-        turn: 1,
-        kind: 'tool',
-        title: '读取 src/lexer.ts',
-        status: 'done',
-        at: '2026-12-27T10:00:20Z',
-      },
-      {
-        id: 3,
-        taskId: baseTask.id,
-        turn: 1,
-        kind: 'tool',
-        title: '运行 pnpm test',
-        status: 'running',
-        at: '2026-12-27T10:00:30Z',
-      },
-    ];
-    const stream = buildTaskSessionStream({
-      task: baseTask,
-      turns: [baseTurn],
-      steps,
-      drafts: {
-        'tool_output:1': {
-          taskId: baseTask.id,
-          itemId: 'tool_output:1',
-          kind: 'tool_output',
-          turn: 1,
-          text: Array.from({ length: 10 }, (_, idx) => `line ${idx + 1}`).join('\n'),
-          done: false,
-        },
-      },
-    });
-    const activity = deriveLiveTurnActivity(stream.turns[0]!);
-    assert.ok(activity);
-    assert.equal(activity.thought, 'Checking lexer edge cases before running tests.');
-    assert.equal(activity.totalSteps, 2);
-    assert.equal(activity.completedSteps, 1);
-    assert.equal(activity.runningStep?.title, '运行 pnpm test');
-    assert.ok(activity.runningStep?.outputTail?.startsWith('…\n'));
-    assert.ok(activity.runningStep?.outputTail?.includes('line 10'));
-    assert.ok(!activity.runningStep?.outputTail?.includes('line 1\n'));
-  });
-
-  test('returns undefined once a turn settles cleanly', () => {
-    const doneTask: Task = { ...baseTask, status: 'done', summary: 'Fixed it.' };
-    const doneTurn: TaskTurn = {
-      ...baseTurn,
-      reply: 'Fixed it.',
-      finishedAt: '2026-12-27T10:02:00Z',
-    };
-    const steps: TaskStep[] = [
-      {
-        id: 1,
-        taskId: doneTask.id,
-        turn: 1,
-        kind: 'tool',
-        title: '运行 pnpm test',
-        status: 'done',
-        at: '2026-12-27T10:01:00Z',
-      },
-    ];
-    const stream = buildTaskSessionStream({
-      task: doneTask,
-      turns: [doneTurn],
-      steps,
-    });
-    assert.equal(deriveLiveTurnActivity(stream.turns[0]!), undefined);
   });
 });
 

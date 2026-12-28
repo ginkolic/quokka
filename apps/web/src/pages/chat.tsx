@@ -1719,21 +1719,11 @@ const LiveReplySection = memo(function LiveReplySection({
             </RichText>
           </div>
           {!offline && livePhase.hasRunningTool && (
-            <ConversationLiveIndicator
-              phase={livePhase}
-              since={replyStartedAt}
-              activities={rawLiveActivities}
-            />
+            <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
           )}
         </>
       ) : (
-        !offline && (
-          <ConversationLiveIndicator
-            phase={livePhase}
-            since={replyStartedAt}
-            activities={rawLiveActivities}
-          />
-        )
+        !offline && <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
       )}
       {offline && Boolean(liveDraft.text) && (
         <span className="text-secondary text-text-muted">{t('chat.live.offlineCut')}</span>

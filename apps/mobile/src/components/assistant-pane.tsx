@@ -225,21 +225,11 @@ const MobileLiveReply = memo(function MobileLiveReply({
             {smoothDraft}
           </Markdown>
           {!offline && livePhase.hasRunningTool && (
-            <ConversationLiveIndicator
-              phase={livePhase}
-              since={replyStartedAt}
-              activities={rawLiveActivities}
-            />
+            <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
           )}
         </View>
       ) : (
-        !offline && (
-          <ConversationLiveIndicator
-            phase={livePhase}
-            since={replyStartedAt}
-            activities={rawLiveActivities}
-          />
-        )
+        !offline && <ConversationLiveIndicator phase={livePhase} since={replyStartedAt} />
       )}
       {offline && Boolean(liveDraft.text) && (
         <Text

@@ -18,7 +18,6 @@ import {
   composerPlaceholder,
   dayAndTime,
   dayKey,
-  deriveLiveTurnActivity,
   EMPTY_TASK_DRAFTS,
   filterProcessSteps,
   filterToolSteps,
@@ -122,11 +121,7 @@ import {
   StatusMark,
   StatusWord,
 } from '../components/task-parts.tsx';
-import {
-  TaskLiveActivityStrip,
-  TaskSessionBlockItem,
-  TaskTurnUserBubble,
-} from '../components/task-session-blocks.tsx';
+import { TaskSessionBlockItem, TaskTurnUserBubble } from '../components/task-session-blocks.tsx';
 import {
   Alert,
   AttachmentGallery,
@@ -2036,9 +2031,6 @@ export function TaskPage({
                                   turn: turn.num,
                                 })
                               : undefined;
-                            const liveActivity = isInFlight
-                              ? deriveLiveTurnActivity(entry)
-                              : undefined;
                             const showLiveIndicator = Boolean(
                               isInFlight &&
                               livePhase &&
@@ -2130,15 +2122,6 @@ export function TaskPage({
                                       step={taskLine(task)}
                                       since={turnStartedAt}
                                       delayMs={liveDelayMs}
-                                    />
-                                  )}
-
-                                  {liveActivity && (
-                                    <TaskLiveActivityStrip
-                                      activity={liveActivity}
-                                      onOpenAllSteps={
-                                        hasSteps ? () => openWorkbench('steps', 0) : undefined
-                                      }
                                     />
                                   )}
 
