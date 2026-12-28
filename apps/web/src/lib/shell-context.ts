@@ -1,7 +1,7 @@
 // Shared shell context for the main scroll container, live task draft store, and the optional
 // wide-screen detail panel (DESIGN 2: "an optional detail panel on the right... never holds the
 // only copy of something").
-import type { TaskDraftStore } from '@quokka/client-core';
+import type { LoadOlderMessagesResult, TaskDraftStore } from '@quokka/client-core';
 import type { ChatAbout } from '@quokka/protocol';
 import { createContext, useContext, type ReactNode, type RefObject } from 'react';
 import { navigateTo, PATHS, routineReportPath, taskPath, type Place } from './router.ts';
@@ -42,6 +42,8 @@ export interface ShellContextValue {
   setTopBarSlot?: ((owner: TopBarOwner, slot: TopBarSlot | undefined) => void) | undefined;
   /** Quietly resync live state + reopen SSE when an expected event has not arrived (P1-3). */
   reconcile?: (() => void) | undefined;
+  /** Load and prepend an earlier page of conversation messages before the oldest loaded id. */
+  loadOlderMessages?: ((limit?: number) => Promise<LoadOlderMessagesResult>) | undefined;
 }
 
 export const ShellContext = createContext<ShellContextValue>({
@@ -56,6 +58,7 @@ export const ShellContext = createContext<ShellContextValue>({
   askAbout: (_about, from) => navigateTo(PATHS.chat, from),
   setTopBarSlot: undefined,
   reconcile: undefined,
+  loadOlderMessages: undefined,
 });
 
 export const useShell = () => useContext(ShellContext);

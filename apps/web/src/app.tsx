@@ -13,6 +13,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
 import { NeedsYouCount } from './components/parts.tsx';
@@ -26,6 +28,15 @@ import { offerComposerAbout, setAssistantAbout } from './components/composer.tsx
 import { registerEscapeFallback, useDismissLayer } from './lib/back-stack.ts';
 import { desktopBridge } from './lib/desktop.ts';
 import { formatPoliteAnnouncement, nextNeedsYouAnnouncement } from './lib/live-announce.ts';
+import {
+  clampDetailPanelWidth,
+  maxDetailPanelWidth,
+  nextPanelWidthForKey,
+  PANEL_DEFAULT_WIDTH,
+  PANEL_MIN_WIDTH,
+  readStoredPanelWidth,
+  writeStoredPanelWidth,
+} from './lib/panel-width.ts';
 import {
   preloadAllPages,
   ReportPage,
@@ -110,7 +121,13 @@ function hasHorizontalScrollAncestor(
 export function App() {
   const route = useRoute();
   const place = route.place;
-  const { state: needsYou, draftStore, taskDraftStore, reconcile } = useNeedsYouWithDraft();
+  const {
+    state: needsYou,
+    draftStore,
+    taskDraftStore,
+    reconcile,
+    loadOlderMessages,
+  } = useNeedsYouWithDraft();
   const now = useNow(30_000);
   const count = needsYou.items?.length ?? 0;
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -119,6 +136,14 @@ export function App() {
   const [phoneDeskOpen, setPhoneDeskOpen] = useState(false);
   const [deskWidth, setDeskWidth] = useState<number>(computeDeskWidth);
   const [dragOffset, setDragOffset] = useState<number | null>(null);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440,
+  );
+  const [panelWidth, setPanelWidth] = useState<number>(() =>
+    readStoredPanelWidth(typeof window !== 'undefined' ? window.innerWidth : 1440),
+  );
+  const [resizingPanel, setResizingPanel] = useState(false);
+  const panelResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
   const panel: DetailPanel | undefined = route.taskId || route.runId ? undefined : route.panel;
   const panelTaskId = panel?.kind === 'task' ? panel.taskId : undefined;
@@ -181,6 +206,7 @@ export function App() {
     const update = () => {
       setWideDetail(wideMq.matches);
       setIsPhone(phoneMq.matches);
+      setViewportWidth(window.innerWidth);
       setDeskWidth(computeDeskWidth());
       if (!phoneMq.matches) setPhoneDeskOpen(false);
     };
@@ -453,6 +479,69 @@ export function App() {
     useCallback(() => setHubMode('closed'), []),
   );
 
+  const effectivePanelWidth = clampDetailPanelWidth(panelWidth, viewportWidth);
+  const maxPanelWidth = maxDetailPanelWidth(viewportWidth);
+
+  const commitPanelWidth = useCallback(
+    (next: number) => {
+      const clamped = clampDetailPanelWidth(next, viewportWidth);
+      setPanelWidth(clamped);
+      writeStoredPanelWidth(clamped);
+    },
+    [viewportWidth],
+  );
+
+  const handlePanelResizePointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      panelResizeRef.current = { startX: event.clientX, startWidth: effectivePanelWidth };
+      setResizingPanel(true);
+    },
+    [effectivePanelWidth],
+  );
+
+  const handlePanelResizePointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const active = panelResizeRef.current;
+      if (!active) return;
+      const delta = active.startX - event.clientX;
+      setPanelWidth(clampDetailPanelWidth(active.startWidth + delta, viewportWidth));
+    },
+    [viewportWidth],
+  );
+
+  const handlePanelResizePointerEnd = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      const active = panelResizeRef.current;
+      if (!active) return;
+      panelResizeRef.current = null;
+      setResizingPanel(false);
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+      const delta = active.startX - event.clientX;
+      commitPanelWidth(active.startWidth + delta);
+    },
+    [commitPanelWidth],
+  );
+
+  const handlePanelResizeKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const next = nextPanelWidthForKey(
+        event.key,
+        event.shiftKey,
+        effectivePanelWidth,
+        viewportWidth,
+      );
+      if (next === undefined) return;
+      event.preventDefault();
+      commitPanelWidth(next);
+    },
+    [commitPanelWidth, effectivePanelWidth, viewportWidth],
+  );
+
   const shellValue = useMemo(
     () => ({
       scrollRef,
@@ -466,6 +555,7 @@ export function App() {
       askAbout,
       setTopBarSlot,
       reconcile,
+      loadOlderMessages,
     }),
     [
       taskDraftStore,
@@ -478,6 +568,7 @@ export function App() {
       askAbout,
       setTopBarSlot,
       reconcile,
+      loadOlderMessages,
     ],
   );
 
@@ -657,8 +748,41 @@ export function App() {
             {showPanel && panel && (
               <aside
                 aria-label={t(panel.kind === 'task' ? 'detail.panelLabel' : 'detail.reportLabel')}
-                className="hidden h-full w-105 shrink-0 flex-col overflow-hidden border-l border-line bg-surface-page transition-[width,opacity] duration-200 motion-reduce:transition-none min-[1280px]:flex"
+                style={{ width: `${effectivePanelWidth}px` }}
+                className={
+                  'relative hidden h-full shrink-0 flex-col overflow-hidden border-l border-line bg-surface-page min-[1280px]:flex ' +
+                  (resizingPanel
+                    ? 'select-none'
+                    : 'transition-[width,opacity] duration-200 motion-reduce:transition-none')
+                }
               >
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={t('detail.resizePanel')}
+                  aria-valuenow={effectivePanelWidth}
+                  aria-valuemin={PANEL_MIN_WIDTH}
+                  aria-valuemax={maxPanelWidth}
+                  tabIndex={0}
+                  title={t('detail.resizePanel')}
+                  onPointerDown={handlePanelResizePointerDown}
+                  onPointerMove={handlePanelResizePointerMove}
+                  onPointerUp={handlePanelResizePointerEnd}
+                  onPointerCancel={handlePanelResizePointerEnd}
+                  onDoubleClick={() => commitPanelWidth(PANEL_DEFAULT_WIDTH)}
+                  onKeyDown={handlePanelResizeKeyDown}
+                  className="qk-no-drag group absolute inset-y-0 -left-1 z-30 w-2 cursor-col-resize touch-pan-y focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                >
+                  <span
+                    aria-hidden
+                    className={
+                      'pointer-events-none absolute inset-y-0 left-1 w-0.5 transition-colors ' +
+                      (resizingPanel
+                        ? 'bg-accent'
+                        : 'bg-transparent group-hover:bg-accent/50 group-focus-visible:bg-accent')
+                    }
+                  />
+                </div>
                 <div
                   className={
                     'z-10 flex h-13 shrink-0 items-center justify-between gap-2 border-b bg-surface-page pr-2 pl-4 transition-colors ' +

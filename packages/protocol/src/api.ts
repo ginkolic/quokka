@@ -58,6 +58,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /**
+         * @description Read the conversation state. Pass `before` (message id) and `limit` (1–200) to page earlier
+         *     messages, or `meta=1` to read only runtime/vision/replying metadata without messages.
+         */
         get: operations["Assistant_read"];
         put?: never;
         post?: never;
@@ -1699,6 +1703,8 @@ export interface components {
             replying: boolean;
             /** @description The latest messages, oldest first. */
             messages: components["schemas"]["ChatMessage"][];
+            /** @description True when earlier visible messages exist before `messages[0].id`. */
+            hasMore?: boolean;
         };
         /**
          * @description Why an auto-allowed action went ahead without asking the user.
@@ -3807,7 +3813,11 @@ export interface operations {
     };
     Assistant_read: {
         parameters: {
-            query?: never;
+            query?: {
+                meta?: string;
+                before?: number;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3821,6 +3831,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AssistantState"];
+                };
+            };
+            /** @description The server could not understand the request due to invalid syntax. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Access is unauthorized. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server cannot find the requested resource. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request conflicts with the current state of the server. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Client error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };

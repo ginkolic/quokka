@@ -921,6 +921,8 @@ model AssistantState {
   replying: boolean;
   /** The latest messages, oldest first. */
   messages: ChatMessage[];
+  /** True when earlier visible messages exist before `messages[0].id`. */
+  hasMore?: boolean;
 }
 
 model NewChatMessage {
@@ -2281,7 +2283,15 @@ interface Approvals {
 
 @route("/assistant")
 interface Assistant {
-  @get read(): AssistantState;
+  /**
+   * Read the conversation state. Pass `before` (message id) and `limit` (1–200) to page earlier
+   * messages, or `meta=1` to read only runtime/vision/replying metadata without messages.
+   */
+  @get read(
+    @query meta?: string,
+    @query before?: int64,
+    @query limit?: int32,
+  ): AssistantState | Problem;
   /**
    * Upload an image or file to attach to a message. Body is the raw bytes with its `Content-Type`
    * and optional `X-Filename` header.

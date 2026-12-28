@@ -398,15 +398,36 @@ export class ChatStore {
     });
   }
 
-  /** The latest messages the user sees, oldest first. Excludes multi-MB `body` payloads. */
-  recent(limit = 200): ChatMessage[] {
-    const rows = this.ledger
-      .stmt(
-        `SELECT * FROM (SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, refs, context_scope FROM chat_message WHERE role != 'toolResult' AND internal = 0
-           ORDER BY id DESC LIMIT ?) ORDER BY id`,
-      )
-      .all(limit) as unknown as Row[];
-    if (rows.length === 0) return [];
+  /**
+   * Read a page of visible messages (excluding toolResult and internal notices), oldest first.
+   * Pass `before` (message id) to page earlier history; `hasMore` is true when older rows remain.
+   */
+  page(options?: { before?: number; limit?: number }): {
+    messages: ChatMessage[];
+    hasMore: boolean;
+  } {
+    const limit = Math.max(1, Math.min(Math.trunc(options?.limit ?? 200), 200));
+    const fetchCount = limit + 1;
+    const rawRows = (options?.before !== undefined
+      ? this.ledger
+          .stmt(
+            `SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, refs, context_scope
+               FROM chat_message
+               WHERE role != 'toolResult' AND internal = 0 AND id < ?
+               ORDER BY id DESC LIMIT ?`,
+          )
+          .all(options.before, fetchCount)
+      : this.ledger
+          .stmt(
+            `SELECT id, at, role, text, activity, error, task_ids, routine_id, routine_title, routine_kind, about_kind, about_id, about_title, refs, context_scope
+               FROM chat_message
+               WHERE role != 'toolResult' AND internal = 0
+               ORDER BY id DESC LIMIT ?`,
+          )
+          .all(fetchCount)) as unknown as Row[];
+    const hasMore = rawRows.length > limit;
+    const rows = (hasMore ? rawRows.slice(0, limit) : rawRows).reverse();
+    if (rows.length === 0) return { messages: [], hasMore: false };
     const byMessage = new Map<number, ChatAttachment[]>();
     const placeholders = rows.map(() => '?').join(', ');
     const attRows = this.ledger.db
@@ -437,7 +458,15 @@ export class ChatStore {
       list.push(toTaskProposal(prop));
       byProposal.set(prop.message_id, list);
     }
-    return rows.map((row) => toMessage(row, byMessage.get(row.id), byProposal.get(row.id)));
+    return {
+      messages: rows.map((row) => toMessage(row, byMessage.get(row.id), byProposal.get(row.id))),
+      hasMore,
+    };
+  }
+
+  /** The latest messages the user sees, oldest first. Excludes multi-MB `body` payloads. */
+  recent(limit = 200): ChatMessage[] {
+    return this.page({ limit }).messages;
   }
 
   /** One visible message by id (never a toolResult or internal notice), with its attachments and proposals. */

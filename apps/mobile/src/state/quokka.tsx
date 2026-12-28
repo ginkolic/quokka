@@ -11,6 +11,7 @@ import {
   type Connection,
   type DraftSnapshot,
   type DraftStore,
+  type LoadOlderMessagesResult,
   type NeedsYouState,
   type QuokkaClient,
   type TaskDraftSnapshot,
@@ -73,6 +74,8 @@ interface QuokkaContextValue {
   /** When what is on screen last matched the computer; undefined when never known. */
   lastSyncedAt: () => number | undefined;
   reconnect: () => void;
+  /** Fetch and prepend one earlier page of conversation messages before the oldest loaded id. */
+  loadOlderMessages: (limit?: number) => Promise<LoadOlderMessagesResult>;
   setSession: (next: MobileSession) => Promise<void>;
   signOut: (fromRevoke?: boolean) => Promise<void>;
   prefill: AssistantPrefill | undefined;
@@ -257,6 +260,13 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
     watcherRef.current?.reconnect();
   }, []);
 
+  const loadOlderMessages = useCallback(
+    (limit?: number): Promise<LoadOlderMessagesResult> =>
+      watcherRef.current?.loadOlderMessages(limit) ??
+      Promise.resolve({ ok: false, loaded: 0, hasMore: false }),
+    [],
+  );
+
   const lastSyncedAt = useCallback(() => lastSyncedRef.current, []);
 
   const setAssistantPrefill = useCallback(
@@ -292,6 +302,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       showOfflineBanner,
       lastSyncedAt,
       reconnect,
+      loadOlderMessages,
       setSession,
       signOut,
       prefill,
@@ -312,6 +323,7 @@ export function QuokkaProvider({ children }: { children: ReactNode }) {
       showOfflineBanner,
       lastSyncedAt,
       reconnect,
+      loadOlderMessages,
       setSession,
       signOut,
       prefill,

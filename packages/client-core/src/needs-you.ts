@@ -341,6 +341,14 @@ export interface WatchOptions {
   onChange(state: NeedsYouState): void;
 }
 
+export interface LoadOlderMessagesResult {
+  ok: boolean;
+  /** Number of newly prepended messages. */
+  loaded: number;
+  /** Whether still earlier messages exist before the oldest loaded message. */
+  hasMore: boolean;
+}
+
 export interface WatcherHandle {
   /** Stop watching and close any open stream permanently. */
   stop(): void;
@@ -350,6 +358,8 @@ export interface WatcherHandle {
   resume(): void;
   /** Force an immediate resync (e.g. after network switch, watchdog timeout or pull-to-refresh). */
   reconnect(): void;
+  /** Fetch and prepend one earlier page of conversation messages before the oldest loaded id. */
+  loadOlderMessages(limit?: number): Promise<LoadOlderMessagesResult>;
 }
 
 const CLOSED = 2;
@@ -1064,6 +1074,20 @@ export const sendMessage = (
   return call<ChatMessage>('/assistant/messages', { method: 'POST', body }, options);
 };
 
+export interface AssistantPageQuery {
+  before?: number;
+  limit?: number;
+}
+
+/** Read a page of conversation messages (default latest 200; pass `before` to page earlier history). */
+export const assistantPage = (query: AssistantPageQuery = {}, options: CallOptions = {}) => {
+  const params = new URLSearchParams();
+  if (query.before !== undefined) params.set('before', String(query.before));
+  if (query.limit !== undefined) params.set('limit', String(query.limit));
+  const qs = params.toString();
+  return call<AssistantState>(`/assistant${qs ? `?${qs}` : ''}`, { method: 'GET' }, options);
+};
+
 /** Stop the reply in progress. */
 export const stopReply = (options: CallOptions = {}) =>
   call<AssistantState>('/assistant/stop', { method: 'POST' }, options);
@@ -1554,6 +1578,59 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
     }
   }
 
+  let loadingOlder: Promise<LoadOlderMessagesResult> | undefined;
+
+  async function loadOlderMessages(limit = 100): Promise<LoadOlderMessagesResult> {
+    if (loadingOlder) return loadingOlder;
+    const current = state.assistant;
+    const oldestId = current?.messages[0]?.id;
+    if (!current || !current.hasMore || oldestId === undefined || stopped || paused) {
+      return { ok: true, loaded: 0, hasMore: Boolean(current?.hasMore) };
+    }
+    const gen = generation;
+    const work = (async (): Promise<LoadOlderMessagesResult> => {
+      try {
+        const params = new URLSearchParams();
+        params.set('before', String(oldestId));
+        params.set('limit', String(Math.max(1, Math.min(Math.trunc(limit), 200))));
+        const res = await fetchList(`${base}/assistant?${params.toString()}`, init);
+        if (stopped || paused || gen !== generation) {
+          return { ok: false, loaded: 0, hasMore: Boolean(state.assistant?.hasMore) };
+        }
+        if (res.status === 401) {
+          set({ connection: 'signedOut' });
+          return { ok: false, loaded: 0, hasMore: false };
+        }
+        if (!res.ok) {
+          return { ok: false, loaded: 0, hasMore: Boolean(state.assistant?.hasMore) };
+        }
+        const older = (await res.json()) as AssistantState;
+        if (stopped || paused || gen !== generation || !state.assistant) {
+          return { ok: false, loaded: 0, hasMore: Boolean(state.assistant?.hasMore) };
+        }
+        const prevCount = state.assistant.messages.length;
+        const merged = dedupeMessages([...older.messages, ...state.assistant.messages]);
+        const hasMore = Boolean(older.hasMore);
+        set({
+          assistant: {
+            ...state.assistant,
+            messages: merged,
+            hasMore,
+          },
+        });
+        return { ok: true, loaded: Math.max(0, merged.length - prevCount), hasMore };
+      } catch {
+        return { ok: false, loaded: 0, hasMore: Boolean(state.assistant?.hasMore) };
+      }
+    })();
+    loadingOlder = work;
+    try {
+      return await work;
+    } finally {
+      if (loadingOlder === work) loadingOlder = undefined;
+    }
+  }
+
   options.onChange(state);
   void sync();
   return {
@@ -1588,6 +1665,7 @@ export function createWatcher(options: WatchOptions): WatcherHandle {
       if (stopped || paused || state.connection === 'signedOut') return;
       void sync();
     },
+    loadOlderMessages,
   };
 }
 
@@ -1673,6 +1751,7 @@ export function createQuokkaClient(defaults: CallOptions = {}) {
         refs?: NewChatMessage['refs'];
       },
     ) => sendMessage(text, opts(o)),
+    assistantPage: (query?: AssistantPageQuery, o?: CallOptions) => assistantPage(query, opts(o)),
     stopReply: (o?: CallOptions) => stopReply(opts(o)),
     updateRoutine: (id: string, change: RoutineChange, o?: CallOptions) =>
       updateRoutine(id, change, opts(o)),

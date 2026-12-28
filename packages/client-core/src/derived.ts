@@ -3521,6 +3521,59 @@ export function classifyTaskFilePreview(filePath: string): TaskFilePreviewKind {
   return 'text';
 }
 
+export type NeedsYouFilter = 'all' | 'approvals' | 'events';
+
+/** Show the Needs you triage filter only when both approvals and non-approval event items exist (DESIGN 1, 2). */
+export function canFilterNeedsYou(
+  waitingApprovals: readonly Approval[],
+  eventItems: readonly NeedsYouItem[],
+): boolean {
+  return waitingApprovals.length > 0 && eventItems.length > 0;
+}
+
+/** Filter Needs you approval cards and external/event items according to the active triage filter. */
+export function filterNeedsYouCollections<
+  TApproval extends Approval = Approval,
+  TItem extends NeedsYouItem = NeedsYouItem,
+>({
+  filter,
+  waitingApprovals,
+  eventItems,
+}: {
+  filter: NeedsYouFilter;
+  waitingApprovals: readonly TApproval[];
+  eventItems: readonly TItem[];
+}): {
+  waitingApprovals: readonly TApproval[];
+  eventItems: readonly TItem[];
+} {
+  if (filter === 'approvals') return { waitingApprovals, eventItems: [] };
+  if (filter === 'events') return { waitingApprovals: [], eventItems };
+  return { waitingApprovals, eventItems };
+}
+
+/**
+ * Build a pre-filled Conversation prompt to convert a finished task into a recurring Routine.
+ * Goes through the main assistant + approval gate so the user reviews schedule & scope before creation.
+ */
+export function buildSaveTaskAsRoutinePrompt(
+  task: Pick<Task, 'title' | 'goal' | 'repository' | 'project'>,
+): string {
+  const goal = plainGoalPreview(task.goal) || task.title;
+  const repo = task.repository ? repositoryLabel(task.repository) : task.project;
+  if (repo) {
+    return t('task.saveAsRoutinePromptWithRepo', {
+      repo,
+      title: task.title,
+      goal,
+    });
+  }
+  return t('task.saveAsRoutinePrompt', {
+    title: task.title,
+    goal,
+  });
+}
+
 export interface TaskCardSummaryView {
   /** One-sentence structured conclusion (omitted if empty or too short; never truncated prose). */
   conclusion?: string;

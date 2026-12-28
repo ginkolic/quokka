@@ -399,7 +399,7 @@ export class MainAssistant {
     while (this.chat.running) await this.chat.running;
   }
 
-  view(options?: { metaOnly?: boolean }): AssistantState {
+  view(options?: { metaOnly?: boolean; before?: number; limit?: number }): AssistantState {
     const runtime = this.options.label();
     const configuredVision = this.options.vision?.();
     const vision =
@@ -407,11 +407,24 @@ export class MainAssistant {
         ? undefined
         : (configuredVision ??
           (this.lastVision?.label === runtime ? this.lastVision.vision : undefined));
+    if (options?.metaOnly) {
+      return {
+        ...(runtime === undefined ? {} : { runtime }),
+        ...(vision === undefined ? {} : { vision }),
+        replying: this.isReplying(),
+        messages: [],
+      };
+    }
+    const page = this.options.ledger.chat.page({
+      ...(options?.before !== undefined ? { before: options.before } : {}),
+      ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+    });
     return {
       ...(runtime === undefined ? {} : { runtime }),
       ...(vision === undefined ? {} : { vision }),
       replying: this.isReplying(),
-      messages: options?.metaOnly ? [] : this.options.ledger.chat.recent(),
+      messages: page.messages,
+      hasMore: page.hasMore,
     };
   }
 

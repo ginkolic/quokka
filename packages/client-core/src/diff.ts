@@ -464,3 +464,143 @@ export function tokenizeCodeLine(line: string, filePath: string): CodeToken[] {
 
   return out;
 }
+
+export type RichTextFileKind = 'markdown' | 'csv' | 'tsv' | 'json' | 'code' | 'plain';
+
+const RICH_MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
+const EXTRA_CODE_EXTS = new Set(['html', 'htm', 'xml', 'svg', 'toml', 'ini', 'rb', 'php']);
+
+/**
+ * Classify a text-previewable file path for rich workbench rendering while keeping
+ * `classifyTaskFilePreview` backwards-compatible (`markdown | image | text | binary`).
+ */
+export function classifyRichTextFile(filePath: string): RichTextFileKind {
+  const clean = filePath.replaceAll('\\', '/').trim().toLowerCase();
+  const base = clean.split('/').pop() ?? '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0) return 'plain';
+  const ext = base.slice(dot + 1);
+  if (RICH_MARKDOWN_EXTS.has(ext)) return 'markdown';
+  if (ext === 'csv') return 'csv';
+  if (ext === 'tsv') return 'tsv';
+  if (ext === 'json') return 'json';
+  if (detectLanguage(filePath) !== 'plain' || EXTRA_CODE_EXTS.has(ext)) return 'code';
+  return 'plain';
+}
+
+export interface ParsedDelimitedTable {
+  headers: string[];
+  rows: string[][];
+  columnCount: number;
+  /** Total data rows excluding header row (before maxRows truncation). */
+  totalRows: number;
+  truncated: boolean;
+}
+
+/**
+ * RFC-4180-aware zero-dependency CSV/TSV parser for safe, CSP-compliant table previews.
+ * Handles quoted cells, doubled-quote escapes, embedded delimiters/newlines, and ragged rows.
+ */
+export function parseDelimitedTable(
+  content: string,
+  delimiter: ',' | '\t' = ',',
+  maxRows = 200,
+): ParsedDelimitedTable | undefined {
+  const normalized = content.replace(/^\uFEFF/, '');
+  if (!normalized.trim()) return undefined;
+
+  const records: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (normalized[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"' && cell.length === 0) {
+      inQuotes = true;
+      continue;
+    }
+    if (ch === delimiter) {
+      row.push(cell);
+      cell = '';
+      continue;
+    }
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && normalized[i + 1] === '\n') i += 1;
+      row.push(cell);
+      cell = '';
+      if (row.some((value) => value.length > 0)) records.push(row);
+      row = [];
+      continue;
+    }
+    cell += ch;
+  }
+
+  row.push(cell);
+  if (row.some((value) => value.length > 0)) records.push(row);
+  if (records.length === 0) return undefined;
+
+  const headers = records[0]!;
+  const allDataRows = records.slice(1);
+  const cap = Math.max(1, Math.trunc(maxRows));
+  const truncated = allDataRows.length > cap;
+  const visibleData = truncated ? allDataRows.slice(0, cap) : allDataRows;
+
+  let columnCount = headers.length;
+  for (const r of visibleData) {
+    if (r.length > columnCount) columnCount = r.length;
+  }
+  const pad = (cells: string[]) =>
+    cells.length >= columnCount
+      ? cells
+      : [...cells, ...Array.from({ length: columnCount - cells.length }, () => '')];
+
+  return {
+    headers: pad(headers),
+    rows: visibleData.map(pad),
+    columnCount,
+    totalRows: allDataRows.length,
+    truncated,
+  };
+}
+
+export interface FormattedJsonPreview {
+  formatted: string;
+  valid: boolean;
+  /** True when pretty-printing actually changed whitespace/formatting relative to the raw file. */
+  changed: boolean;
+}
+
+const MAX_JSON_PREVIEW_CHARS = 512 * 1024;
+
+/** Pretty-print valid JSON for readable workbench inspection; degrades safely to raw text on error. */
+export function formatJsonPreview(content: string): FormattedJsonPreview {
+  if (!content.trim() || content.length > MAX_JSON_PREVIEW_CHARS) {
+    return { formatted: content, valid: false, changed: false };
+  }
+  try {
+    const parsed: unknown = JSON.parse(content);
+    const formatted = JSON.stringify(parsed, null, 2);
+    return {
+      formatted,
+      valid: true,
+      changed: formatted !== content.trimEnd(),
+    };
+  } catch {
+    return { formatted: content, valid: false, changed: false };
+  }
+}

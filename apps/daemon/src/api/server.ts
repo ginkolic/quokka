@@ -18,9 +18,11 @@ import { pipeline } from 'node:stream/promises';
 import { createGzip } from 'node:zlib';
 import type {
   ApprovalAnswer,
+  ChatDraft,
   components,
   ConnectorName,
   Event,
+  TaskDraft,
   TaskRepositoryChoice,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
@@ -92,6 +94,8 @@ const deviceCookie = (token: string) =>
  * Cloudflare's 100 seconds without a byte.
  */
 export const HEARTBEAT_MS = 25_000;
+/** Hard cap on queued outbound bytes per slow SSE socket before disconnecting to let EventSource resume via Last-Event-ID. */
+export const SSE_MAX_BUFFERED_BYTES = 512 * 1024;
 /** A message to the assistant: up to 8000 characters, three bytes each in the worst case. */
 const MESSAGE_BODY = 32 * 1024;
 /** An answer, with the edited content of a card such as a reply of up to 10 000 characters. */
@@ -127,6 +131,8 @@ export interface ApiOptions {
   webRoot?: string;
   /** How often a live stream sends a comment line; HEARTBEAT_MS by default, shorter in tests. */
   heartbeatMs?: number;
+  /** Maximum buffered outbound bytes per SSE stream before closing a stalled client; SSE_MAX_BUFFERED_BYTES by default. */
+  maxSseBufferBytes?: number;
   /** Dev-only: allow loopback /api/pair and /api/devices/pairing/local for emulator debugging. */
   devLocalPairing?: boolean;
   /** Candidate directories for self-hosted Expo OTA bundles (`metadata.json`). */
@@ -249,6 +255,7 @@ export async function serveApi(options: ApiOptions): Promise<ApiServer> {
         if (!stream) return json(res, ledger.events.after(after));
         return streamEvents(req, res, ledger, after, streams, caller.device, {
           heartbeatMs: options.heartbeatMs ?? HEARTBEAT_MS,
+          maxBufferBytes: options.maxSseBufferBytes ?? SSE_MAX_BUFFERED_BYTES,
           draftDelta: url.searchParams.get('draft') === 'delta',
           tasks,
           ...(assistant ? { assistant } : {}),
@@ -867,8 +874,33 @@ function assistantRoutes(
   query: URLSearchParams,
   assistant: MainAssistant,
 ): void {
-  if (req.method === 'GET' && path === '/assistant')
-    return json(res, assistant.view({ metaOnly: query.get('meta') === '1' }));
+  if (req.method === 'GET' && path === '/assistant') {
+    const metaOnly = query.get('meta') === '1';
+    const rawBefore = query.get('before');
+    let before: number | undefined;
+    if (rawBefore !== null && rawBefore !== '') {
+      if (!/^\d+$/.test(rawBefore)) return problem(res, 400, t('api.badBody'));
+      const parsed = Number(rawBefore);
+      if (!Number.isSafeInteger(parsed) || parsed < 1) return problem(res, 400, t('api.badBody'));
+      before = parsed;
+    }
+    const rawLimit = query.get('limit');
+    let limit: number | undefined;
+    if (rawLimit !== null && rawLimit !== '') {
+      if (!/^\d+$/.test(rawLimit)) return problem(res, 400, t('api.badBody'));
+      const parsed = Number(rawLimit);
+      if (!Number.isInteger(parsed) || parsed < 1) return problem(res, 400, t('api.badBody'));
+      limit = Math.min(parsed, 200);
+    }
+    return json(
+      res,
+      assistant.view({
+        metaOnly,
+        ...(before !== undefined ? { before } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      }),
+    );
+  }
   if (req.method === 'POST' && path === '/assistant/stop') return json(res, assistant.stop());
   if (req.method === 'POST' && path === '/assistant/attachments') {
     const contentType = req.headers['content-type'] ?? '';
@@ -1048,7 +1080,7 @@ function position(text: string): number | undefined {
   return Number(text);
 }
 
-function streamEvents(
+export function streamEvents(
   req: IncomingMessage,
   res: ServerResponse,
   ledger: Ledger,
@@ -1057,11 +1089,13 @@ function streamEvents(
   device: string | undefined,
   {
     heartbeatMs,
+    maxBufferBytes = SSE_MAX_BUFFERED_BYTES,
     assistant,
     tasks,
     draftDelta = false,
   }: {
     heartbeatMs: number;
+    maxBufferBytes?: number;
     assistant?: MainAssistant;
     tasks?: TaskRunner;
     draftDelta?: boolean;
@@ -1073,29 +1107,67 @@ function streamEvents(
     'Cache-Control': 'no-store, no-transform',
     'X-Content-Type-Options': 'nosniff',
   });
-  const write = (chunk: string) => {
-    if (!res.destroyed && !res.writableEnded) res.write(chunk);
-  };
-  write('retry: 2000\n\n');
-  // If old events were pruned past what the client last saw, tell it to resync full state.
-  const oldest = ledger.events.oldest();
-  if (after > 0 && oldest !== undefined && after < oldest - 1) write('event: reset\ndata: {}\n\n');
-  let last = after;
-  const send = (event: Event) => {
-    if (event.seq <= last) return;
-    last = event.seq;
-    write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
-  };
-  // Subscribing and reading the backlog happen in one turn of the event loop, and listeners only
-  // hear committed events, so nothing falls between the two and nothing is sent twice.
-  const unsubscribe = ledger.events.subscribe(send);
-  for (let page = ledger.events.after(last); page.length > 0; page = ledger.events.after(last))
-    page.forEach(send);
-  // The reply so far, while it streams: named `draft`, with no id, so it is never replayed.
-  // When the client negotiates `?draft=delta`, pure extensions send only the appended suffix so
-  // high-frequency streaming stays tiny even on long replies.
+  let ended = false;
+  let backpressured = false;
   let lastDraftText = '';
-  const unsubscribeDrafts = assistant?.subscribeDrafts((draft) => {
+  let pendingDraft: ChatDraft | undefined;
+  const lastTaskDraftTexts = new Map<string, string>();
+  const pendingTaskDrafts = new Map<string, TaskDraft>();
+
+  let unsubscribe: (() => void) | undefined;
+  let unsubscribeDrafts: (() => void) | undefined;
+  let unsubscribeTaskDrafts: (() => void) | undefined;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+
+  const isStalled = () => res.writableLength + (res.socket?.writableLength ?? 0) >= maxBufferBytes;
+
+  const closeStream = (destroy: boolean) => {
+    if (ended) return;
+    ended = true;
+    unsubscribe?.();
+    unsubscribeDrafts?.();
+    unsubscribeTaskDrafts?.();
+    if (heartbeat) clearInterval(heartbeat);
+    res.off('drain', onDrain);
+    res.off('error', end);
+    res.off('close', end);
+    req.off('close', end);
+    streams.delete(end);
+    pendingDraft = undefined;
+    pendingTaskDrafts.clear();
+    if (destroy) {
+      if (!res.destroyed) res.destroy();
+    } else if (!res.destroyed && !res.writableEnded) {
+      res.end();
+    }
+  };
+  const end = () => closeStream(false);
+
+  /**
+   * Write one SSE frame with backpressure awareness. Durable events destroy stalled sockets
+   * that exceed `maxBufferBytes` immediately (reclaiming buffered RAM and triggering EventSource
+   * reconnect via `Last-Event-ID`); ephemeral frames (drafts/pings) coalesce or drop.
+   */
+  const write = (chunk: string, durable = true): boolean => {
+    if (ended || res.destroyed || res.writableEnded) return false;
+    if (isStalled()) {
+      if (durable) closeStream(true);
+      return false;
+    }
+    const ok = res.write(chunk);
+    if (!ok) backpressured = true;
+    return ok;
+  };
+
+  const writeDraft = (draft: ChatDraft): void => {
+    if (ended || res.destroyed || res.writableEnded) return;
+    if (backpressured || res.writableNeedDrain || isStalled()) {
+      // Coalesce ephemeral streaming tokens while socket is backpressured; reset delta baseline
+      // so the post-drain flush delivers a clean full snapshot without gaps.
+      pendingDraft = draft;
+      lastDraftText = '';
+      return;
+    }
     let payload = draft;
     if (draftDelta) {
       if (lastDraftText.length > 0 && draft.text.startsWith(lastDraftText)) {
@@ -1107,11 +1179,17 @@ function streamEvents(
         lastDraftText = draft.text;
       }
     }
-    write(`event: draft\ndata: ${JSON.stringify(payload)}\n\n`);
-  });
-  const lastTaskDraftTexts = new Map<string, string>();
-  const unsubscribeTaskDrafts = tasks?.subscribeTaskDrafts((draft) => {
+    write(`event: draft\ndata: ${JSON.stringify(payload)}\n\n`, false);
+  };
+
+  const writeTaskDraft = (draft: TaskDraft): void => {
+    if (ended || res.destroyed || res.writableEnded) return;
     const key = `${draft.taskId}:${draft.itemId}`;
+    if (backpressured || res.writableNeedDrain || isStalled()) {
+      pendingTaskDrafts.set(key, draft);
+      lastTaskDraftTexts.delete(key);
+      return;
+    }
     let payload = draft;
     if (draft.done) {
       lastTaskDraftTexts.delete(key);
@@ -1127,22 +1205,62 @@ function streamEvents(
         lastTaskDraftTexts.set(key, draft.text);
       }
     }
-    write(`event: task.draft\ndata: ${JSON.stringify(payload)}\n\n`);
-  });
-  const heartbeat = setInterval(
-    () => write(': keep-alive\nevent: ping\ndata: {}\n\n'),
-    heartbeatMs,
-  );
-  const end = () => {
-    unsubscribe();
-    unsubscribeDrafts?.();
-    unsubscribeTaskDrafts?.();
-    clearInterval(heartbeat);
-    streams.delete(end);
-    res.end();
+    write(`event: task.draft\ndata: ${JSON.stringify(payload)}\n\n`, false);
   };
-  streams.set(end, device);
+
+  const onDrain = () => {
+    if (ended) return;
+    backpressured = false;
+    if (pendingDraft) {
+      const next = pendingDraft;
+      pendingDraft = undefined;
+      writeDraft(next);
+    }
+    if (!backpressured && pendingTaskDrafts.size > 0) {
+      for (const [key, next] of [...pendingTaskDrafts.entries()]) {
+        pendingTaskDrafts.delete(key);
+        writeTaskDraft(next);
+        if (backpressured || ended) break;
+      }
+    }
+  };
+
+  res.on('drain', onDrain);
+  res.on('error', end);
+  res.on('close', end);
   req.on('close', end);
+  streams.set(end, device);
+
+  write('retry: 2000\n\n');
+  // If old events were pruned past what the client last saw, tell it to resync full state.
+  const oldest = ledger.events.oldest();
+  if (after > 0 && oldest !== undefined && after < oldest - 1) write('event: reset\ndata: {}\n\n');
+  let last = after;
+  const send = (event: Event) => {
+    if (ended || event.seq <= last) return;
+    last = event.seq;
+    write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`, true);
+  };
+  // Subscribing and reading the backlog happen in one turn of the event loop, and listeners only
+  // hear committed events, so nothing falls between the two and nothing is sent twice.
+  unsubscribe = ledger.events.subscribe(send);
+  for (
+    let page = ledger.events.after(last);
+    !ended && page.length > 0;
+    page = ledger.events.after(last)
+  ) {
+    page.forEach(send);
+  }
+  if (ended) return;
+  // The reply so far, while it streams: named `draft`, with no id, so it is never replayed.
+  // When the client negotiates `?draft=delta`, pure extensions send only the appended suffix so
+  // high-frequency streaming stays tiny even on long replies.
+  unsubscribeDrafts = assistant?.subscribeDrafts(writeDraft);
+  unsubscribeTaskDrafts = tasks?.subscribeTaskDrafts(writeTaskDraft);
+  heartbeat = setInterval(() => {
+    if (backpressured || res.writableNeedDrain || isStalled()) return;
+    write(': keep-alive\nevent: ping\ndata: {}\n\n', false);
+  }, heartbeatMs);
 }
 
 function json(

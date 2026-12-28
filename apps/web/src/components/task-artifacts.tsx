@@ -6,10 +6,13 @@
 //   on phones, keeping the live composer ready for `+ 提问` line citations.
 import {
   buildSplitDiffRows,
+  classifyRichTextFile,
   classifyTaskFilePreview,
   defaultDiffPreviewMode,
   disambiguateFilePaths,
+  formatJsonPreview,
   isProseFile,
+  parseDelimitedTable,
   parseDiffLines,
   previewableSourceFilePath,
   safeSourceExternalUrl,
@@ -95,11 +98,6 @@ export function DiffCounts({ added, removed }: { added: number; removed: number 
 function isMarkdownDiffFile(file: Pick<DiffFile, 'path' | 'status'>): boolean {
   const lower = file.path.toLowerCase();
   return (lower.endsWith('.md') || lower.endsWith('.markdown')) && file.status !== 'deleted';
-}
-
-function isMarkdownPath(path: string): boolean {
-  const lower = path.toLowerCase();
-  return lower.endsWith('.md') || lower.endsWith('.markdown');
 }
 
 function MdModeToggle({
@@ -900,8 +898,123 @@ export function TaskInlineArtifactCards({
   );
 }
 
-/** The text of one workspace file: Markdown rendered, anything else as written. */
-function FilePreview({ entry }: { entry: PreviewCacheEntry | undefined }) {
+/** Line-numbered syntax-highlighted code viewer reusing token-only Quiet Ink syntax highlighting. */
+function SyntaxCodePreview({ filePath, content }: { filePath: string; content: string }) {
+  const lines = useMemo(() => content.replace(/\r\n?/g, '\n').split('\n'), [content]);
+  return (
+    <div
+      tabIndex={0}
+      className="overflow-x-auto overscroll-x-contain rounded-mark border border-line bg-surface-sunken/35 font-mono text-caption leading-6 text-text-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+    >
+      <div className="min-w-max py-2">
+        {lines.map((line, idx) => (
+          <div key={idx} className="flex items-baseline gap-3 px-3 hover:bg-surface-sunken/60">
+            <span
+              aria-hidden
+              className="w-9 shrink-0 select-none text-right text-text-muted tabular-nums"
+            >
+              {idx + 1}
+            </span>
+            <span className="whitespace-pre">
+              {line.length > 0 ? (
+                <HighlightedCodeLine text={line} filePath={filePath} tone="context" />
+              ) : (
+                ' '
+              )}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Accessible CSP-compliant data table for CSV/TSV task files (DESIGN 5, 6, 14). */
+function DelimitedTablePreview({
+  filePath,
+  content,
+  delimiter,
+}: {
+  filePath: string;
+  content: string;
+  delimiter: ',' | '\t';
+}) {
+  const parsed = useMemo(() => parseDelimitedTable(content, delimiter), [content, delimiter]);
+  if (!parsed) {
+    return <p className="text-caption text-text-muted">{t('task.artifact.tableEmpty')}</p>;
+  }
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div
+        tabIndex={0}
+        className="max-h-128 overflow-auto overscroll-contain rounded-mark border border-line bg-surface-card focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+      >
+        <table className="w-full border-collapse text-left text-caption tabular-nums">
+          <caption className="sr-only">
+            {t('task.artifact.tableCaption', {
+              path: filePath,
+              rows: parsed.totalRows,
+              cols: parsed.columnCount,
+            })}
+          </caption>
+          <thead className="sticky top-0 z-10 bg-surface-page">
+            <tr className="border-b border-line">
+              {parsed.headers.map((header, idx) => (
+                <th
+                  key={idx}
+                  scope="col"
+                  className="max-w-64 truncate border-r border-line/60 px-3 py-2 font-semibold text-text-primary last:border-r-0"
+                  title={header}
+                >
+                  {header || '—'}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {parsed.rows.map((row, rowIdx) => (
+              <tr key={rowIdx} className="hover:bg-surface-sunken/50">
+                {row.map((cell, colIdx) => (
+                  <td
+                    key={colIdx}
+                    className="max-w-72 border-r border-line/40 px-3 py-1.5 align-top whitespace-pre-wrap [overflow-wrap:anywhere] text-text-secondary last:border-r-0"
+                  >
+                    {cell}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {parsed.truncated && (
+        <p className="text-caption text-text-muted">
+          {t('task.artifact.tableTruncated', {
+            shown: parsed.rows.length,
+            total: parsed.totalRows,
+          })}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Rich CSP-compliant preview of one workspace file (DESIGN 4, 5, 10, 14):
+ * - Markdown: rendered RichText;
+ * - CSV / TSV: accessible table with `表格 | 原文` toggle;
+ * - JSON: pretty-printed syntax-highlighted view with `格式化 | 原文` toggle;
+ * - Source code: line-numbered token-only syntax highlighting;
+ * - Plain text: wrapped monospace `<pre>`.
+ */
+export function FilePreview({ entry }: { entry: PreviewCacheEntry | undefined }) {
+  const [rawMode, setRawMode] = useState(false);
+  const filePath = entry?.state === 'ready' ? entry.file.path : undefined;
+
+  useEffect(() => {
+    setRawMode(false);
+  }, [filePath]);
+
   if (!entry || entry.state === 'loading')
     return (
       <p className="inline-flex items-center gap-2 text-caption text-text-muted">
@@ -911,17 +1024,56 @@ function FilePreview({ entry }: { entry: PreviewCacheEntry | undefined }) {
     );
   if (entry.state === 'error')
     return <p className="text-caption text-text-secondary">{entry.message}</p>;
+
+  const kind = classifyRichTextFile(entry.file.path);
+  const jsonPreview = kind === 'json' ? formatJsonPreview(entry.file.content) : undefined;
+  const showTableToggle = kind === 'csv' || kind === 'tsv';
+  const showJsonToggle = Boolean(jsonPreview?.valid && jsonPreview.changed);
+
   return (
-    <div className="min-w-0">
-      {isMarkdownPath(entry.file.path) ? (
+    <div className="flex min-w-0 flex-col gap-3">
+      {(showTableToggle || showJsonToggle) && (
+        <div className="flex items-center justify-end">
+          <SegmentedControl
+            surface="page"
+            aria-label={t('task.artifact.previewModeAria')}
+            value={rawMode ? 'raw' : 'rich'}
+            onChange={(next) => setRawMode(next === 'raw')}
+            options={[
+              {
+                value: 'rich',
+                label: t(
+                  showTableToggle ? 'task.artifact.previewTable' : 'task.artifact.previewFormatted',
+                ),
+              },
+              { value: 'raw', label: t('task.artifact.previewRaw') },
+            ]}
+          />
+        </div>
+      )}
+
+      {kind === 'markdown' ? (
         <RichText>{entry.file.content}</RichText>
+      ) : showTableToggle && !rawMode ? (
+        <DelimitedTablePreview
+          filePath={entry.file.path}
+          content={entry.file.content}
+          delimiter={kind === 'tsv' ? '\t' : ','}
+        />
+      ) : kind === 'json' ? (
+        <SyntaxCodePreview
+          filePath={entry.file.path}
+          content={!rawMode && jsonPreview?.valid ? jsonPreview.formatted : entry.file.content}
+        />
+      ) : kind === 'code' ? (
+        <SyntaxCodePreview filePath={entry.file.path} content={entry.file.content} />
       ) : (
         <pre className="overflow-x-auto rounded-mark bg-surface-sunken p-3 font-mono text-caption whitespace-pre-wrap [overflow-wrap:anywhere] text-text-primary">
           {entry.file.content}
         </pre>
       )}
       {entry.file.truncated && (
-        <p className="mt-3 text-caption text-text-muted">{t('task.filesTruncated')}</p>
+        <p className="text-caption text-text-muted">{t('task.filesTruncated')}</p>
       )}
     </div>
   );
@@ -1010,10 +1162,12 @@ export function TaskArtifactWorkbench({
     setDiffLayout('unified');
   }, [task.id]);
 
+  const isTerminalTask =
+    task.status === 'done' || task.status === 'failed' || task.status === 'stopped';
   useEffect(() => {
     requestedPreviewsRef.current = new Set();
     setPreviewCache({});
-  }, [task.id, task.turnCount, task.status]);
+  }, [task.id, task.turnCount, isTerminalTask]);
 
   useEffect(() => {
     if (!diff?.patch) return;

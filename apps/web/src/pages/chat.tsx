@@ -1790,7 +1790,8 @@ const Conversation = memo(
     draftStore?: DraftStore;
     active?: boolean;
   }) {
-    const { scrollRef, taskPanelOpen, panelTaskId, setTopBarSlot, reconcile } = useShell();
+    const { scrollRef, taskPanelOpen, panelTaskId, setTopBarSlot, reconcile, loadOlderMessages } =
+      useShell();
     const now = useNow(30_000, active);
     const settle = useSettle();
     const [initialPrefill] = useState(takeAssistantPrefill);
@@ -1833,6 +1834,8 @@ const Conversation = memo(
     );
     const [spoken, setSpokenState] = useState('');
     const [windowFloor, setWindowFloor] = useState<number | null>(null);
+    const [loadingOlder, setLoadingOlder] = useState(false);
+    const [loadOlderFailed, setLoadOlderFailed] = useState(false);
     const spokenSeqRef = useRef(0);
     const setSpoken = useCallback((message: string) => {
       spokenSeqRef.current += 1;
@@ -1892,7 +1895,14 @@ const Conversation = memo(
 
     const offline = state.connection === 'reconnecting';
     const { skills, ensureSkills } = useComposerSkills(active, offline);
-    const { messages, draft, draftActivity, replying, vision } = conversation;
+    const { messages, draft, draftActivity, replying, vision, hasMore } = conversation;
+    const oldestMessageId = messages[0]?.id;
+    const hasMoreRef = useRef(Boolean(hasMore));
+    hasMoreRef.current = Boolean(hasMore);
+    const loadingOlderRef = useRef(loadingOlder);
+    loadingOlderRef.current = loadingOlder;
+    const loadOlderFailedRef = useRef(loadOlderFailed);
+    loadOlderFailedRef.current = loadOlderFailed;
     const grouped = useMemo(() => groupConversation(messages, replying), [messages, replying]);
     const taskCards = useMemo(
       () =>
@@ -2180,6 +2190,34 @@ const Conversation = memo(
       smoothScrollRafRef.current = requestAnimationFrame(step);
     }, [readMetrics]);
 
+    const handleLoadOlder = useCallback(async () => {
+      if (
+        !loadOlderMessages ||
+        loadingOlderRef.current ||
+        !hasMoreRef.current ||
+        offlineRef.current
+      ) {
+        return;
+      }
+      const box = scrollerRef.current;
+      if (box) {
+        prependAnchorRef.current = {
+          prevScrollHeight: box.scrollHeight,
+          prevScrollTop: box.scrollTop,
+        };
+      }
+      setLoadingOlder(true);
+      setLoadOlderFailed(false);
+      const res = await loadOlderMessages();
+      setLoadingOlder(false);
+      if (!res.ok) {
+        prependAnchorRef.current = null;
+        setLoadOlderFailed(true);
+      } else if (res.loaded === 0) {
+        prependAnchorRef.current = null;
+      }
+    }, [loadOlderMessages]);
+
     const trackScroll = useCallback(() => {
       const box = scrollerRef.current;
       if (!box || !activeRef.current) return;
@@ -2210,6 +2248,21 @@ const Conversation = memo(
         return;
       }
 
+      // Once the local window reaches index 0, fetch the next cursor page from the daemon.
+      if (
+        scrollTop < 120 &&
+        renderStartRef.current === 0 &&
+        hasMoreRef.current &&
+        !loadingOlderRef.current &&
+        !loadOlderFailedRef.current &&
+        !offlineRef.current &&
+        !anchorRef.current &&
+        !prependAnchorRef.current &&
+        !pendingJumpRef.current
+      ) {
+        void handleLoadOlder();
+      }
+
       const boxTop = box.getBoundingClientRect().top;
       const left = Math.max(0, scrollHeight - scrollTop - clientHeight);
       setAway((prev) => (prev === scrollState.away ? prev : scrollState.away));
@@ -2238,7 +2291,7 @@ const Conversation = memo(
         setActiveOutlineId((prev) => (prev === here ? prev : here));
       }
       captureReadingBookmark(boxTop);
-    }, [captureReadingBookmark, readMetrics]);
+    }, [cancelSmoothFollow, captureReadingBookmark, handleLoadOlder, readMetrics]);
 
     const handleScrollEvent = useCallback(() => {
       if (scrollRafRef.current !== null) return;
@@ -2300,7 +2353,7 @@ const Conversation = memo(
       trackScroll();
     }, [readMetrics, trackScroll]);
 
-    // Preserve scroll position when prepending older history batches.
+    // Preserve scroll position when prepending older history batches (local window or daemon cursor page).
     useLayoutEffect(() => {
       const pending = prependAnchorRef.current;
       if (!pending) return;
@@ -2312,7 +2365,7 @@ const Conversation = memo(
         box.scrollTop = pending.prevScrollTop + delta;
       }
       trackScroll();
-    }, [renderStart, trackScroll]);
+    }, [renderStart, oldestMessageId, visibleEntries.length, trackScroll]);
 
     // Initial landing and keep-alive re-entry: always restore to the bottom of the conversation.
     useLayoutEffect(() => {
@@ -3413,6 +3466,25 @@ const Conversation = memo(
                       aria-live="polite"
                       className="flex min-w-0 flex-col gap-8"
                     >
+                      {renderStart === 0 && hasMore && (
+                        <li className="flex justify-center">
+                          <Button
+                            variant="ghost"
+                            disabled={loadingOlder || offline}
+                            onClick={() => void handleLoadOlder()}
+                            className="gap-2 px-4 text-text-secondary"
+                          >
+                            {loadingOlder && <WorkingRing size="xs" tone="accent" />}
+                            <span>
+                              {loadingOlder
+                                ? t('chat.loadingOlder')
+                                : loadOlderFailed
+                                  ? t('chat.loadOlderFailed')
+                                  : t('chat.loadOlder')}
+                            </span>
+                          </Button>
+                        </li>
+                      )}
                       {renderedEntries.map((entry, localIdx) => {
                         const idx = renderStart + localIdx;
                         const at = entryAt(entry);

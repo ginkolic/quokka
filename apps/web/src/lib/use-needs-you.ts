@@ -7,6 +7,7 @@ import {
   type ConversationState,
   type DraftSnapshot,
   type DraftStore,
+  type LoadOlderMessagesResult,
   type NeedsYouState,
   type TaskDraftStore,
   type WatcherHandle,
@@ -76,6 +77,7 @@ export function useNeedsYouWithDraft(): {
   draftStore: DraftStore;
   taskDraftStore: TaskDraftStore;
   reconcile: () => void;
+  loadOlderMessages: (limit?: number) => Promise<LoadOlderMessagesResult>;
 } {
   const [state, setState] = useState<NeedsYouState>(INITIAL_STATE);
   const [draftStore] = useState(createDraftStore);
@@ -102,7 +104,13 @@ export function useNeedsYouWithDraft(): {
   const reconcile = useCallback(() => {
     watcherRef.current?.reconnect();
   }, []);
-  return { state, draftStore, taskDraftStore, reconcile };
+  const loadOlderMessages = useCallback(
+    (limit?: number): Promise<LoadOlderMessagesResult> =>
+      watcherRef.current?.loadOlderMessages(limit) ??
+      Promise.resolve({ ok: false, loaded: 0, hasMore: false }),
+    [],
+  );
+  return { state, draftStore, taskDraftStore, reconcile, loadOlderMessages };
 }
 
 /** Needs you, kept current from the daemon for as long as the app is open. */
