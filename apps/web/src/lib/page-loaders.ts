@@ -8,8 +8,9 @@ export const TodayPage = lazyPage(() => import('../pages/today.tsx').then((m) =>
 export const RoutinesPage = lazyPage(() =>
   import('../pages/routines.tsx').then((m) => m.RoutinesPage),
 );
-export const SettingsPage = lazyPage(() =>
-  import('../pages/settings.tsx').then((m) => m.SettingsPage),
+export const SettingsPage = lazyPage(
+  () => import('../pages/settings.tsx').then((m) => m.SettingsPage),
+  { fallbackClassName: 'p-6 tablet:p-8' },
 );
 export const TaskPage = lazyPage(() => import('../pages/task.tsx').then((m) => m.TaskPage), {
   fallbackClassName: 'mx-auto w-full max-w-(--qk-reading-width) px-4 py-6 tablet:px-8',

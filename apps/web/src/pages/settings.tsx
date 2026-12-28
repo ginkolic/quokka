@@ -75,14 +75,22 @@ import {
   Sparkle,
   TerminalWindow,
   Warning,
+  X,
   XCircle,
   type Icon as PhosphorIcon,
 } from '@phosphor-icons/react';
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { SignedOut, SkeletonRows } from '../components/parts.tsx';
 import {
   Alert,
-  BackLink,
   Button,
   buttonClass,
   cardClass,
@@ -106,13 +114,18 @@ import {
 import { useAppearance } from '../lib/appearance.ts';
 import { handleSegmentedKeyDown, resolveSegmentedTabIndex } from '../lib/ui-primitives.ts';
 import {
+  navigateBack,
   normalizePlace,
   normalizeSettingsSection,
+  onBackLinkClick,
   onLinkClick,
   onReplaceLinkClick,
   openedFrom,
+  pathMatchesPlace,
+  PATHS,
   replaceTo,
   SETTINGS_GROUPS,
+  SETTINGS_SECTIONS,
   settingsPath,
   type Place,
   type SettingsRecordsTab,
@@ -146,28 +159,18 @@ const problem = (result: Result, fallback: string = t('settings.failed')) =>
 
 function Section({
   id,
-  title,
+  headingId,
   subtitle,
   children,
 }: {
   id: string;
-  title: string;
+  headingId: string;
   subtitle?: string | undefined;
   children: ReactNode;
 }) {
-  const headingId = useId();
   return (
-    <section
-      id={id}
-      aria-labelledby={headingId}
-      className="flex scroll-mt-18 flex-col gap-6 desktop:scroll-mt-6"
-    >
-      <div className="flex flex-col gap-1">
-        <h2 id={headingId} className="text-display font-semibold">
-          {title}
-        </h2>
-        {subtitle && <p className="text-secondary text-text-secondary">{subtitle}</p>}
-      </div>
+    <section id={id} aria-labelledby={headingId} className="flex flex-col gap-6">
+      {subtitle && <p className="text-secondary text-text-secondary">{subtitle}</p>}
       {children}
     </section>
   );
@@ -3550,15 +3553,49 @@ function RecordsSection({
   );
 }
 
+function OverlayCloseButton({
+  onClose,
+  className = '',
+}: {
+  onClose: () => void;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClose}
+      aria-label={t('settings.close')}
+      title={t('settings.close')}
+      className={`flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary ${className}`.trim()}
+    >
+      <X aria-hidden size={18} />
+    </button>
+  );
+}
+
 /**
- * Settings navigation (Settings board, DESIGN 2, 9): desktop shows h1 "设置" over a sticky
- * grouped vertical list with 44px rows and Phosphor icons; tablet shows a sticky horizontal strip
- * with group hairlines; phone uses PhoneSettingsList at `/settings`.
+ * Settings navigation inside the floating overlay (DESIGN 2, 7, 9, 14):
+ * - Desktop (`>=1024px`): 212px dual-surface left rail on `surface.page` with 44px rows,
+ *   duotone active Phosphor icons, and Up/Down/Home/End keyboard navigation.
+ * - Tablet (`640–1023px`): compact top header (`设置` + `×`) above a horizontal scrollable strip
+ *   with group hairlines.
  */
-function SectionNav({ active, onSelect }: { active: SettingsSection; onSelect: () => void }) {
+function SectionNav({
+  active,
+  variant,
+  onSelect,
+  onClose,
+}: {
+  active: SettingsSection;
+  variant: 'desktop' | 'tablet';
+  onSelect: () => void;
+  onClose: () => void;
+}) {
   const stripRef = useRef<HTMLDivElement>(null);
+  const linkRefs = useRef<Record<string, HTMLAnchorElement | null>>({});
 
   useEffect(() => {
+    if (variant !== 'tablet') return;
     const strip = stripRef.current;
     if (!strip) return;
     const center = () => {
@@ -3576,33 +3613,113 @@ function SectionNav({ active, onSelect }: { active: SettingsSection; onSelect: (
     const resize = new ResizeObserver(center);
     resize.observe(strip);
     return () => resize.disconnect();
-  }, [active]);
+  }, [active, variant]);
+
+  const handleRailKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    const idx = SETTINGS_SECTIONS.indexOf(active);
+    if (idx < 0) return;
+    let nextIdx: number | undefined;
+    if (event.key === 'ArrowDown' && variant === 'desktop') {
+      nextIdx = (idx + 1) % SETTINGS_SECTIONS.length;
+    } else if (event.key === 'ArrowUp' && variant === 'desktop') {
+      nextIdx = (idx - 1 + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length;
+    } else if (event.key === 'ArrowRight' && variant === 'tablet') {
+      nextIdx = (idx + 1) % SETTINGS_SECTIONS.length;
+    } else if (event.key === 'ArrowLeft' && variant === 'tablet') {
+      nextIdx = (idx - 1 + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length;
+    } else if (event.key === 'Home') {
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      nextIdx = SETTINGS_SECTIONS.length - 1;
+    }
+    if (nextIdx === undefined) return;
+    const target = SETTINGS_SECTIONS[nextIdx];
+    if (!target) return;
+    event.preventDefault();
+    onSelect();
+    replaceTo(settingsPath(target));
+    linkRefs.current[target]?.focus();
+  };
+
+  if (variant === 'tablet') {
+    return (
+      <div className="hidden shrink-0 flex-col border-b border-line bg-surface-page tablet:flex desktop:hidden">
+        <div className="flex h-14 items-center justify-between gap-2 px-5">
+          <span className="text-title font-semibold text-text-primary">{t('nav.settings')}</span>
+          <OverlayCloseButton onClose={onClose} className="-mr-2" />
+        </div>
+        <nav
+          aria-label={t('settings.nav.label')}
+          onKeyDown={handleRailKeyDown}
+          ref={stripRef}
+          className="pa-no-scrollbar flex items-center gap-1 overflow-x-auto px-4 pb-2.5"
+        >
+          {SETTINGS_GROUPS.map((group, groupIndex) => (
+            <div
+              key={group.id}
+              role="group"
+              aria-label={t(group.labelKey)}
+              className="flex shrink-0 items-center gap-1"
+            >
+              {groupIndex > 0 && <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-line" />}
+              {group.sections.map((sectionId) => {
+                const meta = SECTION_META[sectionId];
+                const Icon = meta.icon;
+                const path = settingsPath(sectionId);
+                const isActive = active === sectionId;
+                return (
+                  <a
+                    key={sectionId}
+                    ref={(el) => {
+                      linkRefs.current[sectionId] = el;
+                    }}
+                    href={path}
+                    onClick={(event) => {
+                      onSelect();
+                      onReplaceLinkClick(path)(event);
+                    }}
+                    aria-current={isActive ? 'page' : undefined}
+                    className="flex min-h-11 shrink-0 items-center gap-2 rounded-row px-3 text-secondary font-medium whitespace-nowrap text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary aria-[current=page]:bg-surface-sunken aria-[current=page]:font-semibold aria-[current=page]:text-text-primary"
+                  >
+                    <Icon
+                      aria-hidden
+                      size={18}
+                      weight={isActive ? 'duotone' : 'regular'}
+                      className={'shrink-0 ' + (isActive ? 'text-text-primary' : 'text-text-muted')}
+                    />
+                    <span>{meta.label()}</span>
+                  </a>
+                );
+              })}
+            </div>
+          ))}
+        </nav>
+      </div>
+    );
+  }
 
   return (
-    <nav
-      aria-label={t('settings.nav.label')}
-      className="sticky top-0 z-10 hidden border-b border-line bg-surface-page tablet:-mx-8 tablet:-mt-6 tablet:block desktop:top-6 desktop:mx-0 desktop:mt-0 desktop:border-b-0 desktop:bg-transparent"
-    >
-      <h1 className="px-8 pt-3 text-title font-semibold text-text-primary desktop:sr-only">
-        {t('nav.settings')}
-      </h1>
-      <div
-        ref={stripRef}
-        className="pa-no-scrollbar flex items-center gap-1 overflow-x-auto px-4 py-2 tablet:px-8 desktop:max-h-[calc(100dvh-96px)] desktop:flex-col desktop:items-stretch desktop:gap-5 desktop:overflow-y-auto desktop:p-0 desktop:pb-6"
+    <aside className="hidden w-53 shrink-0 flex-col overflow-hidden border-r border-line bg-surface-page desktop:flex">
+      <div className="flex h-15 shrink-0 items-center px-5">
+        <h1 id="qk-settings-dialog-title" className="text-title font-semibold text-text-primary">
+          {t('nav.settings')}
+        </h1>
+      </div>
+      <nav
+        aria-label={t('settings.nav.label')}
+        onKeyDown={handleRailKeyDown}
+        className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto overscroll-contain px-3 pb-4"
       >
-        {SETTINGS_GROUPS.map((group, groupIndex) => (
+        {SETTINGS_GROUPS.map((group) => (
           <div
             key={group.id}
             role="group"
             aria-label={t(group.labelKey)}
-            className="flex shrink-0 items-center gap-1 desktop:flex-col desktop:items-stretch desktop:gap-0"
+            className="flex flex-col gap-0.5"
           >
-            {groupIndex > 0 && (
-              <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-line desktop:hidden" />
-            )}
             <span
               aria-hidden
-              className="hidden px-3 pb-1 text-caption font-medium text-text-muted desktop:block"
+              className="px-2.5 pt-0.5 pb-1 text-caption font-medium text-text-muted"
             >
               {t(group.labelKey)}
             </span>
@@ -3614,32 +3731,35 @@ function SectionNav({ active, onSelect }: { active: SettingsSection; onSelect: (
               return (
                 <a
                   key={sectionId}
+                  ref={(el) => {
+                    linkRefs.current[sectionId] = el;
+                  }}
                   href={path}
                   onClick={(event) => {
                     onSelect();
                     onReplaceLinkClick(path)(event);
                   }}
                   aria-current={isActive ? 'page' : undefined}
-                  className="flex min-h-11 shrink-0 items-center gap-3 rounded-row px-3 text-secondary font-medium whitespace-nowrap text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary aria-[current=page]:bg-surface-sunken aria-[current=page]:text-text-primary"
+                  className="flex min-h-11 shrink-0 items-center gap-2.5 rounded-row px-2.5 text-secondary font-medium whitespace-nowrap text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary aria-[current=page]:bg-surface-sunken aria-[current=page]:font-semibold aria-[current=page]:text-text-primary"
                 >
                   <Icon
                     aria-hidden
-                    size={20}
+                    size={18}
                     weight={isActive ? 'duotone' : 'regular'}
                     className={'shrink-0 ' + (isActive ? 'text-text-primary' : 'text-text-muted')}
                   />
-                  <span>{meta.label()}</span>
+                  <span className="truncate">{meta.label()}</span>
                 </a>
               );
             })}
           </div>
         ))}
-      </div>
-    </nav>
+      </nav>
+    </aside>
   );
 }
 
-/** Phone-width grouped settings directory matching the PhoneSettings board (RowLink cards). */
+/** Phone-width grouped settings directory inside the bottom-up sheet (RowLink cards). */
 function PhoneSettingsList({
   settings,
   enabledRoutinesCount,
@@ -3697,7 +3817,6 @@ function PhoneSettingsList({
 
   return (
     <div className="flex flex-col gap-4 tablet:hidden">
-      <h1 className="px-1 text-display font-semibold text-text-primary">{t('nav.settings')}</h1>
       {SETTINGS_GROUPS.map((group) => (
         <section key={group.id} className="flex flex-col gap-2">
           <h2 className="px-1 text-caption font-medium text-text-muted">{t(group.labelKey)}</h2>
@@ -3746,17 +3865,22 @@ export function SettingsPage({
   from,
   search,
   pathname,
+  onClose,
 }: {
   state: NeedsYouState;
   section: SettingsSection;
   from?: Place | undefined;
   search?: string | undefined;
   pathname?: string | undefined;
+  onClose?: (() => void) | undefined;
 }) {
   const now = useNow(30_000);
   const { settings, connection } = state;
   const hasDesktop = Boolean(desktopBridge());
   const [navSwitched, setNavSwitched] = useState(false);
+  const [paneScrolled, setPaneScrolled] = useState(false);
+  const paneScrollRef = useRef<HTMLDivElement>(null);
+  const sectionHeadingId = useId();
 
   const currentSearch = search ?? (typeof window !== 'undefined' ? window.location.search : '');
   const currentPathname =
@@ -3775,8 +3899,25 @@ export function SettingsPage({
   const showFromTodayBack =
     effectiveSection === 'records' && resolved.from === 'today' && !navSwitched;
   const showPhoneList = !resolved.explicitSection && !showFromTodayBack;
+  const activeMeta = SECTION_META[effectiveSection];
 
-  if (connection === 'signedOut') return <SignedOut />;
+  useEffect(() => {
+    const el = paneScrollRef.current;
+    if (el) el.scrollTop = 0;
+    setPaneScrolled(false);
+  }, [effectiveSection, showPhoneList]);
+
+  const handleClose = () => {
+    if (onClose) {
+      onClose();
+      return;
+    }
+    const target =
+      resolved.from && resolved.from !== 'settings' && resolved.from !== 'tasks'
+        ? resolved.from
+        : 'chat';
+    navigateBack(target, { matchPrevPath: (prev) => pathMatchesPlace(prev, target) });
+  };
 
   const askRules = settings?.askRules ?? [];
   const keptWorkspaces = state.tasks.filter(
@@ -3788,180 +3929,267 @@ export function SettingsPage({
   ).length;
 
   return (
-    <div className="flex flex-col gap-4">
-      {showPhoneList && (
-        <PhoneSettingsList
-          settings={settings}
-          enabledRoutinesCount={
-            state.routines ? state.routines.filter((r) => r.enabled).length : undefined
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-grouped tablet:bg-surface-card">
+      {/* Phone bottom-up sheet chrome: drag handle pill, back-to-directory or centered title, close × */}
+      <div className="flex shrink-0 flex-col tablet:hidden">
+        <div className="flex justify-center pt-2.5 pb-1">
+          <span aria-hidden className="h-1 w-9 rounded-full bg-line" />
+        </div>
+        <div
+          className={
+            'flex h-12 items-center justify-between border-b px-3 transition-colors ' +
+            (paneScrolled ? 'border-line' : 'border-transparent')
           }
-        />
-      )}
+        >
+          <div className="flex min-w-21 items-center">
+            {!showPhoneList && !showFromTodayBack && (
+              <a
+                href={PATHS.settings}
+                onClick={onBackLinkClick(PATHS.settings, {
+                  matchPrevPath: (prev) => prev.replace(/\/+$/, '') === PATHS.settings,
+                })}
+                aria-label={t('nav.backTo', { place: t('nav.settings') })}
+                className="-ml-1 inline-flex min-h-11 items-center gap-1 rounded-row px-2 text-body font-medium text-text-primary transition-colors hover:bg-surface-sunken"
+              >
+                <CaretLeft aria-hidden size={18} className="shrink-0" />
+                <span>{t('nav.settings')}</span>
+              </a>
+            )}
+          </div>
+          <span className="truncate text-heading font-semibold text-text-primary">
+            {showPhoneList ? t('nav.settings') : activeMeta.label()}
+          </span>
+          <div className="flex min-w-21 justify-end">
+            <OverlayCloseButton onClose={handleClose} />
+          </div>
+        </div>
+      </div>
 
-      <div
-        className={
-          (showPhoneList ? 'hidden tablet:flex ' : 'flex ') +
-          'flex-col gap-6 desktop:grid desktop:grid-cols-[208px_minmax(0,1fr)] desktop:items-start desktop:gap-16'
-        }
-      >
-        <SectionNav active={effectiveSection} onSelect={() => setNavSwitched(true)} />
-        <div className="flex min-w-0 flex-col gap-6">
-          {connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
-          {effectiveSection === 'general' ? (
-            <Section
-              id="settings-general"
-              title={t('settings.nav.general')}
-              subtitle={t('settings.general.subtitle')}
+      {/* Tablet top bar + horizontal section strip (640–1023px) */}
+      <SectionNav
+        active={effectiveSection}
+        variant="tablet"
+        onSelect={() => setNavSwitched(true)}
+        onClose={handleClose}
+      />
+
+      {/* Main split body: Desktop left rail (`surface.page`) + Right content pane (`surface.card`) */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <SectionNav
+          active={effectiveSection}
+          variant="desktop"
+          onSelect={() => setNavSwitched(true)}
+          onClose={handleClose}
+        />
+
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-grouped tablet:bg-surface-card">
+          {/* Desktop / Tablet sticky pane header (hairline reveals on scroll) */}
+          <div
+            className={
+              'hidden h-15 shrink-0 items-center justify-between gap-3 border-b px-7 transition-colors tablet:flex ' +
+              (paneScrolled ? 'border-line' : 'border-transparent')
+            }
+          >
+            <h2
+              id={sectionHeadingId}
+              className="truncate text-title font-semibold text-text-primary"
             >
-              <div className="flex flex-col gap-3">
-                <h3 className="text-secondary font-semibold text-text-secondary">
-                  {t('settings.appearance.title')}
-                </h3>
-                <AppearanceSection />
-              </div>
-              {settings && (
-                <div className="flex flex-col gap-3">
-                  <h3 className="text-secondary font-semibold text-text-secondary">
-                    {t('settings.cleanup.title')}
-                  </h3>
-                  <Cleanup cleanup={settings.cleanup} keptWorkspaces={keptWorkspaces} />
-                </div>
-              )}
-              {hasDesktop && (
-                <div className="flex flex-col gap-3">
-                  <h3 className="text-secondary font-semibold text-text-secondary">
-                    {t('desktop.settings.title')}
-                  </h3>
-                  <DesktopAppSection />
-                </div>
-              )}
-            </Section>
-          ) : effectiveSection === 'routines' ? (
-            <Section
-              id="settings-routines"
-              title={t('settings.nav.routines')}
-              subtitle={t('settings.routines.subtitle')}
-            >
-              <RoutinesPage state={state} embedded />
-            </Section>
-          ) : effectiveSection === 'memory' ? (
-            <Section
-              id="settings-memory"
-              title={t('settings.memory.title')}
-              subtitle={t('settings.memory.subtitle')}
-            >
-              <MemorySection now={now} settings={settings} />
-            </Section>
-          ) : effectiveSection === 'skills' ? (
-            <Section
-              id="settings-skills"
-              title={t('settings.skills.title')}
-              subtitle={t('settings.skills.subtitle')}
-            >
-              <SkillsSection now={now} settings={settings} />
-            </Section>
-          ) : effectiveSection === 'records' ? (
-            <Section
-              id="settings-records"
-              title={t('settings.nav.records')}
-              subtitle={t('settings.records.subtitle')}
-            >
-              <RecordsSection
-                settings={settings}
-                approvals={state.approvals}
-                initialTab={resolved.initialRecordsTab}
-                initialAuditRange={resolved.initialAuditRange}
-                initialAuditFilter={resolved.initialAuditFilter}
-              />
-            </Section>
-          ) : settings === undefined ? (
-            <div aria-busy className={`${cardClass} overflow-hidden`}>
-              <p className="sr-only">{t('settings.loading')}</p>
-              <SkeletonRows />
-            </div>
-          ) : effectiveSection === 'assistant' ? (
-            <Section
-              id="settings-assistant"
-              title={t('settings.assistant.title')}
-              subtitle={t('settings.assistant.subtitle')}
-            >
-              <AssistantSetup setup={settings.assistant} initialAuth={resolved.initialAuth} />
-            </Section>
-          ) : effectiveSection === 'workers' ? (
-            <Section
-              id="settings-workers"
-              title={t('settings.workers.title')}
-              subtitle={t('settings.workers.subtitle')}
-            >
-              <WorkerChoices workers={settings.workers} />
-            </Section>
-          ) : effectiveSection === 'projects' ? (
-            <Section
-              id="settings-projects"
-              title={t('settings.nav.projects')}
-              subtitle={t('settings.projects.subtitle')}
-            >
-              <ProjectsSection projects={settings.projects ?? []} />
-            </Section>
-          ) : effectiveSection === 'approvals' ? (
-            <Section
-              id="settings-approvals"
-              title={t('settings.nav.approvals')}
-              subtitle={t('settings.approvals.subtitle')}
-            >
-              <SafetyPostureSummary workers={settings.workers} />
-              <ApprovalModes approvals={settings.approvals} />
-              <div className="flex flex-col gap-3">
-                <h3 className="text-secondary font-semibold text-text-secondary">
-                  {t('settings.grants.title')}
-                </h3>
-                {settings.grants.length > 0 && (
-                  <ul
-                    className={`${cardClass} divide-y divide-line overflow-hidden px-4 py-1 tablet:px-6`}
-                  >
-                    {settings.grants.map((grant) => (
-                      <GrantRow key={grant.id} grant={grant} />
-                    ))}
-                  </ul>
+              {activeMeta.label()}
+            </h2>
+            <OverlayCloseButton onClose={handleClose} className="-mr-2 hidden desktop:flex" />
+          </div>
+
+          <div
+            ref={paneScrollRef}
+            onScroll={(event) => {
+              const next = event.currentTarget.scrollTop > 4;
+              setPaneScrolled((prev) => (prev === next ? prev : next));
+            }}
+            className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pt-2 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:px-7 tablet:pt-1 tablet:pb-8"
+          >
+            {connection === 'signedOut' ? (
+              <SignedOut />
+            ) : (
+              <>
+                {showPhoneList && (
+                  <PhoneSettingsList
+                    settings={settings}
+                    enabledRoutinesCount={
+                      state.routines ? state.routines.filter((r) => r.enabled).length : undefined
+                    }
+                  />
                 )}
-                <p className="text-secondary text-text-secondary">
-                  {settings.grants.length === 0
-                    ? t('settings.grants.empty')
-                    : t('settings.grants.footnote')}
-                </p>
-              </div>
-              {askRules.length > 0 && (
-                <div className="flex flex-col gap-3">
-                  <h3 className="text-secondary font-semibold text-text-secondary">
-                    {t('settings.askRules.title')}
-                  </h3>
-                  <ul
-                    className={`${cardClass} divide-y divide-line overflow-hidden px-4 py-1 tablet:px-6`}
-                  >
-                    {askRules.map((rule) => (
-                      <AskRuleRow key={rule.id} rule={rule} />
-                    ))}
-                  </ul>
+
+                <div
+                  className={
+                    (showPhoneList ? 'hidden tablet:flex ' : 'flex ') + 'min-w-0 flex-col gap-6'
+                  }
+                >
+                  {connection === 'reconnecting' && (
+                    <OfflineBanner message={t('needsYou.offline')} />
+                  )}
+                  {effectiveSection === 'general' ? (
+                    <Section
+                      id="settings-general"
+                      headingId={sectionHeadingId}
+                      subtitle={t('settings.general.subtitle')}
+                    >
+                      <div className="flex flex-col gap-3">
+                        <h3 className="text-secondary font-semibold text-text-secondary">
+                          {t('settings.appearance.title')}
+                        </h3>
+                        <AppearanceSection />
+                      </div>
+                      {settings && (
+                        <div className="flex flex-col gap-3">
+                          <h3 className="text-secondary font-semibold text-text-secondary">
+                            {t('settings.cleanup.title')}
+                          </h3>
+                          <Cleanup cleanup={settings.cleanup} keptWorkspaces={keptWorkspaces} />
+                        </div>
+                      )}
+                      {hasDesktop && (
+                        <div className="flex flex-col gap-3">
+                          <h3 className="text-secondary font-semibold text-text-secondary">
+                            {t('desktop.settings.title')}
+                          </h3>
+                          <DesktopAppSection />
+                        </div>
+                      )}
+                    </Section>
+                  ) : effectiveSection === 'routines' ? (
+                    <Section
+                      id="settings-routines"
+                      headingId={sectionHeadingId}
+                      subtitle={t('settings.routines.subtitle')}
+                    >
+                      <RoutinesPage state={state} embedded />
+                    </Section>
+                  ) : effectiveSection === 'memory' ? (
+                    <Section
+                      id="settings-memory"
+                      headingId={sectionHeadingId}
+                      subtitle={t('settings.memory.subtitle')}
+                    >
+                      <MemorySection now={now} settings={settings} />
+                    </Section>
+                  ) : effectiveSection === 'skills' ? (
+                    <Section
+                      id="settings-skills"
+                      headingId={sectionHeadingId}
+                      subtitle={t('settings.skills.subtitle')}
+                    >
+                      <SkillsSection now={now} settings={settings} />
+                    </Section>
+                  ) : effectiveSection === 'records' ? (
+                    <Section
+                      id="settings-records"
+                      headingId={sectionHeadingId}
+                      subtitle={t('settings.records.subtitle')}
+                    >
+                      <RecordsSection
+                        settings={settings}
+                        approvals={state.approvals}
+                        initialTab={resolved.initialRecordsTab}
+                        initialAuditRange={resolved.initialAuditRange}
+                        initialAuditFilter={resolved.initialAuditFilter}
+                      />
+                    </Section>
+                  ) : settings === undefined ? (
+                    <div aria-busy className={`${cardClass} overflow-hidden`}>
+                      <p className="sr-only">{t('settings.loading')}</p>
+                      <SkeletonRows />
+                    </div>
+                  ) : effectiveSection === 'assistant' ? (
+                    <Section
+                      id="settings-assistant"
+                      headingId={sectionHeadingId}
+                      subtitle={t('settings.assistant.subtitle')}
+                    >
+                      <AssistantSetup
+                        setup={settings.assistant}
+                        initialAuth={resolved.initialAuth}
+                      />
+                    </Section>
+                  ) : effectiveSection === 'workers' ? (
+                    <Section
+                      id="settings-workers"
+                      headingId={sectionHeadingId}
+                      subtitle={t('settings.workers.subtitle')}
+                    >
+                      <WorkerChoices workers={settings.workers} />
+                    </Section>
+                  ) : effectiveSection === 'projects' ? (
+                    <Section
+                      id="settings-projects"
+                      headingId={sectionHeadingId}
+                      subtitle={t('settings.projects.subtitle')}
+                    >
+                      <ProjectsSection projects={settings.projects ?? []} />
+                    </Section>
+                  ) : effectiveSection === 'approvals' ? (
+                    <Section
+                      id="settings-approvals"
+                      headingId={sectionHeadingId}
+                      subtitle={t('settings.approvals.subtitle')}
+                    >
+                      <SafetyPostureSummary workers={settings.workers} />
+                      <ApprovalModes approvals={settings.approvals} />
+                      <div className="flex flex-col gap-3">
+                        <h3 className="text-secondary font-semibold text-text-secondary">
+                          {t('settings.grants.title')}
+                        </h3>
+                        {settings.grants.length > 0 && (
+                          <ul
+                            className={`${cardClass} divide-y divide-line overflow-hidden px-4 py-1 tablet:px-6`}
+                          >
+                            {settings.grants.map((grant) => (
+                              <GrantRow key={grant.id} grant={grant} />
+                            ))}
+                          </ul>
+                        )}
+                        <p className="text-secondary text-text-secondary">
+                          {settings.grants.length === 0
+                            ? t('settings.grants.empty')
+                            : t('settings.grants.footnote')}
+                        </p>
+                      </div>
+                      {askRules.length > 0 && (
+                        <div className="flex flex-col gap-3">
+                          <h3 className="text-secondary font-semibold text-text-secondary">
+                            {t('settings.askRules.title')}
+                          </h3>
+                          <ul
+                            className={`${cardClass} divide-y divide-line overflow-hidden px-4 py-1 tablet:px-6`}
+                          >
+                            {askRules.map((rule) => (
+                              <AskRuleRow key={rule.id} rule={rule} />
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </Section>
+                  ) : effectiveSection === 'plugins' ? (
+                    <Section
+                      id="settings-plugins"
+                      headingId={sectionHeadingId}
+                      subtitle={t('settings.plugins.subtitle')}
+                    >
+                      <PluginsList plugins={settings.plugins} />
+                    </Section>
+                  ) : (
+                    <Section
+                      id="settings-devices"
+                      headingId={sectionHeadingId}
+                      subtitle={t('settings.devices.subtitle')}
+                    >
+                      <DevicesSection setup={settings.devices} />
+                    </Section>
+                  )}
                 </div>
-              )}
-            </Section>
-          ) : effectiveSection === 'plugins' ? (
-            <Section
-              id="settings-plugins"
-              title={t('settings.plugins.title')}
-              subtitle={t('settings.plugins.subtitle')}
-            >
-              <PluginsList plugins={settings.plugins} />
-            </Section>
-          ) : (
-            <Section
-              id="settings-devices"
-              title={t('settings.devices.title')}
-              subtitle={t('settings.devices.subtitle')}
-            >
-              <DevicesSection setup={settings.devices} />
-            </Section>
-          )}
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>

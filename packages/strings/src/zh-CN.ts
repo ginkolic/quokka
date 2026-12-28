@@ -1389,6 +1389,7 @@ export const zhCN = {
   'settings.devices.removeSelfConfirmBody':
     '这是你正在使用的设备。移除后会立即退出登录，再次使用需要在另一台已登录设备上重新配对。',
   'settings.nav.label': '设置目录',
+  'settings.close': '关闭设置',
   'settings.nav.workers': '执行器',
   'settings.nav.projects': '项目',
   'settings.nav.approvals': '安全与审批',

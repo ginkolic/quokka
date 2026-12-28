@@ -919,6 +919,8 @@ export function ModelCombobox({
               event.preventDefault();
               pick(filtered[active].id);
             } else if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
               setOpen(false);
             }
           }}

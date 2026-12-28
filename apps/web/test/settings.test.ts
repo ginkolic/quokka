@@ -952,4 +952,87 @@ describe('settings SSR, audit routing, confirm floor, and #109 audit rules', () 
     assert.equal(profileGroup.items[0]!.detail, t('settings.memory.group.user'));
     assert.equal(profileGroup.items[0]!.detail.includes('user/profile'), false);
   });
+
+  test('SettingsOverlay and SettingsPage render Claude-style modal chrome, dual-surface split, and phone sheet navigation', async () => {
+    const overlayMod = await loadWebModule<typeof import('../src/components/settings-overlay.tsx')>(
+      '/src/components/settings-overlay.tsx',
+    );
+
+    // Closed overlay renders nothing so Settings remains unmounted until opened.
+    const closedHtml = renderToStaticMarkup(
+      createElement(overlayMod.SettingsOverlay, {
+        open: false,
+        onClose: () => {},
+        children: createElement('span', null, 'hidden-child'),
+      }),
+    );
+    assert.equal(closedHtml, '');
+
+    // Open overlay renders modal dialog over overlay.scrim with frameless titlebar clearance.
+    const openHtml = renderToStaticMarkup(
+      createElement(overlayMod.SettingsOverlay, {
+        open: true,
+        titleBar: 'mac-inset',
+        onClose: () => {},
+        children: createElement(settingsMod.SettingsPage, {
+          section: 'workers',
+          pathname: '/settings/workers',
+          search: '',
+          onClose: () => {},
+          state: {
+            items: [],
+            approvals: {},
+            settled: {},
+            tasks: [],
+            assistant: undefined,
+            routines: undefined,
+            settings: undefined,
+            connection: 'live',
+          },
+        }),
+      }),
+    );
+
+    assert.match(openHtml, /role="dialog"/);
+    assert.match(openHtml, /aria-modal="true"/);
+    assert.match(openHtml, /aria-labelledby="qk-settings-dialog-title"/);
+    assert.match(openHtml, /bg-overlay-scrim/);
+    assert.match(openHtml, /shadow-overlay/);
+    assert.match(openHtml, /rounded-t-sheet/);
+    assert.match(openHtml, /tablet:rounded-sheet/);
+    assert.match(openHtml, /tablet:pt-10/);
+    assert.match(openHtml, /id="qk-settings-dialog-title"/);
+    // Dual-surface split: left rail on surface.page, right pane on surface.card, phone on surface.grouped.
+    assert.match(openHtml, /border-r border-line bg-surface-page desktop:flex/);
+    assert.match(openHtml, /bg-surface-grouped tablet:bg-surface-card/);
+    // Quiet close action uses localized copy from string catalog.
+    assert.ok(openHtml.includes(`aria-label="${t('settings.close')}"`));
+    // Phone Level 2 subpage shows back link to Settings directory.
+    assert.ok(openHtml.includes(`aria-label="${t('nav.backTo', { place: t('nav.settings') })}"`));
+
+    // Phone Level 1 directory root omits the back-to-directory link while keeping close button.
+    const rootHtml = renderToStaticMarkup(
+      createElement(settingsMod.SettingsPage, {
+        section: 'assistant',
+        pathname: '/settings',
+        search: '',
+        onClose: () => {},
+        state: {
+          items: [],
+          approvals: {},
+          settled: {},
+          tasks: [],
+          assistant: undefined,
+          routines: undefined,
+          settings: undefined,
+          connection: 'live',
+        },
+      }),
+    );
+    assert.equal(
+      rootHtml.includes(`aria-label="${t('nav.backTo', { place: t('nav.settings') })}"`),
+      false,
+    );
+    assert.ok(rootHtml.includes(`aria-label="${t('settings.close')}"`));
+  });
 });
