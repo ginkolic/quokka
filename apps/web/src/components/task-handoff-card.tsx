@@ -18,7 +18,7 @@ import {
 import type { Approval, Task, TaskProposal } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { ArrowBendUpLeft, CaretDown, CaretRight, ListChecks, Warning } from '@phosphor-icons/react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { taskPath } from '../lib/router.ts';
 import { useShell } from '../lib/shell-context.ts';
 import {
@@ -49,7 +49,6 @@ import {
   CollapsibleText,
   fieldClass,
   MetaLine,
-  SegmentedControl,
   useSettle,
   type SettleGuard,
 } from './ui.tsx';
@@ -61,8 +60,6 @@ export interface TaskHandoffCardProps {
   tasks: readonly Task[];
   resultCardTaskIds?: ReadonlySet<string> | undefined;
   anchoredTaskIds?: ReadonlySet<string> | undefined;
-  /** Ready worker runtime names offered for 1-click inline switching before starting. */
-  availableRuntimes?: readonly string[] | undefined;
   now?: number | undefined;
   replying: boolean;
   offline: boolean;
@@ -77,7 +74,6 @@ export function TaskHandoffCard({
   tasks,
   resultCardTaskIds,
   anchoredTaskIds,
-  availableRuntimes,
   now,
   replying,
   offline,
@@ -100,7 +96,6 @@ export function TaskHandoffCard({
   const [goalInvalid, setGoalInvalid] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [repoEdits, setRepoEdits] = useState(() => initialRepoEdits(persisted.repositories ?? []));
-  const [selectedRuntime, setSelectedRuntime] = useState(persisted.runtime);
 
   const reviseInputId = useId();
   const reviseHintId = useId();
@@ -116,27 +111,6 @@ export function TaskHandoffCard({
     settled: settled?.[persisted.approvalId],
     local: localProposal,
   });
-
-  const runtimeChoices = useMemo(() => {
-    if (proposal.assignments && proposal.assignments.length > 0) return [];
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const name of availableRuntimes ?? []) {
-      const trimmed = name.trim();
-      if (trimmed && !seen.has(trimmed)) {
-        seen.add(trimmed);
-        list.push(trimmed);
-      }
-    }
-    if (proposal.runtime && !seen.has(proposal.runtime)) {
-      list.unshift(proposal.runtime);
-    }
-    return list;
-  }, [availableRuntimes, proposal.assignments, proposal.runtime]);
-
-  useEffect(() => {
-    setSelectedRuntime(proposal.runtime);
-  }, [proposal.approvalId, proposal.runtime]);
 
   // Engage the 500ms settle guard whenever the card collapses out of the waiting state, including
   // when settled from another device over SSE.
@@ -341,8 +315,6 @@ export function TaskHandoffCard({
   const trimmedDraft = goalDraft.trim();
   const isGoalModified =
     editingGoal && trimmedDraft.length > 0 && trimmedDraft !== proposal.goal.trim();
-  const runtimeOverride = selectedRuntime !== proposal.runtime ? selectedRuntime : undefined;
-  const isCardModified = isGoalModified || Boolean(runtimeOverride);
 
   const repositories = repoChoices(repoEdits, proposal.repositories ?? []);
   const handleStart = () => {
@@ -357,14 +329,12 @@ export function TaskHandoffCard({
         answer: 'once',
         ...(trimmedDraft !== proposal.goal.trim() && { content: trimmedDraft }),
         ...(repositories && { repositories }),
-        ...(runtimeOverride && { runtime: runtimeOverride }),
       });
       return;
     }
     void runDecision({
       answer: 'once',
       ...(repositories && { repositories }),
-      ...(runtimeOverride && { runtime: runtimeOverride }),
     });
   };
 
@@ -386,28 +356,10 @@ export function TaskHandoffCard({
         </h3>
 
         <dl className="flex flex-col gap-2 text-secondary">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <div className="flex flex-wrap gap-x-3">
             <dt className="w-18 shrink-0 text-text-muted">{t('handoff.field.worker')}</dt>
             <dd className="min-w-0 flex-1 basis-50 [overflow-wrap:anywhere] text-text-primary">
-              {runtimeChoices.length > 1 ? (
-                <div className="flex flex-wrap items-center gap-2" data-runtime-picker="">
-                  <SegmentedControl
-                    aria-label={t('handoff.runtimePickerAria')}
-                    value={selectedRuntime}
-                    disabled={busy || offline}
-                    onChange={setSelectedRuntime}
-                    options={runtimeChoices.map((name) => ({ value: name, label: name }))}
-                  />
-                  {selectedRuntime === proposal.runtime &&
-                    (proposal.model || proposal.thinking) && (
-                      <span className="text-caption text-text-muted">
-                        {[proposal.model, proposal.thinking].filter(Boolean).join(' · ')}
-                      </span>
-                    )}
-                </div>
-              ) : (
-                workerText
-              )}
+              {workerText}
             </dd>
           </div>
           <div className="flex flex-wrap gap-x-3">
@@ -676,7 +628,7 @@ export function TaskHandoffCard({
             disabled={busy || offline}
             onClick={handleStart}
           >
-            {t(isCardModified ? 'handoff.startEdited' : 'handoff.start')}
+            {t(isGoalModified ? 'handoff.startEdited' : 'handoff.start')}
           </Button>
           <Button
             variant="secondary"
@@ -800,7 +752,6 @@ export function TaskHandoffList({
   tasks,
   resultCardTaskIds,
   anchoredTaskIds,
-  availableRuntimes,
   now,
   replying,
   offline,
@@ -813,7 +764,6 @@ export function TaskHandoffList({
   tasks: readonly Task[];
   resultCardTaskIds?: ReadonlySet<string> | undefined;
   anchoredTaskIds?: ReadonlySet<string> | undefined;
-  availableRuntimes?: readonly string[] | undefined;
   now?: number | undefined;
   replying: boolean;
   offline: boolean;
@@ -838,7 +788,6 @@ export function TaskHandoffList({
           tasks={tasks}
           resultCardTaskIds={resultCardTaskIds}
           anchoredTaskIds={anchoredTaskIds}
-          availableRuntimes={availableRuntimes}
           now={now}
           replying={replying}
           offline={offline}

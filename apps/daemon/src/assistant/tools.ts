@@ -2186,15 +2186,12 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
           (editedGoal, approvalId) => {
             const finalGoal = editedGoal?.trim() || goal;
             const finalSummary = editedGoal ? summarizeGoal(finalGoal) : summary;
-            const onCardProposal = approvalId ? deps.gate.read(approvalId)?.proposal : undefined;
-            // The worker runtime the user picked inline on the proposal card (single-agent tasks).
-            const finalRuntime =
-              lineup.length === 0 && onCardProposal?.runtime ? onCardProposal.runtime : runtime;
-            const runtimeChanged = finalRuntime !== runtime;
             // The repositories the user kept on the card, each changed or only read (#251).
             const kept = multi
               ? (() => {
-                  const onCard = onCardProposal?.repositories;
+                  const onCard = approvalId
+                    ? deps.gate.read(approvalId)?.proposal?.repositories
+                    : undefined;
                   if (!onCard) return multi.repos;
                   return onCard.flatMap((c) => {
                     const repo = multi.repos.find((r) => r.name === c.name);
@@ -2203,14 +2200,8 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
                 })()
               : undefined;
             const only = kept?.length === 1 ? kept[0] : undefined;
-            const baseProposal = runtimeChanged
-              ? (({ model: _model, thinking: _thinking, ...rest }) => ({
-                  ...rest,
-                  runtime: finalRuntime,
-                }))(proposal)
-              : proposal;
             const finalProposal = {
-              ...baseProposal,
+              ...proposal,
               ...(editedGoal ? { goal: finalGoal, summary: finalSummary } : {}),
               ...(kept
                 ? {
@@ -2230,8 +2221,8 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
               : { kind: 'assistant' as const, label: t('task.originAssistant') };
             const extra = {
               intent: proposalIntent(finalProposal),
-              ...(!runtimeChanged && requestedModel ? { model: requestedModel } : {}),
-              ...(!runtimeChanged && requestedThinking ? { thinking: requestedThinking } : {}),
+              ...(requestedModel ? { model: requestedModel } : {}),
+              ...(requestedThinking ? { thinking: requestedThinking } : {}),
               ...(lineup.length > 0 ? { assignments: lineup } : {}),
               ...(references.length > 0 ? { references } : {}),
               ...(taskAttachments.length > 0 ? { attachments: taskAttachments } : {}),
@@ -2254,7 +2245,7 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
                   : mount
                     ? { mount }
                     : {}),
-                runtime: finalRuntime,
+                runtime,
                 origin,
                 ...extra,
               });
@@ -2265,7 +2256,7 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
                     goal: finalGoal,
                     repository: only.name,
                     ...(branch ? { branch } : {}),
-                    runtime: finalRuntime,
+                    runtime,
                     origin,
                     ...extra,
                   })
@@ -2277,7 +2268,7 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
                     repos: kept,
                     ...(multi.project ? { project: multi.project } : {}),
                     ...(branch ? { branch } : {}),
-                    runtime: finalRuntime,
+                    runtime,
                     origin,
                     ...extra,
                   })
@@ -2287,7 +2278,7 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
                       goal: finalGoal,
                       repository,
                       ...(branch ? { branch } : {}),
-                      runtime: finalRuntime,
+                      runtime,
                       origin,
                       ...extra,
                     })

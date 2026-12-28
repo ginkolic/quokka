@@ -2,12 +2,11 @@
 // - Decoupled Living Quokka anchor (Working + NeedsYou coexist with one count badge only)
 // - Hub waiting-task overflow visibility
 // - Disambiguated diff file paths, Unified/Split diff toggle, semantic token highlighting
-// - Inline worker runtime picker on waiting TaskHandoffCard
 // - In-place phone approval review button & workbench pending cue bar
 import assert from 'node:assert/strict';
 import { before, describe, test } from 'node:test';
 import type { NeedsYouState } from '@quokka/client-core';
-import type { Approval, NeedsYouItem, Task, TaskProposal } from '@quokka/protocol';
+import type { Approval, NeedsYouItem, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -17,7 +16,6 @@ import { loadWebModule } from './ssr-loader.ts';
 type HubModule = typeof import('../src/components/quokka-hub.tsx');
 type PartsModule = typeof import('../src/components/parts.tsx');
 type ArtifactsModule = typeof import('../src/components/task-artifacts.tsx');
-type HandoffModule = typeof import('../src/components/task-handoff-card.tsx');
 type TaskPageModule = typeof import('../src/pages/task.tsx');
 
 function makeTask(id: string, overrides: Partial<Task> = {}): Task {
@@ -51,14 +49,12 @@ describe('PR 3 UX and workbench upgrades', () => {
   let hubMod: HubModule;
   let partsMod: PartsModule;
   let artifactsMod: ArtifactsModule;
-  let handoffMod: HandoffModule;
   let taskPageMod: TaskPageModule;
 
   before(async () => {
     hubMod = await loadWebModule<HubModule>('/src/components/quokka-hub.tsx');
     partsMod = await loadWebModule<PartsModule>('/src/components/parts.tsx');
     artifactsMod = await loadWebModule<ArtifactsModule>('/src/components/task-artifacts.tsx');
-    handoffMod = await loadWebModule<HandoffModule>('/src/components/task-handoff-card.tsx');
     taskPageMod = await loadWebModule<TaskPageModule>('/src/pages/task.tsx');
   });
 
@@ -225,72 +221,6 @@ describe('PR 3 UX and workbench upgrades', () => {
     assert.ok(!phoneHtml.includes(t('task.artifact.diffSplit')), 'Split toggle omitted on phone');
     assert.ok(phoneHtml.includes(t('task.artifact.pendingBannerOne')));
     assert.ok(phoneHtml.includes(t('task.artifact.pendingAction')));
-  });
-
-  test('TaskHandoffCard renders inline runtime picker when multiple ready runtimes exist and hides it for multi-agent lineups', () => {
-    const proposal: TaskProposal = {
-      approvalId: 'apr-handoff-1',
-      title: '修复构建',
-      runtime: 'claude',
-      where: '隔离工作区',
-      summary: '修复构建脚本',
-      goal: '修复构建脚本',
-      willAsk: ['推送代码'],
-      state: 'waiting',
-    };
-
-    const multiRuntimeHtml = renderToStaticMarkup(
-      createElement(handoffMod.TaskHandoffCard, {
-        proposal,
-        tasks: [],
-        availableRuntimes: ['claude', 'codex'],
-        replying: false,
-        offline: false,
-      }),
-    );
-    assert.match(multiRuntimeHtml, /data-runtime-picker=""/);
-    assert.ok(multiRuntimeHtml.includes('claude'));
-    assert.ok(multiRuntimeHtml.includes('codex'));
-
-    const singleRuntimeHtml = renderToStaticMarkup(
-      createElement(handoffMod.TaskHandoffCard, {
-        proposal,
-        tasks: [],
-        availableRuntimes: ['claude'],
-        replying: false,
-        offline: false,
-      }),
-    );
-    assert.doesNotMatch(singleRuntimeHtml, /data-runtime-picker=""/);
-
-    const lineupHtml = renderToStaticMarkup(
-      createElement(handoffMod.TaskHandoffCard, {
-        proposal: {
-          ...proposal,
-          assignments: [
-            {
-              runtime: 'claude',
-              title: '写代码',
-              instruction: '写代码',
-              together: false,
-              pauseAfter: false,
-            },
-            {
-              runtime: 'codex',
-              title: '审阅',
-              instruction: '审阅',
-              together: false,
-              pauseAfter: false,
-            },
-          ],
-        },
-        tasks: [],
-        availableRuntimes: ['claude', 'codex'],
-        replying: false,
-        offline: false,
-      }),
-    );
-    assert.doesNotMatch(lineupHtml, /data-runtime-picker=""/);
   });
 
   test('TaskPage renders in-place review button on phone approval card instead of forcing navigation to /today', () => {

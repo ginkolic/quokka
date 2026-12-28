@@ -4,7 +4,6 @@ import {
   buildSplitDiffRows,
   disambiguateFilePaths,
   parseDiffLines,
-  submitProposalDecision,
   tokenizeCodeLine,
 } from '../src/index.ts';
 
@@ -104,39 +103,5 @@ describe('tokenizeCodeLine', () => {
 
     const md = tokenizeCodeLine('const notCode = 123;', 'README.md');
     assert.deepEqual(md, [{ text: 'const notCode = 123;', kind: 'plain' }]);
-  });
-});
-
-describe('submitProposalDecision runtime override', () => {
-  test('forwards selected runtime in POST /api/approvals/:id/decision body on once', async () => {
-    let sentBody: Record<string, unknown> | undefined;
-    const fakeFetch: typeof fetch = (async (_url, init) => {
-      sentBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-      return new Response(
-        JSON.stringify({
-          id: 'apr-1',
-          taskId: 'assistant',
-          tool: 'assistant.start_task',
-          what: '开任务',
-          where: '工作区',
-          preview: 'goal',
-          why: '需要确认',
-          reversible: true,
-          confirmFloor: false,
-          state: 'approved',
-          answer: 'once',
-          createdAt: '2026-12-27T10:00:00Z',
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
-    }) as typeof fetch;
-
-    const result = await submitProposalDecision(
-      'apr-1',
-      { answer: 'once', runtime: 'codex' },
-      { fetch: fakeFetch, base: 'http://127.0.0.1:4747/api' },
-    );
-    assert.equal(result.ok, true);
-    assert.deepEqual(sentBody, { answer: 'once', runtime: 'codex' });
   });
 });

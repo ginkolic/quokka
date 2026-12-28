@@ -146,8 +146,7 @@ test('TaskHandoffCard discloses reportBack synthesize behavior on waiting start 
   assert.ok(html.includes(t('task.reportBack.synthesizeTag')));
 });
 
-test('SafetyPostureSummary renders Quokka mode, Confirm Floor note, truthful worker posture, and single-home Workers link', () => {
-  const approvals: Settings['approvals'] = { mode: 'auto', auto: true };
+test('SafetyPostureSummary renders a compact single-row default worker posture strip with single-home Workers link', () => {
   const workersSandbox: Settings['workers'] = {
     runtime: 'codex',
     runtimes: [
@@ -160,10 +159,9 @@ test('SafetyPostureSummary renders Quokka mode, Confirm Floor note, truthful wor
     ],
   };
   const sandboxHtml = renderToStaticMarkup(
-    createElement(SafetyPostureSummary, { approvals, workers: workersSandbox }),
+    createElement(SafetyPostureSummary, { workers: workersSandbox }),
   );
-  assert.ok(sandboxHtml.includes(t('settings.approvals.postureQuokka')));
-  assert.ok(sandboxHtml.includes(t('settings.approvals.postureFloorNote')));
+  assert.ok(sandboxHtml.includes(t('settings.approvals.postureWorker', { runtime: 'codex' })));
   assert.ok(sandboxHtml.includes(t('settings.workers.postureSandboxApproval')));
   assert.ok(sandboxHtml.includes('/settings/workers'));
 
@@ -171,9 +169,7 @@ test('SafetyPostureSummary renders Quokka mode, Confirm Floor note, truthful wor
     runtime: 'pi',
     runtimes: [{ name: 'pi', isolation: 'host', writeGuard: 'detect' }],
   };
-  const piHtml = renderToStaticMarkup(
-    createElement(SafetyPostureSummary, { approvals, workers: workersPi }),
-  );
+  const piHtml = renderToStaticMarkup(createElement(SafetyPostureSummary, { workers: workersPi }));
   assert.ok(piHtml.includes(t('settings.workers.postureHostNoApproval')));
   assert.ok(piHtml.includes('text-status-needs-you'));
 });
