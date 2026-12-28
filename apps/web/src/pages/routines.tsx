@@ -1025,7 +1025,7 @@ function RoutinesComposer({
     <div
       className={
         embedded
-          ? 'sticky bottom-0 z-10 mt-auto bg-surface-page pt-3 pb-1'
+          ? 'sticky bottom-0 z-10 mt-auto bg-surface-grouped pt-3 pb-1 tablet:bg-surface-card'
           : 'sticky bottom-0 z-10 mt-auto -mx-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] bg-surface-grouped px-4 pt-2 pb-[calc(env(safe-area-inset-bottom)+14px)] tablet:-mx-8 tablet:-mb-8 tablet:bg-surface-page tablet:px-8 tablet:pb-6'
       }
     >

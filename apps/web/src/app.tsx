@@ -1,8 +1,9 @@
 // The shell (DESIGN 2): Conversation-first across web and desktop, with zero permanent left
 // sidebar rail. At top-center sits the Living Quokka anchor (organic in-place hover Peek & click/
 // Cmd+K Full Hub on desktop/tablet; 1:1 right-push Left Desk on phone-width web). Settings sits
-// quietly at bottom-left on desktop (Cmd/Ctrl+,) and inside the Left Desk footer on phone, with
-// Routines folded into Settings -> Routines. Connection state surfaces only when offline/signed out.
+// quietly at bottom-left on desktop (Cmd/Ctrl+,) and inside the Left Desk footer on phone, opening
+// as a floating overlay over the current screen (bottom-up sheet on phone) with Routines folded in.
+// Connection state surfaces only when offline/signed out.
 import type { ChatAbout } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { ArrowsOutSimple, X } from '@phosphor-icons/react';
@@ -24,6 +25,7 @@ import {
   QuokkaTopBar,
   type HubMode,
 } from './components/quokka-hub.tsx';
+import { SettingsOverlay } from './components/settings-overlay.tsx';
 import { offerComposerAbout, setAssistantAbout } from './components/composer.tsx';
 import { registerEscapeFallback, useDismissLayer } from './lib/back-stack.ts';
 import { desktopBridge } from './lib/desktop.ts';
@@ -66,6 +68,7 @@ import {
   withDetailPanel,
   type DetailPanel,
   type Place,
+  type Route,
 } from './lib/router.ts';
 import {
   ShellContext,
@@ -80,9 +83,11 @@ import { ChatPage } from './pages/chat.tsx';
 
 const labelOf = (place: Place) => t(PLACE_LABEL_KEYS[place]);
 
-// Settings is wider on desktop to hold its section list beside a reading-width column (DESIGN 7).
-const widthOf = (place: Place, taskId: string | undefined) =>
-  place === 'settings' && !taskId ? 'desktop:max-w-228' : '';
+function isSettingsPath(path: string): boolean {
+  const pathname = path.split(/[?#]/, 1)[0] ?? '/';
+  const clean = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  return clean === '/settings' || clean.startsWith('/settings/') || clean === '/routines';
+}
 
 const WIDE_DETAIL_QUERY = '(min-width: 1280px)';
 const PHONE_QUERY = '(max-width: 639px)';
@@ -121,6 +126,19 @@ function hasHorizontalScrollAncestor(
 export function App() {
   const route = useRoute();
   const place = route.place;
+  const settingsOpen = place === 'settings';
+  const lastBackgroundRef = useRef<{ route: Route; url: string } | null>(null);
+  if (!settingsOpen) {
+    const url =
+      typeof window !== 'undefined'
+        ? window.location.pathname + window.location.search + window.location.hash
+        : PATHS.chat;
+    lastBackgroundRef.current = { route, url };
+  }
+  const displayRoute: Route = settingsOpen
+    ? (lastBackgroundRef.current?.route ?? { place: 'chat' })
+    : route;
+  const displayPlace = displayRoute.place;
   const {
     state: needsYou,
     draftStore,
@@ -145,7 +163,8 @@ export function App() {
   const [resizingPanel, setResizingPanel] = useState(false);
   const panelResizeRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
-  const panel: DetailPanel | undefined = route.taskId || route.runId ? undefined : route.panel;
+  const panel: DetailPanel | undefined =
+    displayRoute.taskId || displayRoute.runId ? undefined : displayRoute.panel;
   const panelTaskId = panel?.kind === 'task' ? panel.taskId : undefined;
   const panelReportKey = panel?.kind === 'report' ? `${panel.routineId}:${panel.runId}` : undefined;
   const [panelFocusToken, setPanelFocusToken] = useState(0);
@@ -154,12 +173,12 @@ export function App() {
   const [reportTopBar, setReportTopBar] = useState<TopBarSlot | undefined>();
   const [pageScrolled, setPageScrolled] = useState(false);
   const [panelHeader, setPanelHeader] = useState<PanelHeaderState | undefined>();
-  const [chatMounted, setChatMounted] = useState(() => place === 'chat');
+  const [chatMounted, setChatMounted] = useState(() => displayPlace === 'chat');
   const [shellNeedsYouAnnouncement, setShellNeedsYouAnnouncement] = useState('');
   const shellKnownIdsRef = useRef<ReadonlySet<string> | undefined>(undefined);
   const shellAnnounceSeqRef = useRef(0);
-  const activeEntryIdRef = useRef<number | undefined>(route.entryId);
-  activeEntryIdRef.current = route.entryId;
+  const activeEntryIdRef = useRef<number | undefined>(displayRoute.entryId);
+  activeEntryIdRef.current = displayRoute.entryId;
   const swipeRef = useRef<{
     startX: number;
     startY: number;
@@ -188,7 +207,7 @@ export function App() {
       needsYou.items,
     );
     shellKnownIdsRef.current = nextIds;
-    if (addedCount > 0 && place !== 'today') {
+    if (addedCount > 0 && displayPlace !== 'today') {
       shellAnnounceSeqRef.current += 1;
       setShellNeedsYouAnnouncement(
         formatPoliteAnnouncement(
@@ -197,7 +216,7 @@ export function App() {
         ),
       );
     }
-  }, [needsYou.items, place]);
+  }, [needsYou.items, displayPlace]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -247,7 +266,7 @@ export function App() {
   useEffect(() => {
     const wasWide = prevWideDetailRef.current;
     prevWideDetailRef.current = wideDetail;
-    if (wideDetail || !panel || typeof window === 'undefined') return;
+    if (settingsOpen || wideDetail || !panel || typeof window === 'undefined') return;
     if (wasWide) {
       const currentUrl = window.location.pathname + window.location.search + window.location.hash;
       replaceTo(withDetailPanel(currentUrl, undefined));
@@ -258,12 +277,32 @@ export function App() {
         ? routineReportPath(panel.routineId, panel.runId)
         : taskPath(panel.taskId);
     replaceTo(promotedPath, place);
-  }, [wideDetail, panel, place]);
+  }, [settingsOpen, wideDetail, panel, place]);
 
-  // Global keyboard shortcuts: Cmd/Ctrl+K (Quokka hub), Cmd/Ctrl+, (Settings).
+  const closeSettings = useCallback(() => {
+    const state = currentHistoryState();
+    if (canGoBackInApp() && state.prevPath !== undefined && !isSettingsPath(state.prevPath)) {
+      window.history.back();
+      return;
+    }
+    const bgUrl = lastBackgroundRef.current?.url;
+    if (bgUrl && !isSettingsPath(bgUrl)) {
+      navigateTo(bgUrl);
+      return;
+    }
+    const backTarget = backLinkTarget(route);
+    const fallback =
+      backTarget && backTarget !== 'settings' && backTarget !== 'routines'
+        ? PATHS[backTarget]
+        : PATHS.chat;
+    navigateTo(fallback);
+  }, [route]);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+K (Quokka hub), Cmd/Ctrl+, (Settings overlay toggle).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isSearchShortcut(event)) {
+        if (settingsOpen) return;
         event.preventDefault();
         if (isPhone) {
           setPhoneDeskOpen((prev) => !prev);
@@ -276,25 +315,27 @@ export function App() {
         event.preventDefault();
         setHubMode('closed');
         setPhoneDeskOpen(false);
-        if (place !== 'settings') {
-          navigateTo(PATHS.settings, place);
+        if (settingsOpen) {
+          closeSettings();
+        } else {
+          navigateTo(PATHS.settings, displayPlace);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [place, isPhone]);
+  }, [settingsOpen, displayPlace, isPhone, closeSettings]);
 
   // Escape fallback when no overlay/dialog layer is active: go back through real history.
   useEffect(() => {
     return registerEscapeFallback((event) => {
-      if (place !== 'chat' && !isEditableOrOverlayTarget(event.target)) {
+      if (!settingsOpen && displayPlace !== 'chat' && !isEditableOrOverlayTarget(event.target)) {
         event.preventDefault();
-        const target = backLinkTarget(route) ?? 'chat';
+        const target = backLinkTarget(displayRoute) ?? 'chat';
         navigateBack(target, { matchPrevPath: (prev) => pathMatchesPlace(prev, target) });
       }
     });
-  }, [place, route]);
+  }, [settingsOpen, displayPlace, displayRoute]);
 
   // Gently fade bottom-left Settings icon while typing in Conversation composer.
   useEffect(() => {
@@ -313,12 +354,12 @@ export function App() {
   // Keep Conversation mounted after its first visit so switching back to Chat is instant,
   // while dropping it if the user signs out while on another place.
   useEffect(() => {
-    if (place === 'chat' && needsYou.connection !== 'signedOut') {
+    if (displayPlace === 'chat' && needsYou.connection !== 'signedOut') {
       setChatMounted(true);
-    } else if (needsYou.connection === 'signedOut' && place !== 'chat') {
+    } else if (needsYou.connection === 'signedOut' && displayPlace !== 'chat') {
       setChatMounted(false);
     }
-  }, [place, needsYou.connection]);
+  }, [displayPlace, needsYou.connection]);
 
   // Warm the Markdown chunk and the other pages during idle time so opening them doesn't stall.
   useEffect(() => {
@@ -333,16 +374,22 @@ export function App() {
 
   // Restore saved scroll position when returning through history, and land cleanly at top on fresh visits.
   useLayoutEffect(() => {
-    if (place === 'chat' || route.taskId) {
+    if (displayPlace === 'chat' || displayRoute.taskId) {
       setPageScrolled(false);
       return;
     }
     const el = scrollRef.current;
-    const saved = readScrollPosition(route.entryId);
+    const saved = readScrollPosition(displayRoute.entryId);
     const targetTop = saved ?? 0;
     if (el) el.scrollTop = targetTop;
     setPageScrolled(targetTop > 4);
-  }, [place, route.settingsSection, route.routineId, route.runId, route.entryId, route.taskId]);
+  }, [
+    displayPlace,
+    displayRoute.routineId,
+    displayRoute.runId,
+    displayRoute.entryId,
+    displayRoute.taskId,
+  ]);
 
   useEffect(() => {
     setPanelHeader(undefined);
@@ -356,14 +403,16 @@ export function App() {
 
   const openTaskPanel = useCallback(
     (taskId: string, from?: Place, options?: { focusComposer?: boolean }) => {
-      if (typeof window !== 'undefined' && window.matchMedia(WIDE_DETAIL_QUERY).matches) {
-        if (from === 'today' || from === 'chat' || from === 'routines' || from === 'settings') {
-          const currentUrl =
-            window.location.pathname + window.location.search + window.location.hash;
-          navigateTo(withDetailPanel(currentUrl, { kind: 'task', taskId }), openedFrom());
-          if (options?.focusComposer) setPanelFocusToken((n) => n + 1);
-          return;
-        }
+      if (
+        typeof window !== 'undefined' &&
+        window.matchMedia(WIDE_DETAIL_QUERY).matches &&
+        (from === 'today' || from === 'chat') &&
+        !isSettingsPath(window.location.pathname)
+      ) {
+        const currentUrl = window.location.pathname + window.location.search + window.location.hash;
+        navigateTo(withDetailPanel(currentUrl, { kind: 'task', taskId }), openedFrom());
+        if (options?.focusComposer) setPanelFocusToken((n) => n + 1);
+        return;
       }
       navigateTo(taskPath(taskId), from);
     },
@@ -385,7 +434,8 @@ export function App() {
     if (
       typeof window !== 'undefined' &&
       window.matchMedia(WIDE_DETAIL_QUERY).matches &&
-      (from === 'today' || from === 'chat' || from === 'settings' || from === 'routines')
+      (from === 'today' || from === 'chat') &&
+      !isSettingsPath(window.location.pathname)
     ) {
       const currentUrl = window.location.pathname + window.location.search + window.location.hash;
       navigateTo(withDetailPanel(currentUrl, { kind: 'report', routineId, runId }), openedFrom());
@@ -394,17 +444,21 @@ export function App() {
     navigateTo(routineReportPath(routineId, runId), from);
   }, []);
 
-  const askAbout = useCallback((about: ChatAbout, from?: Place) => {
-    // Already in Conversation: what is being written there stays, the reference joins it.
-    if (offerComposerAbout(about)) return;
-    // Queue the reference without clearing any unsent draft waiting in Conversation.
-    setAssistantAbout(about);
-    navigateTo(PATHS.chat, from);
-  }, []);
+  const askAbout = useCallback(
+    (about: ChatAbout, from?: Place) => {
+      // Already in Conversation: what is being written there stays, the reference joins it.
+      const accepted = offerComposerAbout(about);
+      if (accepted && !settingsOpen) return;
+      // Queue the reference without clearing any unsent draft waiting in Conversation.
+      if (!accepted) setAssistantAbout(about);
+      navigateTo(PATHS.chat, from);
+    },
+    [settingsOpen],
+  );
 
   // Phone-width 1:1 right-push touch gesture on Conversation (Mobile Mode C).
   const handleTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
-    if (!isPhone || place !== 'chat' || event.touches.length !== 1) return;
+    if (!isPhone || settingsOpen || displayPlace !== 'chat' || event.touches.length !== 1) return;
     if (!phoneDeskOpen && hasHorizontalScrollAncestor(event.target, stageRef.current)) return;
     const touch = event.touches[0]!;
     swipeRef.current = {
@@ -464,18 +518,18 @@ export function App() {
 
   const titleBar = desktopBridge()?.titleBar;
   const isWinOverlay = titleBar === 'win-overlay';
-  const showPanel = Boolean(panel && !route.taskId && !route.runId && wideDetail);
+  const showPanel = Boolean(panel && !displayRoute.taskId && !displayRoute.runId && wideDetail);
 
   // Register overlays in the global LIFO dismiss stack (topmost wins on Escape; phone Left Desk
   // syncs a sentinel history entry so OS swipe-back closes the drawer instead of leaving the page).
-  useDismissLayer(showPanel, closeTaskPanel);
+  useDismissLayer(showPanel && !settingsOpen, closeTaskPanel);
   useDismissLayer(
-    phoneDeskOpen,
+    phoneDeskOpen && !settingsOpen,
     useCallback(() => setPhoneDeskOpen(false), []),
     { historyKey: isPhone ? 'phone-desk' : undefined },
   );
   useDismissLayer(
-    hubMode !== 'closed',
+    hubMode !== 'closed' && !settingsOpen,
     useCallback(() => setHubMode('closed'), []),
   );
 
@@ -573,16 +627,16 @@ export function App() {
   );
 
   const activeTopBar: TopBarSlot | undefined =
-    place === 'chat'
+    displayPlace === 'chat'
       ? chatTopBar
-      : route.taskId
+      : displayRoute.taskId
         ? taskTopBar
-        : route.routineId && route.runId
+        : displayRoute.routineId && displayRoute.runId
           ? (reportTopBar ?? (pageScrolled ? { scrolled: true } : undefined))
           : pageScrolled
             ? { scrolled: true }
             : undefined;
-  const activeTaskId = route.taskId ?? (showPanel ? panelTaskId : undefined);
+  const activeTaskId = displayRoute.taskId ?? (showPanel ? panelTaskId : undefined);
 
   const panelPath =
     panel?.kind === 'report'
@@ -599,12 +653,12 @@ export function App() {
       // When the side panel was pushed over the current page, replace it with the full page so
       // pressing Back from the full page returns directly to the underlying page without re-opening the panel.
       if (canGoBackInApp() && currentHistoryState().prevPath === withoutPanel) {
-        replaceTo(panelPath, place);
+        replaceTo(panelPath, displayPlace);
         return;
       }
-      navigateTo(panelPath, place);
+      navigateTo(panelPath, displayPlace);
     },
-    [panelPath, place],
+    [panelPath, displayPlace],
   );
 
   const currentDeskOffset = isPhone
@@ -627,6 +681,8 @@ export function App() {
           {/* Phone-width (<640px) Left Desk resting beneath the right-pushed stage (Mobile Mode C). */}
           {deskVisible && (
             <div
+              aria-hidden={settingsOpen || undefined}
+              inert={settingsOpen || undefined}
               style={{ width: `${deskWidth}px` }}
               className="fixed inset-y-0 left-0 z-10 flex flex-col border-r border-line bg-surface-page tablet:hidden"
             >
@@ -634,7 +690,7 @@ export function App() {
                 open={phoneDeskOpen || dragOffset !== null}
                 state={needsYou}
                 now={now}
-                currentPlace={place}
+                currentPlace={displayPlace}
                 onClose={() => setPhoneDeskOpen(false)}
               />
             </div>
@@ -643,6 +699,8 @@ export function App() {
           {/* Primary viewport stage (shifts right 1:1 on phone when Left Desk is dragged/opened). */}
           <div
             ref={stageRef}
+            aria-hidden={settingsOpen || undefined}
+            inert={settingsOpen || undefined}
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
@@ -675,7 +733,7 @@ export function App() {
               className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
             >
               <QuokkaTopBar
-                route={route}
+                route={displayRoute}
                 state={needsYou}
                 now={now}
                 titleBar={titleBar}
@@ -691,20 +749,24 @@ export function App() {
               <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                 {chatMounted && (
                   <div
-                    aria-hidden={place !== 'chat' || undefined}
-                    inert={place !== 'chat' || undefined}
+                    aria-hidden={displayPlace !== 'chat' || undefined}
+                    inert={displayPlace !== 'chat' || undefined}
                     className={
-                      place === 'chat'
+                      displayPlace === 'chat'
                         ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
                         : 'qk-keep-alive-hidden min-h-0 min-w-0 flex-col overflow-hidden'
                     }
                   >
-                    <ChatPage state={needsYou} draftStore={draftStore} active={place === 'chat'} />
+                    <ChatPage
+                      state={needsYou}
+                      draftStore={draftStore}
+                      active={displayPlace === 'chat'}
+                    />
                   </div>
                 )}
-                {place !== 'chat' &&
-                  (route.taskId ? (
-                    <TaskPage id={route.taskId} state={needsYou} wide={wideDetail} inShell />
+                {displayPlace !== 'chat' &&
+                  (displayRoute.taskId ? (
+                    <TaskPage id={displayRoute.taskId} state={needsYou} wide={wideDetail} inShell />
                   ) : (
                     <div
                       ref={scrollRef}
@@ -716,28 +778,23 @@ export function App() {
                       }}
                       className={
                         'qk-gutter relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto ' +
-                        (place === 'today' ? 'bg-surface-grouped tablet:bg-surface-page' : '')
+                        (displayPlace === 'today'
+                          ? 'bg-surface-grouped tablet:bg-surface-page'
+                          : '')
                       }
                     >
-                      <main
-                        className={`mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:px-8 tablet:pt-6 tablet:pb-8 ${widthOf(place, route.taskId)}`}
-                      >
-                        {place === 'today' ? (
+                      <main className="mx-auto flex min-w-0 w-full max-w-(--qk-reading-width) flex-1 flex-col gap-4 px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:px-8 tablet:pt-6 tablet:pb-8">
+                        {displayPlace === 'today' ? (
                           <TodayPage state={needsYou} />
-                        ) : route.routineId && route.runId ? (
+                        ) : displayRoute.routineId && displayRoute.runId ? (
                           <ReportPage
-                            routineId={route.routineId}
-                            runId={route.runId}
+                            routineId={displayRoute.routineId}
+                            runId={displayRoute.runId}
                             state={needsYou}
                             inShell
                           />
-                        ) : place === 'routines' ? (
-                          <RoutinesPage state={needsYou} />
                         ) : (
-                          <SettingsPage
-                            state={needsYou}
-                            section={route.settingsSection ?? 'assistant'}
-                          />
+                          <RoutinesPage state={needsYou} />
                         )}
                       </main>
                     </div>
@@ -832,7 +889,7 @@ export function App() {
                       routineId={panel.routineId}
                       runId={panel.runId}
                       state={needsYou}
-                      from={place}
+                      from={displayPlace}
                       onRunChange={(runId) => {
                         const currentUrl =
                           window.location.pathname + window.location.search + window.location.hash;
@@ -853,11 +910,22 @@ export function App() {
           </div>
 
           {/* Desktop (>=1024px) single quiet bottom-left Settings entry (DESIGN 2). */}
-          <BottomLeftSettingsButton
-            visible={place === 'chat' || place === 'today'}
-            dimmed={composerFocused}
-            from={place}
-          />
+          <div aria-hidden={settingsOpen || undefined} inert={settingsOpen || undefined}>
+            <BottomLeftSettingsButton
+              visible={displayPlace === 'chat' || displayPlace === 'today'}
+              dimmed={composerFocused}
+              from={displayPlace}
+            />
+          </div>
+
+          {/* Floating Claude-style Settings overlay (centered modal on desktop/tablet, bottom-up sheet on phone). */}
+          <SettingsOverlay open={settingsOpen} titleBar={titleBar} onClose={closeSettings}>
+            <SettingsPage
+              state={needsYou}
+              section={route.settingsSection ?? 'assistant'}
+              onClose={closeSettings}
+            />
+          </SettingsOverlay>
         </div>
       </ShellContext.Provider>
     </DraftStoreContext.Provider>

@@ -794,4 +794,36 @@
       transform: translateY(-6px) scale(0.97);
     }
   }
+
+  .qk-settings-backdrop {
+    transition: opacity var(--qk-motion-small) var(--qk-ease-standard);
+  }
+
+  @starting-style {
+    .qk-settings-backdrop {
+      opacity: 0;
+    }
+  }
+
+  .qk-settings-dialog {
+    transition:
+      opacity var(--qk-motion-panel) var(--qk-ease-standard),
+      transform var(--qk-motion-panel) var(--qk-ease-standard);
+  }
+
+  @starting-style {
+    .qk-settings-dialog {
+      opacity: 0;
+      transform: translateY(16px);
+    }
+  }
+
+  @media (min-width: 640px) {
+    @starting-style {
+      .qk-settings-dialog {
+        opacity: 0;
+        transform: translateY(6px) scale(0.98);
+      }
+    }
+  }
 }
