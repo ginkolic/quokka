@@ -106,6 +106,8 @@ export interface StoredMessage {
   routineId?: string;
   routineTitle?: string;
   refs?: ChatRefs;
+  /** Structural first-party reference pointer (kind & id only; never untrusted external title). */
+  about?: { kind: ChatAbout['kind']; id: string };
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -498,10 +500,13 @@ export class ChatStore {
       | 'routine_id'
       | 'routine_title'
       | 'refs'
-    >,
+    > &
+      Partial<Pick<Row, 'about_kind' | 'about_id'>>,
   ): StoredMessage {
     const taskIds = row.task_ids ? (JSON.parse(row.task_ids) as string[]) : [];
     const refs = row.refs ? (JSON.parse(row.refs) as ChatRefs) : undefined;
+    const about =
+      row.about_kind && row.about_id ? { kind: row.about_kind, id: row.about_id } : undefined;
     return {
       id: row.id,
       at: row.at,
@@ -513,6 +518,7 @@ export class ChatStore {
       ...(row.routine_id === null ? {} : { routineId: row.routine_id }),
       ...(row.routine_title === null ? {} : { routineTitle: row.routine_title }),
       ...(refs ? { refs } : {}),
+      ...(about ? { about } : {}),
     };
   }
 
@@ -549,7 +555,7 @@ export class ChatStore {
         ? (this.ledger.db
             .prepare(
               `SELECT * FROM (
-                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs
+                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs, about_kind, about_id
                  FROM chat_message
                  WHERE context_scope = 'main' AND id > ?
                  ORDER BY id DESC LIMIT ?
@@ -567,11 +573,13 @@ export class ChatStore {
             | 'routine_id'
             | 'routine_title'
             | 'refs'
+            | 'about_kind'
+            | 'about_id'
           >[])
         : (this.ledger.db
             .prepare(
               `SELECT * FROM (
-                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs
+                 SELECT id, at, role, body, text, task_ids, context_scope, routine_id, routine_title, refs, about_kind, about_id
                  FROM chat_message
                  WHERE context_scope = 'main'
                  ORDER BY id DESC LIMIT ?
@@ -589,6 +597,8 @@ export class ChatStore {
             | 'routine_id'
             | 'routine_title'
             | 'refs'
+            | 'about_kind'
+            | 'about_id'
           >[]);
     return rows.map((row) => this.toStored(row));
   }

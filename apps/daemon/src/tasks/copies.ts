@@ -2,8 +2,8 @@
 // workspace, so none writes over another and no CLI has to be held to read-only. When one is done,
 // what it changed is kept beside the task's workspace instead of being merged: as a patch for a
 // repository, as a folder of its files otherwise. Whoever comes next, agent or user, decides.
+import { randomUUID } from 'node:crypto';
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -13,9 +13,10 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { git, type Workspace } from './workspace.ts';
+import { cp, mkdir, rm } from 'node:fs/promises';
+import { basename, dirname, join, sep } from 'node:path';
+import { withRepoLock } from './locks.ts';
+import { git, gitRepoLockKey, type Workspace } from './workspace.ts';
 
 export interface WorkspaceCopy extends Workspace {
   /** The files as they were when the copy was made, for a repository. */
@@ -36,6 +37,9 @@ export interface KeptChanges {
 const CONTEXT = '.quokka/context';
 const notePath = (workspace: string, idx: number) =>
   join(workspace, CONTEXT, `agent-${idx + 1}-changes.txt`);
+
+/** Reproducible heavy dependency/cache folders skipped during non-git workspace copies. */
+const COPY_SKIP_DIRS = new Set(['node_modules', '.git', '.venv', '__pycache__', '.cache']);
 
 export const copiesFolder = (workspaces: string, taskId: string) =>
   join(workspaces, `${taskId}.copies`);
@@ -58,18 +62,30 @@ async function snapshotTree(path: string): Promise<string> {
 
 /** Remove one agent's copy. */
 export async function removeCopy(workspace: Workspace, path: string): Promise<void> {
-  if (workspace.baseCommit && existsSync(path))
-    await git(workspace.path, ['worktree', 'remove', '--force', path]).catch(() => '');
-  rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
-  if (workspace.baseCommit) await git(workspace.path, ['worktree', 'prune']).catch(() => '');
+  if (!workspace.baseCommit) {
+    await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    return;
+  }
+  const lockKey = await gitRepoLockKey(workspace.path);
+  await withRepoLock(lockKey, async () => {
+    if (existsSync(path)) {
+      await git(workspace.path, ['worktree', 'remove', '--force', path]).catch(() => '');
+    }
+    await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    await git(workspace.path, ['worktree', 'prune']).catch(() => '');
+  });
 }
 
-/** Copy a task's workspace as it is now, uncommitted changes included. */
+/** Copy a task's workspace as it is now, uncommitted changes included (non-blocking async I/O). */
 export async function copyWorkspace(workspace: Workspace, path: string): Promise<WorkspaceCopy> {
   await removeCopy(workspace, path);
-  mkdirSync(dirname(path), { recursive: true });
+  await mkdir(dirname(path), { recursive: true });
   if (!workspace.baseCommit) {
-    cpSync(workspace.path, path, { recursive: true, verbatimSymlinks: true });
+    await cp(workspace.path, path, {
+      recursive: true,
+      verbatimSymlinks: true,
+      filter: (src) => src === workspace.path || !COPY_SKIP_DIRS.has(basename(src)),
+    });
     return { path };
   }
   const head = await git(workspace.path, ['rev-parse', 'HEAD']);
@@ -89,20 +105,33 @@ export async function copyWorkspace(workspace: Workspace, path: string): Promise
         '-m',
         'workspace copy',
       ]);
-  await git(workspace.path, ['worktree', 'add', '--detach', path, from], 5 * 60_000);
+  const lockKey = await gitRepoLockKey(workspace.path);
+  await withRepoLock(lockKey, async () => {
+    await git(workspace.path, ['worktree', 'add', '--detach', path, from], 5 * 60_000);
+  });
   // What was not committed is not committed in the copy either.
   if (!clean) await git(path, ['reset', '--quiet', head]);
   const extras = join(workspace.path, '.quokka');
-  if (existsSync(extras)) cpSync(extras, join(path, '.quokka'), { recursive: true });
+  if (existsSync(extras)) await cp(extras, join(path, '.quokka'), { recursive: true });
   return { path, baseCommit: workspace.baseCommit, baseTree };
 }
 
 /** Regular files under a folder, relative to it. Links are left out: they can point anywhere. */
 function filesIn(root: string): string[] {
-  return readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name).slice(root.length + 1))
-    .filter((rel) => rel.split(sep)[0] !== '.quokka');
+  const out: string[] = [];
+  const walk = (dir: string, prefix: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (prefix === '' && entry.name === '.quokka') continue;
+        if (COPY_SKIP_DIRS.has(entry.name)) continue;
+        walk(join(dir, entry.name), prefix ? `${prefix}${sep}${entry.name}` : entry.name);
+      } else if (entry.isFile()) {
+        out.push(prefix ? `${prefix}${sep}${entry.name}` : entry.name);
+      }
+    }
+  };
+  walk(root, '');
+  return out;
 }
 
 function sameFile(a: string, b: string): boolean {
@@ -124,7 +153,7 @@ export async function keepChanges(
     if (tree === copy.baseTree) return undefined;
     const names = await git(copy.path, ['diff', '--name-only', copy.baseTree, tree]);
     const path = `${CONTEXT}/agent-${idx + 1}.patch`;
-    mkdirSync(join(workspace.path, CONTEXT), { recursive: true });
+    await mkdir(join(workspace.path, CONTEXT), { recursive: true });
     // Written by git itself, so a large or binary patch is never cut.
     await git(copy.path, [
       'diff',
@@ -150,8 +179,8 @@ export async function keepChanges(
     const touchedFiles: string[] = [];
     for (const rel of changed) {
       const to = join(workspace.path, folder, rel);
-      mkdirSync(dirname(to), { recursive: true });
-      cpSync(join(copy.path, rel), to);
+      await mkdir(dirname(to), { recursive: true });
+      await cp(join(copy.path, rel), to);
       const norm = rel.replaceAll(sep, '/');
       touchedFiles.push(norm);
       moved.set(norm, `${folder}/${norm}`);

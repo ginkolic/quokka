@@ -589,13 +589,14 @@ export class MainAssistant {
 
   /** The user's latest messages, oldest first: what they asked for, for the approval model. */
   private userIntent(): string {
+    const ledger = this.options.ledger;
     return (
-      this.options.ledger.chat
+      ledger.chat
         .mainContext({ limit: 40 })
         .filter((row) => row.role === 'user')
         .slice(-INTENT_MESSAGES)
-        // Only what they typed plus their explicit first-party composer selections (never external
-        // [about] quotes).
+        // Only what they typed, explicit first-party composer selections, and structural
+        // first-party target identifiers (never untrusted external [about] titles or bodies).
         .map((row) => {
           const body = row.body as StoredUserBody;
           const count = Array.isArray(body.attachments) ? body.attachments.length : 0;
@@ -609,6 +610,26 @@ export class MainAssistant {
           }
           if (row.refs?.skills && row.refs.skills.length > 0) {
             parts.push(`[Selected skills: ${row.refs.skills.map((s) => s.id).join(', ')}]`);
+          }
+          if (row.about) {
+            if (row.about.kind === 'item') {
+              const item = ledger.needsYou.get(row.about.id);
+              const repo =
+                item?.repository && REF_PROVIDER_REPO.test(item.repository)
+                  ? ` on ${item.repository}`
+                  : '';
+              parts.push(`[Referenced item (data pointer only): ${row.about.id}${repo}]`);
+            } else if (row.about.kind === 'task') {
+              const refTask = ledger.tasks.get(row.about.id);
+              const where = refTask?.project
+                ? ` project ${refTask.project}`
+                : refTask?.repoName
+                  ? ` on ${refTask.repoName}`
+                  : '';
+              parts.push(`[Referenced task (data pointer only): ${row.about.id}${where}]`);
+            } else if (row.about.kind === 'report') {
+              parts.push(`[Referenced routine report (data pointer only): ${row.about.id}]`);
+            }
           }
           if (row.text) parts.push(row.text);
           if (count > 0) parts.push(`[${t('assistant.imageCount', { count })}]`);

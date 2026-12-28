@@ -112,8 +112,11 @@ import {
   validateFocusPaths,
   type TurnWorkspaceSnapshot,
 } from './context-fs.ts';
+import { createTurnContextTools, type SubmittedTurnReceipt } from './context-tools.ts';
 import { HAND_OVER_TOOL, handOverTool, type HandOver } from './hand-over.ts';
+import { DirectoryLeasePool, TaskConcurrencyLimiter } from './locks.ts';
 import { reachesOutside } from './outside-workspace.ts';
+import type { EventInboxStore } from '../proactivity/inbox.ts';
 import {
   collectNewWorkspaceImages,
   commitLog,
@@ -242,6 +245,12 @@ export interface RunnerOptions {
   judgeClosure?: (input: ClosureJudgeInput) => Promise<ClosureJudgment | undefined>;
   /** Enabled plugin/capability display names passed only as names to the Closure Judge. */
   enabledCapabilities?: () => string[];
+  /** Maximum number of tasks allowed to execute concurrently (default 6). */
+  maxConcurrentTasks?: number;
+  /** Host-side timeout (ms) for interactive worker permission cards (default 10 minutes). */
+  workerApprovalTimeoutMs?: number;
+  /** Optional durable event inbox for enqueuing `task_ended` events on settlement. */
+  inbox?: EventInboxStore;
 }
 
 /** Outcome of a push proposal triggered via `TaskRunner.push`. */
@@ -267,6 +276,7 @@ export interface PushOptions {
 
 /** The longest instruction the user can give a task. */
 export const INSTRUCTION_MAX = 4000;
+const DEFAULT_WORKER_APPROVAL_TIMEOUT_MS = 10 * 60_000;
 const PR_TITLE_MAX = 120;
 const PR_BODY_MAX = 10_000;
 const RESUME_FOLLOW_UP_PROMPT =
@@ -280,6 +290,10 @@ export class TaskRunner {
   >();
   /** What each task has been told and not yet acted on: the one place that says what runs next. */
   private readonly schedule: TaskSchedule;
+  /** Atomic exclusive leases preventing concurrent tasks from trampling shared in-place folders. */
+  private readonly dirLeases = new DirectoryLeasePool();
+  /** Bounded FIFO concurrency semaphore preventing runaway worker fan-out. */
+  private readonly slotLimiter: TaskConcurrencyLimiter;
   private readonly creatingPr = new Set<string>();
   private readonly directNextControllers = new Map<string, AbortController>();
   private readonly closing = new AbortController();
@@ -401,6 +415,7 @@ export class TaskRunner {
   constructor(options: RunnerOptions) {
     this.options = options;
     this.schedule = new TaskSchedule(options.ledger.tasks);
+    this.slotLimiter = new TaskConcurrencyLimiter(options.maxConcurrentTasks);
     // Tasks that were running when the daemon stopped have lost their worker.
     for (const task of options.ledger.tasks.interrupted()) {
       const [left] = options.ledger.tasks.unfinishedTogether(task.id);
@@ -410,6 +425,20 @@ export class TaskRunner {
         error: t('task.interrupted'),
         ...(left ? { runtime: left.runtime } : {}),
       });
+    }
+    // Tasks paused in `pending-next` whose pre-raised `directNext` approval card was voided on
+    // restart lose their card AND had removed their `review:<id>` item; restore the review item
+    // so they are never orphaned out of Needs you.
+    const activeApprovalTaskIds = new Set(options.gate.list().map((card) => card.taskId));
+    for (const task of options.ledger.tasks.list()) {
+      if (
+        task.status === 'waiting' &&
+        task.closure?.stage === 'pending-next' &&
+        !activeApprovalTaskIds.has(task.id) &&
+        !options.ledger.needsYou.get(reviewItemId(task.id))
+      ) {
+        this.upsertReviewItem(task, task.closure);
+      }
     }
     // Copies of agents that worked at the same time when the daemon stopped: their agents are gone.
     if (existsSync(options.workspaces))
@@ -537,9 +566,26 @@ export class TaskRunner {
   }
 
   private settleTaskEnded(task: TaskRecord): void {
-    if (!this.closing.signal.aborted) {
-      this.options.onTaskEnded?.(task);
+    if (this.closing.signal.aborted) return;
+    if (this.options.inbox) {
+      try {
+        this.options.inbox.enqueue({
+          kind: 'task_ended',
+          payload: {
+            taskId: task.id,
+            status: task.status,
+            turnCount: task.turnCount,
+            ...(task.repoName ? { repository: task.repoName } : {}),
+            ...(task.branch ? { branch: task.branch } : {}),
+          },
+          trustLevel: 'first_party',
+          dedupeKey: `task-ended:${task.id}:${task.turnCount}:${task.status}`,
+        });
+      } catch {
+        // Inbox enqueue is best-effort and must never disrupt task settlement.
+      }
     }
+    this.options.onTaskEnded?.(task);
   }
 
   /**
@@ -1996,7 +2042,17 @@ export class TaskRunner {
       return (current?.durationMs ?? 0) + elapsed;
     };
 
+    let releaseSlot = () => {};
+    let releaseDirLease = () => {};
+
     try {
+      releaseSlot = await this.slotLimiter.acquire({
+        signal,
+        onWait: () => {
+          set({ status: 'running', currentStep: t('task.step.waitingSlot') });
+        },
+      });
+      if (signal.aborted) throw new Stopped();
       if (prepare) {
         set({
           status: 'running',
@@ -2017,6 +2073,31 @@ export class TaskRunner {
       }
       set({ status: 'running', currentStep: t('task.step.preparing'), startedAt: turnStartedAt });
       const workspace = await this.workspace(task, again, mount);
+      const isInPlaceWorkspace =
+        !workspace.repos &&
+        !workspace.baseCommit &&
+        (mount?.mode === 'read-write' ||
+          resolve(workspace.path) !== resolve(join(this.options.workspaces, task.id)));
+      const inPlaceLeasePaths: string[] = [];
+      if (isInPlaceWorkspace) {
+        inPlaceLeasePaths.push(workspace.path);
+      } else if (workspace.repos) {
+        for (const repo of workspace.repos) {
+          if (repo.localFolder && repo.access === 'write') {
+            inPlaceLeasePaths.push(join(workspace.path, repo.dir));
+          }
+        }
+      }
+      if (inPlaceLeasePaths.length > 0) {
+        releaseDirLease = await this.dirLeases.acquire(inPlaceLeasePaths, {
+          signal,
+          onWait: () => {
+            set({ status: 'running', currentStep: t('task.step.waitingWorkspace') });
+          },
+        });
+        if (signal.aborted) throw new Stopped();
+        set({ status: 'running', currentStep: t('task.step.preparing'), startedAt: turnStartedAt });
+      }
       await ensureQuokkaGitExcluded(workspace);
       const storedResearch = tasks.storedResearch(task.id);
       const research = new ResearchTracker({
@@ -2080,11 +2161,6 @@ export class TaskRunner {
       }
       if (signal.aborted) throw new Stopped();
 
-      const isInPlaceWorkspace =
-        !workspace.repos &&
-        !workspace.baseCommit &&
-        (mount?.mode === 'read-write' ||
-          resolve(workspace.path) !== resolve(join(this.options.workspaces, task.id)));
       const hadCompletedTurnBeforeRun = tasks.hasCompletedTurn(task.id, initialTurnNum);
       let beforeGit: GitRepoSnapshot | undefined;
       const beforeReposGit = new Map<string, GitRepoSnapshot>();
@@ -2194,6 +2270,7 @@ export class TaskRunner {
         replyText: string,
         normalizedTurnText: string,
         wasTogether: boolean,
+        submittedReceipt?: SubmittedTurnReceipt,
       ): Promise<boolean> => {
         // More to do: an interrupt first, then what the user queued while this turn was running.
         if (signal.aborted) throw new Stopped();
@@ -2203,13 +2280,37 @@ export class TaskRunner {
           return true;
         }
 
-        const resultSummary = await this.collectResultSummary(
+        let resultSummary = await this.collectResultSummary(
           workspace,
           research,
           replyText,
           isInPlaceWorkspace,
           task.id,
         );
+        if (submittedReceipt && !wasTogether) {
+          if (resultSummary) {
+            const existingPaths = new Set(resultSummary.outputs ?? []);
+            const mergedOutputs = [...(resultSummary.outputs ?? [])];
+            for (const artifact of submittedReceipt.verifiedArtifacts) {
+              if (mergedOutputs.length >= TASK_SUMMARY_MAX_OUTPUTS) break;
+              if (!existingPaths.has(artifact)) {
+                existingPaths.add(artifact);
+                mergedOutputs.push(artifact);
+              }
+            }
+            resultSummary = {
+              ...resultSummary,
+              conclusion: submittedReceipt.summary,
+              ...(mergedOutputs.length > 0 ? { outputs: mergedOutputs } : {}),
+            };
+          } else {
+            const outputs = submittedReceipt.verifiedArtifacts.slice(0, TASK_SUMMARY_MAX_OUTPUTS);
+            resultSummary = validateTaskResultSummary({
+              conclusion: submittedReceipt.summary,
+              ...(outputs.length > 0 ? { outputs } : {}),
+            });
+          }
+        }
         if (wasTogether && resultSummary)
           resultSummary.conclusion = t('task.together.done', {
             runtimes: runtimeNames(assignmentAt(tasks.get(task.id)!)!.stage),
@@ -2270,6 +2371,7 @@ export class TaskRunner {
           ...(latestBeforeEval.prUrl ? { prUrl: latestBeforeEval.prUrl } : {}),
           ...(resultSummary ? { resultSummary } : {}),
           verificationFacts,
+          ...(submittedReceipt ? { submittedReceipt } : {}),
           ...(this.options.enabledCapabilities
             ? { enabledCapabilities: this.options.enabledCapabilities() }
             : {}),
@@ -2419,15 +2521,6 @@ export class TaskRunner {
           control,
           ...asks,
         });
-        const grantedMcp = this.options.mcpGateway?.grantTask({
-          taskId: task.id,
-          runtime: runtime.name,
-          watched,
-          signal: phaseSignal,
-          ...asks,
-          ...(handOver ? { own: [handOver.tool] } : {}),
-          onDeny: noteDenial,
-        });
         let turnReportedUsage = false;
         const recordTurnUsage: WorkerTurn['onUsage'] = (sample) => {
           try {
@@ -2477,6 +2570,7 @@ export class TaskRunner {
         let beforeImages: ReturnType<typeof snapshotWorkspaceImages> = new Map();
         let shouldContinueLoop = false;
         let shouldReturn = false;
+        let grantedMcp: (WorkerMcpGatewayInfo & { revoke: () => void }) | undefined;
 
         try {
           if (singleCopyMode) {
@@ -2494,6 +2588,28 @@ export class TaskRunner {
             preStageSnapshot = assignmentSnapshots.get(activeAssignmentIdx);
           }
           const turnWorkspace: Workspace = singleCopy ?? workspace;
+          const priorCompletedTurns = tasks
+            .turns(task.id)
+            .filter((tr) => tr.num < turnNum && Boolean(tr.reply));
+          const willHaveQfs = Boolean(
+            existsSync(join(turnWorkspace.path, '.quokka', 'context')) ||
+            (activePart && activePart.idx > 0) ||
+            (!activePart && priorCompletedTurns.length > 0 && !activeTaskState.sessionId),
+          );
+          const turnContextTools = createTurnContextTools({
+            workspacePath: turnWorkspace.path,
+            includeContextTools: willHaveQfs,
+          });
+          const ownTools = [...(handOver ? [handOver.tool] : []), ...turnContextTools.tools];
+          grantedMcp = this.options.mcpGateway?.grantTask({
+            taskId: task.id,
+            runtime: runtime.name,
+            watched,
+            signal: phaseSignal,
+            ...asks,
+            ...(ownTools.length > 0 ? { own: ownTools } : {}),
+            onDeny: noteDenial,
+          });
           beforeImages = snapshotWorkspaceImages(turnWorkspace.path);
           const builtTurn = await this.turn(
             task.id,
@@ -2552,7 +2668,7 @@ export class TaskRunner {
             } finally {
               this.clearTaskDrafts(task.id);
               grantedMcp?.revoke();
-              research.checkFile({ force: true });
+              research.checkFile({ force: true, workspacePath: turnWorkspace.path });
             }
             if (!turnReportedUsage) {
               try {
@@ -2786,7 +2902,14 @@ export class TaskRunner {
                     ...(keptSingleCopy ? { keptCopyChanges: keptSingleCopy } : {}),
                     inPlace: isInPlaceWorkspace,
                   });
-                  if (!(await settleOrGoOn(replyText, normalizedTurnText, false))) {
+                  if (
+                    !(await settleOrGoOn(
+                      replyText,
+                      normalizedTurnText,
+                      false,
+                      turnContextTools.getReceipt(),
+                    ))
+                  ) {
                     shouldReturn = true;
                   }
                 }
@@ -2794,6 +2917,7 @@ export class TaskRunner {
             }
           }
         } finally {
+          grantedMcp?.revoke();
           if (singleCopy) {
             await removeCopy(workspace, singleCopy.path).catch(() => {});
             if (singleCopyFolder) {
@@ -2808,7 +2932,11 @@ export class TaskRunner {
       control.phase = undefined;
       const durationMs = accumulateDuration();
       let settled: TaskRecord;
-      if (err instanceof Stopped || signal.aborted) {
+      if (
+        err instanceof Stopped ||
+        (err instanceof Error && err.name === 'AbortError') ||
+        signal.aborted
+      ) {
         tasks.stopTurn(task.id, turnNum);
         // With several agents, an earlier agent's finished turn does not make the task finished.
         const hasPriorDone =
@@ -2858,6 +2986,9 @@ export class TaskRunner {
       }
       releaseRunning();
       this.settleTaskEnded(settled);
+    } finally {
+      releaseDirLease();
+      releaseSlot();
     }
   }
 
@@ -2930,13 +3061,18 @@ export class TaskRunner {
         control: run.control,
         ...asks,
       });
+      const copyContextTools = createTurnContextTools({
+        workspacePath: copy.path,
+        includeContextTools: part.idx > 0 || existsSync(join(copy.path, '.quokka', 'context')),
+      });
+      const ownTools = [...(handOver ? [handOver.tool] : []), ...copyContextTools.tools];
       const grant = this.options.mcpGateway?.grantTask({
         taskId: task.id,
         runtime: runtime.name,
         watched: run.watched,
         signal,
         ...asks,
-        ...(handOver ? { own: [handOver.tool] } : {}),
+        ...(ownTools.length > 0 ? { own: ownTools } : {}),
         onDeny,
       });
       let reported = false;
@@ -3004,6 +3140,7 @@ export class TaskRunner {
         handOver?.cancel();
         hooks.answered();
         grant?.revoke();
+        run.research.checkFile({ force: true, workspacePath: copy.path });
       }
       if (!reported)
         usage.record({
@@ -3598,6 +3735,44 @@ export class TaskRunner {
       } catch {
         // Best effort: fall back to standard prompt rendering if disk materialization fails.
       }
+    } else if (!part && turns.length > 0 && !current.sessionId) {
+      const storedFacts = tasks.commitFacts(taskId);
+      const priorFact = storedFacts.find((f) => f.assignmentIdx === 0);
+      const priorRuntime = priorFact?.runtime || current.runtime;
+      const priorPart: TaskAssignment = {
+        runtime: priorRuntime,
+        title: current.title,
+        instruction: current.goal,
+        ...(current.model ? { model: current.model } : {}),
+      };
+      const currentPart: TaskAssignment = {
+        runtime: runtime.name,
+        title: current.title,
+        instruction: followUpPrompt || current.goal,
+        ...(current.model ? { model: current.model } : {}),
+      };
+      try {
+        materializedQfs = await materializeContextFs({
+          task: current,
+          workspace,
+          currentPart,
+          earlierAssignments: [{ idx: 0, part: priorPart }],
+          later: [],
+          allTurns: allTurns.filter((tr) => tr.num < turnNum),
+          allSteps: tasks.steps(taskId),
+          storedFacts,
+          instructions: instructionRecords,
+          ...(memoryBlock ? { memoryBlock } : {}),
+          references,
+          referencedTasks,
+          images,
+          files,
+          ...(research?.snapshot() ? { research: research.snapshot()! } : {}),
+          inPlace,
+        });
+      } catch {
+        // Best effort: fall back to standard prompt rendering if disk materialization fails.
+      }
     }
 
     const assignment = part
@@ -3797,6 +3972,12 @@ export class TaskRunner {
           {
             watched,
             signal,
+            ...(watched
+              ? {
+                  timeoutMs:
+                    this.options.workerApprovalTimeoutMs ?? DEFAULT_WORKER_APPROVAL_TIMEOUT_MS,
+                }
+              : {}),
             onAsk: () => {
               if (own) return own.ask(action.what);
               tasks.update(taskId, {
@@ -3870,7 +4051,7 @@ export class TaskRunner {
         if (kind === 'tool' && step.status === 'running' && step.title && !own)
           tasks.update(taskId, { currentStep: title });
         if (kind === 'tool' && (step.status === 'done' || step.status === 'failed')) {
-          research?.checkFile();
+          research?.checkFile({ workspacePath: workspace.path });
         }
       },
       onDelta: (delta) => {

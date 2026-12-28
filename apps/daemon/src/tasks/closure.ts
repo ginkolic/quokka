@@ -15,6 +15,7 @@ import type {
   TaskWatch,
 } from '@quokka/protocol';
 import { t } from '@quokka/strings';
+import type { SubmittedTurnReceipt } from './context-tools.ts';
 import { commitsSince, git, headCommit, listWorkspaceFiles, remoteUrl } from './workspace.ts';
 
 /** Prefix for deduplicated Needs you `review` items representing tasks paused in `pending-next`. */
@@ -374,6 +375,8 @@ export interface ClosureJudgeInput {
   };
   /** Objective daemon-observed verification checks and step failures from this turn. */
   verificationFacts?: ClosureVerificationFacts;
+  /** Optional host-verified structured delivery receipt submitted via `quokka_submit_result`. */
+  submittedReceipt?: SubmittedTurnReceipt;
   /** True when Condition 1 (isolated git worktree with new unlanded changes) already triggered. */
   physicalTrap: boolean;
   enabledCapabilities: string[];
@@ -420,6 +423,8 @@ export interface EvaluateClosureInput {
   resultSummary?: TaskResultSummary;
   /** Objective daemon-observed verification checks and step failures from this turn. */
   verificationFacts?: ClosureVerificationFacts;
+  /** Optional host-verified structured delivery receipt submitted via `quokka_submit_result`. */
+  submittedReceipt?: SubmittedTurnReceipt;
   enabledCapabilities?: string[];
   /** Daemon-side Rule-of-Two-safe Closure Judge (decides semantic closure & next actions). */
   judgeClosure?: (input: ClosureJudgeInput) => Promise<ClosureJudgment | undefined>;
@@ -622,6 +627,7 @@ export async function evaluateTaskClosure(input: EvaluateClosureInput): Promise<
             : {}),
         },
         ...(input.verificationFacts ? { verificationFacts: input.verificationFacts } : {}),
+        ...(input.submittedReceipt ? { submittedReceipt: input.submittedReceipt } : {}),
         physicalTrap,
         enabledCapabilities: input.enabledCapabilities ?? [],
       });

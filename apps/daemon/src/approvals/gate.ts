@@ -163,6 +163,11 @@ export interface RequestOptions {
    * immediately without blocking in memory.
    */
   defer?: DeferredRequestSpec;
+  /**
+   * Optional explicit expiration timeout (ms) for interactive watched approvals (for example,
+   * external worker CLI permission prompts so stale cards expire cleanly if left unanswered).
+   */
+  timeoutMs?: number;
 }
 
 export type Outcome =
@@ -925,9 +930,11 @@ export class ApprovalGate {
     const defer = !options.watched ? options.defer : undefined;
     const expiresAt = defer
       ? now + Math.max(1, defer.ttlMs ?? this.deferredExpireMs)
-      : options.watched
-        ? null
-        : now + this.expireMs;
+      : options.timeoutMs !== undefined && options.timeoutMs > 0
+        ? now + Math.max(1, options.timeoutMs)
+        : options.watched
+          ? null
+          : now + this.expireMs;
     const replyTo = normalizeReplyTo(op.replyTo);
     const settled = defer
       ? undefined

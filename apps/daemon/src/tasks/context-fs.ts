@@ -1458,7 +1458,9 @@ export async function materializeContextFs(params: {
     const absDir = join(commitsRoot, slug);
     mkdirSync(absDir, { recursive: true });
 
-    const partTurns = params.allTurns.filter((tr) => tr.assignment === item.idx);
+    const partTurns = params.allTurns.filter(
+      (tr) => tr.assignment === item.idx || (tr.assignment === undefined && item.idx === 0),
+    );
     const turnNums = new Set(partTurns.map((tr) => tr.num));
     const partSteps = params.allSteps.filter(
       (st) => st.turn !== undefined && turnNums.has(st.turn),

@@ -34,6 +34,7 @@ import type { FileId, TarMember } from '../platform/tar.ts';
 import { UserError } from '../shared/errors.ts';
 import type { StagedSkillSource } from '../skills/store.ts';
 import { REFERENCE_INLINE_MAX, type BriefReference } from './brief.ts';
+import { withRepoLock } from './locks.ts';
 import type { WorkerFileAttachment, WorkerImage } from './worker.ts';
 
 /** Run git with workspace-execution guards; resolves with trimmed output, rejects with first complaint line. */
@@ -887,29 +888,41 @@ async function repositoryTop(repository: string): Promise<string> {
   }
 }
 
+/** Canonical lock key for a git repository (identical from main checkout, bare repo, or any worktree). */
+export async function gitRepoLockKey(path: string): Promise<string> {
+  try {
+    return await git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  } catch {
+    return path;
+  }
+}
+
 export async function prepareReadonlyWorkspace(
   repository: string,
   path: string,
   base?: string,
 ): Promise<Workspace> {
   const top = await repositoryTop(repository);
-  let baseCommit: string;
-  try {
-    baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
-  } catch (err) {
-    if (base && base.startsWith('origin/') && base !== 'origin/HEAD') {
-      throw new UserError(t('task.noRemoteBranch', { branch: base.slice('origin/'.length) }), {
-        cause: err,
-      });
+  const lockKey = await gitRepoLockKey(top);
+  return withRepoLock(lockKey, async () => {
+    let baseCommit: string;
+    try {
+      baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
+    } catch (err) {
+      if (base && base.startsWith('origin/') && base !== 'origin/HEAD') {
+        throw new UserError(t('task.noRemoteBranch', { branch: base.slice('origin/'.length) }), {
+          cause: err,
+        });
+      }
+      throw new UserError(t('task.noBase', { base: base ?? 'HEAD' }), { cause: err });
     }
-    throw new UserError(t('task.noBase', { base: base ?? 'HEAD' }), { cause: err });
-  }
-  await git(top, ['worktree', 'prune']).catch(() => '');
-  mkdirSync(dirname(path), { recursive: true });
-  await git(top, ['worktree', 'add', '--detach', path, baseCommit]);
-  const ws: Workspace = { path, baseCommit };
-  await ensureQuokkaGitExcluded(ws);
-  return ws;
+    await git(top, ['worktree', 'prune']).catch(() => '');
+    mkdirSync(dirname(path), { recursive: true });
+    await git(top, ['worktree', 'add', '--detach', path, baseCommit]);
+    const ws: Workspace = { path, baseCommit };
+    await ensureQuokkaGitExcluded(ws);
+    return ws;
+  });
 }
 
 /** True when a git worktree has uncommitted/untracked files or commits beyond `baseCommit`. */
@@ -957,35 +970,38 @@ export async function prepareWorkspace(
   requestedBranch?: string,
 ): Promise<GitWorkspace> {
   const top = await repositoryTop(repository);
-  let baseCommit: string;
-  try {
-    baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
-  } catch (err) {
-    if (base && base.startsWith('origin/') && base !== 'origin/HEAD') {
-      throw new UserError(t('task.noRemoteBranch', { branch: base.slice('origin/'.length) }), {
-        cause: err,
-      });
+  const lockKey = await gitRepoLockKey(top);
+  return withRepoLock(lockKey, async () => {
+    let baseCommit: string;
+    try {
+      baseCommit = await git(top, ['rev-parse', '--verify', `${base ?? 'HEAD'}^{commit}`]);
+    } catch (err) {
+      if (base && base.startsWith('origin/') && base !== 'origin/HEAD') {
+        throw new UserError(t('task.noRemoteBranch', { branch: base.slice('origin/'.length) }), {
+          cause: err,
+        });
+      }
+      throw new UserError(t('task.noBase', { base: base ?? 'HEAD' }), { cause: err });
     }
-    throw new UserError(t('task.noBase', { base: base ?? 'HEAD' }), { cause: err });
-  }
-  let branch = requestedBranch?.trim() || taskBranch(taskId);
-  if (requestedBranch?.trim()) {
-    const exists = await git(top, [
-      'rev-parse',
-      '--verify',
-      '--quiet',
-      `refs/heads/${branch}`,
-    ]).then(
-      () => true,
-      () => false,
-    );
-    if (exists) branch = `${branch}-${taskId.slice(0, 6)}`;
-  }
-  mkdirSync(dirname(path), { recursive: true });
-  await git(top, ['worktree', 'add', '-b', branch, path, baseCommit]);
-  const ws: GitWorkspace = { path, branch, baseCommit };
-  await ensureQuokkaGitExcluded(ws);
-  return ws;
+    let branch = requestedBranch?.trim() || taskBranch(taskId);
+    if (requestedBranch?.trim()) {
+      const exists = await git(top, [
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        `refs/heads/${branch}`,
+      ]).then(
+        () => true,
+        () => false,
+      );
+      if (exists) branch = `${branch}-${taskId.slice(0, 6)}`;
+    }
+    mkdirSync(dirname(path), { recursive: true });
+    await git(top, ['worktree', 'add', '-b', branch, path, baseCommit]);
+    const ws: GitWorkspace = { path, branch, baseCommit };
+    await ensureQuokkaGitExcluded(ws);
+    return ws;
+  });
 }
 
 /**
@@ -999,20 +1015,25 @@ export async function reopenWorkspace(
   baseCommit: string,
 ): Promise<GitWorkspace> {
   const top = await repositoryTop(repository);
-  // A workspace folder removed by hand still has its worktree entry; drop such entries first.
-  await git(top, ['worktree', 'prune']).catch(() => '');
-  mkdirSync(dirname(path), { recursive: true });
-  const kept = await git(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
-    () => true,
-    () => false,
-  );
-  await git(
-    top,
-    kept ? ['worktree', 'add', path, branch] : ['worktree', 'add', '-b', branch, path, baseCommit],
-  );
-  const ws: GitWorkspace = { path, branch, baseCommit };
-  await ensureQuokkaGitExcluded(ws);
-  return ws;
+  const lockKey = await gitRepoLockKey(top);
+  return withRepoLock(lockKey, async () => {
+    // A workspace folder removed by hand still has its worktree entry; drop such entries first.
+    await git(top, ['worktree', 'prune']).catch(() => '');
+    mkdirSync(dirname(path), { recursive: true });
+    const kept = await git(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]).then(
+      () => true,
+      () => false,
+    );
+    await git(
+      top,
+      kept
+        ? ['worktree', 'add', path, branch]
+        : ['worktree', 'add', '-b', branch, path, baseCommit],
+    );
+    const ws: GitWorkspace = { path, branch, baseCommit };
+    await ensureQuokkaGitExcluded(ws);
+    return ws;
+  });
 }
 
 export const headCommit = (path: string) => git(path, ['rev-parse', 'HEAD']);

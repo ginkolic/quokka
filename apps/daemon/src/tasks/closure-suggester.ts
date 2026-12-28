@@ -100,8 +100,9 @@ export const CLOSURE_JUDGE_PROMPT = [
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
 
 const escapeTags = (text: string) =>
-  text.replace(/<\/?(?:task|workspace|verification|worker-reply|turn-prompt)\b[^>]*>/gi, (tag) =>
-    tag.replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+  text.replace(
+    /<\/?(?:task|workspace|verification|worker-receipt|worker-reply|turn-prompt)\b[^>]*>/gi,
+    (tag) => tag.replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
   );
 
 export function buildClosureJudgePrompt(input: ClosureJudgeInput): string {
@@ -156,6 +157,40 @@ export function buildClosureJudgePrompt(input: ClosureJudgeInput): string {
       ...(checkLines.length > 0 ? ['checks:', ...checkLines] : []),
       '</verification>',
     );
+  }
+
+  const receipt = input.submittedReceipt;
+  if (receipt) {
+    const receiptLines = [
+      '<worker-receipt trust="worker-verified-paths">',
+      `summary: ${escapeTags(cut(receipt.summary, 300))}`,
+      ...(receipt.verifiedArtifacts.length > 0
+        ? [`verifiedArtifacts: ${escapeTags(receipt.verifiedArtifacts.slice(0, 12).join(', '))}`]
+        : []),
+      ...(receipt.rejectedArtifacts.length > 0
+        ? [
+            `unverifiedArtifacts: ${escapeTags(
+              receipt.rejectedArtifacts
+                .slice(0, 6)
+                .map((r) => `${r.path} (${r.reason})`)
+                .join(', '),
+            )}`,
+          ]
+        : []),
+      ...(receipt.checks.length > 0
+        ? [
+            'reportedChecks:',
+            ...receipt.checks
+              .slice(0, 8)
+              .map(
+                (c) =>
+                  `- [${c.status}] ${escapeTags(cut(c.name, 80))}${c.note ? `: ${escapeTags(cut(c.note, 120))}` : ''}`,
+              ),
+          ]
+        : []),
+      '</worker-receipt>',
+    ];
+    sections.push(...receiptLines);
   }
 
   if (input.replyExcerpt?.trim()) {

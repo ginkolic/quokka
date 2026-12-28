@@ -20,6 +20,7 @@ import { TaskRunner, type RunnerOptions } from './tasks/runner.ts';
 import { createClosureJudge } from './tasks/closure-suggester.ts';
 import { TaskWatchReconciler } from './tasks/watch-reconciler.ts';
 import { TaskWatchdog, type WatchdogOptions } from './tasks/watchdog.ts';
+import { originRepoName } from './tasks/workspace.ts';
 import { NeedsYouActions } from './needs-you/actions.ts';
 import type { FeishuOptions } from '@quokka/plugin-feishu';
 import type { RunGh } from '@quokka/plugin-github';
@@ -348,6 +349,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       workspaces: paths.workspaces,
       runtimes,
       skills,
+      inbox: ledger.inbox,
       get mcpGateway() {
         return mcpGatewayRef;
       },
@@ -540,6 +542,34 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       inbox: ledger.inbox,
       handlers: {
         approval_resolved: (event) => deferredCalls.handleApprovalResolved(event),
+        task_ended: async (event) => {
+          const payload = event.payload as { taskId?: unknown };
+          const taskId = typeof payload.taskId === 'string' ? payload.taskId : undefined;
+          if (!taskId) return;
+          const task = opened.tasks.get(taskId);
+          if (!task || task.prUrl || !task.branch || task.pushState !== 'pushed') return;
+          const provider = pluginsRef?.repositories();
+          if (!provider?.findPullRequestForBranch) return;
+          let repoSlug: string | undefined;
+          if (
+            task.repoName &&
+            !task.repoName.startsWith('mount:') &&
+            /^[^/\s]+\/[^/\s]+$/.test(task.repoName)
+          ) {
+            repoSlug = task.repoName;
+          } else if (task.workspace && existsSync(task.workspace)) {
+            const origin = await originRepoName(task.workspace).catch(() => undefined);
+            if (origin && /^[^/\s]+\/[^/\s]+$/.test(origin)) repoSlug = origin;
+          }
+          if (!repoSlug) return;
+          const foundUrl = await provider
+            .findPullRequestForBranch({ repository: repoSlug, head: task.branch })
+            .catch(() => undefined);
+          if (!foundUrl) return;
+          const latest = opened.tasks.get(taskId);
+          if (!latest || latest.prUrl) return;
+          opened.tasks.update(taskId, { prUrl: foundUrl });
+        },
       },
     });
     const memory = new MemoryControl({ ledger, gate, dreamer });

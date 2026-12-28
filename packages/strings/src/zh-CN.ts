@@ -362,6 +362,8 @@ export const zhCN = {
   'task.noBase': '在仓库里找不到分支或提交 {base}，无法建立工作区。请确认分支名称后重新派任务。',
   'task.noRemoteBranch':
     '远端仓库里找不到分支 {branch}（可能已合并或删除），无法建立工作区。请改用最新主分支重新派任务。',
+  'task.step.waitingSlot': '正在排队等待空闲执行槽位',
+  'task.step.waitingWorkspace': '等待同一目录的另一任务结束',
   'task.step.preparing': '正在准备工作区',
   'task.step.working': '正在工作',
   'task.step.reply': '执行器的总结',
