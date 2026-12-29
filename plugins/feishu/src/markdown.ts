@@ -16,13 +16,34 @@ const CARD_SUMMARY_MAX = 100;
 export const QUOKKA_ATTACHMENT = /(!?)\[([^\]]*)\]\(\/api\/assistant\/attachments\/([\w-]+)\)/g;
 
 const FEISHU_IMAGE_KEY = /^img_[A-Za-z0-9_-]+$/;
-const TABLE_DELIMITER = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
 const ATX_HEADING = /^#{1,6}\s+/;
-const HR_LINE = /^\s*(?:[-*_]\s*){3,}$/;
 const BLOCKQUOTE_LINE = /^\s*>/;
 const LIST_LINE = /^\s*(?:[-*+]\s+|\d+[.)]\s+)/;
 const LIST_CONT_LINE = /^\s{2,}\S/;
 const CODE_PLACEHOLDER_LINE = /^\x00CB(\d+)\x00$/;
+
+/** Linear-time GFM table delimiter row check (avoids regex backtracking on whitespace). */
+function isTableDelimiterLine(line: string): boolean {
+  let trimmed = line.trim();
+  if (!trimmed.includes('|')) return false;
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+  const cells = trimmed.split('|');
+  if (cells.length === 0) return false;
+  return cells.every((cell) => /^:?-{3,}:?$/.test(cell.trim()));
+}
+
+/** Linear-time CommonMark thematic break check (`---`, `***`, `___` with optional spaces). */
+function isHorizontalRule(line: string): boolean {
+  const compact = line.replace(/\s+/g, '');
+  if (compact.length < 3) return false;
+  const ch = compact[0];
+  if (ch !== '-' && ch !== '*' && ch !== '_') return false;
+  for (let i = 1; i < compact.length; i++) {
+    if (compact[i] !== ch) return false;
+  }
+  return true;
+}
 
 /** Slice to at most `maxChars` UTF-16 code units without splitting a surrogate pair. */
 export function sliceSafe(text: string, maxChars: number): string {
@@ -63,12 +84,14 @@ function matchFenceOpen(line: string): FenceState | undefined {
 }
 
 function isFenceClose(line: string, open: FenceState): boolean {
+  const indent = line.length - line.trimStart().length;
+  if (indent > 3) return false;
   const trimmed = line.trim();
   if (trimmed.length < open.len) return false;
   for (let i = 0; i < trimmed.length; i++) {
     if (trimmed[i] !== open.char) return false;
   }
-  return /^\s{0,3}[`~]+\s*$/.test(line);
+  return true;
 }
 
 /**
@@ -139,7 +162,7 @@ function findTableLineIndices(lines: readonly string[]): Set<number> {
     const sep = lines[i + 1]!;
     if (!header.includes('|') || !sep.includes('|')) continue;
     if (CODE_PLACEHOLDER_LINE.test(header) || CODE_PLACEHOLDER_LINE.test(sep)) continue;
-    if (!TABLE_DELIMITER.test(sep)) continue;
+    if (!isTableDelimiterLine(sep)) continue;
     tableLines.add(i);
     tableLines.add(i + 1);
     let j = i + 2;
@@ -248,14 +271,15 @@ function convertSetextHeadings(lines: string[], tableLines: ReadonlySet<number>)
       !ATX_HEADING.test(line) &&
       !BLOCKQUOTE_LINE.test(line) &&
       !LIST_LINE.test(line) &&
-      !HR_LINE.test(line)
+      !isHorizontalRule(line)
     ) {
-      if (/^\s*={3,}\s*$/.test(next)) {
+      const nextTrimmed = next.trim();
+      if (/^={3,}$/.test(nextTrimmed)) {
         result.push(`# ${line.trim()}`);
         i++;
         continue;
       }
-      if (/^\s*-{3,}\s*$/.test(next)) {
+      if (/^-{3,}$/.test(nextTrimmed)) {
         result.push(`## ${line.trim()}`);
         i++;
         continue;
@@ -295,7 +319,7 @@ function sanitizeHtmlForFeishu(text: string): string {
       '',
     );
     // Feishu `post` `md` explicitly does not support email autolinks like `<user@example.com>`.
-    out = out.replace(/<([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})>/g, '$1');
+    out = out.replace(/<([A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)>/g, '$1');
 
     out = out.replace(/\x00HT(\d+)\x00/g, (_m, i: string) => preserved[Number(i)] ?? '');
     return out;
@@ -319,7 +343,7 @@ function classifyLines(lines: readonly string[]): LineKind[] {
       kinds.push('table');
     } else if (ATX_HEADING.test(line)) {
       kinds.push('heading');
-    } else if (HR_LINE.test(line)) {
+    } else if (isHorizontalRule(line)) {
       kinds.push('hr');
     } else if (BLOCKQUOTE_LINE.test(line)) {
       kinds.push('blockquote');
@@ -529,11 +553,21 @@ function trimBrokenMarkdownTail(excerpt: string): string {
   // Drop a dangling incomplete Markdown link `[label](https://...` or unclosed `[label` at tail.
   const lastNl = out.lastIndexOf('\n');
   const lastLine = lastNl >= 0 ? out.slice(lastNl + 1) : out;
-  const danglingLink = lastLine.search(/(?<!\\)!?\[(?:[^\]\n]*\]\([^)\n]*|[^\]\n]*)$/);
-  if (danglingLink >= 0) {
-    const cutAt = (lastNl >= 0 ? lastNl + 1 : 0) + danglingLink;
-    if (cutAt >= Math.floor(out.length * 0.7)) {
-      out = out.slice(0, cutAt).trimEnd();
+  const openBracket = lastLine.lastIndexOf('[');
+  if (openBracket >= 0 && lastLine[openBracket - 1] !== '\\') {
+    const afterBracket = lastLine.slice(openBracket + 1);
+    const closeBracket = afterBracket.indexOf(']');
+    const isDangling =
+      closeBracket < 0 ||
+      (afterBracket[closeBracket + 1] === '(' &&
+        !afterBracket.slice(closeBracket + 2).includes(')'));
+    if (isDangling) {
+      const start =
+        openBracket > 0 && lastLine[openBracket - 1] === '!' ? openBracket - 1 : openBracket;
+      const cutAt = (lastNl >= 0 ? lastNl + 1 : 0) + start;
+      if (cutAt >= Math.floor(out.length * 0.7)) {
+        out = out.slice(0, cutAt).trimEnd();
+      }
     }
   }
 
@@ -554,14 +588,14 @@ function trimBrokenMarkdownTail(excerpt: string): string {
   while (lines.length >= 1) {
     const last = lines[lines.length - 1]!;
     const prev = lines.length >= 2 ? lines[lines.length - 2]! : '';
-    if (last.includes('|') && TABLE_DELIMITER.test(last)) {
+    if (isTableDelimiterLine(last)) {
       lines.pop();
       if (lines.length >= 1 && lines[lines.length - 1]!.includes('|')) {
         lines.pop();
       }
       continue;
     }
-    if (last.trimStart().startsWith('|') && !TABLE_DELIMITER.test(last) && !prev.includes('|')) {
+    if (last.trimStart().startsWith('|') && !isTableDelimiterLine(last) && !prev.includes('|')) {
       lines.pop();
       continue;
     }
