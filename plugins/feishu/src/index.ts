@@ -5,7 +5,12 @@
 // in an existing app's id and secret and sending a one-time code stays as the fallback.
 import { UserError, definePlugin, type Plugin } from '@quokka/plugin-sdk';
 import { t } from '@quokka/strings';
-import { FeishuChannel, formatOutboundText, OUTBOUND_TEXT_MAX } from './channel.ts';
+import {
+  FeishuChannel,
+  formatOutboundText,
+  OUTBOUND_TEXT_MAX,
+  OUTBOUND_TEXT_MAX_BYTES,
+} from './channel.ts';
 import { connect, register, type Connect, type Register } from './connection.ts';
 
 export {
@@ -21,20 +26,35 @@ export {
   TITLE_MAX,
   type ApprovalCardOptions,
   type CardLinks,
+  type SettledCardOptions,
 } from './cards.ts';
-export { formatOutboundText, OUTBOUND_TEXT_MAX };
 export {
+  buildMarkdownCard,
+  extractQuokkaAttachments,
+  hasMarkdownTable,
+  markdownToPlainText,
+  normalizeFeishuMarkdown,
+  type ExtractAttachmentsResult,
+  type NormalizeMarkdownOptions,
+} from './markdown.ts';
+export { formatOutboundText, OUTBOUND_TEXT_MAX, OUTBOUND_TEXT_MAX_BYTES };
+export {
+  buildPostPayload,
   createDedupeCache,
+  deliverMarkdown,
+  isFallbackEligibleError,
   parseFile,
   parsePost,
   ResourceTooLargeError,
   stripMentions,
 } from './connection.ts';
 export type {
+  ApiResult,
   CardPress,
   CardReply,
   Connect,
   ConnectionEvents,
+  CreateFeishuMessage,
   FeishuConfig,
   FeishuConnection,
   FeishuHandlers,

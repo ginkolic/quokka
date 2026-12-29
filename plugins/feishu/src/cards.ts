@@ -6,6 +6,9 @@
 // cannot format the card.
 import type { Approval } from '@quokka/plugin-sdk';
 import { t } from '@quokka/strings';
+import { sliceSafe } from './markdown.ts';
+
+export { sliceSafe };
 
 /** Longer previews are cut, and the rest is in the app. */
 export const PREVIEW_MAX = 1500;
@@ -17,22 +20,22 @@ export const TITLE_MAX = 120;
 export const FIELD_MAX = 300;
 /** Maximum length for plain-text `replyTo` excerpts shown on approval cards. */
 export const REPLY_TO_MAX = 400;
-/** Fields longer than this use full-width layout instead of narrow two-column `is_short`. */
+/** Fields longer than this use full-width stacked layout instead of two-column `column_set`. */
 const SHORT_FIELD_THRESHOLD = 40;
 /** Safe serialized UTF-8 byte budget below Feishu's 30 KB interactive card limit. */
 export const CARD_MAX_BYTES = 24_000;
 
-const plain = (content: string) => ({ tag: 'plain_text', content });
-
-/** Slice to at most `maxChars` UTF-16 code units without splitting a surrogate pair. */
-export function sliceSafe(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  if (maxChars <= 0) return '';
-  let end = maxChars;
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return text.slice(0, end);
+interface PlainTextStyle {
+  size?: 'normal' | 'notation';
+  color?: 'default' | 'grey' | 'orange';
 }
+
+const plain = (content: string, style?: PlainTextStyle) => ({
+  tag: 'plain_text',
+  content,
+  ...(style?.size ? { text_size: style.size } : {}),
+  ...(style?.color ? { text_color: style.color } : {}),
+});
 
 function truncateText(text: string, maxChars: number): { text: string; cut: boolean } {
   if (text.length <= maxChars) return { text, cut: false };
@@ -64,8 +67,108 @@ function safeCardUrl(raw: string | undefined, httpOnly: boolean): string | undef
 }
 
 export interface ApprovalCardOptions {
-  /** Only emit `http://` / `https://` URLs in `multi_url` (used as fallback if Feishu rejects custom schemes). */
+  /** Only emit `http://` / `https://` URLs in `open_url` (used as fallback if Feishu rejects custom schemes). */
   httpOnly?: boolean;
+}
+
+export interface SettledCardOptions {
+  /**
+   * Card JSON schema version matching the originally sent card (`1` for legacy pre-upgrade cards,
+   * `2` for Card JSON 2.0). Feishu rejects cross-version card updates.
+   */
+  schemaVersion?: 1 | 2;
+}
+
+function headerTags(approval: Approval): object[] {
+  const effect = t(approval.reversible ? 'feishu.card.reversible' : 'feishu.card.irreversible');
+  const tags: object[] = [
+    {
+      tag: 'text_tag',
+      text: plain(effect),
+      color: approval.reversible ? 'neutral' : 'orange',
+    },
+  ];
+  if (approval.confirmFloor) {
+    tags.push({
+      tag: 'text_tag',
+      text: plain(t('feishu.card.floor')),
+      color: 'orange',
+    });
+  }
+  return tags;
+}
+
+function fieldElements(label: string, value: string): object[] {
+  return [
+    { tag: 'div', text: plain(label, { size: 'notation', color: 'grey' }) },
+    { tag: 'div', margin: '-4px 0px 0px 0px', text: plain(value) },
+  ];
+}
+
+function metadataElements(where: string, why: string, shortFields: boolean): object[] {
+  if (shortFields) {
+    return [
+      {
+        tag: 'column_set',
+        flex_mode: 'bisect',
+        horizontal_spacing: '12px',
+        background_style: 'default',
+        columns: [
+          {
+            tag: 'column',
+            width: 'weighted',
+            weight: 1,
+            vertical_align: 'top',
+            vertical_spacing: '2px',
+            elements: [
+              {
+                tag: 'div',
+                text: plain(t('feishu.card.where'), { size: 'notation', color: 'grey' }),
+              },
+              { tag: 'div', text: plain(where) },
+            ],
+          },
+          {
+            tag: 'column',
+            width: 'weighted',
+            weight: 1,
+            vertical_align: 'top',
+            vertical_spacing: '2px',
+            elements: [
+              {
+                tag: 'div',
+                text: plain(t('feishu.card.why'), { size: 'notation', color: 'grey' }),
+              },
+              { tag: 'div', text: plain(why) },
+            ],
+          },
+        ],
+      },
+    ];
+  }
+  return [
+    ...fieldElements(t('feishu.card.where'), where),
+    ...fieldElements(t('feishu.card.why'), why),
+  ];
+}
+
+function shadedBox(elements: object[]): object {
+  return {
+    tag: 'column_set',
+    flex_mode: 'none',
+    background_style: 'grey',
+    columns: [
+      {
+        tag: 'column',
+        width: 'weighted',
+        weight: 1,
+        vertical_align: 'top',
+        vertical_spacing: '4px',
+        padding: '8px',
+        elements,
+      },
+    ],
+  };
 }
 
 function replyToElements(approval: Approval): object[] {
@@ -75,7 +178,12 @@ function replyToElements(approval: Approval): object[] {
     ? t('feishu.card.replyToAuthor', { author: truncateText(reply.author.trim(), 80).text })
     : t('feishu.card.replyTo');
   const body = truncateText(reply.text.trim(), REPLY_TO_MAX).text;
-  return [{ tag: 'div', text: plain(`${label}\n${body}`) }];
+  return [
+    shadedBox([
+      { tag: 'div', text: plain(label, { size: 'notation', color: 'grey' }) },
+      { tag: 'div', text: plain(body) },
+    ]),
+  ];
 }
 
 function buildApprovalCard(
@@ -108,19 +216,44 @@ function buildApprovalCard(
   const answers = fits
     ? [
         {
-          tag: 'action',
-          actions: [
+          tag: 'column_set',
+          flex_mode: 'none',
+          horizontal_spacing: '8px',
+          background_style: 'default',
+          columns: [
             {
-              tag: 'button',
-              text: plain(approveLabel),
-              type: 'primary',
-              value: { approvalId: approval.id, answer: 'once' },
+              tag: 'column',
+              width: 'weighted',
+              weight: 3,
+              vertical_align: 'top',
+              elements: [
+                {
+                  tag: 'button',
+                  text: plain(approveLabel),
+                  type: 'primary_filled',
+                  width: 'fill',
+                  behaviors: [
+                    { type: 'callback', value: { approvalId: approval.id, answer: 'once' } },
+                  ],
+                },
+              ],
             },
             {
-              tag: 'button',
-              text: plain(denyLabel),
-              type: 'default',
-              value: { approvalId: approval.id, answer: 'deny' },
+              tag: 'column',
+              width: 'weighted',
+              weight: 2,
+              vertical_align: 'top',
+              elements: [
+                {
+                  tag: 'button',
+                  text: plain(denyLabel),
+                  type: 'default',
+                  width: 'fill',
+                  behaviors: [
+                    { type: 'callback', value: { approvalId: approval.id, answer: 'deny' } },
+                  ],
+                },
+              ],
             },
           ],
         },
@@ -128,26 +261,44 @@ function buildApprovalCard(
     : [];
   const fullWhatElement =
     full && fits && title.shortened ? [{ tag: 'div', text: plain(approval.what) }] : [];
+  const previewElements = !fits
+    ? [{ tag: 'div', text: plain(preview, { color: 'orange' }) }]
+    : preview
+      ? [shadedBox([{ tag: 'div', text: plain(preview) }])]
+      : [];
   return {
-    config: { wide_screen_mode: true, update_multi: true },
-    header: { template: full ? 'orange' : 'blue', title: plain(title.text) },
-    elements: [
-      ...fullWhatElement,
-      {
-        tag: 'div',
-        fields: [
-          { is_short: shortFields, text: plain(`${t('feishu.card.where')}\n${where}`) },
-          { is_short: shortFields, text: plain(`${t('feishu.card.why')}\n${why}`) },
-        ],
-      },
-      { tag: 'div', text: plain(marks(approval)) },
-      ...replyToElements(approval),
-      { tag: 'hr' },
-      { tag: 'div', text: plain(preview) },
-      { tag: 'note', elements: [plain(t('feishu.card.who', { runtime: approval.runtime }))] },
-      ...answers,
-      ...(!fits || cut ? linkButton(links, options.httpOnly === true) : []),
-    ],
+    schema: '2.0',
+    config: {
+      update_multi: true,
+      width_mode: 'default',
+      summary: { content: title.text },
+    },
+    header: {
+      template: full ? 'orange' : 'blue',
+      title: plain(title.text),
+      text_tag_list: headerTags(approval),
+    },
+    body: {
+      direction: 'vertical',
+      padding: '12px 12px 12px 12px',
+      vertical_spacing: '8px',
+      elements: [
+        ...fullWhatElement,
+        ...metadataElements(where, why, shortFields),
+        ...replyToElements(approval),
+        { tag: 'hr' },
+        ...previewElements,
+        {
+          tag: 'div',
+          text: plain(t('feishu.card.who', { runtime: approval.runtime }), {
+            size: 'notation',
+            color: 'grey',
+          }),
+        },
+        ...answers,
+        ...(!fits || cut ? linkButton(links, options.httpOnly === true) : []),
+      ],
+    },
   };
 }
 
@@ -156,11 +307,6 @@ export function confirmable(approval: Approval): boolean {
   if (!approval.confirmFloor) return true;
   if (approval.preview.length > FLOOR_MAX) return false;
   return jsonBytes(buildApprovalCard(approval, undefined, true)) <= CARD_MAX_BYTES;
-}
-
-function marks(approval: Approval): string {
-  const effect = t(approval.reversible ? 'feishu.card.reversible' : 'feishu.card.irreversible');
-  return approval.confirmFloor ? `${effect} · ${t('feishu.card.floor')}` : effect;
 }
 
 export interface CardLinks {
@@ -176,13 +322,17 @@ function linkButton(links: CardLinks | string | undefined, httpOnly = false) {
   const phone = mobile ?? fallback;
   return [
     {
-      tag: 'action',
-      actions: [
+      tag: 'button',
+      text: plain(t('feishu.card.open')),
+      type: 'default',
+      width: 'fill',
+      behaviors: [
         {
-          tag: 'button',
-          text: plain(t('feishu.card.open')),
-          type: 'default',
-          multi_url: { url: fallback, pc_url: fallback, android_url: phone, ios_url: phone },
+          type: 'open_url',
+          default_url: fallback,
+          pc_url: fallback,
+          android_url: phone,
+          ios_url: phone,
         },
       ],
     },
@@ -204,7 +354,7 @@ export function approvalCard(
 }
 
 /** A card that was answered, ran out of time, or stopped applying. */
-export function settledCard(approval: Approval): object {
+export function settledCard(approval: Approval, options: SettledCardOptions = {}): object {
   const state =
     approval.state === 'approved'
       ? t('feishu.card.approved')
@@ -217,12 +367,32 @@ export function settledCard(approval: Approval): object {
             : t('feishu.card.void');
   const title = singleLineTitle(approval.what).text;
   const where = truncateText(approval.where, FIELD_MAX).text;
+  if (options.schemaVersion === 1) {
+    return {
+      config: { wide_screen_mode: true, update_multi: true },
+      header: { template: 'grey', title: plain(title) },
+      elements: [
+        { tag: 'div', text: plain(`${t('feishu.card.where')}  ${where}`) },
+        { tag: 'note', elements: [plain(state)] },
+      ],
+    };
+  }
   return {
-    config: { wide_screen_mode: true, update_multi: true },
+    schema: '2.0',
+    config: {
+      update_multi: true,
+      width_mode: 'default',
+      summary: { content: `${title} · ${state}` },
+    },
     header: { template: 'grey', title: plain(title) },
-    elements: [
-      { tag: 'div', text: plain(`${t('feishu.card.where')}  ${where}`) },
-      { tag: 'note', elements: [plain(state)] },
-    ],
+    body: {
+      direction: 'vertical',
+      padding: '12px 12px 12px 12px',
+      vertical_spacing: '6px',
+      elements: [
+        { tag: 'div', text: plain(`${t('feishu.card.where')}  ${where}`) },
+        { tag: 'div', text: plain(state, { size: 'notation', color: 'grey' }) },
+      ],
+    },
   };
 }

@@ -20,8 +20,9 @@ Only in the rare case where Feishu's rollout of one-scan setup hasn't fully reac
 
 ## Files
 
-- `src/connection.ts`: Feishu's official SDK (`@larksuiteoapi/node-sdk`, MIT). `connect` uses the long connection for events and card presses, so Quokka needs no public address, and the message API for sending. `register` creates an app by scanning. Tests replace both.
-- `src/channel.ts`: who is answered (only the bound account, in a direct chat), what goes to the assistant, which messages come back (replies to a conversation started in Feishu, the brief and reminders), approval cards (sent when one waits, answered once or denied by the bound account, changed when settled anywhere), and the hello said once to whoever was just bound.
-- `src/cards.ts`: the approval anatomy in a reduced form (DESIGN 3, 15). Everything from the card is plain text. A confirm-floor card longer than 3,000 characters cannot be confirmed here and links to the app.
+- `src/connection.ts`: Feishu's official SDK (`@larksuiteoapi/node-sdk`, MIT). `connect` uses the long connection for events and card presses, so Quokka needs no public address, and the message API for sending (with Card JSON 2.0 routing for GFM tables, bilingual `post` payloads, and `interactive` → `post` → `text` degradation on format errors). `register` creates an app by scanning. Tests replace both.
+- `src/markdown.ts`: outbound Markdown normalization for Feishu (`post` `md` and Card JSON 2.0 `markdown`), `/api/assistant/attachments/<id>` extraction, relative/invalid link rewriting, Markdown-aware truncation, table card builder, and plain-text fallback conversion.
+- `src/channel.ts`: who is answered (only the bound account, in a direct chat), what goes to the assistant, which messages come back (replies to a conversation started in Feishu, task notices and synthesis, the brief and reminders), approval cards (sent when one waits, answered once or denied by the bound account, changed when settled anywhere), and the hello said once to whoever was just bound.
+- `src/cards.ts`: the approval anatomy in a reduced form (DESIGN 3, 15) built on Card JSON 2.0 (with Card 1.0 settlement compatibility for pre-upgrade stored cards). Everything from the card is plain text. A confirm-floor card longer than 3,000 characters cannot be confirmed here and links to the app.
 
 Its tests live with the daemon's, in `apps/daemon/test/feishu.test.ts`, with a fake connection and a fake scan.

@@ -3,6 +3,7 @@
 // cards go out through the message API. Everything else in the plugin talks to this interface,
 // which tests replace.
 import * as lark from '@larksuiteoapi/node-sdk';
+import { buildMarkdownCard, hasMarkdownTable, markdownToPlainText } from './markdown.ts';
 
 export interface FeishuConfig {
   appId: string;
@@ -65,7 +66,7 @@ export interface FeishuConnection {
   close(): void;
   /** Resolves with the message id. */
   sendText(openId: string, text: string): Promise<string | undefined>;
-  /** Send Markdown rendered via Feishu rich text (`post` with `md` tag). */
+  /** Send Markdown rendered via Feishu rich text (`post` with `md` tag) or Card JSON 2.0 (for tables). */
   sendMarkdown?(openId: string, markdown: string, title?: string): Promise<string | undefined>;
   /** Upload and send an image message to `openId`. */
   sendImage?(openId: string, bytes: Uint8Array, mimeType?: string): Promise<string | undefined>;
@@ -95,7 +96,7 @@ export type Connect = (
   events: ConnectionEvents,
 ) => FeishuConnection;
 
-interface ApiResult {
+export interface ApiResult {
   code?: number;
   msg?: string;
   data?: { message_id?: string };
@@ -109,8 +110,114 @@ function checked(result: ApiResult): string | undefined {
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
+/** Safe JSON byte ceiling below Feishu's 30 KB `post` message cap. */
+const POST_MAX_BYTES = 26_000;
 const DEDUPE_MAX = 500;
 const DEDUPE_TTL_MS = 5 * 60_000;
+
+/**
+ * Build a Feishu `post` payload wrapping `markdown` in a `md` node. Includes both `zh_cn` and
+ * `en_us` locales whenever the combined JSON fits safely under Feishu's 30 KB limit so English
+ * Feishu and Lark clients never display an empty body; otherwise falls back to the domain locale.
+ */
+export function buildPostPayload(
+  markdown: string,
+  title: string | undefined,
+  domain: 'feishu' | 'lark' = 'feishu',
+): object {
+  const postBody = {
+    ...(title ? { title } : {}),
+    content: [[{ tag: 'md', text: markdown }]],
+  };
+  const bilingual = { zh_cn: postBody, en_us: postBody };
+  if (Buffer.byteLength(JSON.stringify(bilingual), 'utf8') <= POST_MAX_BYTES) {
+    return bilingual;
+  }
+  return domain === 'lark' ? { en_us: postBody } : { zh_cn: postBody };
+}
+
+/**
+ * Whether an error or non-zero Feishu response code represents a format/schema rejection that
+ * should degrade gracefully (`interactive` -> `post` -> `text`) instead of dropping the message.
+ * Auth, permission, rate-limit, and network/timeout errors are never downgraded.
+ */
+export function isFallbackEligibleError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const raw = err as {
+    status?: unknown;
+    code?: unknown;
+    response?: { status?: unknown; data?: { code?: unknown } };
+    data?: { code?: unknown };
+  };
+  const status =
+    typeof raw.response?.status === 'number'
+      ? raw.response.status
+      : typeof raw.status === 'number'
+        ? raw.status
+        : undefined;
+  const feishuCode =
+    typeof raw.response?.data?.code === 'number'
+      ? raw.response.data.code
+      : typeof raw.data?.code === 'number'
+        ? raw.data.code
+        : typeof raw.code === 'number'
+          ? raw.code
+          : undefined;
+  if (status === 401 || status === 403 || status === 429) return false;
+  if (feishuCode === 99991400 || feishuCode === 99991401) return false;
+  if (status === 400 || status === 422) return true;
+  if (feishuCode !== undefined && feishuCode !== 0) return true;
+  return false;
+}
+
+export type CreateFeishuMessage = (
+  openId: string,
+  msgType: 'text' | 'post' | 'interactive',
+  content: object,
+) => Promise<ApiResult>;
+
+/**
+ * Deliver Markdown to Feishu with automatic table routing and resilient degradation:
+ * 1. Messages containing GFM tables try Card JSON 2.0 (`interactive`) first for reliable table
+ *    rendering across clients; on format/HTTP 4xx rejection, degrade to `post` (`md`).
+ * 2. Regular Markdown sends via bilingual `post` (`md`); on non-zero `code` or thrown HTTP 4xx
+ *    Axios error, degrade to cleaned plain `text` instead of dropping the message.
+ */
+export async function deliverMarkdown(
+  openId: string,
+  markdown: string,
+  title: string | undefined,
+  options: { domain: 'feishu' | 'lark'; create: CreateFeishuMessage },
+): Promise<string | undefined> {
+  const trySend = async (
+    msgType: 'post' | 'interactive',
+    content: object,
+  ): Promise<{ ok: true; id: string | undefined } | { ok: false }> => {
+    try {
+      const res = await options.create(openId, msgType, content);
+      if (res.code !== undefined && res.code !== 0) {
+        if (isFallbackEligibleError(res)) return { ok: false };
+        return { ok: true, id: checked(res) };
+      }
+      return { ok: true, id: checked(res) };
+    } catch (err) {
+      if (isFallbackEligibleError(err)) return { ok: false };
+      throw err;
+    }
+  };
+
+  if (hasMarkdownTable(markdown)) {
+    const cardAttempt = await trySend('interactive', buildMarkdownCard(markdown, title));
+    if (cardAttempt.ok) return cardAttempt.id;
+  }
+
+  const postAttempt = await trySend('post', buildPostPayload(markdown, title, options.domain));
+  if (postAttempt.ok) return postAttempt.id;
+
+  return checked(
+    await options.create(openId, 'text', { text: markdownToPlainText(markdown, title) }),
+  );
+}
 
 export class ResourceTooLargeError extends Error {
   readonly code = 'too_large' as const;
@@ -364,17 +471,20 @@ export const connect: Connect = (config, handlers, events) => {
   void ws
     .start({ eventDispatcher: dispatcher })
     .catch((err: unknown) => events.error(err as Error));
+  const createMessage = async (
+    openId: string,
+    msgType: 'text' | 'post' | 'image' | 'file' | 'interactive',
+    content: object,
+  ): Promise<ApiResult> =>
+    (await client.im.v1.message.create({
+      params: { receive_id_type: 'open_id' },
+      data: { receive_id: openId, msg_type: msgType, content: JSON.stringify(content) },
+    })) as ApiResult;
   const send = async (
     openId: string,
     msgType: 'text' | 'post' | 'image' | 'file' | 'interactive',
     content: object,
-  ) =>
-    checked(
-      (await client.im.v1.message.create({
-        params: { receive_id_type: 'open_id' },
-        data: { receive_id: openId, msg_type: msgType, content: JSON.stringify(content) },
-      })) as ApiResult,
-    );
+  ) => checked(await createMessage(openId, msgType, content));
   const downloadResource = async (
     messageId: string,
     fileKey: string,
@@ -402,25 +512,11 @@ export const connect: Connect = (config, handlers, events) => {
   return {
     close: () => ws.close({ force: true }),
     sendText: (openId, text) => send(openId, 'text', { text }),
-    sendMarkdown: async (openId, markdown, title) => {
-      const res = (await client.im.v1.message.create({
-        params: { receive_id_type: 'open_id' },
-        data: {
-          receive_id: openId,
-          msg_type: 'post',
-          content: JSON.stringify({
-            zh_cn: {
-              ...(title ? { title } : {}),
-              content: [[{ tag: 'md', text: markdown }]],
-            },
-          }),
-        },
-      })) as ApiResult;
-      if (res.code !== undefined && res.code !== 0) {
-        return send(openId, 'text', { text: title ? `${title}\n\n${markdown}` : markdown });
-      }
-      return checked(res);
-    },
+    sendMarkdown: (openId, markdown, title) =>
+      deliverMarkdown(openId, markdown, title, {
+        domain: config.domain,
+        create: (to, msgType, content) => createMessage(to, msgType, content),
+      }),
     sendImage: async (openId, bytes) => {
       const uploaded = await client.im.v1.image.create({
         data: { image_type: 'message', image: Buffer.from(bytes) },
