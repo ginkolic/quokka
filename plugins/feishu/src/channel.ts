@@ -15,7 +15,7 @@ import {
 } from '@quokka/plugin-sdk';
 import type { Routine, RoutineRun, SourceStatus } from '@quokka/protocol';
 import { t } from '@quokka/strings';
-import { approvalCard, confirmable, settledCard, sliceSafe } from './cards.ts';
+import { approvalCard, confirmable, settledCard } from './cards.ts';
 import {
   createDedupeCache,
   type CardPress,
@@ -24,6 +24,16 @@ import {
   type FeishuConnection,
   type IncomingMessage,
 } from './connection.ts';
+import {
+  extractQuokkaAttachments,
+  formatOutboundText,
+  markdownToPlainText,
+  normalizeFeishuMarkdown,
+  OUTBOUND_TEXT_MAX,
+  OUTBOUND_TEXT_MAX_BYTES,
+} from './markdown.ts';
+
+export { formatOutboundText, OUTBOUND_TEXT_MAX, OUTBOUND_TEXT_MAX_BYTES };
 
 const CARD_PREFIX = 'card.';
 const cardKey = (approvalId: string) => `${CARD_PREFIX}${approvalId}`;
@@ -37,54 +47,20 @@ const ATTACHMENT_MAX = 4;
 const APPROVAL_NOTICE_WINDOW_MS = 30_000;
 const TYPING_EMOJI = 'Typing';
 
-/** Safe outbound Feishu text cap; anything longer links to the app (DESIGN 2). */
-export const OUTBOUND_TEXT_MAX = 3000;
-export const OUTBOUND_TEXT_MAX_BYTES = 12_000;
-
-/** Trim overly long outbound assistant replies or briefs and append a link to the app. */
-export function formatOutboundText(text: string, appUrl?: string): string {
-  if (
-    text.length <= OUTBOUND_TEXT_MAX &&
-    Buffer.byteLength(text, 'utf8') <= OUTBOUND_TEXT_MAX_BYTES
-  ) {
-    return text;
-  }
-  const footer = appUrl
-    ? t('feishu.replyTruncatedLink', { url: appUrl })
-    : t('feishu.replyTruncated');
-  const suffix = `…\n\n${footer}`;
-  const suffixBytes = Buffer.byteLength(suffix, 'utf8');
-  const maxBodyBytes = Math.max(256, OUTBOUND_TEXT_MAX_BYTES - suffixBytes);
-  const maxBodyChars = Math.max(128, OUTBOUND_TEXT_MAX - suffix.length);
-
-  let excerpt = sliceSafe(text, maxBodyChars);
-  while (Buffer.byteLength(excerpt, 'utf8') > maxBodyBytes && excerpt.length > 0) {
-    excerpt = sliceSafe(excerpt, Math.floor(excerpt.length * 0.85));
-  }
-  const minBreak = Math.floor(excerpt.length * 0.7);
-  const lastBreak = Math.max(excerpt.lastIndexOf('\n'), excerpt.lastIndexOf(' '));
-  if (lastBreak >= minBreak) {
-    excerpt = excerpt.slice(0, lastBreak);
-  }
-  return `${excerpt.trimEnd()}${suffix}`;
-}
-
 type ReplyTarget =
   { messageId: number } | { approvalId: string } | { report: { routineId: string; runId: string } };
-
-/** Pictures and files a report shows, by the address the product gives them. */
-const REPORT_ATTACHMENT = /(!?)\[([^\]]*)\]\(\/api\/assistant\/attachments\/([\w-]+)\)/g;
 
 interface StoredCard {
   messageId: string;
   state: Approval['state'];
+  schema: 1 | 2;
 }
 
 function parseStoredCard(raw: string | undefined): StoredCard | undefined {
   if (!raw) return undefined;
   if (raw.startsWith('{')) {
     try {
-      const parsed = JSON.parse(raw) as { messageId?: unknown; state?: unknown };
+      const parsed = JSON.parse(raw) as { messageId?: unknown; state?: unknown; schema?: unknown };
       if (typeof parsed.messageId === 'string' && parsed.messageId) {
         const state =
           parsed.state === 'approved' ||
@@ -93,14 +69,16 @@ function parseStoredCard(raw: string | undefined): StoredCard | undefined {
           parsed.state === 'void'
             ? parsed.state
             : 'waiting';
-        return { messageId: parsed.messageId, state };
+        // Legacy persisted entries without `schema` were sent with Card JSON 1.0.
+        const schema: 1 | 2 = parsed.schema === 2 ? 2 : 1;
+        return { messageId: parsed.messageId, state, schema };
       }
     } catch {
       return undefined;
     }
   }
   // Backward compatibility with legacy bare messageId storage entries.
-  return { messageId: raw, state: 'waiting' };
+  return { messageId: raw, state: 'waiting', schema: 1 };
 }
 
 function isTooLargeError(err: unknown): boolean {
@@ -214,8 +192,13 @@ export class FeishuChannel implements Channel {
     return parseStoredCard(this.ctx.storage.get(cardKey(approvalId)));
   }
 
-  private writeCardState(approvalId: string, messageId: string, state: Approval['state']): void {
-    this.ctx.storage.set(cardKey(approvalId), JSON.stringify({ messageId, state }));
+  private writeCardState(
+    approvalId: string,
+    messageId: string,
+    state: Approval['state'],
+    schema: 1 | 2 = 2,
+  ): void {
+    this.ctx.storage.set(cardKey(approvalId), JSON.stringify({ messageId, state, schema }));
   }
 
   private clearCardState(approvalId: string): void {
@@ -402,7 +385,10 @@ export class FeishuChannel implements Channel {
       if (approval.state !== 'waiting') {
         if (stored.state !== approval.state) {
           try {
-            await connection.updateCard(stored.messageId, settledCard(approval));
+            await connection.updateCard(
+              stored.messageId,
+              settledCard(approval, { schemaVersion: stored.schema }),
+            );
           } catch (err) {
             this.ctx.warn(
               t('feishu.sendFailed', { detail: this.ctx.redact((err as Error).message) }),
@@ -432,12 +418,13 @@ export class FeishuChannel implements Channel {
       web: this.ctx.appLink(target),
       mobile: this.ctx.mobileLink?.(target),
     };
+    const initialCard = approvalCard(approval, links);
     let id: string | undefined;
     try {
-      id = await connection.sendCard(openId, approvalCard(approval, links));
+      id = await connection.sendCard(openId, initialCard);
     } catch (err) {
-      if (!links.mobile) throw err;
-      // If Feishu rejects custom URL schemes in `multi_url`, retry with http(s)-only links so the
+      if (!links.mobile || !JSON.stringify(initialCard).includes('quokka:')) throw err;
+      // If Feishu rejects custom URL schemes in `open_url`, retry with http(s)-only links so the
       // approval card is still delivered.
       id = await connection.sendCard(
         openId,
@@ -445,7 +432,7 @@ export class FeishuChannel implements Channel {
       );
     }
     if (id) {
-      this.writeCardState(approval.id, id, 'waiting');
+      this.writeCardState(approval.id, id, 'waiting', 2);
       this.rememberReplyTarget(id, { approvalId: approval.id });
     }
   }
@@ -462,14 +449,24 @@ export class FeishuChannel implements Channel {
     },
   ): Promise<void> {
     const appUrl = this.ctx.appLink(options.targetPath);
-    const formatted = formatOutboundText(text, appUrl);
     const title = options.title?.trim() || undefined;
     let sentId: string | undefined;
-    if (options.markdown && connection.sendMarkdown) {
-      sentId = await connection.sendMarkdown(openId, formatted, title);
+    if (options.markdown) {
+      const normalized = normalizeFeishuMarkdown(text, {
+        ...(title ? { title } : {}),
+        appLink: (path) => this.ctx.appLink(path),
+      });
+      if (!normalized) return;
+      if (connection.sendMarkdown) {
+        const formatted = formatOutboundText(normalized, appUrl);
+        sentId = await connection.sendMarkdown(openId, formatted, title);
+      } else {
+        const plain = formatOutboundText(markdownToPlainText(normalized, title), appUrl);
+        sentId = await connection.sendText(openId, plain);
+      }
     } else {
-      const body = title && !formatted.startsWith(title) ? `${title}\n\n${formatted}` : formatted;
-      sentId = await connection.sendText(openId, body);
+      const body = title && !text.startsWith(title) ? `${title}\n\n${text}` : text;
+      sentId = await connection.sendText(openId, formatOutboundText(body, appUrl));
     }
     if (sentId && options.replyTo) this.rememberReplyTarget(sentId, options.replyTo);
   }
@@ -509,13 +506,10 @@ export class FeishuChannel implements Channel {
     // A slot that passed while Quokka was off only matters when it was the only one.
     if (run.status === 'missed' && routine.schedule.type !== 'once') return;
     const replyTo = { report: { routineId: routine.id, runId: run.id } };
-    const ids = new Set([...run.content.matchAll(REPORT_ATTACHMENT)].map((match) => match[3]!));
-    const text = run.content
-      .replace(REPORT_ATTACHMENT, (_all, image: string, label: string) => (image ? '' : label))
-      .trim();
-    if (text) {
+    const extracted = extractQuokkaAttachments(run.content);
+    if (extracted.text) {
       const markdown = routine.kind !== 'reminder';
-      await this.sendOutboundMessage(connection, openId, text, {
+      await this.sendOutboundMessage(connection, openId, extracted.text, {
         markdown,
         ...(markdown ? { title: routine.title } : {}),
         targetPath: `/routines/${routine.id}/runs/${run.id}`,
@@ -525,7 +519,7 @@ export class FeishuChannel implements Channel {
     await this.sendOutboundAttachments(
       connection,
       openId,
-      [...ids].map((id) => ({ id })),
+      extracted.attachmentIds.map((id) => ({ id })),
       replyTo,
     );
   }
@@ -539,7 +533,7 @@ export class FeishuChannel implements Channel {
     if (!connection || !bound) return;
 
     const seenAtt = new Set<string>();
-    const attachments: ChatAttachment[] = [];
+    const attachments: Pick<ChatAttachment, 'id'>[] = [];
     for (const turn of turns) {
       for (const att of turn.attachments ?? []) {
         if (seenAtt.has(att.id)) continue;
@@ -565,12 +559,22 @@ export class FeishuChannel implements Channel {
       .map((m) => (m.error ? `${m.text}\n${m.error}`.trim() : m.text.trim()))
       .filter(Boolean);
     const combined = parts.join('\n\n');
+    const extracted = extractQuokkaAttachments(combined);
+    for (const id of extracted.attachmentIds) {
+      if (seenAtt.has(id)) continue;
+      seenAtt.add(id);
+      attachments.push({ id });
+    }
     const anchor = substantive.at(-1) ?? turns.at(-1)!;
+    const targetPath =
+      !this.here && anchor.taskIds?.length === 1
+        ? `/tasks/${encodeURIComponent(anchor.taskIds[0]!)}`
+        : '/chat';
 
-    if (combined) {
-      await this.sendOutboundMessage(connection, bound.id, combined, {
+    if (extracted.text) {
+      await this.sendOutboundMessage(connection, bound.id, extracted.text, {
         markdown: true,
-        targetPath: '/chat',
+        targetPath,
         replyTo: { messageId: anchor.id },
       });
     }
@@ -744,18 +748,32 @@ export class FeishuChannel implements Channel {
         const isTrackedTaskNotice = this.hasTrackedTask(message.taskIds);
         const isApprovalOutcomeNotice = Date.now() <= this.recentApprovalUntil;
         if (!this.here && !isTrackedTaskNotice && !isApprovalOutcomeNotice) return;
-        const text = message.error ? `${message.text}\n${message.error}`.trim() : message.text;
-        if (text) {
-          await this.sendOutboundMessage(connection, bound.id, text, {
-            targetPath: '/chat',
+        const rawText = message.error ? `${message.text}\n${message.error}`.trim() : message.text;
+        const extracted = extractQuokkaAttachments(rawText);
+        const targetPath =
+          message.taskIds?.length === 1
+            ? `/tasks/${encodeURIComponent(message.taskIds[0]!)}`
+            : '/chat';
+        if (extracted.text) {
+          await this.sendOutboundMessage(connection, bound.id, extracted.text, {
+            markdown: true,
+            targetPath,
             replyTo: { messageId: message.id },
           });
+        }
+        if (extracted.attachmentIds.length > 0) {
+          await this.sendOutboundAttachments(
+            connection,
+            bound.id,
+            extracted.attachmentIds.map((id) => ({ id })),
+            { messageId: message.id },
+          );
         }
         return;
       }
 
-      // A reply in a conversation that was last used here.
-      if (this.here) {
+      // A reply in a conversation that was last used here, or a task synthesis for a task started/approved here.
+      if (this.here || this.hasTrackedTask(message.taskIds)) {
         this.rememberTaskIds(message.taskIds);
         if (this.isReplying) {
           this.pendingTurns.push(message);
@@ -781,11 +799,14 @@ export class FeishuChannel implements Channel {
       await this.sendApprovalCard(connection, bound.id, approval);
     } else if (approval.state !== 'waiting' && stored) {
       if (stored.state !== approval.state) {
-        await connection.updateCard(stored.messageId, settledCard(approval));
+        await connection.updateCard(
+          stored.messageId,
+          settledCard(approval, { schemaVersion: stored.schema }),
+        );
       }
       if (approval.state === 'approved') {
         // Keep the messageId while `stillCurrent()` may still asynchronously void the approval.
-        this.writeCardState(approval.id, stored.messageId, 'approved');
+        this.writeCardState(approval.id, stored.messageId, 'approved', stored.schema);
       } else {
         this.clearCardState(approval.id);
       }
@@ -813,10 +834,11 @@ export class FeishuChannel implements Channel {
         ]);
       }
       const stored = this.readCardState(approvalId);
+      const schema = stored?.schema ?? 2;
       if (stored) {
         if (decided.state === 'approved') {
           // Keep messageId so an asynchronous `voidApproved()` still updates the card in Feishu.
-          this.writeCardState(approvalId, stored.messageId, 'approved');
+          this.writeCardState(approvalId, stored.messageId, 'approved', schema);
         } else {
           this.clearCardState(approvalId);
         }
@@ -826,7 +848,7 @@ export class FeishuChannel implements Channel {
           type: 'success',
           content: t(answer === 'deny' ? 'feishu.card.denied' : 'feishu.card.approved'),
         },
-        card: { type: 'raw', data: settledCard(decided) },
+        card: { type: 'raw', data: settledCard(decided, { schemaVersion: schema }) },
       };
     } catch (err) {
       return error(err instanceof UserError ? err.message : t('feishu.badPress'));

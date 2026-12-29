@@ -12,15 +12,25 @@ import {
 } from '@earendil-works/pi-ai';
 import {
   approvalCard,
+  buildMarkdownCard,
+  buildPostPayload,
   CARD_MAX_BYTES,
   confirmable,
+  deliverMarkdown,
+  extractQuokkaAttachments,
   formatOutboundText,
+  hasMarkdownTable,
+  isFallbackEligibleError,
+  markdownToPlainText,
+  normalizeFeishuMarkdown,
   OUTBOUND_TEXT_MAX,
+  OUTBOUND_TEXT_MAX_BYTES,
   parseFile,
   parsePost,
   ResourceTooLargeError,
   settledCard,
   stripMentions,
+  type ApiResult,
   type CardReply,
   type ConnectionEvents,
   type FeishuConfig,
@@ -709,9 +719,44 @@ test('Feishu bounds long outbound replies with an app link and guards card byte 
       createdAt: new Date().toISOString(),
     },
     'https://example.test/needs-you',
-  ) as { header: { title: { content: string } }; elements: { fields?: { is_short: boolean }[] }[] };
+  ) as {
+    schema: string;
+    header: { title: { content: string }; text_tag_list?: { text: { content: string } }[] };
+    body: { elements: { tag: string; flex_mode?: string; text?: { content: string } }[] };
+  };
+  assert.equal(normalCard.schema, '2.0');
   assert.equal(normalCard.header.title.content.includes('\n'), false);
-  assert.equal(normalCard.elements[0]?.fields?.[0]?.is_short, false);
+  assert.equal(normalCard.header.text_tag_list?.[0]?.text.content, '可以撤回');
+  assert.equal(
+    normalCard.body.elements[0]?.tag,
+    'div',
+    'long where/why uses stacked full-width divs',
+  );
+  assert.equal(normalCard.body.elements[1]?.text?.content, longWhere);
+
+  const shortCard = approvalCard(
+    {
+      id: 'a-short-where',
+      taskId: 't1',
+      runtime: 'agy',
+      effect: 'external-write',
+      what: '推送分支',
+      where: 'owner/repo',
+      why: '同步远端',
+      preview: 'git push origin fix-ci',
+      reversible: true,
+      confirmFloor: false,
+      editable: false,
+      answers: ['once', 'deny'],
+      state: 'waiting',
+      createdAt: new Date().toISOString(),
+    },
+    undefined,
+  ) as {
+    body: { elements: { tag: string; flex_mode?: string }[] };
+  };
+  assert.equal(shortCard.body.elements[0]?.tag, 'column_set');
+  assert.equal(shortCard.body.elements[0]?.flex_mode, 'bisect');
 
   const oversizedFloor = {
     id: 'a-floor-bytes',
@@ -1213,4 +1258,298 @@ test('Feishu parses rich post links/code blocks, strips mentions, and renders re
     createdAt: new Date().toISOString(),
   });
   assert.match(JSON.stringify(revised), /已要求修改/);
+});
+
+test('Feishu normalizes Markdown, rewrites links/HTML, builds table cards, and cleans plain-text fallback', () => {
+  // Single-newline prose, Setext headings, H1–H3 demotion, duplicate title removal, and block spacing.
+  const raw = [
+    '# 早报',
+    '第一行摘要',
+    '第二行摘要<br>带换行',
+    '小节标题',
+    '---',
+    '- 列表一',
+    '- 列表二',
+    '引用前文字',
+    '> 引用第一行',
+    '> 引用第二行',
+    '<details><summary>展开详情</summary><b>加粗</b>与<user@example.com></details>',
+    '```ts',
+    '# 保留代码块里的标题和 <br> 和 [相对](/tasks/1)',
+    '```',
+    '行内代码 `<b>不转义</b> /tasks/1` 与 [任务](/tasks/t1) 和 [本地](file:///etc/passwd)',
+    '![外链图](https://example.com/a.png) ![飞书图](img_v3_abc123)',
+  ].join('\n');
+
+  const normalized = normalizeFeishuMarkdown(raw, {
+    title: '早报',
+    appLink: (p) => `https://app.example.test${p}`,
+  });
+
+  // Redundant leading `# 早报` matching title is removed.
+  assert.equal(normalized.startsWith('#### 早报'), false);
+  // Adjacent prose lines and `<br>` are promoted to hard breaks (`\n\n`).
+  assert.ok(normalized.includes('第一行摘要\n\n第二行摘要\n\n带换行'));
+  // Setext `---` heading is converted and demoted to H5, separated from the list with `\n\n`.
+  assert.ok(normalized.includes('##### 小节标题\n\n- 列表一\n- 列表二'));
+  // Blockquotes are separated from surrounding prose while keeping lines inside tight.
+  assert.ok(normalized.includes('引用前文字\n\n> 引用第一行\n> 引用第二行'));
+  // HTML tags and email autolinks are converted cleanly.
+  assert.ok(normalized.includes('**展开详情**'));
+  assert.ok(normalized.includes('**加粗**与user@example.com'));
+  // Code blocks and inline code are protected verbatim.
+  assert.ok(normalized.includes('# 保留代码块里的标题和 <br> 和 [相对](/tasks/1)'));
+  assert.ok(normalized.includes('`<b>不转义</b> /tasks/1`'));
+  // Relative `/tasks/t1` resolves via appLink; invalid `file://` drops to label; external image becomes link; Feishu img_ key preserved.
+  assert.ok(normalized.includes('[任务](https://app.example.test/tasks/t1)'));
+  assert.ok(normalized.includes('和 本地'));
+  assert.equal(normalized.includes('file:///etc/passwd'), false);
+  assert.ok(normalized.includes('[外链图](https://example.com/a.png)'));
+  assert.ok(normalized.includes('![飞书图](img_v3_abc123)'));
+
+  // Without appLink (remote access off), relative `/tasks/...` degrades to plain label and `/api/...` never links out.
+  const noRemote = normalizeFeishuMarkdown(
+    '[查看](/tasks/t1) [接口](/api/assistant/attachments/a1)',
+    {
+      appLink: (p) => (p.startsWith('/tasks') ? undefined : `https://app.example.test${p}`),
+    },
+  );
+  assert.equal(noRemote, '查看 接口');
+
+  // Table detection ignores tables inside code blocks, converts `<br>` inside cells to ` / `, and splits >4 tables across Card 2.0 markdown elements.
+  assert.equal(hasMarkdownTable('```md\n| a | b |\n| --- | --- |\n| 1 | 2 |\n```'), false);
+  const tableMd = normalizeFeishuMarkdown(
+    '表格如下\n| 项目 | 状态 |\n| --- | --- |\n| CI<br>测试 | 通过 |\n说明文字',
+  );
+  assert.equal(hasMarkdownTable(tableMd), true);
+  assert.ok(
+    tableMd.includes(
+      '表格如下\n\n| 项目 | 状态 |\n| --- | --- |\n| CI / 测试 | 通过 |\n\n说明文字',
+    ),
+  );
+
+  const fiveTables = Array.from(
+    { length: 5 },
+    (_, i) => `#### 表 ${i + 1}\n\n| 列 | 值 |\n| --- | --- |\n| k${i} | v${i} |`,
+  ).join('\n\n');
+  const mdCard = buildMarkdownCard(fiveTables, '巡检汇总') as {
+    schema: string;
+    config: { width_mode: string; summary?: { content: string } };
+    header?: { title: { content: string } };
+    body: { elements: { tag: string; content: string }[] };
+  };
+  assert.equal(mdCard.schema, '2.0');
+  assert.equal(mdCard.config.width_mode, 'fill');
+  assert.equal(mdCard.header?.title.content, '巡检汇总');
+  assert.equal(mdCard.body.elements.length, 2, 'splits >4 tables across two markdown elements');
+  assert.ok(mdCard.body.elements.every((el) => el.tag === 'markdown'));
+
+  // Plain-text fallback unescapes `brief.ts`-style backslash escapes and strips Markdown syntax while keeping code intact.
+  const briefPlain = markdownToPlainText(
+    '### 需要你\n- **任务** foo\\_bar \\[tag\\] [详情](https://example.test/t1)\n\n```\nkeep\\_slash\n```',
+    '每日简报',
+  );
+  assert.ok(briefPlain.startsWith('每日简报\n\n'));
+  assert.ok(briefPlain.includes('任务 foo_bar [tag] 详情 (https://example.test/t1)'));
+  assert.ok(briefPlain.includes('keep\\_slash'));
+});
+
+test('formatOutboundText closes open code fences and trims broken links or tables before truncation footer', () => {
+  // Cut inside a fenced code block: closes ``` cleanly before appending the footer.
+  const longCode = `说明文字\n\n\`\`\`ts\n${'const value = 1234567890;\n'.repeat(200)}\`\`\``;
+  const trimmedCode = formatOutboundText(longCode, 'https://example.test/chat');
+  assert.ok(trimmedCode.length <= OUTBOUND_TEXT_MAX);
+  assert.ok(Buffer.byteLength(trimmedCode, 'utf8') <= OUTBOUND_TEXT_MAX_BYTES);
+  assert.ok(trimmedCode.endsWith('https://example.test/chat'));
+  const fenceLines = trimmedCode.split('\n').filter((line) => /^`{3,}/.test(line.trim()));
+  assert.equal(fenceLines.length, 2, 'opening code fence is balanced with a closing fence');
+  assert.ok(
+    trimmedCode.indexOf('\n```\n\n…') > 0,
+    'closing fence appears before the truncation ellipsis and footer',
+  );
+
+  // Cut on a dangling Markdown link near the end: trims partial `[label](https://...` before footer.
+  const padded = `${'a'.repeat(OUTBOUND_TEXT_MAX - 90)} [半截链接](https://example.test/${'x'.repeat(200)})`;
+  const trimmedLink = formatOutboundText(padded, 'https://example.test/chat');
+  assert.equal(trimmedLink.includes('[半截链接]('), false);
+  assert.ok(trimmedLink.endsWith('https://example.test/chat'));
+
+  // Cut on a lone table header or header+delimiter: drops the incomplete table fragment.
+  const loneTableTail = `${'正文段落。'.repeat(580)}\n\n| 列一 | 列二 |\n| --- | --- |\n| ${'数据'.repeat(100)} |`;
+  const trimmedTable = formatOutboundText(loneTableTail);
+  assert.ok(trimmedTable.length <= OUTBOUND_TEXT_MAX);
+  assert.equal(/\n\| --- \| --- \|\s*…/.test(trimmedTable), false);
+});
+
+test('deliverMarkdown builds bilingual posts, routes tables to Card 2.0, and degrades cleanly on HTTP 4xx throws', async () => {
+  // Bilingual `post` payload by default; falls back to domain locale when >26 KB.
+  const smallPost = buildPostPayload('hello', '标题', 'feishu') as Record<string, unknown>;
+  assert.ok('zh_cn' in smallPost && 'en_us' in smallPost);
+  const hugeBody = '中'.repeat(5000); // ~15 KB single locale, ~30 KB bilingual
+  const feishuLarge = buildPostPayload(hugeBody, undefined, 'feishu') as Record<string, unknown>;
+  assert.deepEqual(Object.keys(feishuLarge), ['zh_cn']);
+  const larkLarge = buildPostPayload(hugeBody, undefined, 'lark') as Record<string, unknown>;
+  assert.deepEqual(Object.keys(larkLarge), ['en_us']);
+
+  // Table message: tries Card 2.0 (`interactive`), falls back to `post` on Axios HTTP 400, then `text` on Feishu code 230001.
+  const calls: { msgType: string; content: object }[] = [];
+  const axios400 = Object.assign(new Error('Request failed with status code 400'), {
+    response: { status: 400, data: { code: 230001, msg: 'invalid card' } },
+  });
+  const id = await deliverMarkdown('ou_me', '| A | B |\n| --- | --- |\n| 1 | 2 |', '报表', {
+    domain: 'feishu',
+    create: async (_to, msgType, content): Promise<ApiResult> => {
+      calls.push({ msgType, content });
+      if (msgType === 'interactive') throw axios400;
+      if (msgType === 'post') return { code: 230002, msg: 'post rejected' };
+      return { code: 0, data: { message_id: 'om_fallback_text' } };
+    },
+  });
+  assert.equal(id, 'om_fallback_text');
+  assert.deepEqual(
+    calls.map((c) => c.msgType),
+    ['interactive', 'post', 'text'],
+  );
+  assert.equal((calls[0]!.content as { schema?: string }).schema, '2.0');
+  assert.match((calls[2]!.content as { text: string }).text, /^报表\n\n/);
+
+  // Auth / permission / rate-limit / network errors must NOT be swallowed into plain text.
+  assert.equal(isFallbackEligibleError({ response: { status: 401 } }), false);
+  assert.equal(isFallbackEligibleError({ response: { status: 403 } }), false);
+  assert.equal(isFallbackEligibleError({ response: { status: 429 } }), false);
+  assert.equal(isFallbackEligibleError({ code: 99991400 }), false);
+  assert.equal(isFallbackEligibleError(new Error('ECONNRESET')), false);
+
+  await assert.rejects(
+    deliverMarkdown('ou_me', '**hi**', undefined, {
+      domain: 'feishu',
+      create: async () => {
+        throw Object.assign(new Error('rate limited'), { response: { status: 429 } });
+      },
+    }),
+    /rate limited/,
+  );
+});
+
+test('Feishu strips inline attachments in assistant replies, sends Markdown notices, routes tracked synthesis, and preserves v1 card settlement', async (t) => {
+  const { running, feishu, until, script } = await bound(t, {
+    enableMarkdown: true,
+    enableOutboundMedia: true,
+  });
+
+  // 1. Assistant reply with inline `/api/assistant/attachments/<id>` image + file and relative `/tasks/...` link.
+  const img = running.assistant.uploadAttachment(PNG_1X1, 'image/png', 'plot.png');
+  const txt = running.assistant.uploadAttachment(Buffer.from('ok\n'), 'text/plain', 'report.txt');
+  const extractedCheck = extractQuokkaAttachments(
+    `见图 ![曲线](/api/assistant/attachments/${img.id}) 与 [报告](/api/assistant/attachments/${txt.id})`,
+  );
+  assert.deepEqual(extractedCheck.attachmentIds, [img.id, txt.id]);
+  assert.equal(extractedCheck.text.includes('/api/assistant/attachments/'), false);
+
+  script(
+    fauxAssistantMessage([
+      fauxText(
+        `已完成分析：\n![曲线](/api/assistant/attachments/${img.id})\n下载 [报告](/api/assistant/attachments/${txt.id})，查看 [任务](/tasks/t9)`,
+      ),
+    ]),
+  );
+  await feishu.say('ou_me', '给我图表和报告', { messageId: 'om_att_reply' });
+  await until(
+    () =>
+      feishu.sent.some((m) => m.markdown !== undefined) &&
+      feishu.sent.some((m) => m.image !== undefined) &&
+      feishu.sent.some((m) => m.file !== undefined),
+  );
+  const mdReply = feishu.sent.find((m) => m.markdown !== undefined)!;
+  assert.equal(mdReply.markdown!.content.includes('/api/assistant/attachments/'), false);
+  assert.equal(mdReply.markdown!.content.includes('(/tasks/t9)'), false);
+  assert.ok(mdReply.markdown!.content.includes('下载 报告，查看 任务'));
+  assert.equal(feishu.sent.find((m) => m.file !== undefined)?.file?.fileName, 'report.txt');
+
+  // 2. Notice messages use sendMarkdown (not raw sendText).
+  feishu.sent.length = 0;
+  running.ledger.chat.append({
+    role: 'notice',
+    body: { text: '任务「修复构建」已完成：**3 项通过**，详见 `ci.log`', timestamp: Date.now() },
+    text: '任务「修复构建」已完成：**3 项通过**，详见 `ci.log`',
+    taskIds: ['task-md-notice'],
+  });
+  await until(() => feishu.sent.some((m) => m.markdown !== undefined));
+  const noticeMsg = feishu.sent.find((m) => m.markdown !== undefined)!;
+  assert.match(noticeMsg.markdown!.content, /\*\*3 项通过\*\*/);
+
+  // 3. Tracked task synthesis (`role: 'assistant'` with `taskIds`) still reaches Feishu even when `here === false`.
+  const asked = running.gate.request(push, { watched: true });
+  await until(() => feishu.sent.some((m) => m.card !== undefined));
+  const approvalId = running.gate.list()[0]!.id;
+  await feishu.press('ou_me', { approvalId, answer: 'once' });
+  await asked;
+  // Switch conversation to Web so `here` becomes false.
+  script(fauxAssistantMessage([fauxText('网页端收到。')]));
+  await running.assistant.send('切到网页聊天');
+  await until(() => running.ledger.chat.recent().some((m) => m.text === '网页端收到。'));
+  feishu.sent.length = 0;
+
+  running.ledger.chat.append({
+    role: 'assistant',
+    body: { role: 'assistant', content: [], stopReason: 'stop' },
+    text: '分支 `fix-ci` 已推送，所有检查均已通过。',
+    taskIds: ['task-1'],
+  });
+  await until(() => feishu.sent.some((m) => m.markdown?.content.includes('已推送')));
+
+  // 4. Legacy pre-upgrade Card 1.0 persisted entry settles with Card JSON 1.0 (not 2.0) on press/update.
+  const legacyApproval = {
+    id: 'a-legacy-v1',
+    taskId: 't1',
+    runtime: 'agy',
+    effect: 'external-write' as const,
+    what: '旧版卡片审批',
+    where: 'owner/repo',
+    why: '兼容性验证',
+    preview: 'git push',
+    reversible: true,
+    confirmFloor: false,
+    answers: ['once' as const, 'deny' as const],
+    state: 'approved' as const,
+    createdAt: new Date().toISOString(),
+  };
+  const settledV1 = settledCard(legacyApproval, { schemaVersion: 1 }) as {
+    schema?: string;
+    elements?: { tag: string }[];
+  };
+  assert.equal(settledV1.schema, undefined);
+  assert.equal(settledV1.elements?.[1]?.tag, 'note');
+  const settledV2 = settledCard(legacyApproval) as {
+    schema?: string;
+    body?: { elements: { tag: string }[] };
+  };
+  assert.equal(settledV2.schema, '2.0');
+  assert.equal(settledV2.body?.elements[1]?.tag, 'div');
+
+  // Inject a legacy persisted `card.*` entry (no `schema` field) for a waiting approval and settle it via gate.
+  const askedLegacy = running.gate.request(
+    { ...push, what: '旧版卡片重新结算' },
+    { watched: true },
+  );
+  await until(() =>
+    feishu.sent.some(
+      (m) => m.card !== undefined && JSON.stringify(m.card).includes('旧版卡片重新结算'),
+    ),
+  );
+  const legacyId = running.gate.list()[0]!.id;
+  running.ledger.setSetting(
+    `plugin.feishu.data.card.${legacyId}`,
+    JSON.stringify({ messageId: 'om_legacy_card_1', state: 'waiting' }),
+  );
+  feishu.updated.length = 0;
+  running.gate.decide(legacyId, 'deny');
+  await askedLegacy;
+  await until(() => feishu.updated.some((u) => u.id === 'om_legacy_card_1'));
+  const legacyUpdate = feishu.updated.find((u) => u.id === 'om_legacy_card_1')!.card as {
+    schema?: string;
+    elements?: unknown[];
+  };
+  assert.equal(legacyUpdate.schema, undefined, 'legacy V1 card settles using V1 schema');
+  assert.ok(Array.isArray(legacyUpdate.elements));
 });
