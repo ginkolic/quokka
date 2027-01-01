@@ -895,13 +895,10 @@ test('images upload, validate magic bytes, stream to vision models without stori
   assert.equal(imageOnlyBlocks.length, 3);
   assert.match((imageOnlyBlocks[2] as { text: string }).text, /^\[Now: /);
 
-  // Switching to a text-only model rejects new images, and degrades earlier images in history to text notes.
+  // Switching to a text-only model still accepts image uploads (for worker handoff), omits pixels
+  // from LLM requests, and provides structured image metadata instead of failing.
   visionEnabled = false;
   const att3 = (await (await upload(PNG_1X1, 'image/png')).json()) as ChatAttachment;
-  const refused = await send({ text: '带图问一下', attachmentIds: [att3.id] });
-  assert.equal(refused.status, 400);
-  assert.match(((await refused.json()) as { message: string }).message, /当前模型不支持图片/);
-
   let seenAfterSwitch = '';
   faux.setResponses([
     (context) => {
@@ -909,16 +906,19 @@ test('images upload, validate magic bytes, stream to vision models without stori
       return fauxAssistantMessage([fauxText('继续文字对话。')]);
     },
   ]);
-  const followUp = await send({ text: '现在只发文字' });
+  const followUp = await send({ text: '带图问一下', attachmentIds: [att3.id] });
   assert.equal(followUp.status, 200);
   await idle();
   assert.equal(seenAfterSwitch.includes('"type":"image"'), false);
   assert.match(seenAfterSwitch, /attached 1 image \(not shown\)/);
+  assert.match(seenAfterSwitch, new RegExp(`id=\\\\"${att3.id}\\\\"`));
 
   // Orphan attachment pruning removes unbound uploads while keeping bound ones.
+  const attOrphan = (await (await upload(PNG_1X1, 'image/png')).json()) as ChatAttachment;
   const store = new AttachmentStore(running.ledger, running.paths.attachments);
   assert.equal(store.pruneOrphans(Date.now() + 1000), 1);
-  assert.equal(store.readFile(att3.id), undefined);
+  assert.equal(store.readFile(attOrphan.id), undefined);
+  assert.ok(store.readFile(att3.id));
   assert.ok(store.readFile(att.id));
 });
 

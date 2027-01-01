@@ -1626,6 +1626,8 @@ export interface components {
             baseUrl?: string;
             /** @description For `auth: "gateway"`: remove any stored optional API key for this gateway. */
             clearKey?: boolean;
+            /** @description Optional explicit image-input capability override (pass null to reset to auto-detected). */
+            vision?: boolean | null;
         };
         AssistantReplying: {
             /**
@@ -1670,6 +1672,8 @@ export interface components {
             };
             /** @description Gateway ids that have an optional API key stored. The keys are never returned. */
             gatewayKeys: string[];
+            /** @description Whether the active model accepts image input (including any user override for gateways). */
+            vision?: boolean;
             /** @description A sign-in under way, or why the last one failed. */
             signIn?: components["schemas"]["AssistantSignIn"];
         };
@@ -2762,6 +2766,8 @@ export interface components {
              * @enum {string}
              */
             auth?: "subscription" | "gateway";
+            /** @description Optional explicit image-input capability override (primarily for custom/gateway models). */
+            vision?: boolean;
         };
         ScheduleDaily: {
             /**
@@ -2994,6 +3000,12 @@ export interface components {
              * @enum {string}
              */
             reportBack?: "silent" | "synthesize";
+            /**
+             * @description Verified raster images produced by this task (both images embedded in the worker's reply and
+             *     newly created workspace images), served from `/tasks/{id}/image?path=...`. Omitted when none
+             *     exist or once the workspace is cleaned.
+             */
+            outputImages?: components["schemas"]["TaskOutputImage"][];
         };
         /** @description One concrete job the main assistant hands to a worker.One agent's part of a task that several agents work on in turn. */
         TaskAssignment: {

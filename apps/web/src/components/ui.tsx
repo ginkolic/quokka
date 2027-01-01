@@ -9,11 +9,15 @@ import type { ModelChoice } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import {
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowsClockwise,
   CaretDown,
   CaretLeft,
   CaretRight,
   Check,
   Copy,
+  DownloadSimple,
   FileText,
   ImageBroken,
   WifiSlash,
@@ -1184,49 +1188,178 @@ export function ConfirmDialog({
   );
 }
 
-/** Full-size image preview overlay for conversation attachments (DESIGN 8, 10, 14). */
+export interface ImagePreviewItem {
+  url: string;
+  alt?: string | undefined;
+  filename?: string | undefined;
+}
+
+/** Full-size image preview overlay for conversation and task attachments (DESIGN 8, 10, 14). */
 export function ImagePreviewDialog({
   src,
   alt,
+  items,
+  index,
+  onIndexChange,
   onClose,
 }: {
   src: string | undefined;
   alt: string;
+  items?: readonly ImagePreviewItem[] | undefined;
+  index?: number | undefined;
+  onIndexChange?: ((nextIndex: number) => void) | undefined;
   onClose: () => void;
 }) {
+  const [internalIdx, setInternalIdx] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
+
+  const list = items && items.length > 0 ? items : src ? [{ url: src, alt }] : [];
+  const open = list.length > 0 && src !== undefined;
+  const controlled = index !== undefined && onIndexChange !== undefined;
+  const rawIdx = controlled ? index : internalIdx;
+  const activeIdx = list.length > 0 ? Math.min(Math.max(0, rawIdx), list.length - 1) : 0;
+  const active = list[activeIdx];
+  const hasMultiple = list.length > 1;
+
+  useEffect(() => {
+    if (!controlled && index !== undefined) {
+      setInternalIdx(index);
+    }
+  }, [controlled, index, src]);
+
+  useEffect(() => {
+    setFailed(false);
+    setRetrySeq(0);
+  }, [active?.url]);
+
+  const step = useCallback(
+    (delta: -1 | 1) => {
+      if (list.length <= 1) return;
+      const next = (activeIdx + delta + list.length) % list.length;
+      if (controlled) onIndexChange(next);
+      else setInternalIdx(next);
+    },
+    [activeIdx, controlled, list.length, onIndexChange],
+  );
+
+  useEffect(() => {
+    if (!open || !hasMultiple) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        step(-1);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        step(1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, hasMultiple, step]);
+
+  const activeAlt = active?.alt || active?.filename || alt;
+  const imgSrc =
+    active && retrySeq > 0
+      ? `${active.url}${active.url.includes('?') ? '&' : '?'}qk_retry=${retrySeq}`
+      : active?.url;
+
   return (
     <Dialog.Root
-      open={src !== undefined}
-      onOpenChange={(open) => {
-        if (!open) onClose();
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
       }}
     >
       <Dialog.Portal>
         <Dialog.Backdrop className={backdropClass} />
         <Dialog.Popup
-          className={`fixed top-1/2 left-1/2 z-50 flex max-h-[90vh] max-w-[min(calc(100vw-32px),960px)] -translate-x-1/2 -translate-y-1/2 flex-col gap-2 rounded-sheet border border-line bg-surface-card p-3 text-text-primary shadow-overlay ${dialogPopupMotionClass}`}
+          className={`fixed top-1/2 left-1/2 z-50 flex max-h-[90vh] max-w-[min(calc(100vw-32px),960px)] -translate-x-1/2 -translate-y-1/2 flex-col gap-2 overscroll-contain rounded-sheet border border-line bg-surface-card p-3 text-text-primary shadow-overlay ${dialogPopupMotionClass}`}
         >
           <div className="flex items-center justify-between gap-2">
-            <Dialog.Title className="pl-2 text-secondary font-medium text-text-secondary">
-              {t('assistant.imagePreview')}
-            </Dialog.Title>
-            <Dialog.Close
-              aria-label={t('assistant.imageClose')}
-              title={t('assistant.imageClose')}
-              className="flex size-11 shrink-0 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
-            >
-              <X aria-hidden size={20} />
-            </Dialog.Close>
+            <div className="flex min-w-0 items-center gap-2 pl-2">
+              <Dialog.Title className="truncate text-secondary font-medium text-text-secondary">
+                {active?.filename || t('assistant.imagePreview')}
+              </Dialog.Title>
+              {hasMultiple && (
+                <span className="shrink-0 text-caption text-text-muted tabular-nums">
+                  {t('assistant.imageCounter', { current: activeIdx + 1, total: list.length })}
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {hasMultiple && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => step(-1)}
+                    aria-label={t('assistant.imagePrev')}
+                    title={t('assistant.imagePrev')}
+                    className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                  >
+                    <ArrowLeft aria-hidden size={20} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => step(1)}
+                    aria-label={t('assistant.imageNext')}
+                    title={t('assistant.imageNext')}
+                    className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                  >
+                    <ArrowRight aria-hidden size={20} />
+                  </button>
+                </>
+              )}
+              {active?.url && (
+                <a
+                  href={active.url}
+                  download={active.filename ?? true}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={t('assistant.imageDownload')}
+                  title={t('assistant.imageDownload')}
+                  className="flex size-11 shrink-0 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                >
+                  <DownloadSimple aria-hidden size={20} />
+                </a>
+              )}
+              <Dialog.Close
+                aria-label={t('assistant.imageClose')}
+                title={t('assistant.imageClose')}
+                className="flex size-11 shrink-0 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary"
+              >
+                <X aria-hidden size={20} />
+              </Dialog.Close>
+            </div>
           </div>
-          {src && (
-            <img
-              src={src}
-              alt={alt}
-              decoding="async"
-              referrerPolicy="no-referrer"
-              className="max-h-[calc(90vh-88px)] max-w-full rounded-card bg-surface-sunken object-contain"
-            />
-          )}
+          {imgSrc &&
+            (failed ? (
+              <div className="flex min-h-48 min-w-64 flex-col items-center justify-center gap-3 rounded-card bg-surface-sunken px-6 py-8 text-text-muted">
+                <ImageBroken aria-hidden size={24} />
+                <span className="text-secondary">{t('assistant.imageLoadFailed')}</span>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setFailed(false);
+                    setRetrySeq((n) => n + 1);
+                  }}
+                >
+                  <ArrowsClockwise aria-hidden size={16} />
+                  {t('assistant.imageRetry')}
+                </Button>
+              </div>
+            ) : (
+              <img
+                key={`${active?.url}-${retrySeq}`}
+                src={imgSrc}
+                alt={activeAlt}
+                fetchPriority="high"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => setFailed(true)}
+                className="max-h-[calc(90vh-88px)] max-w-full rounded-card bg-surface-sunken object-contain"
+              />
+            ))}
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
@@ -1251,30 +1384,55 @@ function AttachmentImageTile({
 }: {
   item: AttachmentGalleryItem;
   single: boolean;
-  onPreview: (src: string) => void;
+  onPreview: () => void;
 }) {
   const [failed, setFailed] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
   const label = item.alt || item.filename || t('assistant.imageAlt');
-  if (failed || !item.url) {
+  const displayUrl =
+    item.url && retrySeq > 0
+      ? `${item.url}${item.url.includes('?') ? '&' : '?'}qk_retry=${retrySeq}`
+      : item.url;
+  const aspectStyle =
+    single && item.width && item.height
+      ? ({ aspectRatio: `${item.width} / ${item.height}` } as CSSProperties)
+      : undefined;
+
+  if (failed || !displayUrl) {
     return (
-      <span className="inline-flex min-h-11 items-center gap-2 rounded-card border border-line bg-surface-sunken px-3 py-2 text-caption text-text-muted">
+      <span className="inline-flex min-h-11 items-center gap-2 rounded-card border border-line bg-surface-sunken px-3 py-1.5 text-caption text-text-muted">
         <ImageBroken aria-hidden size={16} className="shrink-0" />
-        <span className="max-w-52 truncate">{item.filename ?? t('assistant.imageLoadFailed')}</span>
+        <span className="max-w-44 truncate">{item.filename ?? t('assistant.imageLoadFailed')}</span>
+        {item.url && (
+          <button
+            type="button"
+            onClick={() => {
+              setFailed(false);
+              setRetrySeq((n) => n + 1);
+            }}
+            className="inline-flex min-h-8 cursor-pointer items-center gap-1 rounded-mark px-1.5 text-caption font-medium text-text-secondary transition-colors hover:bg-surface-card hover:text-text-primary"
+          >
+            <ArrowsClockwise aria-hidden size={14} />
+            {t('assistant.imageRetry')}
+          </button>
+        )}
       </span>
     );
   }
   return (
     <button
       type="button"
-      onClick={() => onPreview(item.url!)}
+      onClick={onPreview}
       aria-label={t('assistant.imagePreview')}
       className="cursor-pointer overflow-hidden rounded-card border border-line bg-surface-sunken transition-opacity hover:opacity-90"
     >
       <img
-        src={item.url}
+        key={retrySeq}
+        src={displayUrl}
         alt={label}
         width={item.width}
         height={item.height}
+        style={aspectStyle}
         loading="lazy"
         decoding="async"
         referrerPolicy="no-referrer"
@@ -1297,7 +1455,7 @@ export function AttachmentGallery({
   ariaLabel,
 }: {
   attachments: readonly AttachmentGalleryItem[];
-  onPreview: (src: string) => void;
+  onPreview: (src: string, items?: readonly ImagePreviewItem[], index?: number) => void;
   align?: 'start' | 'end';
   ariaLabel?: string | undefined;
 }) {
@@ -1308,6 +1466,11 @@ export function AttachmentGallery({
   const single = images.length === 1;
   const alignCol = align === 'start' ? 'items-start' : 'items-end';
   const alignRow = align === 'start' ? 'justify-start' : 'justify-end';
+  const previewItems: ImagePreviewItem[] = images.map((img) => ({
+    url: img.url!,
+    ...(img.alt ? { alt: img.alt } : {}),
+    ...(img.filename ? { filename: img.filename } : {}),
+  }));
 
   return (
     <div aria-label={ariaLabel} className={`flex max-w-full flex-col gap-2 ${alignCol}`}>
@@ -1318,7 +1481,7 @@ export function AttachmentGallery({
               key={`${img.id ?? img.url}-${i}`}
               item={img}
               single={single}
-              onPreview={onPreview}
+              onPreview={() => onPreview(img.url!, previewItems, i)}
             />
           ))}
         </div>

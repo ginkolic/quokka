@@ -92,7 +92,19 @@ test('the assistant is set up from Settings; the key is kept but never returned 
     gateways: settings.assistant.gateways,
     gatewayUrls: {},
     gatewayKeys: [],
+    vision: false,
   });
+  // Explicit vision override persists on SavedModel and can be reset with null.
+  const enabledVision = (await (
+    await call('/settings/assistant', 'PUT', { provider: 'deepseek', model, vision: true })
+  ).json()) as Settings;
+  assert.equal(enabledVision.assistant.vision, true);
+  assert.equal(enabledVision.assistant.saved[0]!.vision, true);
+  const resetVision = (await (
+    await call('/settings/assistant', 'PUT', { provider: 'deepseek', model, vision: null })
+  ).json()) as Settings;
+  assert.equal(resetVision.assistant.vision, false);
+  assert.equal(resetVision.assistant.saved[0]!.vision, undefined);
   assert.equal(readFileSync(keyPath(running.paths.secrets, 'deepseek'), 'utf8').trim(), secret);
   assert.ok(!JSON.stringify(settings).includes(secret));
   const view = (await (await call('/assistant')).json()) as AssistantState;

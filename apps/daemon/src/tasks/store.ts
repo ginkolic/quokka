@@ -83,6 +83,7 @@ interface Row {
   /** The part a task with several agents is on; null for any other task. */
   assignment: number | null;
   report_back: NonNullable<Task['reportBack']> | null;
+  output_images: string | null;
 }
 
 /** How many agents one task can be handed between. */
@@ -401,6 +402,10 @@ function toRecord(
   const origin = row.origin ? (JSON.parse(row.origin) as TaskOrigin) : undefined;
   const resultSummary = parseStoredResultSummary(row.result_summary);
   const closure = parseStoredClosure(row.closure);
+  const outputImages =
+    row.workspace_state === 'cleaned'
+      ? undefined
+      : parseJsonArray<TaskOutputImage>(row.output_images);
   const repoDisplay = displayRepo(row.repo_name, row.repository);
   const canRunAgain = Boolean(row.workspace || (row.repository && row.base_commit));
   const canResume =
@@ -453,6 +458,7 @@ function toRecord(
     ...(row.project ? { project: row.project } : {}),
     ...(extra.repos && extra.repos.length > 0 ? { repos: extra.repos } : {}),
     ...(row.report_back === 'synthesize' ? { reportBack: 'synthesize' } : {}),
+    ...(outputImages ? { outputImages } : {}),
   };
 }
 
@@ -503,6 +509,8 @@ export interface TaskChange {
   origin?: TaskOrigin | null;
   /** Universal post-turn closure and dynamic next actions; null clears it. */
   closure?: TaskClosure | null;
+  /** Verified raster output images surfaced on the task card; null clears it. */
+  outputImages?: TaskOutputImage[] | null;
 }
 
 export class TaskStore {
@@ -1043,6 +1051,15 @@ export class TaskStore {
       const validated = change.closure ? validateTaskClosure(change.closure) : undefined;
       columns.push(['closure', validated ? JSON.stringify(validated) : null]);
     }
+    if (change.outputImages !== undefined) {
+      const images =
+        change.outputImages && change.outputImages.length > 0
+          ? change.outputImages.slice(0, 8)
+          : null;
+      columns.push(['output_images', images ? JSON.stringify(images) : null]);
+    } else if (change.summary === null) {
+      columns.push(['output_images', null]);
+    }
     return this.ledger.atomic(() => {
       this.ledger.db
         .prepare(
@@ -1395,6 +1412,7 @@ export class TaskStore {
     reply: string | undefined,
     now = Date.now(),
     outputImages?: TaskOutputImage[],
+    taskImages?: TaskOutputImage[],
   ): void {
     this.ledger.atomic(() => {
       const images = outputImages && outputImages.length > 0 ? outputImages : undefined;
@@ -1403,6 +1421,24 @@ export class TaskStore {
           'UPDATE task_turn SET reply = ?, finished_at = ?, output_images = ? WHERE task_id = ? AND num = ?',
         )
         .run(reply ?? null, now, images ? JSON.stringify(images) : null, taskId, num);
+      const cardCandidates = taskImages ?? images;
+      if (cardCandidates && cardCandidates.length > 0) {
+        const existingRow = this.ledger.db
+          .prepare('SELECT output_images FROM task WHERE id = ?')
+          .get(taskId) as { output_images: string | null } | undefined;
+        const prev = parseJsonArray<TaskOutputImage>(existingRow?.output_images) ?? [];
+        const merged: TaskOutputImage[] = [];
+        const seen = new Set<string>();
+        for (const item of [...cardCandidates, ...prev]) {
+          if (merged.length >= 8) break;
+          if (seen.has(item.path)) continue;
+          seen.add(item.path);
+          merged.push(item);
+        }
+        this.ledger.db
+          .prepare('UPDATE task SET output_images = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify(merged), now, taskId);
+      }
       const task = this.get(taskId);
       const turn = this.ledger.db
         .prepare('SELECT prompt FROM task_turn WHERE task_id = ? AND num = ?')

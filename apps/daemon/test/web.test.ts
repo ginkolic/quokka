@@ -553,3 +553,36 @@ test('fetchPage flags empty SPA HTML shells with actionable recovery hint while 
   assert.equal(normalPage.hint, undefined);
   assert.match(normalPage.content, /server-rendered article/);
 });
+
+test('htmlToText and fetchPage extract up to 5 HTTPS content images while skipping trackers, small icons, SVG, and insecure schemes', async () => {
+  const html = `<!doctype html><html><head><title>Chart Report</title></head><body>
+    <nav><img src="https://cdn.example.com/nav-banner.png" alt="nav" /></nav>
+    <main>
+      <p>Quarterly metrics:</p>
+      <img src="/images/q1-chart.png" alt="Q1 Chart" width="600" height="400" />
+      <img src="https://cdn.example.com/q2.webp" alt="Q2" />
+      <img src="https://cdn.example.com/pixel.png" width="1" height="1" alt="tracker" />
+      <img src="https://cdn.example.com/favicon.ico" alt="icon" />
+      <img src="https://cdn.example.com/logo.svg" alt="svg" />
+      <img src="http://insecure.example.com/old.png" alt="http" />
+      <img src="data:image/png;base64,AAAA" alt="data" />
+    </main>
+  </body></html>`;
+
+  const parsed = htmlToText(html, { baseUrl: 'https://docs.example.com/report/2026' });
+  assert.deepEqual(parsed.images, [
+    { url: 'https://docs.example.com/images/q1-chart.png', alt: 'Q1 Chart' },
+    { url: 'https://cdn.example.com/q2.webp', alt: 'Q2' },
+  ]);
+  assert.match(parsed.text, /!\[Q1 Chart\]\(https:\/\/docs\.example\.com\/images\/q1-chart\.png\)/);
+  assert.doesNotMatch(
+    parsed.text,
+    /pixel\.png|favicon\.ico|logo\.svg|insecure\.example\.com|nav-banner/,
+  );
+
+  const page = await fetchPage('https://docs.example.com/report/2026', {
+    lookup: publicLookup,
+    fetch: async () => htmlResponse(html),
+  });
+  assert.equal(page.images?.length, 2);
+});

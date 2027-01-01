@@ -16,6 +16,7 @@ import {
   OfflineBanner,
   SkeletonRows,
   SpinningIcon,
+  Switch,
 } from '../../src/components/ui.tsx';
 import { useQuokka } from '../../src/state/quokka.tsx';
 import { monoStyle, textStyle, useTheme } from '../../src/theme/index.tsx';
@@ -76,6 +77,7 @@ export default function AssistantSettingsScreen() {
   );
   const [model, setModel] = useState(setup?.model ?? '');
   const [thinking, setThinking] = useState<ThinkingLevel | undefined>(setup?.thinking);
+  const [visionOverride, setVisionOverride] = useState<boolean | undefined>(undefined);
   const [key, setKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [choices, setChoices] = useState<ModelChoice[]>([]);
@@ -167,10 +169,21 @@ export default function AssistantSettingsScreen() {
     : false;
   const needsKey = auth === 'key' && !hasStoredKey;
   const signedIn = setup ? setup.signedIn.includes(provider) : false;
-  const listedLevels = choices.find((c) => c.id === model.trim())?.thinking ?? [];
+  const selectedChoice = choices.find((c) => c.id === model.trim());
+  const listedLevels = selectedChoice?.thinking ?? [];
   const levels =
     listedLevels.length > 0 ? listedLevels : auth === 'gateway' ? DEFAULT_GATEWAY_THINKING : [];
   const level = thinking && levels.includes(thinking) ? thinking : levels[0];
+  const savedMatch = setup?.saved.find(
+    (entry) =>
+      authOf(entry) === auth && entry.provider === provider && entry.model === model.trim(),
+  );
+  const effectiveVision =
+    visionOverride ??
+    savedMatch?.vision ??
+    selectedChoice?.vision ??
+    (provider === setup?.provider && model.trim() === setup?.model ? setup?.vision : undefined) ??
+    false;
   const signIn = setup?.signIn?.provider === provider ? setup.signIn : undefined;
 
   const filteredGatewayChoices = useMemo(() => {
@@ -198,6 +211,7 @@ export default function AssistantSettingsScreen() {
       ...((auth === 'key' || auth === 'gateway') && key && !clearKey ? { key } : {}),
       ...(auth === 'gateway' && clearKey ? { clearKey: true } : {}),
       ...(level ? { thinking: level } : {}),
+      ...(visionOverride !== undefined ? { vision: visionOverride } : {}),
     });
     setBusy(false);
     if (res.ok) {
@@ -856,7 +870,10 @@ export default function AssistantSettingsScreen() {
               </Text>
               <TextInput
                 value={model}
-                onChangeText={setModel}
+                onChangeText={(next) => {
+                  setModel(next);
+                  setVisionOverride(undefined);
+                }}
                 autoCapitalize="none"
                 autoCorrect={false}
                 placeholder={t('settings.assistant.modelPlaceholder')}
@@ -909,7 +926,10 @@ export default function AssistantSettingsScreen() {
                         return (
                           <Pressable
                             key={choice.id}
-                            onPress={() => setModel(choice.id)}
+                            onPress={() => {
+                              setModel(choice.id);
+                              setVisionOverride(undefined);
+                            }}
                             style={{
                               maxWidth: '100%',
                               minHeight: theme.size.touch,
@@ -969,6 +989,47 @@ export default function AssistantSettingsScreen() {
                     </Button>
                   ))}
                 </View>
+              </View>
+            )}
+
+            {(auth === 'gateway' || model.trim().length > 0) && (
+              <View
+                style={[
+                  styles.row,
+                  {
+                    justifyContent: 'space-between',
+                    gap: theme.space['3'],
+                    padding: theme.space['3'],
+                    borderRadius: theme.radius.card,
+                    borderWidth: StyleSheet.hairlineWidth,
+                    borderColor: theme.color.line,
+                    backgroundColor: theme.color['surface.sunken'],
+                  },
+                ]}
+              >
+                <View style={[styles.flex1, { gap: theme.space['1'] }]}>
+                  <Text
+                    style={[
+                      textStyle(theme, 'secondary', 'medium'),
+                      { color: theme.color['text.primary'] },
+                    ]}
+                  >
+                    {t('settings.assistant.visionOverride')}
+                  </Text>
+                  <Text
+                    style={[
+                      textStyle(theme, 'caption', 'regular'),
+                      { color: theme.color['text.muted'] },
+                    ]}
+                  >
+                    {t('settings.assistant.visionOverrideHint')}
+                  </Text>
+                </View>
+                <Switch
+                  checked={effectiveVision}
+                  onCheckedChange={(checked) => setVisionOverride(checked)}
+                  accessibilityLabel={t('settings.assistant.visionOverride')}
+                />
               </View>
             )}
 

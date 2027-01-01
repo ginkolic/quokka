@@ -1148,6 +1148,11 @@ const MessageRow = memo(function MessageRow({
         />
       );
     }
+    const noticeAtts = message.attachments ?? [];
+    const noticeImages = noticeAtts
+      .filter((att) => isImageAttachmentMeta(att))
+      .map((att) => attachmentSource(att.id));
+    const noticeFiles = noticeAtts.filter((att) => !isImageAttachmentMeta(att));
     return (
       <View style={{ gap: theme.space['2'] }}>
         <View style={[styles.noticeRow, { gap: theme.space['2'] }]}>
@@ -1173,6 +1178,10 @@ const MessageRow = memo(function MessageRow({
             {clockTime(message.at)}
           </Text>
         </View>
+        {noticeImages.length > 0 && (
+          <MobileAttachmentGallery sources={noticeImages} onPreview={onPreview} align="start" />
+        )}
+        {noticeFiles.length > 0 && <MobileFileAttachmentPills files={noticeFiles} align="start" />}
         <TaskLinks ids={taskLinkIds} tasks={tasks} tasksById={tasksById} now={now} />
       </View>
     );
@@ -2650,6 +2659,7 @@ export function AssistantPane({
                   if (
                     entry.kind === 'assistant' &&
                     !entry.text &&
+                    (entry.attachments?.length ?? 0) === 0 &&
                     !entry.error &&
                     visibleEntryProposals.length === 0 &&
                     (entryTaskLinkIds?.length ?? 0) === 0 &&
@@ -2671,6 +2681,7 @@ export function AssistantPane({
                     entry.kind === 'message' &&
                     entry.message.role === 'assistant' &&
                     !entry.message.text &&
+                    (entry.message.attachments?.length ?? 0) === 0 &&
                     !entry.message.error &&
                     visibleEntryProposals.length === 0 &&
                     (entryTaskLinkIds?.length ?? 0) === 0 &&

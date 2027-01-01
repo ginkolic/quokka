@@ -1553,3 +1553,19 @@ test('Feishu strips inline attachments in assistant replies, sends Markdown noti
   assert.equal(legacyUpdate.schema, undefined, 'legacy V1 card settles using V1 schema');
   assert.ok(Array.isArray(legacyUpdate.elements));
 });
+
+test('extractQuokkaAttachments extracts both conversation attachments and safe task image routes', () => {
+  const md = [
+    '图表如下：',
+    '![附件](/api/assistant/attachments/att-1)',
+    '![任务图](/api/tasks/task-99/image?path=plots%2Frev.png)',
+    '![非法穿越](/api/tasks/task-99/image?path=..%2Fsecret.png)',
+    '`![代码里不提取](/api/tasks/task-99/image?path=plots%2Fcode.png)`',
+  ].join('\n');
+  const extracted = extractQuokkaAttachments(md);
+  assert.deepEqual(extracted.attachmentIds, ['att-1']);
+  assert.deepEqual(extracted.taskImages, [{ taskId: 'task-99', path: 'plots/rev.png' }]);
+  assert.match(extracted.text, /图表如下/);
+  assert.doesNotMatch(extracted.text, /plots%2Frev\.png/);
+  assert.match(extracted.text, /plots%2Fcode\.png/);
+});

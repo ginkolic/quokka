@@ -20,7 +20,11 @@ import type {
 } from '@earendil-works/pi-ai';
 import type { Ledger } from '../platform/ledger.ts';
 import { localNow } from '../routines/schedule.ts';
-import { listWorkspaceFiles } from '../tasks/workspace.ts';
+import {
+  listWorkspaceFiles,
+  rewriteWorkspaceMarkdownImagesToTaskUrls,
+  taskOutputImageUrl,
+} from '../tasks/workspace.ts';
 import { isImageAttachment, isTextAttachment, type AttachmentStore } from './attachments.ts';
 import { formatEpochsForContext, listEpochs } from './epoch.ts';
 import type { StoredMessage } from './store.ts';
@@ -297,6 +301,7 @@ function renderRows(
       } else {
         const blocks: (TextContent | ImageContent)[] = [];
         const fileSections: string[] = [];
+        const omittedImageDetails: string[] = [];
         let omittedImages = 0;
         for (const id of ids) {
           const meta = ledger.chat.getAttachment(id);
@@ -310,6 +315,14 @@ function renderRows(
               });
             } else {
               omittedImages++;
+              if (meta) {
+                const dims =
+                  meta.width && meta.height ? ` dimensions="${meta.width}x${meta.height}"` : '';
+                const nameAttr = meta.filename ? ` filename="${escapeAttr(meta.filename)}"` : '';
+                omittedImageDetails.push(
+                  `<attachment id="${escapeAttr(id)}" kind="image"${nameAttr} mimeType="${escapeAttr(meta.mimeType)}" bytes="${meta.bytes}"${dims} preview="omitted; ${supportsVision ? 'folded from earlier turn' : 'active assistant model is text-only — you cannot inspect pixels directly, but you may forward attachmentIds to start_task/instruct_task for a worker'}" />`,
+                );
+              }
             }
           } else {
             const label = meta.filename ?? id;
@@ -344,7 +357,9 @@ function renderRows(
           omittedImages > 0
             ? `[The user attached ${omittedImages} image${omittedImages === 1 ? '' : 's'} (not shown)]`
             : '';
-        const combined = [text, idTag, note, ...fileSections].filter(Boolean).join('\n\n');
+        const combined = [text, idTag, note, ...omittedImageDetails, ...fileSections]
+          .filter(Boolean)
+          .join('\n\n');
         blocks.push({ type: 'text', text: combined });
         blocks.push({ type: 'text', text: timeSuffix });
         out.push({ role: 'user', content: blocks, timestamp: body.timestamp });
@@ -442,14 +457,25 @@ function renderRows(
         bodyLines.push(`PR: ${escapeClosingTag(task.prUrl, 'task-result')}`);
       }
       if (hasExtraSummary) {
+        const rewrittenSummary = rewriteWorkspaceMarkdownImagesToTaskUrls(summary, task.id);
         const clampedSummary =
-          summary.length > NOTICE_TASK_SUMMARY_MAX
-            ? `${summary.slice(0, NOTICE_TASK_SUMMARY_MAX)}…`
-            : summary;
+          rewrittenSummary.length > NOTICE_TASK_SUMMARY_MAX
+            ? `${rewrittenSummary.slice(0, NOTICE_TASK_SUMMARY_MAX)}…`
+            : rewrittenSummary;
         bodyLines.push(`Summary:\n${escapeClosingTag(clampedSummary, 'task-result')}`);
       }
       if (task.error) {
         bodyLines.push(`Error: ${escapeClosingTag(task.error, 'task-result')}`);
+      }
+      if (task.outputImages && task.outputImages.length > 0) {
+        bodyLines.push(
+          `Output images (renderable in Conversation Markdown via these exact URLs):\n${task.outputImages
+            .map(
+              (img) =>
+                `- ${escapeClosingTag(img.path, 'task-result')} -> ${taskOutputImageUrl(task.id, img.path)}`,
+            )
+            .join('\n')}`,
+        );
       }
       if (files.length > 0) {
         bodyLines.push(

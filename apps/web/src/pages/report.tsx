@@ -3,8 +3,10 @@
 // past-run SegmentedControl backed by GET /routines/{id}/runs (#110), marks each opened issue read
 // via POST /routines/{id}/runs/{runId}/read, in-page conversation, and sticky "就着它聊" composer.
 import {
+  attachmentUrl,
   canAskAssistant,
   chatAboutRef,
+  extractMarkdownImageTargets,
   markRoutineRunRead,
   reportAbout,
   resolveLiveReplyPhase,
@@ -41,14 +43,17 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { ConversationLiveIndicator } from '../components/chat-activity.tsx';
+import { MarkdownMediaProvider } from '../components/markdown-context.tsx';
 import { EmptyState, SignedOut, SkeletonRows } from '../components/parts.tsx';
 import { RichText } from '../components/rich-text.tsx';
 import {
   Alert,
+  AttachmentGallery,
   BackLink,
   Button,
   cardClass,
   CollapsibleText,
+  ImagePreviewDialog,
   LiveElapsed,
   OfflineBanner,
   ScrollToBottomButton,
@@ -56,8 +61,10 @@ import {
   StreamingCaret,
   useScrollAway,
   WorkingRing,
+  type ImagePreviewItem,
   type SegmentedOption,
 } from '../components/ui.tsx';
+import { isImageChatAttachment } from '../lib/image.ts';
 import { useShell, type PanelHeaderState } from '../lib/shell-context.ts';
 import {
   backLinkTarget,
@@ -411,6 +418,34 @@ export function ReportPage({
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | undefined>();
+  const [preview, setPreview] = useState<
+    { src: string; alt?: string; items?: readonly ImagePreviewItem[]; index?: number } | undefined
+  >();
+  const handlePreview = useCallback(
+    (src: string, items?: readonly ImagePreviewItem[], index?: number) => {
+      setPreview({
+        src,
+        ...(items ? { items } : {}),
+        ...(index !== undefined ? { index } : {}),
+      });
+    },
+    [],
+  );
+  const markdownMedia = useMemo(
+    () => ({
+      onPreviewImage: (
+        src: string,
+        alt?: string,
+        gallery?: { items: readonly ImagePreviewItem[]; index: number },
+      ) =>
+        setPreview({
+          src,
+          ...(alt ? { alt } : {}),
+          ...(gallery ? { items: gallery.items, index: gallery.index } : {}),
+        }),
+    }),
+    [],
+  );
   const composerId = useId();
 
   useEffect(() => {
@@ -604,168 +639,223 @@ export function ReportPage({
   const canSubmit = draft.trim().length > 0 && !sending && !offline;
 
   return (
-    <div className="-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] flex min-h-0 min-w-0 flex-1 flex-col gap-6 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:p-0">
-      <div className="flex min-w-0 flex-1 flex-col gap-6">
-        {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
+    <MarkdownMediaProvider value={markdownMedia}>
+      <div className="-mx-4 -mt-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] flex min-h-0 min-w-0 flex-1 flex-col gap-6 bg-surface-grouped px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+24px)] tablet:mx-0 tablet:mt-0 tablet:mb-0 tablet:bg-transparent tablet:p-0">
+        <div className="flex min-w-0 flex-1 flex-col gap-6">
+          {state.connection === 'reconnecting' && <OfflineBanner message={t('needsYou.offline')} />}
 
-        {/* Top controls: standalone BackLink (suppressed inside shell, which owns the 52px top bar) + past-run tabs */}
-        {(!inShell || (showPastRuns && activeRun)) && (
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {!inShell && (
-              <BackLink
-                from={effectiveBack ?? 'routines'}
-                hasHistory={hasHistory}
-                className="[&>span]:hidden tablet:[&>span]:inline"
-              />
-            )}
-            <span className="flex-1" />
-            {showPastRuns && activeRun && (
-              <SegmentedControl
-                aria-label={t('routines.p5.pastRuns')}
-                options={pastRunOptions}
-                value={activeRun.id}
-                onChange={(nextRunId) => {
-                  replaceTo(routineReportPath(routine.id, nextRunId), effectiveBack ?? 'routines');
-                }}
-              />
-            )}
-          </div>
-        )}
+          {/* Top controls: standalone BackLink (suppressed inside shell, which owns the 52px top bar) + past-run tabs */}
+          {(!inShell || (showPastRuns && activeRun)) && (
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              {!inShell && (
+                <BackLink
+                  from={effectiveBack ?? 'routines'}
+                  hasHistory={hasHistory}
+                  className="[&>span]:hidden tablet:[&>span]:inline"
+                />
+              )}
+              <span className="flex-1" />
+              {showPastRuns && activeRun && (
+                <SegmentedControl
+                  aria-label={t('routines.p5.pastRuns')}
+                  options={pastRunOptions}
+                  value={activeRun.id}
+                  onChange={(nextRunId) => {
+                    replaceTo(
+                      routineReportPath(routine.id, nextRunId),
+                      effectiveBack ?? 'routines',
+                    );
+                  }}
+                />
+              )}
+            </div>
+          )}
 
-        <ReportBody
-          key={activeRun?.id ?? 'none'}
-          routine={routine}
-          run={activeRun}
-          loading={loadingBody}
-          offline={offline}
-          when={showPastRuns ? undefined : activeWhen}
-        />
+          <ReportBody
+            key={activeRun?.id ?? 'none'}
+            routine={routine}
+            run={activeRun}
+            loading={loadingBody}
+            offline={offline}
+            when={showPastRuns ? undefined : activeWhen}
+          />
 
-        {/* In-page conversation about this issue */}
-        {(reportMessages.length > 0 || reportReplying) && (
-          <section
-            aria-label={t('routines.p5.reportConversation')}
-            className="flex min-w-0 max-w-full flex-col gap-4 border-t border-line pt-6"
-          >
-            {reportMessages.map((msg) => {
-              if (msg.role === 'user') {
+          {/* In-page conversation about this issue */}
+          {(reportMessages.length > 0 || reportReplying) && (
+            <section
+              aria-label={t('routines.p5.reportConversation')}
+              className="flex min-w-0 max-w-full flex-col gap-4 border-t border-line pt-6"
+            >
+              {reportMessages.map((msg) => {
+                if (msg.role === 'user') {
+                  return (
+                    <div
+                      key={msg.id}
+                      className="flex min-w-0 max-w-[85%] flex-col items-end gap-2 self-end"
+                    >
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <AttachmentGallery
+                          align="end"
+                          attachments={msg.attachments.map((att) => ({
+                            id: att.id,
+                            kind: isImageChatAttachment(att) ? 'image' : 'file',
+                            url: attachmentUrl(att.id),
+                            ...(att.filename ? { filename: att.filename } : {}),
+                            bytes: att.bytes,
+                            width: att.width,
+                            height: att.height,
+                          }))}
+                          onPreview={handlePreview}
+                        />
+                      )}
+                      {msg.text && (
+                        <div className="min-w-0 max-w-full rounded-sheet bg-accent-soft px-4 py-2 text-body text-text-primary">
+                          <CollapsibleText
+                            text={msg.text}
+                            maxChars={500}
+                            maxLines={10}
+                            clampClass="line-clamp-10"
+                            textClassName="text-body whitespace-pre-wrap text-text-primary"
+                            buttonClassName="-ml-3 -mb-1 px-3"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+                const updatedRoutine = msg.activity?.some(
+                  (a) => a.tool === 'update_routine' && a.status === 'done',
+                );
+                const embeddedIds = extractMarkdownImageTargets(msg.text).attachmentIds;
+                const visibleAttachments = (msg.attachments ?? []).filter(
+                  (att) => !embeddedIds.has(att.id),
+                );
                 return (
-                  <div
-                    key={msg.id}
-                    className="min-w-0 max-w-[85%] self-end rounded-sheet bg-accent-soft px-4 py-2 text-body text-text-primary"
-                  >
-                    <CollapsibleText
-                      text={msg.text}
-                      maxChars={500}
-                      maxLines={10}
-                      clampClass="line-clamp-10"
-                      textClassName="text-body whitespace-pre-wrap text-text-primary"
-                      buttonClassName="-ml-3 -mb-1 px-3"
-                    />
+                  <div key={msg.id} className="flex min-w-0 flex-col gap-2">
+                    {msg.text && (
+                      <div className="min-w-0 max-w-full text-body text-text-primary">
+                        <RichText>{msg.text}</RichText>
+                      </div>
+                    )}
+                    {visibleAttachments.length > 0 && (
+                      <AttachmentGallery
+                        align="start"
+                        attachments={visibleAttachments.map((att) => ({
+                          id: att.id,
+                          kind: isImageChatAttachment(att) ? 'image' : 'file',
+                          url: attachmentUrl(att.id),
+                          ...(att.filename ? { filename: att.filename } : {}),
+                          bytes: att.bytes,
+                          width: att.width,
+                          height: att.height,
+                        }))}
+                        onPreview={handlePreview}
+                      />
+                    )}
+                    {updatedRoutine && (
+                      <span className="inline-flex items-center gap-2 text-secondary text-text-secondary">
+                        <Check aria-hidden size={16} className="shrink-0 text-status-done" />
+                        {t('routines.p5.assistantUpdatedRoutine', { title: routine.title })}
+                      </span>
+                    )}
                   </div>
                 );
-              }
-              const updatedRoutine = msg.activity?.some(
-                (a) => a.tool === 'update_routine' && a.status === 'done',
-              );
-              return (
-                <div key={msg.id} className="flex min-w-0 flex-col gap-2">
-                  <div className="min-w-0 max-w-full text-body text-text-primary">
-                    <RichText>{msg.text}</RichText>
-                  </div>
-                  {updatedRoutine && (
-                    <span className="inline-flex items-center gap-2 text-secondary text-text-secondary">
-                      <Check aria-hidden size={16} className="shrink-0 text-status-done" />
-                      {t('routines.p5.assistantUpdatedRoutine', { title: routine.title })}
-                    </span>
+              })}
+              {reportReplying && (
+                <div className="flex min-w-0 flex-col gap-3">
+                  {liveDraft ? (
+                    <>
+                      <div aria-hidden className="flex min-w-0 flex-col gap-2">
+                        <RichText streaming>{liveDraft}</RichText>
+                        {!offline && !livePhase.hasRunningTool && <StreamingCaret />}
+                      </div>
+                      {!offline && livePhase.hasRunningTool && (
+                        <ConversationLiveIndicator phase={livePhase} since={reportReplyStartedAt} />
+                      )}
+                    </>
+                  ) : (
+                    !offline && (
+                      <ConversationLiveIndicator phase={livePhase} since={reportReplyStartedAt} />
+                    )
                   )}
                 </div>
-              );
-            })}
-            {reportReplying && (
-              <div className="flex min-w-0 flex-col gap-3">
-                {liveDraft ? (
-                  <>
-                    <div aria-hidden className="flex min-w-0 flex-col gap-2">
-                      <RichText streaming>{liveDraft}</RichText>
-                      {!offline && !livePhase.hasRunningTool && <StreamingCaret />}
-                    </div>
-                    {!offline && livePhase.hasRunningTool && (
-                      <ConversationLiveIndicator phase={livePhase} since={reportReplyStartedAt} />
-                    )}
-                  </>
-                ) : (
-                  !offline && (
-                    <ConversationLiveIndicator phase={livePhase} since={reportReplyStartedAt} />
-                  )
-                )}
-              </div>
-            )}
-          </section>
-        )}
-      </div>
+              )}
+            </section>
+          )}
+        </div>
 
-      {/* Sticky bottom composer quoting this report */}
-      <div className="sticky bottom-0 z-10 mt-auto -mx-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] min-w-0 bg-surface-grouped px-4 pt-2 pb-[calc(env(safe-area-inset-bottom)+14px)] tablet:-mx-8 tablet:-mb-8 tablet:bg-surface-page tablet:px-8 tablet:pb-6">
-        <div className="relative">
-          <ScrollToBottomButton visible={scrollAway} onClick={scrollToBottom} />
-          <form
-            onSubmit={handleSubmit}
-            className="flex min-w-0 flex-col rounded-card bg-surface-card p-1 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent tablet:rounded-sheet tablet:border tablet:border-line tablet:p-2"
-          >
-            {quoting && (
-              <div className="flex min-w-0 items-center gap-2 pl-4 text-secondary text-text-secondary tablet:pl-3 tablet:text-caption">
-                <span className="min-w-0 flex-1 truncate">{quoteLabel}</span>
+        {/* Sticky bottom composer quoting this report */}
+        <div className="sticky bottom-0 z-10 mt-auto -mx-4 -mb-[calc(env(safe-area-inset-bottom)+24px)] min-w-0 bg-surface-grouped px-4 pt-2 pb-[calc(env(safe-area-inset-bottom)+14px)] tablet:-mx-8 tablet:-mb-8 tablet:bg-surface-page tablet:px-8 tablet:pb-6">
+          <div className="relative">
+            <ScrollToBottomButton visible={scrollAway} onClick={scrollToBottom} />
+            <form
+              onSubmit={handleSubmit}
+              className="flex min-w-0 flex-col rounded-card bg-surface-card p-1 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent tablet:rounded-sheet tablet:border tablet:border-line tablet:p-2"
+            >
+              {quoting && (
+                <div className="flex min-w-0 items-center gap-2 pl-4 text-secondary text-text-secondary tablet:pl-3 tablet:text-caption">
+                  <span className="min-w-0 flex-1 truncate">{quoteLabel}</span>
+                  <button
+                    type="button"
+                    aria-label={t('routines.p5.clearAbout')}
+                    title={t('routines.p5.clearAbout')}
+                    onClick={() => setQuoting(false)}
+                    className="flex size-11 shrink-0 items-center justify-center rounded-button text-text-muted transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                  >
+                    <X aria-hidden size={16} />
+                  </button>
+                </div>
+              )}
+              <div className="flex min-w-0 items-center gap-2">
+                <label htmlFor={composerId} className="sr-only">
+                  {t('routines.p5.chatPlaceholder')}
+                </label>
+                <input
+                  id={composerId}
+                  type="text"
+                  value={draft}
+                  disabled={sending || offline}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder={t('routines.p5.chatPlaceholder')}
+                  className="min-h-11 min-w-0 flex-1 border-0 bg-transparent px-4 text-body text-text-primary placeholder:text-text-muted focus:outline-none disabled:opacity-50 tablet:px-3"
+                />
                 <button
-                  type="button"
-                  aria-label={t('routines.p5.clearAbout')}
-                  title={t('routines.p5.clearAbout')}
-                  onClick={() => setQuoting(false)}
-                  className="flex size-11 shrink-0 items-center justify-center rounded-button text-text-muted transition-colors hover:bg-surface-sunken hover:text-text-primary"
+                  type="submit"
+                  disabled={!canSubmit}
+                  aria-busy={sending || undefined}
+                  aria-label={sending ? t('assistant.sending') : t('routines.p5.send')}
+                  title={sending ? t('assistant.sending') : t('routines.p5.send')}
+                  className={
+                    'flex size-11 shrink-0 items-center justify-center rounded-full transition-colors ' +
+                    (canSubmit
+                      ? 'bg-accent text-accent-on hover:bg-accent-hover'
+                      : 'bg-surface-sunken text-text-muted')
+                  }
                 >
-                  <X aria-hidden size={16} />
+                  {sending ? (
+                    <WorkingRing size="sm" tone="accent" />
+                  ) : (
+                    <ArrowUp aria-hidden size={20} />
+                  )}
                 </button>
               </div>
-            )}
-            <div className="flex min-w-0 items-center gap-2">
-              <label htmlFor={composerId} className="sr-only">
-                {t('routines.p5.chatPlaceholder')}
-              </label>
-              <input
-                id={composerId}
-                type="text"
-                value={draft}
-                disabled={sending || offline}
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder={t('routines.p5.chatPlaceholder')}
-                className="min-h-11 min-w-0 flex-1 border-0 bg-transparent px-4 text-body text-text-primary placeholder:text-text-muted focus:outline-none disabled:opacity-50 tablet:px-3"
-              />
-              <button
-                type="submit"
-                disabled={!canSubmit}
-                aria-busy={sending || undefined}
-                aria-label={sending ? t('assistant.sending') : t('routines.p5.send')}
-                title={sending ? t('assistant.sending') : t('routines.p5.send')}
-                className={
-                  'flex size-11 shrink-0 items-center justify-center rounded-full transition-colors ' +
-                  (canSubmit
-                    ? 'bg-accent text-accent-on hover:bg-accent-hover'
-                    : 'bg-surface-sunken text-text-muted')
-                }
-              >
-                {sending ? (
-                  <WorkingRing size="sm" tone="accent" />
-                ) : (
-                  <ArrowUp aria-hidden size={20} />
-                )}
-              </button>
-            </div>
-          </form>
+            </form>
+          </div>
+          <Alert message={sendError} />
         </div>
-        <Alert message={sendError} />
+        <ImagePreviewDialog
+          src={preview?.src}
+          alt={preview?.alt ?? t('assistant.imageAlt')}
+          items={preview?.items}
+          index={preview?.index}
+          onIndexChange={(nextIdx) =>
+            setPreview((prev) => (prev ? { ...prev, index: nextIdx } : prev))
+          }
+          onClose={() => setPreview(undefined)}
+        />
       </div>
-    </div>
+    </MarkdownMediaProvider>
   );
 }
 
@@ -794,6 +884,24 @@ export function ReportPanel({
   const panelScrollRef = useRef<HTMLDivElement>(null);
   const [scrolled, setScrolled] = useState(false);
   const [stuck, setStuck] = useState(false);
+  const [preview, setPreview] = useState<
+    { src: string; alt?: string; items?: readonly ImagePreviewItem[]; index?: number } | undefined
+  >();
+  const markdownMedia = useMemo(
+    () => ({
+      onPreviewImage: (
+        src: string,
+        alt?: string,
+        gallery?: { items: readonly ImagePreviewItem[]; index: number },
+      ) =>
+        setPreview({
+          src,
+          ...(alt ? { alt } : {}),
+          ...(gallery ? { items: gallery.items, index: gallery.index } : {}),
+        }),
+    }),
+    [],
+  );
 
   useEffect(() => {
     setScrolled(false);
@@ -852,7 +960,7 @@ export function ReportPanel({
   const stepClass =
     'flex size-11 items-center justify-center rounded-button text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:opacity-40 disabled:hover:bg-transparent';
   return (
-    <>
+    <MarkdownMediaProvider value={markdownMedia}>
       <div
         ref={panelScrollRef}
         onScroll={(event) => {
@@ -914,6 +1022,16 @@ export function ReportPanel({
           </Button>
         </div>
       )}
-    </>
+      <ImagePreviewDialog
+        src={preview?.src}
+        alt={preview?.alt ?? t('assistant.imageAlt')}
+        items={preview?.items}
+        index={preview?.index}
+        onIndexChange={(nextIdx) =>
+          setPreview((prev) => (prev ? { ...prev, index: nextIdx } : prev))
+        }
+        onClose={() => setPreview(undefined)}
+      />
+    </MarkdownMediaProvider>
   );
 }

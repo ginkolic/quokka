@@ -50,7 +50,6 @@ import {
 } from './ui.tsx';
 import {
   ACCEPTED_CHAT_ATTACHMENTS,
-  ACCEPTED_FILE_ACCEPT,
   isImageChatAttachment,
   MAX_ATTACHMENTS,
   normalizeImageMime,
@@ -481,7 +480,8 @@ export function Composer({
     };
   }, []);
 
-  const visionBlocked = vision === false && !instructTarget;
+  const visionNoteNeeded =
+    vision === false && !instructTarget && items.some((item) => item.kind === 'image');
   const uploading = items.some((item) => item.status === 'uploading');
   const readyItems = items.filter(
     (item): item is PendingAttachment & { attachment: ChatAttachment } =>
@@ -500,15 +500,7 @@ export function Composer({
     if (picked.length === 0) return;
     const valid: File[] = [];
     for (const file of picked) {
-      if (normalizeImageMime(file.type)) {
-        if (visionBlocked) {
-          onError?.(t('assistant.visionUnsupported'));
-          continue;
-        }
-        valid.push(file);
-      } else {
-        valid.push(file);
-      }
+      valid.push(file);
     }
     if (valid.length === 0) return;
     const slots = MAX_ATTACHMENTS - itemsRef.current.length;
@@ -819,15 +811,11 @@ export function Composer({
                         <Paperclip aria-hidden size={16} className="shrink-0 text-text-secondary" />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate text-body font-medium text-text-primary">
-                            {t(
-                              visionBlocked
-                                ? 'chat.composer.menuAttachFileOnly'
-                                : 'chat.composer.menuAttach',
-                            )}
+                            {t('chat.composer.menuAttach')}
                           </span>
                           <span className="truncate text-caption text-text-muted">
-                            {visionBlocked
-                              ? t('chat.composer.menuAttachFileOnlyDesc')
+                            {vision === false && !instructTarget
+                              ? t('assistant.visionTaskOnlyHint')
                               : t('chat.composer.menuAttachDesc')}
                           </span>
                         </span>
@@ -1199,11 +1187,16 @@ export function Composer({
             ))}
           </ul>
         )}
+        {visionNoteNeeded && (
+          <p className="px-3 pt-1 text-caption text-text-muted">
+            {t('assistant.visionTaskOnlyHint')}
+          </p>
+        )}
         <div className="flex items-end">
           <input
             ref={fileInput}
             type="file"
-            accept={visionBlocked ? ACCEPTED_FILE_ACCEPT : ACCEPTED_CHAT_ATTACHMENTS}
+            accept={ACCEPTED_CHAT_ATTACHMENTS}
             multiple
             hidden
             onChange={(event) => {
@@ -1216,10 +1209,8 @@ export function Composer({
               type="button"
               disabled={!canAddMore}
               onClick={() => fileInput.current?.click()}
-              aria-label={visionBlocked ? t('assistant.attachFileOnly') : t('assistant.attachFile')}
-              title={
-                visionBlocked ? t('assistant.attachFileOnlyHint') : t('assistant.attachFileHint')
-              }
+              aria-label={t('assistant.attachFile')}
+              title={t('assistant.attachFileHint')}
               className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-surface-sunken hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Paperclip aria-hidden size={20} />

@@ -3,6 +3,7 @@
 // preconditions, executes the exact approved (or user-edited) operation, settles the audit trail,
 // updates the originating routine run / open loop, and records telemetry in `proactive_ledger`.
 import type { ApprovalGate } from '../approvals/gate.ts';
+import { ATTACHMENTS_PER_MESSAGE, type AttachmentStore } from '../assistant/attachments.ts';
 import type { NeedsYouActions } from '../needs-you/actions.ts';
 import type { Ledger } from '../platform/ledger.ts';
 import type { PluginHost } from '../plugins/host.ts';
@@ -39,6 +40,7 @@ export interface DeferredCallManagerOptions {
   ledger: Ledger;
   gate: ApprovalGate;
   plugins?: PluginHost;
+  attachments?: AttachmentStore;
   /** Optional custom async verifier for `stillCurrent` preconditions beyond local snapshots. */
   verifyStillCurrent?: (
     spec: StillCurrentSpec,
@@ -260,6 +262,26 @@ export class DeferredCallManager {
         );
       }
       const done = await plugins.guard(pluginSpec.plugin, () => plan.run(ctx.editedContent));
+      if (done.images && done.images.length > 0 && this.options.attachments) {
+        const links: string[] = [];
+        for (const item of done.images.slice(0, ATTACHMENTS_PER_MESSAGE)) {
+          try {
+            const saved = this.options.attachments.save(
+              Buffer.from(item.data, 'base64'),
+              item.mimeType,
+              this.now(),
+              item.filename,
+            );
+            this.options.ledger.chat.bindAttachmentsToTask([saved.id]);
+            links.push(`![${item.filename ?? ''}](/api/assistant/attachments/${saved.id})`);
+          } catch {
+            // Skip invalid, non-raster, or oversized deferred images.
+          }
+        }
+        if (links.length > 0) {
+          return { said: `${done.said}\n\n${links.join('\n')}` };
+        }
+      }
       return { said: done.said };
     }
 

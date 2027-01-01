@@ -130,6 +130,7 @@ import {
   useDelayedBusy,
   useSettle,
   WorkingRing,
+  type ImagePreviewItem,
   type SettleGuard,
 } from '../components/ui.tsx';
 import {
@@ -794,7 +795,7 @@ const Message = memo(function Message({
   onContinueTask?: ((task: Task) => void) | undefined;
   onRetryEntry?: ((index: number) => void) | undefined;
   retryDisabled?: boolean;
-  onPreview: (src: string) => void;
+  onPreview: (src: string, items?: readonly ImagePreviewItem[], index?: number) => void;
   approvals?: Readonly<Record<string, Approval>> | undefined;
   settledApprovals?: Readonly<Record<string, Approval>> | undefined;
   resultCardTaskIds?: ReadonlySet<string> | undefined;
@@ -1006,6 +1007,21 @@ const Message = memo(function Message({
             {clockTime(message.at)}
           </time>
         </div>
+        {message.attachments && message.attachments.length > 0 && (
+          <AttachmentGallery
+            align="start"
+            attachments={message.attachments.map((att) => ({
+              id: att.id,
+              kind: isImageChatAttachment(att) ? 'image' : 'file',
+              url: attachmentUrl(att.id),
+              ...(att.filename ? { filename: att.filename } : {}),
+              bytes: att.bytes,
+              width: att.width,
+              height: att.height,
+            }))}
+            onPreview={onPreview}
+          />
+        )}
         <Tasks ids={taskLinkIds} tasks={tasks} now={now} />
       </li>
     );
@@ -1028,8 +1044,15 @@ const Message = memo(function Message({
       }),
     [message.proposals, approvals, settledApprovals, resultCardTaskIds],
   );
+  const visibleAttachments = useMemo(() => {
+    const all = message.attachments ?? [];
+    if (all.length === 0) return all;
+    const embeddedIds = extractMarkdownImageTargets(message.text).attachmentIds;
+    return all.filter((att) => !embeddedIds.has(att.id));
+  }, [message.attachments, message.text]);
   if (
     !message.text &&
+    visibleAttachments.length === 0 &&
     visibleActivity.length === 0 &&
     !message.error &&
     visibleProposals.length === 0 &&
@@ -1037,12 +1060,6 @@ const Message = memo(function Message({
   ) {
     return null;
   }
-  const visibleAttachments = useMemo(() => {
-    const all = message.attachments ?? [];
-    if (all.length === 0) return all;
-    const embeddedIds = extractMarkdownImageTargets(message.text).attachmentIds;
-    return all.filter((att) => !embeddedIds.has(att.id));
-  }, [message.attachments, message.text]);
   return (
     <li
       ref={itemRef}
@@ -1154,7 +1171,7 @@ const GroupedAssistantEntry = memo(function GroupedAssistantEntry({
   onContinueTask?: ((task: Task) => void) | undefined;
   onRetryEntry?: ((index: number) => void) | undefined;
   retryDisabled?: boolean;
-  onPreview: (src: string) => void;
+  onPreview: (src: string, items?: readonly ImagePreviewItem[], index?: number) => void;
 }) {
   const itemRef = useCallback(
     (el: HTMLLIElement | null) => {
@@ -1791,8 +1808,34 @@ const Conversation = memo(
     const [error, setError] = useState<string | undefined>();
     const [stopRequested, setStopRequested] = useState(false);
     const [stoppedAtId, setStoppedAtId] = useState<number | undefined>();
-    const [previewSrc, setPreviewSrc] = useState<string | undefined>();
-    const markdownMedia = useMemo(() => ({ onPreviewImage: setPreviewSrc }), []);
+    const [preview, setPreview] = useState<
+      { src: string; alt?: string; items?: readonly ImagePreviewItem[]; index?: number } | undefined
+    >();
+    const handlePreview = useCallback(
+      (src: string, items?: readonly ImagePreviewItem[], index?: number) => {
+        setPreview({
+          src,
+          ...(items ? { items } : {}),
+          ...(index !== undefined ? { index } : {}),
+        });
+      },
+      [],
+    );
+    const markdownMedia = useMemo(
+      () => ({
+        onPreviewImage: (
+          src: string,
+          alt?: string,
+          gallery?: { items: readonly ImagePreviewItem[]; index: number },
+        ) =>
+          setPreview({
+            src,
+            ...(alt ? { alt } : {}),
+            ...(gallery ? { items: gallery.items, index: gallery.index } : {}),
+          }),
+      }),
+      [],
+    );
     const [outlineOpen, setOutlineOpen] = useState(false);
     const [scrolledFromTop, setScrolledFromTop] = useState(false);
     const [activeOutlineId, setActiveOutlineId] = useState('');
@@ -3514,7 +3557,7 @@ const Conversation = memo(
                                 onContinueTask={needsApprovals ? handleContinueTask : undefined}
                                 onRetryEntry={entry.error ? handleRetryEntry : undefined}
                                 retryDisabled={entry.error ? offline || replying : false}
-                                onPreview={setPreviewSrc}
+                                onPreview={handlePreview}
                               />
                               {isStoppedNote && (
                                 <li className="-mt-6 text-secondary text-text-muted">
@@ -3581,7 +3624,7 @@ const Conversation = memo(
                               onRetryEntry={entry.message.error ? handleRetryEntry : undefined}
                               retryDisabled={entry.message.error ? offline || replying : false}
                               onReplyMessage={replyToMessage}
-                              onPreview={setPreviewSrc}
+                              onPreview={handlePreview}
                             />
                             {isStoppedNote && (
                               <li className="-mt-6 text-secondary text-text-muted">
@@ -3625,7 +3668,7 @@ const Conversation = memo(
                                   ...(att.previewUrl ? { url: att.previewUrl } : {}),
                                   ...(att.filename ? { filename: att.filename } : {}),
                                 }))}
-                                onPreview={setPreviewSrc}
+                                onPreview={handlePreview}
                               />
                             )}
                             {o.text && (
@@ -4029,7 +4072,7 @@ const Conversation = memo(
                       onStop={handleStop}
                       onInstruct={handleComposerInstruct}
                       onError={setError}
-                      onPreview={setPreviewSrc}
+                      onPreview={handlePreview}
                       settle={settle}
                     />
                   </div>
@@ -4094,9 +4137,14 @@ const Conversation = memo(
           )}
 
           <ImagePreviewDialog
-            src={previewSrc}
-            alt={t('assistant.imageAlt')}
-            onClose={() => setPreviewSrc(undefined)}
+            src={preview?.src}
+            alt={preview?.alt ?? t('assistant.imageAlt')}
+            items={preview?.items}
+            index={preview?.index}
+            onIndexChange={(nextIdx) =>
+              setPreview((prev) => (prev ? { ...prev, index: nextIdx } : prev))
+            }
+            onClose={() => setPreview(undefined)}
           />
         </MarkdownMediaProvider>
       </RootTag>

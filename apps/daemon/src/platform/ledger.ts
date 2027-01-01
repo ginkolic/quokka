@@ -42,7 +42,7 @@ import { redact } from '../shared/redact.ts';
 import { UserError } from '../shared/errors.ts';
 
 /** Only ever increases. A ledger newer than this code refuses to open. */
-export const LEDGER_SCHEMA = 60;
+export const LEDGER_SCHEMA = 61;
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
 
@@ -1602,6 +1602,23 @@ const MIGRATIONS: Record<number, MigrationStep> = {
     // Optional structured read-only probe JSON (`{ toolName, plugin?, args }`) for zero-token
     // change detection before invoking an LLM check routine (ARCHITECTURE 5).
     addColumnIfMissing(db, 'routine', 'watch_probe', 'TEXT');
+  },
+  61: (db) => {
+    // Verified raster output images produced by the task (both Markdown-embedded and auto-collected),
+    // surfaced directly on `Task` for Conversation cards, assistant context, and chat channels.
+    addColumnIfMissing(db, 'task', 'output_images', 'TEXT');
+    db.exec(`
+      UPDATE task
+      SET output_images = (
+        SELECT tt.output_images
+        FROM task_turn tt
+        WHERE tt.task_id = task.id
+          AND tt.output_images IS NOT NULL
+        ORDER BY tt.num DESC
+        LIMIT 1
+      )
+      WHERE output_images IS NULL;
+    `);
   },
 };
 

@@ -2,10 +2,11 @@
 // marked.lexer, memoizes completed blocks while streaming, supports 17px conversation reading
 // mode, horizontal scrolling for tables/code, >12-line code folding, and long-press paragraph
 // quoting on phones.
-import { resolveMarkdownImageUrl } from '@quokka/client-core';
+import { parseMermaidDiagram, resolveMarkdownImageUrl } from '@quokka/client-core';
 import { t } from '@quokka/strings';
 import * as WebBrowser from 'expo-web-browser';
 import {
+  ArrowsClockwise,
   CaretDown,
   CaretUp,
   Check,
@@ -64,6 +65,7 @@ import {
   type MobileTheme,
 } from '../theme/index.tsx';
 import { useMobileMarkdownMedia } from './markdown-context.tsx';
+import { MobileMermaidBlock } from './mermaid.tsx';
 import { StreamingCaret, usePrefersReducedMotion } from './ui.tsx';
 
 const CODE_FOLD_LINES = 12;
@@ -232,6 +234,10 @@ function MarkdownCodeBlock({
   }, [code.text]);
 
   const lang = code.lang?.trim() ?? '';
+  const hasMermaidDiagram = useMemo(
+    () => !streaming && lang.toLowerCase() === 'mermaid' && parseMermaidDiagram(code.text) !== null,
+    [streaming, lang, code.text],
+  );
   const trimmed = code.text.endsWith('\n') ? code.text.slice(0, -1) : code.text;
   const lines = trimmed ? trimmed.split('\n') : [];
   const lineCount = lines.length;
@@ -244,6 +250,10 @@ function MarkdownCodeBlock({
     if (overflows && scrolledRight && deskPanRef) g.blocksExternalGesture(deskPanRef);
     return g;
   }, [overflows, scrolledRight, deskPanRef]);
+
+  if (hasMermaidDiagram) {
+    return <MobileMermaidBlock source={code.text} surface={surface} />;
+  }
 
   return (
     <View
@@ -654,6 +664,46 @@ function MarkdownList({
                 const childKey = `li-${depth}-${idx}-${ci}`;
                 if (child.type === 'text') {
                   const txt = child as Tokens.Text;
+                  const segments = txt.tokens ? splitParagraphSegments(txt.tokens) : [];
+                  if (segments.some((seg) => seg.kind === 'image')) {
+                    return (
+                      <View key={childKey} style={{ width: '100%', gap: theme.space['2'] }}>
+                        {segments.map((seg, si) => {
+                          if (seg.kind === 'image') {
+                            return (
+                              <MarkdownInlineImage
+                                key={`${childKey}-img-${si}`}
+                                token={seg.token}
+                                theme={theme}
+                                taskId={taskId}
+                                base={base}
+                                authToken={authToken}
+                                onPreviewImage={onPreviewImage}
+                              />
+                            );
+                          }
+                          const plain = inlineText(seg.tokens).trim();
+                          return (
+                            <Text
+                              key={`${childKey}-txt-${si}`}
+                              selectable
+                              onLongPress={
+                                onLongPressBlock && plain
+                                  ? () => onLongPressBlock(plain)
+                                  : undefined
+                              }
+                              style={[
+                                readingProseStyle(theme, reading, 'regular', compact),
+                                { color: theme.color['text.primary'] },
+                              ]}
+                            >
+                              {renderInline(seg.tokens, theme, `${childKey}-${si}`, surface)}
+                            </Text>
+                          );
+                        })}
+                      </View>
+                    );
+                  }
                   const plain = txt.tokens ? inlineText(txt.tokens) : txt.text;
                   return (
                     <Text
@@ -673,6 +723,46 @@ function MarkdownList({
                 }
                 if (child.type === 'paragraph') {
                   const p = child as Tokens.Paragraph;
+                  const segments = splitParagraphSegments(p.tokens);
+                  if (segments.some((seg) => seg.kind === 'image')) {
+                    return (
+                      <View key={childKey} style={{ width: '100%', gap: theme.space['2'] }}>
+                        {segments.map((seg, si) => {
+                          if (seg.kind === 'image') {
+                            return (
+                              <MarkdownInlineImage
+                                key={`${childKey}-img-${si}`}
+                                token={seg.token}
+                                theme={theme}
+                                taskId={taskId}
+                                base={base}
+                                authToken={authToken}
+                                onPreviewImage={onPreviewImage}
+                              />
+                            );
+                          }
+                          const plain = inlineText(seg.tokens).trim();
+                          return (
+                            <Text
+                              key={`${childKey}-txt-${si}`}
+                              selectable
+                              onLongPress={
+                                onLongPressBlock && plain
+                                  ? () => onLongPressBlock(plain)
+                                  : undefined
+                              }
+                              style={[
+                                readingProseStyle(theme, reading, 'regular', compact),
+                                { color: theme.color['text.primary'] },
+                              ]}
+                            >
+                              {renderInline(seg.tokens, theme, `${childKey}-${si}`, surface)}
+                            </Text>
+                          );
+                        })}
+                      </View>
+                    );
+                  }
                   const plain = inlineText(p.tokens).trim();
                   return (
                     <Text
@@ -802,6 +892,7 @@ function MarkdownInlineImage({
   onPreviewImage?: ((source: MobileImageSource) => void) | undefined;
 }) {
   const [failed, setFailed] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
   const [aspectRatio, setAspectRatio] = useState(16 / 10);
   const resolved = useMemo(
     () =>
@@ -813,23 +904,47 @@ function MarkdownInlineImage({
   );
   useEffect(() => {
     setFailed(false);
+    setRetrySeq(0);
   }, [resolved?.url]);
 
   if (!resolved) {
-    return token.text ? (
-      <Text
-        selectable
-        style={[textStyle(theme, 'body', 'regular'), { color: theme.color['text.secondary'] }]}
+    const trimmedAlt = token.text?.trim();
+    return (
+      <View
+        style={[
+          styles.imageFallback,
+          {
+            gap: theme.space['2'],
+            paddingHorizontal: theme.space['3'],
+            paddingVertical: theme.space['2'],
+            borderRadius: theme.radius.mark,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.color.line,
+            backgroundColor: theme.color['surface.sunken'],
+          },
+        ]}
       >
-        {token.text}
-      </Text>
-    ) : null;
+        <ImageBroken size={16} color={theme.color['text.muted']} />
+        <Text
+          style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
+        >
+          {trimmedAlt
+            ? t('assistant.imageUnavailableWithAlt', { alt: trimmedAlt })
+            : t('assistant.imageUnavailable')}
+        </Text>
+      </View>
+    );
   }
+
+  const displayUrl =
+    retrySeq > 0
+      ? `${resolved.url}${resolved.url.includes('?') ? '&' : '?'}qk_retry=${retrySeq}`
+      : resolved.url;
 
   // SECURITY: never attach Quokka's Bearer credential to external https:// hosts.
   const source: MobileImageSource = resolved.external
-    ? { uri: resolved.url }
-    : remoteAttachmentSource(resolved.url, authToken);
+    ? { uri: displayUrl }
+    : remoteAttachmentSource(displayUrl, authToken);
 
   if (failed) {
     return (
@@ -841,16 +956,46 @@ function MarkdownInlineImage({
             paddingHorizontal: theme.space['3'],
             paddingVertical: theme.space['2'],
             borderRadius: theme.radius.mark,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.color.line,
             backgroundColor: theme.color['surface.sunken'],
           },
         ]}
       >
         <ImageBroken size={16} color={theme.color['text.muted']} />
         <Text
-          style={[textStyle(theme, 'caption', 'regular'), { color: theme.color['text.muted'] }]}
+          style={[
+            textStyle(theme, 'caption', 'regular'),
+            { flexShrink: 1, color: theme.color['text.muted'] },
+          ]}
         >
           {token.text?.trim() || t('assistant.imageLoadFailed')}
         </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('assistant.imageRetry')}
+          onPress={() => {
+            setFailed(false);
+            setRetrySeq((n) => n + 1);
+          }}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: theme.space['1'],
+            paddingHorizontal: theme.space['2'],
+            paddingVertical: theme.space['1'],
+          }}
+        >
+          <ArrowsClockwise size={14} color={theme.color['text.secondary']} />
+          <Text
+            style={[
+              textStyle(theme, 'caption', 'medium'),
+              { color: theme.color['text.secondary'] },
+            ]}
+          >
+            {t('assistant.imageRetry')}
+          </Text>
+        </Pressable>
       </View>
     );
   }

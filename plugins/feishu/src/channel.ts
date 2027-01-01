@@ -496,6 +496,32 @@ export class FeishuChannel implements Channel {
     }
   }
 
+  private async sendOutboundTaskImages(
+    connection: FeishuConnection,
+    openId: string,
+    taskImages: readonly { taskId: string; path: string }[],
+    replyTo?: ReplyTarget,
+  ): Promise<void> {
+    if (taskImages.length === 0 || !this.ctx.conversation.readTaskImage || !connection.sendImage) {
+      return;
+    }
+    const seen = new Set<string>();
+    for (const item of taskImages.slice(0, 8)) {
+      const key = `${item.taskId}\0${item.path}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const loaded = this.ctx.conversation.readTaskImage(item.taskId, item.path);
+      if (!loaded) continue;
+      let sentId: string | undefined;
+      try {
+        sentId = await connection.sendImage(openId, loaded.bytes, loaded.mimeType);
+      } catch (err) {
+        this.ctx.warn(t('feishu.sendFailed', { detail: this.ctx.redact((err as Error).message) }));
+      }
+      if (sentId && replyTo) this.rememberReplyTarget(sentId, replyTo);
+    }
+  }
+
   /** A routine's result, in full: whoever reads it here may be away from the app for a while. */
   private async sendReport(
     connection: FeishuConnection,
@@ -522,6 +548,7 @@ export class FeishuChannel implements Channel {
       extracted.attachmentIds.map((id) => ({ id })),
       replyTo,
     );
+    await this.sendOutboundTaskImages(connection, openId, extracted.taskImages, replyTo);
   }
 
   private async flushPendingTurns(): Promise<void> {
@@ -580,6 +607,11 @@ export class FeishuChannel implements Channel {
     }
     if (attachments.length > 0) {
       await this.sendOutboundAttachments(connection, bound.id, attachments, {
+        messageId: anchor.id,
+      });
+    }
+    if (extracted.taskImages.length > 0) {
+      await this.sendOutboundTaskImages(connection, bound.id, extracted.taskImages, {
         messageId: anchor.id,
       });
     }
@@ -761,13 +793,34 @@ export class FeishuChannel implements Channel {
             replyTo: { messageId: message.id },
           });
         }
-        if (extracted.attachmentIds.length > 0) {
-          await this.sendOutboundAttachments(
-            connection,
-            bound.id,
-            extracted.attachmentIds.map((id) => ({ id })),
-            { messageId: message.id },
-          );
+        const noticeAttIds = new Set<string>();
+        const noticeAttachments: Pick<ChatAttachment, 'id'>[] = [];
+        for (const att of message.attachments ?? []) {
+          if (noticeAttIds.has(att.id)) continue;
+          noticeAttIds.add(att.id);
+          noticeAttachments.push(att);
+        }
+        for (const id of extracted.attachmentIds) {
+          if (noticeAttIds.has(id)) continue;
+          noticeAttIds.add(id);
+          noticeAttachments.push({ id });
+        }
+        if (noticeAttachments.length > 0) {
+          await this.sendOutboundAttachments(connection, bound.id, noticeAttachments, {
+            messageId: message.id,
+          });
+        }
+        const taskImages = [...extracted.taskImages];
+        if (message.taskIds?.length === 1 && this.ctx.conversation.listTaskOutputImages) {
+          const tid = message.taskIds[0]!;
+          for (const img of this.ctx.conversation.listTaskOutputImages(tid)) {
+            taskImages.push({ taskId: tid, path: img.path });
+          }
+        }
+        if (taskImages.length > 0) {
+          await this.sendOutboundTaskImages(connection, bound.id, taskImages, {
+            messageId: message.id,
+          });
         }
         return;
       }

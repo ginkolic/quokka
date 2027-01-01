@@ -11,17 +11,19 @@ import {
   isPendingNextTask,
   pendingHandover,
   taskConversationConclusion,
+  taskImageUrl,
   taskRounds,
 } from '@quokka/client-core';
 import type { DynamicNextAction, Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { ArrowBendUpRight, CaretRight } from '@phosphor-icons/react';
-import { memo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { taskPath } from '../lib/router.ts';
 import { useShell } from '../lib/shell-context.ts';
+import { useMarkdownMedia } from './markdown-context.tsx';
 import { TaskLineup } from './task-lineup.tsx';
 import { StatusMark } from './task-parts.tsx';
-import { Alert, Button, cardClass, MetaLine } from './ui.tsx';
+import { Alert, AttachmentGallery, Button, cardClass, MetaLine } from './ui.tsx';
 
 export interface TaskResultCardProps {
   task: Task;
@@ -39,8 +41,22 @@ export const TaskResultCard = memo(function TaskResultCard({
   onContinueTask,
 }: TaskResultCardProps) {
   const { openTaskPanel } = useShell();
+  const { onPreviewImage } = useMarkdownMedia();
   const [busyKey, setBusyKey] = useState<string | undefined>();
   const [actionError, setActionError] = useState<string | undefined>();
+  const outputAttachments = useMemo(
+    () =>
+      (task.outputImages ?? []).map((img) => ({
+        id: img.path,
+        kind: 'image' as const,
+        url: taskImageUrl(task.id, img.path),
+        filename: img.path.split('/').pop() || img.path,
+        bytes: img.bytes,
+        width: img.width,
+        height: img.height,
+      })),
+    [task.id, task.outputImages],
+  );
   const pendingNext = isPendingNextTask(task);
   const closure = pendingNext ? task.closure : undefined;
   // The result cannot be read here, so handing the task over happens on its page (DESIGN 4).
@@ -220,6 +236,19 @@ export const TaskResultCard = memo(function TaskResultCard({
               ? t('task.result.earlierRound', { round: turnCount, text: cardConclusion })
               : cardConclusion}
           </p>
+        </div>
+      )}
+
+      {outputAttachments.length > 0 && onPreviewImage && (
+        <div className="relative z-10 px-4 pb-3">
+          <AttachmentGallery
+            align="start"
+            ariaLabel={t('task.outputImages')}
+            attachments={outputAttachments}
+            onPreview={(src, items, index) =>
+              onPreviewImage(src, undefined, items ? { items, index: index ?? 0 } : undefined)
+            }
+          />
         </div>
       )}
 

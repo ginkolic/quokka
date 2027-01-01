@@ -521,6 +521,7 @@ export type ParagraphSegment =
 /**
  * Split a paragraph's inline tokens into interleaved text runs and standalone image blocks so
  * React Native can lay out native `<Image>` views cleanly without nesting block views inside `<Text>`.
+ * Also unwraps images nested inside links (`[![alt](img)](href)`), emphasis, or `text` sub-tokens.
  */
 export function splitParagraphSegments(tokens: Token[] | undefined): ParagraphSegment[] {
   if (!tokens || tokens.length === 0) return [];
@@ -535,14 +536,45 @@ export function splitParagraphSegments(tokens: Token[] | undefined): ParagraphSe
     if (hasContent) out.push({ kind: 'inline', tokens: buf });
     buf = [];
   };
-  for (const tok of tokens) {
-    if (tok.type === 'image') {
-      flush();
-      out.push({ kind: 'image', token: tok as Tokens.Image });
-    } else {
+  const containsImage = (list: Token[] | undefined): boolean => {
+    if (!list || list.length === 0) return false;
+    for (const child of list) {
+      if (child.type === 'image') return true;
+      if (
+        (child.type === 'link' ||
+          child.type === 'strong' ||
+          child.type === 'em' ||
+          child.type === 'del' ||
+          child.type === 'text') &&
+        containsImage((child as { tokens?: Token[] }).tokens)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const walk = (list: Token[]) => {
+    for (const tok of list) {
+      if (tok.type === 'image') {
+        flush();
+        out.push({ kind: 'image', token: tok as Tokens.Image });
+        continue;
+      }
+      if (
+        (tok.type === 'link' ||
+          tok.type === 'strong' ||
+          tok.type === 'em' ||
+          tok.type === 'del' ||
+          tok.type === 'text') &&
+        containsImage((tok as { tokens?: Token[] }).tokens)
+      ) {
+        walk((tok as { tokens: Token[] }).tokens);
+        continue;
+      }
       buf.push(tok);
     }
-  }
+  };
+  walk(tokens);
   flush();
   return out;
 }

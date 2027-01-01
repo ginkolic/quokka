@@ -135,6 +135,7 @@ import {
   useScrollAway,
   useSettle,
   WorkingRing,
+  type ImagePreviewItem,
   type SettleGuard,
 } from '../components/ui.tsx';
 import {
@@ -1242,7 +1243,19 @@ export function TaskPage({
   const isPhone = useIsPhone();
   const now = useNow(15_000);
   const [turnsRefreshKey, setTurnsRefreshKey] = useState(0);
-  const [previewSrc, setPreviewSrc] = useState<string | undefined>();
+  const [preview, setPreview] = useState<
+    { src: string; alt?: string; items?: readonly ImagePreviewItem[]; index?: number } | undefined
+  >();
+  const handlePreview = useCallback(
+    (src: string, items?: readonly ImagePreviewItem[], index?: number) => {
+      setPreview({
+        src,
+        ...(items ? { items } : {}),
+        ...(index !== undefined ? { index } : {}),
+      });
+    },
+    [],
+  );
   const [optimisticQueued, setOptimisticQueued] = useState<
     { id: string; text: string; attachments?: ChatAttachment[] }[]
   >([]);
@@ -1281,7 +1294,16 @@ export function TaskPage({
     const paths = changed.length > 0 ? changed : outputFiles.map((file) => file.path);
     return {
       taskId: id,
-      onPreviewImage: setPreviewSrc,
+      onPreviewImage: (
+        src: string,
+        alt?: string,
+        gallery?: { items: readonly ImagePreviewItem[]; index: number },
+      ) =>
+        setPreview({
+          src,
+          ...(alt ? { alt } : {}),
+          ...(gallery ? { items: gallery.items, index: gallery.index } : {}),
+        }),
       fileForLink: (href: string) => workspaceFileForLink(href, paths),
       onOpenFile: (path: string) => setWorkbench({ tab, index: Math.max(0, paths.indexOf(path)) }),
     };
@@ -1991,7 +2013,7 @@ export function TaskPage({
                             turn={group.turns[0].turn}
                             isFirst
                             embedded={embedded}
-                            onPreviewImage={setPreviewSrc}
+                            onPreviewImage={(src) => handlePreview(src)}
                           />
                         )}
                         <AssignmentSection
@@ -2040,7 +2062,7 @@ export function TaskPage({
                                       turn={turn}
                                       isFirst={isFirst}
                                       embedded={embedded}
-                                      onPreviewImage={setPreviewSrc}
+                                      onPreviewImage={(src) => handlePreview(src)}
                                     />
                                   )}
 
@@ -2096,7 +2118,7 @@ export function TaskPage({
                                         width: img.width,
                                         height: img.height,
                                       }))}
-                                      onPreview={setPreviewSrc}
+                                      onPreview={handlePreview}
                                     />
                                   )}
 
@@ -2162,7 +2184,7 @@ export function TaskPage({
                               width: att.width,
                               height: att.height,
                             }))}
-                            onPreview={setPreviewSrc}
+                            onPreview={handlePreview}
                           />
                         )}
                         {item.text.trim() && (
@@ -2235,7 +2257,7 @@ export function TaskPage({
                               width: att.width,
                               height: att.height,
                             }))}
-                            onPreview={setPreviewSrc}
+                            onPreview={handlePreview}
                           />
                         )}
                         {item.text.trim() && (
@@ -2417,9 +2439,14 @@ export function TaskPage({
         </Dialog.Root>
 
         <ImagePreviewDialog
-          src={previewSrc}
-          alt={t('assistant.imageAlt')}
-          onClose={() => setPreviewSrc(undefined)}
+          src={preview?.src}
+          alt={preview?.alt ?? t('assistant.imageAlt')}
+          items={preview?.items}
+          index={preview?.index}
+          onIndexChange={(nextIdx) =>
+            setPreview((prev) => (prev ? { ...prev, index: nextIdx } : prev))
+          }
+          onClose={() => setPreview(undefined)}
         />
       </div>
     </MarkdownMediaProvider>

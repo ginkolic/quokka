@@ -225,6 +225,29 @@ test('splitParagraphSegments separates inline text runs from standalone image to
   assert.deepEqual(imgs, ['https://example.com/a.png', 'charts/b.png']);
 });
 
+test('splitParagraphSegments unwraps images inside links, emphasis, and list items', () => {
+  const [linked] = lexMarkdown(
+    '[![链接图](https://example.com/linked.png)](https://example.com)',
+  ) as [Tokens.Paragraph];
+  const linkedSegs = splitParagraphSegments(linked.tokens);
+  assert.equal(linkedSegs.length, 1);
+  assert.equal(linkedSegs[0]!.kind, 'image');
+  assert.equal(
+    (linkedSegs[0] as { kind: 'image'; token: Tokens.Image }).token.href,
+    'https://example.com/linked.png',
+  );
+
+  const [list] = lexMarkdown('- 第一项\n  ![列表图](https://example.com/in-list.png)') as [
+    Tokens.List,
+  ];
+  const itemChild = list.items[0]!.tokens[0] as Tokens.Text;
+  const listSegs = splitParagraphSegments(itemChild.tokens);
+  assert.equal(
+    listSegs.some((s) => s.kind === 'image' && s.token.href === 'https://example.com/in-list.png'),
+    true,
+  );
+});
+
 test('computeTableColumnWidths fits 3-column mobile summary tables cleanly while overflowing 4-column tables', () => {
   const [threeCol] = lexMarkdown(
     [
