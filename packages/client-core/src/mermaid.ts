@@ -228,38 +228,156 @@ interface ParsedConnector {
   label?: string;
 }
 
-const EDGE_RE =
-  /(<)?(-->|---|-\.->|-\.-|==>|===|--\s+([^-\n>]+?)\s+-->|--\s+([^-\n>]+?)\s+---|-\.\s+([^.\n>]+?)\s+\.->|==\s+([^=\n>]+?)\s+==>)(?:\|([^|\n]+)\|)?/g;
+function isInlineSpace(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t';
+}
 
-function parseConnector(match: RegExpExecArray): ParsedConnector {
-  const arrowStart = Boolean(match[1]);
-  const core = match[2] ?? '-->';
-  const inlineLabel = match[3] ?? match[4] ?? match[5] ?? match[6] ?? match[7];
-  const style: EdgeLineStyle = core.startsWith('-.')
-    ? 'dashed'
-    : core.startsWith('==')
-      ? 'thick'
-      : 'solid';
-  const arrowEnd = core.endsWith('>');
-  const cleanedLabel = inlineLabel ? unquote(inlineLabel).trim() : undefined;
+function scanInlineLabeledConnector(
+  line: string,
+  pos: number,
+  prefix: string,
+  forbiddenChar: string,
+  closings: readonly { token: string; arrowEnd: boolean }[],
+): { end: number; arrowEnd: boolean; label: string } | null {
+  if (!line.startsWith(prefix, pos)) return null;
+  let j = pos + prefix.length;
+  if (!isInlineSpace(line[j])) return null;
+  while (j < line.length && isInlineSpace(line[j])) j += 1;
+  const labelStart = j;
+  while (j < line.length) {
+    const ch = line[j];
+    if (ch === '\n' || ch === '>' || ch === forbiddenChar) return null;
+    if (isInlineSpace(ch) && j > labelStart) {
+      let k = j;
+      while (k < line.length && isInlineSpace(line[k])) k += 1;
+      for (const closing of closings) {
+        if (line.startsWith(closing.token, k)) {
+          return {
+            end: k + closing.token.length,
+            arrowEnd: closing.arrowEnd,
+            label: line.slice(labelStart, j),
+          };
+        }
+      }
+      j = k;
+      continue;
+    }
+    j += 1;
+  }
+  return null;
+}
+
+function scanConnectorAt(
+  line: string,
+  start: number,
+): { end: number; connector: ParsedConnector } | null {
+  let pos = start;
+  let arrowStart = false;
+  if (line[pos] === '<') {
+    arrowStart = true;
+    pos += 1;
+  }
+
+  let style: EdgeLineStyle;
+  let arrowEnd = false;
+  let inlineLabel: string | undefined;
+
+  if (line.startsWith('-->', pos)) {
+    style = 'solid';
+    arrowEnd = true;
+    pos += 3;
+  } else if (line.startsWith('---', pos)) {
+    style = 'solid';
+    arrowEnd = false;
+    pos += 3;
+  } else if (line.startsWith('-.->', pos)) {
+    style = 'dashed';
+    arrowEnd = true;
+    pos += 4;
+  } else if (line.startsWith('-.-', pos)) {
+    style = 'dashed';
+    arrowEnd = false;
+    pos += 3;
+  } else if (line.startsWith('==>', pos)) {
+    style = 'thick';
+    arrowEnd = true;
+    pos += 3;
+  } else if (line.startsWith('===', pos)) {
+    style = 'thick';
+    arrowEnd = false;
+    pos += 3;
+  } else {
+    const solid = scanInlineLabeledConnector(line, pos, '--', '-', [
+      { token: '-->', arrowEnd: true },
+      { token: '---', arrowEnd: false },
+    ]);
+    if (solid) {
+      style = 'solid';
+      arrowEnd = solid.arrowEnd;
+      inlineLabel = solid.label;
+      pos = solid.end;
+    } else {
+      const dashed = scanInlineLabeledConnector(line, pos, '-.', '.', [
+        { token: '.->', arrowEnd: true },
+      ]);
+      if (dashed) {
+        style = 'dashed';
+        arrowEnd = dashed.arrowEnd;
+        inlineLabel = dashed.label;
+        pos = dashed.end;
+      } else {
+        const thick = scanInlineLabeledConnector(line, pos, '==', '=', [
+          { token: '==>', arrowEnd: true },
+        ]);
+        if (!thick) return null;
+        style = 'thick';
+        arrowEnd = thick.arrowEnd;
+        inlineLabel = thick.label;
+        pos = thick.end;
+      }
+    }
+  }
+
+  let pipeLabel: string | undefined;
+  if (line[pos] === '|') {
+    const endPipe = line.indexOf('|', pos + 1);
+    if (endPipe > pos + 1 && !line.slice(pos + 1, endPipe).includes('\n')) {
+      pipeLabel = line.slice(pos + 1, endPipe);
+      pos = endPipe + 1;
+    }
+  }
+
+  const rawLabel = inlineLabel ?? pipeLabel;
+  const cleanedLabel = rawLabel ? unquote(rawLabel).trim() : undefined;
   return {
-    style,
-    arrowStart,
-    arrowEnd,
-    ...(cleanedLabel ? { label: cleanedLabel } : {}),
+    end: pos,
+    connector: {
+      style,
+      arrowStart,
+      arrowEnd,
+      ...(cleanedLabel ? { label: cleanedLabel } : {}),
+    },
   };
 }
 
 function splitChainedStatement(line: string): { parts: string[]; connectors: ParsedConnector[] } {
   const parts: string[] = [];
   const connectors: ParsedConnector[] = [];
-  EDGE_RE.lastIndex = 0;
   let lastIdx = 0;
-  let m: RegExpExecArray | null;
-  while ((m = EDGE_RE.exec(line)) !== null) {
-    parts.push(line.slice(lastIdx, m.index).trim());
-    connectors.push(parseConnector(m));
-    lastIdx = m.index + m[0].length;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '<' || ch === '-' || ch === '=') {
+      const hit = scanConnectorAt(line, i);
+      if (hit) {
+        parts.push(line.slice(lastIdx, i).trim());
+        connectors.push(hit.connector);
+        lastIdx = hit.end;
+        i = hit.end;
+        continue;
+      }
+    }
+    i += 1;
   }
   parts.push(line.slice(lastIdx).trim());
   return { parts, connectors };

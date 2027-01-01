@@ -84,6 +84,63 @@ stateDiagram-v2
   assert.equal(diagram.edges[1]!.label, 'start');
 });
 
+test('parseMermaidDiagram parses bidirectional, undirected, and inline-labeled connectors', () => {
+  const src = `
+flowchart LR
+  A <--> B
+  B --- C
+  C -- send request --> D
+  D -. async job .-> E
+  E == fast path ==> F
+  F -.- G
+  G === H
+`;
+  const diagram = parseMermaidDiagram(src);
+  assert.ok(diagram);
+  assert.equal(diagram.kind, 'flowchart');
+  assert.equal(diagram.edges.length, 7);
+  assert.deepEqual(
+    diagram.edges.map((e) => ({
+      from: e.from,
+      to: e.to,
+      style: e.style,
+      arrowStart: e.arrowStart,
+      arrowEnd: e.arrowEnd,
+      label: e.label,
+    })),
+    [
+      { from: 'A', to: 'B', style: 'solid', arrowStart: true, arrowEnd: true, label: undefined },
+      { from: 'B', to: 'C', style: 'solid', arrowStart: false, arrowEnd: false, label: undefined },
+      {
+        from: 'C',
+        to: 'D',
+        style: 'solid',
+        arrowStart: false,
+        arrowEnd: true,
+        label: 'send request',
+      },
+      {
+        from: 'D',
+        to: 'E',
+        style: 'dashed',
+        arrowStart: false,
+        arrowEnd: true,
+        label: 'async job',
+      },
+      {
+        from: 'E',
+        to: 'F',
+        style: 'thick',
+        arrowStart: false,
+        arrowEnd: true,
+        label: 'fast path',
+      },
+      { from: 'F', to: 'G', style: 'dashed', arrowStart: false, arrowEnd: false, label: undefined },
+      { from: 'G', to: 'H', style: 'thick', arrowStart: false, arrowEnd: false, label: undefined },
+    ],
+  );
+});
+
 test('parseMermaidDiagram returns null for unsupported or oversized diagrams', () => {
   assert.equal(parseMermaidDiagram(''), null);
   assert.equal(parseMermaidDiagram('gantt\n  title Schedule'), null);
