@@ -291,10 +291,55 @@ function findClosingTagEnd(lower: string, tagName: string, from: number): number
   return -1;
 }
 
+const MAX_EXTRACTED_IMAGES = 5;
+const SKIP_IMAGE_URL_RE =
+  /(?:favicon|sprite|pixel|spacer|tracking|analytics|beacon|avatar|emoji|icon|logo-small|\.(?:svg|ico)(?:$|[?#]))/i;
+
+function readHtmlAttr(tag: string, attr: string): string | undefined {
+  const re = new RegExp(`\\b${attr}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + '`]+))', 'i');
+  const m = re.exec(tag);
+  return m ? decodeEntities((m[1] ?? m[2] ?? m[3] ?? '').trim()) : undefined;
+}
+
+function parseSmallPx(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const n = Number.parseInt(raw.replace(/px$/i, '').trim(), 10);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+function resolvePageImage(
+  tag: string,
+  baseUrl: string | undefined,
+): { url: string; alt: string } | undefined {
+  const rawSrc = readHtmlAttr(tag, 'src') || readHtmlAttr(tag, 'data-src');
+  if (!rawSrc || rawSrc.startsWith('data:') || rawSrc.startsWith('blob:')) return undefined;
+  const w = parseSmallPx(readHtmlAttr(tag, 'width'));
+  const h = parseSmallPx(readHtmlAttr(tag, 'height'));
+  if ((w !== undefined && w < 48) || (h !== undefined && h < 48)) return undefined;
+  let parsed: URL;
+  try {
+    parsed = baseUrl ? new URL(rawSrc, baseUrl) : new URL(rawSrc);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' || !parsed.hostname) return undefined;
+  const href = parsed.href;
+  if (href.length > 500 || SKIP_IMAGE_URL_RE.test(parsed.pathname)) return undefined;
+  const rawAlt = (readHtmlAttr(tag, 'alt') ?? '').replace(/[\r\n]+/g, ' ').trim();
+  const alt = rawAlt.replace(/[[\]]/g, '').slice(0, 120);
+  return { url: href, alt };
+}
+
 /** Linear-time plain-text extraction from HTML (avoids regex backtracking and multi-pass pitfalls). */
 function stripHtmlTagsLinear(
   raw: string,
-  options: { stripChrome?: boolean; structure?: boolean },
+  options: {
+    stripChrome?: boolean;
+    structure?: boolean;
+    baseUrl?: string;
+    images?: { url: string; alt?: string }[];
+    seenImages?: Set<string>;
+  },
 ): string {
   const lower = raw.toLowerCase();
   const out: string[] = [];
@@ -357,7 +402,23 @@ function stripHtmlTagsLinear(
         continue;
       }
 
-      if (tagName === 'br' || tagName === 'hr') out.push('\n');
+      if (
+        tagName === 'img' &&
+        options.images &&
+        options.seenImages &&
+        options.images.length < MAX_EXTRACTED_IMAGES
+      ) {
+        const tagSlice = raw.slice(lt, gt + 1);
+        const resolved = resolvePageImage(tagSlice, options.baseUrl);
+        if (resolved && !options.seenImages.has(resolved.url)) {
+          options.seenImages.add(resolved.url);
+          options.images.push({
+            url: resolved.url,
+            ...(resolved.alt ? { alt: resolved.alt } : {}),
+          });
+          out.push(`\n![${resolved.alt}](${resolved.url})\n`);
+        }
+      } else if (tagName === 'br' || tagName === 'hr') out.push('\n');
       else if (tagName === 'li') out.push('\n- ');
       else if (tagName === 'td' || tagName === 'th') out.push(' | ');
     }
@@ -368,8 +429,11 @@ function stripHtmlTagsLinear(
   return out.join('');
 }
 
-/** Extract a readable title and plain text from HTML. */
-export function htmlToText(html: string): { title?: string; text: string } {
+/** Extract a readable title, plain text, and key HTTPS content images from HTML. */
+export function htmlToText(
+  html: string,
+  options: { baseUrl?: string } = {},
+): { title?: string; text: string; images?: { url: string; alt?: string }[] } {
   const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
   const title = titleMatch
     ? decodeEntities(stripHtmlTagsLinear(titleMatch[1]!, {})).replace(/\s+/g, ' ').trim()
@@ -382,8 +446,18 @@ export function htmlToText(html: string): { title?: string; text: string } {
     /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(body);
   if (mainMatch) body = mainMatch[1]!;
 
-  const extractBody = (raw: string, stripChrome: boolean): string =>
-    decodeEntities(stripHtmlTagsLinear(raw, { stripChrome, structure: true }))
+  const extractBody = (raw: string, stripChrome: boolean) => {
+    const images: { url: string; alt?: string }[] = [];
+    const seenImages = new Set<string>();
+    const text = decodeEntities(
+      stripHtmlTagsLinear(raw, {
+        stripChrome,
+        structure: true,
+        ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
+        images,
+        seenImages,
+      }),
+    )
       .replace(/\r\n?/g, '\n')
       .split('\n')
       .map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim())
@@ -391,10 +465,17 @@ export function htmlToText(html: string): { title?: string; text: string } {
       .join('\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
+    return { text, images };
+  };
 
-  const text = extractBody(body, true) || extractBody(body, false);
+  const first = extractBody(body, true);
+  const chosen = first.text ? first : extractBody(body, false);
 
-  return { ...(title ? { title } : {}), text };
+  return {
+    ...(title ? { title } : {}),
+    text: chosen.text,
+    ...(chosen.images.length > 0 ? { images: chosen.images } : {}),
+  };
 }
 
 export interface FetchedPage {
@@ -403,6 +484,8 @@ export interface FetchedPage {
   contentType: string;
   content: string;
   truncated: boolean;
+  /** Up to 5 HTTPS content images extracted from the page body, when present. */
+  images?: { url: string; alt?: string }[];
   /** True when an HTML response had no meaningful readable body (typically a JS-rendered SPA shell). */
   emptyShell?: boolean;
   /** Actionable recovery hint for the assistant when the page could not yield static text. */
@@ -488,7 +571,9 @@ export async function fetchPage(
 
   const { text: raw, truncatedBytes } = await readLimitedText(response);
   const isHtml = contentType === 'text/html' || contentType === 'application/xhtml+xml';
-  const extracted = isHtml ? htmlToText(raw) : { text: raw.trim() };
+  const extracted = isHtml
+    ? htmlToText(raw, { baseUrl: current.toString() })
+    : { text: raw.trim(), title: undefined, images: undefined };
   const cut = extracted.text.length > maxChars;
   const content = cut ? extracted.text.slice(0, maxChars) : extracted.text;
   const emptyShell = isHtml && isLikelyEmptyHtmlShell(raw, content);
@@ -499,6 +584,7 @@ export async function fetchPage(
     contentType,
     content,
     truncated: cut || truncatedBytes,
+    ...(extracted.images && extracted.images.length > 0 ? { images: extracted.images } : {}),
     ...(emptyShell
       ? {
           emptyShell: true,

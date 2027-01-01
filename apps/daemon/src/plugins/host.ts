@@ -92,6 +92,13 @@ export interface PluginHostOptions {
   ) => Promise<ChatMessage>;
   /** Read a stored conversation attachment by id, for outbound channel delivery. */
   readAttachment?: (id: string) => { meta: ChatAttachment; bytes: Uint8Array } | undefined;
+  /** Read a verified raster image from a task's workspace, for outbound channel delivery. */
+  readTaskImage?: (
+    taskId: string,
+    relPath: string,
+  ) => { bytes: Uint8Array; mimeType: string; filename?: string } | undefined;
+  /** List verified raster output images produced by a task, when its workspace is intact. */
+  listTaskOutputImages?: (taskId: string) => { path: string; mimeType: string }[];
   /** The https origins the user's devices reach Quokka by, for links into the app. */
   appOrigins: () => string[];
   /** Called after an event source reconciles its Needs you items. */
@@ -621,6 +628,18 @@ export class PluginHost {
         ...(this.options.readAttachment
           ? {
               readAttachment: (attachmentId: string) => this.options.readAttachment?.(attachmentId),
+            }
+          : {}),
+        ...(this.options.readTaskImage
+          ? {
+              readTaskImage: (taskId: string, relPath: string) =>
+                this.options.readTaskImage?.(taskId, relPath),
+            }
+          : {}),
+        ...(this.options.listTaskOutputImages
+          ? {
+              listTaskOutputImages: (taskId: string) =>
+                this.options.listTaskOutputImages?.(taskId) ?? [],
             }
           : {}),
         subscribe: (listener) => {

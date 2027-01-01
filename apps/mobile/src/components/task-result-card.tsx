@@ -11,16 +11,20 @@ import {
   pendingHandover,
   relativeTime,
   taskConversationConclusion,
+  taskImageUrl,
   taskRounds,
 } from '@quokka/client-core';
 import type { Task } from '@quokka/protocol';
 import { t } from '@quokka/strings';
 import { useRouter } from 'expo-router';
 import { ArrowBendUpRight, CaretRight } from 'phosphor-react-native';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { remoteAttachmentSource } from '../lib/images.ts';
 import { useQuokka } from '../state/quokka.tsx';
 import { textStyle, useTheme } from '../theme/index.tsx';
+import { MobileAttachmentGallery } from './composer-attachments.tsx';
+import { useMobileMarkdownMedia } from './markdown-context.tsx';
 import { TaskLineup } from './task-lineup.tsx';
 import { Alert, Button, Card, MetaLine, StatusMark } from './ui.tsx';
 
@@ -39,9 +43,18 @@ export function MobileTaskResultCard({
 }: MobileTaskResultCardProps) {
   const theme = useTheme();
   const router = useRouter();
-  const { client } = useQuokka();
+  const { client, session } = useQuokka();
+  const { onPreviewImage } = useMobileMarkdownMedia();
   const [busyKey, setBusyKey] = useState<string | undefined>();
   const [actionError, setActionError] = useState<string | undefined>();
+  const outputImageSources = useMemo(() => {
+    const imgs = task.outputImages ?? [];
+    if (imgs.length === 0) return [];
+    const base = client?.base ?? '/api';
+    return imgs.map((img) =>
+      remoteAttachmentSource(taskImageUrl(task.id, img.path, base), session?.token),
+    );
+  }, [task.id, task.outputImages, client?.base, session?.token]);
   const pendingNext = isPendingNextTask(task);
   const closure = pendingNext ? task.closure : undefined;
   // The result cannot be read here, so handing the task over happens on its page (DESIGN 4).
@@ -250,6 +263,16 @@ export function MobileTaskResultCard({
           </View>
         )}
       </Pressable>
+
+      {outputImageSources.length > 0 && onPreviewImage && (
+        <View style={{ paddingHorizontal: theme.space['4'], paddingBottom: theme.space['3'] }}>
+          <MobileAttachmentGallery
+            align="start"
+            sources={outputImageSources}
+            onPreview={onPreviewImage}
+          />
+        </View>
+      )}
 
       {actionError && (
         <View style={{ paddingHorizontal: theme.space['4'], paddingBottom: theme.space['2'] }}>

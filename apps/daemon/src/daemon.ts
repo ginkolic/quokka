@@ -20,7 +20,7 @@ import { TaskRunner, type RunnerOptions } from './tasks/runner.ts';
 import { createClosureJudge } from './tasks/closure-suggester.ts';
 import { TaskWatchReconciler } from './tasks/watch-reconciler.ts';
 import { TaskWatchdog, type WatchdogOptions } from './tasks/watchdog.ts';
-import { originRepoName } from './tasks/workspace.ts';
+import { originRepoName, readWorkspaceImage } from './tasks/workspace.ts';
 import { NeedsYouActions } from './needs-you/actions.ts';
 import type { FeishuOptions } from '@quokka/plugin-feishu';
 import type { RunGh } from '@quokka/plugin-github';
@@ -430,6 +430,26 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           bytes: new Uint8Array(found.bytes.buffer, found.bytes.byteOffset, found.bytes.byteLength),
         };
       },
+      readTaskImage: (taskId, relPath) => {
+        const found = opened.tasks.get(taskId);
+        if (!found?.workspace || found.workspaceState === 'cleaned' || !existsSync(found.workspace))
+          return undefined;
+        try {
+          const img = readWorkspaceImage(found.workspace, relPath);
+          return {
+            bytes: new Uint8Array(img.bytes.buffer, img.bytes.byteOffset, img.bytes.byteLength),
+            mimeType: img.mimeType,
+            filename: img.filename,
+          };
+        } catch {
+          return undefined;
+        }
+      },
+      listTaskOutputImages: (taskId) => {
+        const found = opened.tasks.get(taskId);
+        if (!found?.outputImages || found.workspaceState === 'cleaned') return [];
+        return found.outputImages.map(({ path, mimeType }) => ({ path, mimeType }));
+      },
       appOrigins: () => devices.remoteOrigins(),
       ...(options.runProgram ? { run: options.runProgram } : {}),
     });
@@ -542,6 +562,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ledger,
       gate,
       plugins,
+      attachments,
     });
     registerBuiltinDeferredHandlers(deferredCalls, { ledger, actions });
     const inboxWorker = new InboxWorker({

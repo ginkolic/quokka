@@ -60,6 +60,8 @@ import {
   readWorkspaceFile,
   readWorkspaceImage,
   reposDiff,
+  rewriteWorkspaceMarkdownImagesToTaskUrls,
+  taskOutputImageUrl,
   workspaceDiff,
   type TaskAttachmentInput,
 } from '../tasks/workspace.ts';
@@ -122,7 +124,11 @@ export interface ToolDeps {
   /** Read-only snapshot of active task watchdog alerts. */
   watchdogAlerts?: () => WatchdogAlert[];
   /** Say in the conversation what came of an approved, denied or failed action. */
-  notice: (text: string, taskIds?: string[], options?: { internal?: boolean }) => void;
+  notice: (
+    text: string,
+    taskIds?: string[],
+    options?: { internal?: boolean; attachmentIds?: string[] },
+  ) => void;
   /** Send revision feedback for a voided task proposal back to the assistant so it re-proposes. */
   reviseProposal?: (approvalId: string, feedback: string) => Promise<void>;
   /** Cancels cards still waiting when the daemon stops. */
@@ -568,6 +574,7 @@ interface Done {
   /** For the model now, or for the notice later. */
   said: string;
   taskIds?: string[];
+  attachmentIds?: string[];
   activity?: ToolActivityMeta;
   /** Updated goal/summary when the user edited a task proposal inline before pressing 开始. */
   proposalUpdate?: { goal: string; summary: string };
@@ -728,10 +735,22 @@ async function gated(
               ...(fallbackTarget ? { target: fallbackTarget } : {}),
             }
           : undefined;
-      return text(STARTS_WORK.has(op.tool) ? `${result.said}\n${RESULT_CARD_NOTE}` : result.said, {
-        ...(result.taskIds ? { taskIds: result.taskIds } : {}),
-        ...(meta ? { activity: meta } : {}),
-      });
+      const syncedImages =
+        result.attachmentIds && result.attachmentIds.length > 0
+          ? `\nImages attached: ${result.attachmentIds.map((id) => `/api/assistant/attachments/${id}`).join(', ')}`
+          : '';
+      return text(
+        STARTS_WORK.has(op.tool)
+          ? `${result.said}${syncedImages}\n${RESULT_CARD_NOTE}`
+          : `${result.said}${syncedImages}`,
+        {
+          ...(result.taskIds ? { taskIds: result.taskIds } : {}),
+          ...(result.attachmentIds && result.attachmentIds.length > 0
+            ? { attachmentIds: result.attachmentIds }
+            : {}),
+          ...(meta ? { activity: meta } : {}),
+        },
+      );
     }
     if (result.reason === 'failed') throw new Error(result.detail);
     throw new Error(`Not allowed: ${op.what}`);
@@ -759,7 +778,17 @@ async function gated(
             : {}),
         });
       }
-      deps.notice(result.said, result.taskIds, op.proposal ? { internal: true } : undefined);
+      const noticeOpts: { internal?: boolean; attachmentIds?: string[] } = {
+        ...(op.proposal ? { internal: true } : {}),
+        ...(result.attachmentIds && result.attachmentIds.length > 0
+          ? { attachmentIds: result.attachmentIds }
+          : {}),
+      };
+      deps.notice(
+        result.said,
+        result.taskIds,
+        Object.keys(noticeOpts).length > 0 ? noticeOpts : undefined,
+      );
     } else if (result.reason === 'denied') {
       deps.notice(
         op.proposal
@@ -1618,7 +1647,17 @@ function buildBuiltinTools(deps: ToolDeps, outside: OutsideReadState): AgentTool
             ...(workerMode ? { workerApprovalMode: workerMode } : {}),
             goal: found.goal,
             branch: found.branch,
-            summary: found.summary,
+            summary: found.summary
+              ? rewriteWorkspaceMarkdownImagesToTaskUrls(found.summary, found.id)
+              : found.summary,
+            ...(found.outputImages && found.outputImages.length > 0
+              ? {
+                  outputImages: found.outputImages.map((img) => ({
+                    ...img,
+                    url: taskOutputImageUrl(found.id, img.path),
+                  })),
+                }
+              : {}),
             error: found.error,
             ...(watchdogAlert ? { watchdogAlert } : {}),
             ...(taskApprovals.total > 0
@@ -3824,6 +3863,24 @@ export function createAssistantToolset(
   };
 }
 
+function saveToolImages(
+  attachments: AttachmentStore | undefined,
+  items: readonly { data: string; mimeType?: string; filename?: string }[] | undefined,
+): { id: string; url: string }[] {
+  if (!attachments || !items || items.length === 0) return [];
+  const savedImages: { id: string; url: string }[] = [];
+  for (const item of items.slice(0, ATTACHMENTS_PER_MESSAGE)) {
+    try {
+      const bytes = Buffer.from(item.data, 'base64');
+      const saved = attachments.save(bytes, item.mimeType, Date.now(), item.filename);
+      savedImages.push({ id: saved.id, url: `/api/assistant/attachments/${saved.id}` });
+    } catch {
+      // Skip invalid, non-raster, or oversized MCP/plugin images.
+    }
+  }
+  return savedImages;
+}
+
 /**
  * A plugin's tool, run the way the product's own are: a read goes through the gate and reaches the
  * model as data; an action asks, runs once allowed, and says what came of it. Either runs only
@@ -3851,7 +3908,17 @@ function pluginTool(
           gated(
             deps,
             plan.op,
-            (content) => deps.plugins.guard(plugin, () => plan.run(content)),
+            async (content) => {
+              const res = await deps.plugins.guard(plugin, () => plan.run(content));
+              const savedImages = saveToolImages(deps.attachments, res.images);
+              return {
+                said: res.said,
+                ...(res.taskIds ? { taskIds: res.taskIds } : {}),
+                ...(savedImages.length > 0
+                  ? { attachmentIds: savedImages.map((img) => img.id) }
+                  : {}),
+              };
+            },
             undefined,
             {
               toolName: pluginDeferredToolName(plugin, tool.name),
@@ -3879,23 +3946,12 @@ function pluginTool(
           '__quokkaMcpImages' in read &&
           Array.isArray((read as { __quokkaMcpImages?: unknown }).__quokkaMcpImages)
             ? (read as {
-                __quokkaMcpImages: { data: string; mimeType?: string }[];
+                __quokkaMcpImages: { data: string; mimeType?: string; filename?: string }[];
                 result: unknown;
               })
             : undefined;
         const cleanRead = mcpWrapped ? mcpWrapped.result : read;
-        const savedImages: { id: string; url: string }[] = [];
-        if (mcpWrapped && deps.attachments) {
-          for (const item of mcpWrapped.__quokkaMcpImages.slice(0, ATTACHMENTS_PER_MESSAGE)) {
-            try {
-              const bytes = Buffer.from(item.data, 'base64');
-              const saved = deps.attachments.save(bytes, item.mimeType, Date.now());
-              savedImages.push({ id: saved.id, url: `/api/assistant/attachments/${saved.id}` });
-            } catch {
-              // Skip invalid, non-raster, or oversized MCP images.
-            }
-          }
-        }
+        const savedImages = saveToolImages(deps.attachments, mcpWrapped?.__quokkaMcpImages);
         const meta = pluginReadActivityMeta((params ?? {}) as Record<string, unknown>, cleanRead);
         const payload =
           savedImages.length > 0

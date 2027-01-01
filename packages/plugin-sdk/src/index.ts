@@ -230,6 +230,13 @@ export interface Conversation {
   ): Promise<ChatMessage>;
   /** Read a stored conversation attachment (e.g. an assistant-generated image or file) by id. */
   readAttachment?(id: string): { meta: ChatAttachment; bytes: Uint8Array } | undefined;
+  /** Read a verified raster image from a task's workspace, for outbound channel delivery. */
+  readTaskImage?(
+    taskId: string,
+    relPath: string,
+  ): { bytes: Uint8Array; mimeType: string; filename?: string } | undefined;
+  /** List verified raster output images produced by a task, when its workspace is intact. */
+  listTaskOutputImages?(taskId: string): { path: string; mimeType: string }[];
   /** Hear every new message, replying state change, card change and routine report from now on. Returns the function that stops. */
   subscribe(listener: (update: ChannelUpdate) => void): () => void;
 }
@@ -302,10 +309,18 @@ export interface Operation {
   replyTo?: ApprovalReplyTo;
 }
 
+/** A raster image produced by a plugin action (PNG, JPEG, WebP, or GIF; base64-encoded). */
+export interface ActionImage {
+  data: string;
+  mimeType?: string;
+  filename?: string;
+}
+
 /** What came of an action, for the main assistant now or for a notice later. */
 export interface ActionResult {
   said: string;
   taskIds?: string[];
+  images?: ActionImage[];
 }
 
 /** What a tool would do with these arguments. */

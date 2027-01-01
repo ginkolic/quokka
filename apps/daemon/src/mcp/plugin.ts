@@ -90,11 +90,19 @@ function sanitizeToolId(pluginId: string, toolName: string): string {
 export interface McpImageItem {
   data: string;
   mimeType?: string;
+  filename?: string;
 }
 
 export interface McpReadWithImages {
   __quokkaMcpImages: McpImageItem[];
   result: unknown;
+}
+
+function resourceFilename(uri: unknown): string | undefined {
+  if (typeof uri !== 'string' || !uri.trim()) return undefined;
+  const cleaned = uri.split(/[?#]/, 1)[0] ?? '';
+  const tail = cleaned.split('/').filter(Boolean).pop();
+  return tail && tail.length <= 120 ? tail : undefined;
 }
 
 function extractImages(result: McpCallResult): McpImageItem[] {
@@ -105,6 +113,20 @@ function extractImages(result: McpCallResult): McpImageItem[] {
         data: c.data,
         ...(typeof c.mimeType === 'string' && c.mimeType ? { mimeType: c.mimeType } : {}),
       });
+      continue;
+    }
+    if (c.type === 'resource' && c['resource'] && typeof c['resource'] === 'object') {
+      const res = c['resource'] as Record<string, unknown>;
+      const blob = typeof res['blob'] === 'string' ? res['blob'] : '';
+      const mimeType = typeof res['mimeType'] === 'string' ? res['mimeType'] : '';
+      if (blob.length > 0 && mimeType.toLowerCase().startsWith('image/')) {
+        const filename = resourceFilename(res['uri']);
+        out.push({
+          data: blob,
+          mimeType,
+          ...(filename ? { filename } : {}),
+        });
+      }
     }
   }
   return out;
@@ -472,11 +494,13 @@ export function mcpPlugin(spec: McpPluginSpec, options: McpPluginOptions = {}): 
               op: baseOp,
               async run() {
                 const res = await invoke();
+                const images = extractImages(res);
                 const summary = ctx.redact(summarizeResult(res));
                 return {
                   said: summary
                     ? `${t('mcp.tool.done', { service: spec.name, tool: def.name })}：${summary.slice(0, 400)}`
                     : t('mcp.tool.done', { service: spec.name, tool: def.name }),
+                  ...(images.length > 0 ? { images } : {}),
                 };
               },
             };

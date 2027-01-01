@@ -122,6 +122,7 @@ import type { EventInboxStore } from '../proactivity/inbox.ts';
 import type { AttachmentStore } from '../assistant/attachments.ts';
 import {
   collectNewWorkspaceImages,
+  collectTaskCardImages,
   commitLog,
   commitsSince,
   ensureQuokkaGitExcluded,
@@ -2883,12 +2884,18 @@ export class TaskRunner {
                     turn: turnNum,
                   });
                 const outputImages = collectTurnOutputImages();
+                const cardImages = collectTaskCardImages(
+                  workspace.path,
+                  normalizedTurnText,
+                  outputImages,
+                );
                 tasks.finishTurn(
                   task.id,
                   turnNum,
                   normalizedTurnText || error,
                   Date.now(),
                   outputImages,
+                  cardImages,
                 );
                 const resultSummary = await this.collectResultSummary(
                   workspace,
@@ -2956,7 +2963,19 @@ export class TaskRunner {
                     turn: turnNum,
                   });
                 const turnOutputImages = collectTurnOutputImages();
-                tasks.finishTurn(task.id, turnNum, replyText, Date.now(), turnOutputImages);
+                const cardImages = collectTaskCardImages(
+                  workspace.path,
+                  normalizedTurnText || replyText,
+                  turnOutputImages,
+                );
+                tasks.finishTurn(
+                  task.id,
+                  turnNum,
+                  replyText,
+                  Date.now(),
+                  turnOutputImages,
+                  cardImages,
+                );
                 if (
                   completedTurn.stopReason === 'refusal' ||
                   completedTurn.stopReason === 'max_turn_requests'
@@ -3330,7 +3349,8 @@ export class TaskRunner {
             [...kept.moved.values()].includes(image.path),
           )
         : [];
-      tasks.finishTurn(task.id, turnNum, reply, Date.now(), images);
+      const cardImages = collectTaskCardImages(workspace.path, reply, images);
+      tasks.finishTurn(task.id, turnNum, reply, Date.now(), images, cardImages);
       tasks.finishTogether(task.id, part.idx);
       await this.recordCommitFacts({
         taskId: task.id,

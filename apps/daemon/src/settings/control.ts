@@ -42,6 +42,7 @@ import {
   keptKeys,
   modelChoices,
   normalizeGatewayBaseUrl,
+  readyVision,
   runtimeLabel,
   savedModels,
   setFastModelSetting,
@@ -250,6 +251,10 @@ export class SettingsControl {
         gateways: gatewayPresets(),
         gatewayUrls: gatewayUrls(this.ledger),
         gatewayKeys: keptGatewayKeys(this.secrets),
+        ...(() => {
+          const vision = readyVision(this.ledger, this.secrets);
+          return vision === undefined ? {} : { vision };
+        })(),
         ...(() => {
           const signIn = this.signIn.view();
           return signIn ? { signIn } : {};
@@ -1083,7 +1088,7 @@ export class SettingsControl {
 
   async setAssistant(body: unknown): Promise<Settings> {
     const change = (body ?? {}) as Record<string, unknown>;
-    const { provider, model, key, thinking, auth, baseUrl, clearKey } = change;
+    const { provider, model, key, thinking, auth, baseUrl, clearKey, vision } = change;
     if (
       typeof provider !== 'string' ||
       typeof model !== 'string' ||
@@ -1091,7 +1096,8 @@ export class SettingsControl {
       (thinking !== undefined && !isThinkingLevel(thinking)) ||
       (auth !== undefined && !isAuthKind(auth)) ||
       (baseUrl !== undefined && typeof baseUrl !== 'string') ||
-      (clearKey !== undefined && typeof clearKey !== 'boolean')
+      (clearKey !== undefined && typeof clearKey !== 'boolean') ||
+      (vision !== undefined && vision !== null && typeof vision !== 'boolean')
     )
       throw new UserError(t('api.badBody'));
     const trimmedModel = model.trim();
@@ -1135,6 +1141,7 @@ export class SettingsControl {
       ...(auth === undefined ? {} : { auth }),
       ...(rawBaseUrl === undefined ? {} : { baseUrl: rawBaseUrl }),
       ...(clearKey === true ? { clearKey: true } : {}),
+      ...(vision === undefined ? {} : { vision }),
     };
     // Validate inputs (provider, model, credentials, gateway URL) before writing an audit entry so
     // rejected inputs never pollute the immutable audit trail.

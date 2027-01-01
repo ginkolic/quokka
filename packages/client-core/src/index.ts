@@ -1,4 +1,21 @@
 export {
+  parseMermaidDiagram,
+  type EdgeLineStyle,
+  type FlowchartDiagram,
+  type FlowchartDirection,
+  type FlowchartEdgeLayout,
+  type FlowchartGroupLayout,
+  type FlowchartNodeLayout,
+  type FlowchartNodeShape,
+  type MermaidDiagram,
+  type SequenceBlockLayout,
+  type SequenceDiagram,
+  type SequenceMessageLayout,
+  type SequenceNoteLayout,
+  type SequenceParticipantLayout,
+} from './mermaid.ts';
+
+export {
   applyApproval,
   applyDraftUpdate,
   applyTaskDraftUpdate,

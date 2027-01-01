@@ -3,9 +3,9 @@
 // blocks horizontally scrollable with a fade hint, and folds code blocks longer than 12 lines.
 // Raw HTML is never rendered, unsafe link protocols are stripped, and built-in Streamdown controls
 // are disabled so every element uses our tokens and string catalog.
-import { resolveMarkdownImageUrl } from '@quokka/client-core';
+import { parseMermaidDiagram, resolveMarkdownImageUrl } from '@quokka/client-core';
 import { t } from '@quokka/strings';
-import { CaretDown, ImageBroken } from '@phosphor-icons/react';
+import { ArrowsClockwise, CaretDown, ImageBroken } from '@phosphor-icons/react';
 import { cjk } from '@streamdown/cjk';
 import {
   isValidElement,
@@ -26,7 +26,8 @@ import {
   type MarkdownSection,
 } from '../lib/chat-helpers.ts';
 import { useMarkdownMedia } from './markdown-context.tsx';
-import { CopyButton } from './ui.tsx';
+import { MermaidBlock } from './mermaid.tsx';
+import { CopyButton, WorkingRing } from './ui.tsx';
 
 export { CODE_FOLD_LINES, countCodeLines, extractMarkdownSections, type MarkdownSection };
 
@@ -99,6 +100,11 @@ function CodeBlock({
   const collapseAnchorRef = useRef<{ scroller: HTMLElement; topOffset: number } | null>(null);
   const lang = extractLanguage(children);
   const rawText = useMemo(() => extractNodeText(children), [children]);
+  const isMermaid = !streaming && lang.toLowerCase() === 'mermaid';
+  const hasMermaidDiagram = useMemo(
+    () => (isMermaid ? parseMermaidDiagram(rawText) !== null : false),
+    [isMermaid, rawText],
+  );
   const lineCount = useMemo(() => countCodeLines(rawText), [rawText]);
   const foldable = !streaming && lineCount > CODE_FOLD_LINES;
   const [expanded, setExpanded] = useState(false);
@@ -116,6 +122,10 @@ function CodeBlock({
     const btnTop = btn.getBoundingClientRect().top - anchor.scroller.getBoundingClientRect().top;
     anchor.scroller.scrollTop += btnTop - anchor.topOffset;
   }, [expanded]);
+
+  if (hasMermaidDiagram) {
+    return <MermaidBlock source={rawText} surface={surface} />;
+  }
 
   const handleToggle = () => {
     const next = !expanded;
@@ -233,26 +243,69 @@ function MarkdownImage({
   onPreview?: ((url: string, alt?: string) => void) | undefined;
 }) {
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
+  const isStreamingIncomplete = src === 'streamdown:incomplete-image';
   const resolved = useMemo(
-    () => resolveMarkdownImageUrl(src, taskId ? { taskId } : {}),
-    [src, taskId],
+    () =>
+      isStreamingIncomplete ? undefined : resolveMarkdownImageUrl(src, taskId ? { taskId } : {}),
+    [src, taskId, isStreamingIncomplete],
   );
   useEffect(() => {
     setFailed(false);
+    setLoaded(false);
+    setRetrySeq(0);
   }, [resolved?.url]);
 
-  if (!resolved) {
-    return alt ? <span>{alt}</span> : null;
-  }
-  const label = alt?.trim() || t('assistant.imageAlt');
-  if (failed) {
+  if (isStreamingIncomplete) {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-mark bg-surface-sunken px-2 py-0.5 text-caption text-text-muted">
-        <ImageBroken aria-hidden size={14} className="shrink-0" />
-        <span>{alt?.trim() || t('assistant.imageLoadFailed')}</span>
+      <span className="my-1 inline-flex items-center gap-2 rounded-mark border border-line bg-surface-sunken px-2.5 py-1 text-caption text-text-muted">
+        <WorkingRing size="sm" tone="muted" />
+        <span>{alt?.trim() || t('assistant.imageLoading')}</span>
       </span>
     );
   }
+  if (!resolved) {
+    const trimmedAlt = alt?.trim();
+    return (
+      <span className="my-1 inline-flex items-center gap-1.5 rounded-mark border border-line bg-surface-sunken px-2 py-0.5 text-caption text-text-muted">
+        <ImageBroken aria-hidden size={14} className="shrink-0" />
+        <span>
+          {trimmedAlt
+            ? t('assistant.imageUnavailableWithAlt', { alt: trimmedAlt })
+            : t('assistant.imageUnavailable')}
+        </span>
+      </span>
+    );
+  }
+  const label = alt?.trim() || t('assistant.imageAlt');
+  const displayUrl =
+    retrySeq > 0
+      ? `${resolved.url}${resolved.url.includes('?') ? '&' : '?'}qk_retry=${retrySeq}`
+      : resolved.url;
+  if (failed) {
+    return (
+      <span className="my-1 inline-flex items-center gap-2 rounded-mark border border-line bg-surface-sunken px-2 py-0.5 text-caption text-text-muted">
+        <ImageBroken aria-hidden size={14} className="shrink-0" />
+        <span>{alt?.trim() || t('assistant.imageLoadFailed')}</span>
+        <button
+          type="button"
+          onClick={() => {
+            setFailed(false);
+            setLoaded(false);
+            setRetrySeq((n) => n + 1);
+          }}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-mark px-1.5 py-0.5 text-caption font-medium text-text-secondary transition-colors hover:bg-surface-card hover:text-text-primary"
+        >
+          <ArrowsClockwise aria-hidden size={12} />
+          {t('assistant.imageRetry')}
+        </button>
+      </span>
+    );
+  }
+  const imgClass =
+    'block max-h-96 max-w-full object-contain transition-opacity duration-150 motion-reduce:transition-none ' +
+    (loaded ? 'opacity-100' : 'min-h-24 min-w-36 opacity-0');
   if (onPreview) {
     return (
       <button
@@ -262,27 +315,33 @@ function MarkdownImage({
         className="my-1 inline-block max-w-full cursor-pointer overflow-hidden rounded-card border border-line bg-surface-sunken align-top transition-opacity hover:opacity-90"
       >
         <img
-          src={resolved.url}
+          key={retrySeq}
+          src={displayUrl}
           alt={label}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
-          className="block max-h-96 max-w-full object-contain"
+          className={imgClass}
         />
       </button>
     );
   }
   return (
-    <img
-      src={resolved.url}
-      alt={label}
-      loading="lazy"
-      decoding="async"
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-      className="my-1 block max-h-96 max-w-full rounded-card border border-line bg-surface-sunken object-contain"
-    />
+    <span className="my-1 inline-block max-w-full overflow-hidden rounded-card border border-line bg-surface-sunken align-top">
+      <img
+        key={retrySeq}
+        src={displayUrl}
+        alt={label}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+        className={imgClass}
+      />
+    </span>
   );
 }
 

@@ -229,6 +229,8 @@ export interface SavedModel {
   thinking?: ThinkingLevel;
   /** Absent for an API key. */
   auth?: 'subscription' | 'gateway';
+  /** Optional explicit image-input capability override (primarily for custom/gateway models). */
+  vision?: boolean;
 }
 
 type Target = { provider: string; model: string; auth?: AuthKind | undefined };
@@ -576,7 +578,10 @@ export function savedModels(ledger: Ledger): SavedModel[] {
     const parsed: unknown = JSON.parse(ledger.setting(SAVED_KEY) ?? '[]');
     if (Array.isArray(parsed))
       saved = parsed.flatMap((entry: unknown) => {
-        const { provider, model, thinking, auth } = (entry ?? {}) as Record<string, unknown>;
+        const { provider, model, thinking, auth, vision } = (entry ?? {}) as Record<
+          string,
+          unknown
+        >;
         if (typeof provider !== 'string' || typeof model !== 'string') return [];
         return [
           {
@@ -584,6 +589,7 @@ export function savedModels(ledger: Ledger): SavedModel[] {
             model,
             ...(isThinkingLevel(thinking) ? { thinking } : {}),
             ...(auth === 'subscription' || auth === 'gateway' ? { auth } : {}),
+            ...(typeof vision === 'boolean' ? { vision } : {}),
           },
         ];
       });
@@ -974,15 +980,19 @@ async function loadRuntimeFor(
   syncActiveVision: boolean,
 ): Promise<AssistantRuntime | undefined> {
   if (!isModelReady(ledger, secrets, target)) return undefined;
+  const savedMatch = savedModels(ledger).find((entry) => same(entry, target));
+  const visionOverride = savedMatch?.vision;
   const auth = kind(target);
   if (auth === 'gateway') {
     const preset = GATEWAYS[target.provider];
     const baseUrl = gatewayBaseUrl(ledger, target.provider);
     if (!preset || !baseUrl) return undefined;
     const apiKey = readGatewayKey(secrets, target.provider) ?? preset.fallbackApiKey;
-    const meta =
+    const cachedMeta =
       readCachedGatewayMeta(target.provider, baseUrl, target.model) ??
       (syncActiveVision ? readStoredGatewayMeta(ledger) : undefined);
+    const meta: GatewayModelMeta | undefined =
+      visionOverride !== undefined ? { ...cachedMeta, vision: visionOverride } : cachedMeta;
     const { models, model } = createGatewayRuntime(
       target.provider,
       target.model,
@@ -1003,12 +1013,19 @@ async function loadRuntimeFor(
     };
   }
   const subscription = auth === 'subscription';
-  const { models, model } = await findModel(
+  const { models, model: baseModel } = await findModel(
     target.provider,
     target.model,
     auth,
     subscription ? secrets : undefined,
   );
+  const model: Model<string> =
+    visionOverride === undefined
+      ? baseModel
+      : {
+          ...baseModel,
+          input: visionOverride ? ['text', 'image'] : ['text'],
+        };
   if (syncActiveVision) {
     const visionFlag = model.input.includes('image') ? '1' : '0';
     if (ledger.setting(VISION_KEY) !== visionFlag) ledger.setSetting(VISION_KEY, visionFlag);
@@ -1061,6 +1078,8 @@ export interface ConfigureAssistantOptions {
   auth?: AuthKind;
   baseUrl?: string;
   clearKey?: boolean;
+  /** Explicit vision capability override; null resets to auto-detected capability. */
+  vision?: boolean | null;
 }
 
 /**
@@ -1152,7 +1171,15 @@ export async function configureAssistant(
       throw new UserError(t('assistant.gatewayUrlNeeded', { provider: options.provider }));
     if (key !== undefined && (key.length === 0 || /\s/.test(key)))
       throw new UserError(t('assistant.badKey'));
-    const meta = readCachedGatewayMeta(options.provider, resolvedBaseUrl, modelId);
+    const visionOverride =
+      options.vision === null
+        ? undefined
+        : options.vision !== undefined
+          ? options.vision
+          : before?.vision;
+    const cachedMeta = readCachedGatewayMeta(options.provider, resolvedBaseUrl, modelId);
+    const meta =
+      visionOverride !== undefined ? { ...cachedMeta, vision: visionOverride } : cachedMeta;
     const model = buildGatewayModel(options.provider, modelId, resolvedBaseUrl, meta);
     const thinking = thinkingFor(
       model,
@@ -1168,6 +1195,7 @@ export async function configureAssistant(
       model: modelId,
       thinking,
       auth: 'gateway',
+      ...(visionOverride !== undefined ? { vision: visionOverride } : {}),
     };
     const supportedLevels = getSupportedThinkingLevels(model);
     ledger.atomic(() => {
@@ -1194,9 +1222,17 @@ export async function configureAssistant(
   if (options.baseUrl !== undefined || options.clearKey !== undefined)
     throw new UserError(t('api.badBody'));
 
-  const { model } = await findModel(options.provider, modelId, auth);
+  const { model: baseModel } = await findModel(options.provider, modelId, auth);
+  const visionOverride =
+    options.vision === null
+      ? undefined
+      : options.vision !== undefined
+        ? options.vision
+        : before?.vision;
+  const effectiveVision =
+    visionOverride !== undefined ? visionOverride : baseModel.input.includes('image');
   const thinking = thinkingFor(
-    model,
+    baseModel,
     options.thinking ?? before?.thinking ?? ledger.setting(THINKING_KEY),
   );
   if (auth === 'subscription') {
@@ -1215,13 +1251,14 @@ export async function configureAssistant(
     model: modelId,
     thinking,
     ...(auth === 'subscription' ? { auth: 'subscription' as const } : {}),
+    ...(visionOverride !== undefined ? { vision: visionOverride } : {}),
   };
   ledger.atomic(() => {
     ledger.setSetting(PROVIDER_KEY, options.provider);
     ledger.setSetting(MODEL_KEY, modelId);
     ledger.setSetting(THINKING_KEY, thinking);
     ledger.setSetting(AUTH_KEY, auth);
-    ledger.setSetting(VISION_KEY, model.input.includes('image') ? '1' : '0');
+    ledger.setSetting(VISION_KEY, effectiveVision ? '1' : '0');
     ledger.setSetting(
       SAVED_KEY,
       JSON.stringify(

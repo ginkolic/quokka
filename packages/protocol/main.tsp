@@ -338,6 +338,13 @@ model Task {
    * task settles (`"synthesize"`), or remain silent so only the task card updates (default `"silent"`).
    */
   reportBack?: "silent" | "synthesize";
+
+  /**
+   * Verified raster images produced by this task (both images embedded in the worker's reply and
+   * newly created workspace images), served from `/tasks/{id}/image?path=...`. Omitted when none
+   * exist or once the workspace is cleaned.
+   */
+  outputImages?: TaskOutputImage[];
 }
 
 /** Where a repository comes from: a plugin that provides repositories, or a local repository. */
@@ -1187,6 +1194,8 @@ model AssistantSetup {
   gatewayUrls: Record<string>;
   /** Gateway ids that have an optional API key stored. The keys are never returned. */
   gatewayKeys: string[];
+  /** Whether the active model accepts image input (including any user override for gateways). */
+  vision?: boolean;
   /** A sign-in under way, or why the last one failed. */
   signIn?: AssistantSignIn;
 }
@@ -1198,6 +1207,8 @@ model SavedModel {
   thinking?: ThinkingLevel;
   /** Absent for an API key. */
   auth?: "subscription" | "gateway";
+  /** Optional explicit image-input capability override (primarily for custom/gateway models). */
+  vision?: boolean;
 }
 
 /** Set or clear the optional background fast model. Omit provider/model to follow the main assistant model. */
@@ -1811,6 +1822,8 @@ model AssistantChange {
   baseUrl?: string;
   /** For `auth: "gateway"`: remove any stored optional API key for this gateway. */
   clearKey?: boolean;
+  /** Optional explicit image-input capability override (pass null to reset to auto-detected). */
+  vision?: boolean | null;
 }
 
 /** Query available models for a provider or gateway, optionally using an unsaved gateway URL or key. */

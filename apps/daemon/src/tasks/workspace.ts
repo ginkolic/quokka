@@ -1904,3 +1904,109 @@ export function extractWorkspaceMarkdownImagePaths(markdown: string): Set<string
   }
   return out;
 }
+
+/** First-party API URL for serving a verified raster image from a task's workspace. */
+export function taskOutputImageUrl(taskId: string, relPath: string): string {
+  return `/api/tasks/${encodeURIComponent(taskId)}/image?path=${encodeURIComponent(relPath)}`;
+}
+
+/**
+ * Rewrite workspace-relative raster Markdown image links (`![alt](plots/rev.png)`) into first-party
+ * task image API URLs (`![alt](/api/tasks/<taskId>/image?path=plots%2Frev.png)`) outside code
+ * blocks so they render in Conversation where there is no implicit `taskId` context.
+ */
+export function rewriteWorkspaceMarkdownImagesToTaskUrls(
+  markdown: string,
+  taskId: string,
+  options: { verifyInWorkspace?: string } = {},
+): string {
+  if (!markdown || !taskId || !markdown.includes('![')) return markdown;
+  const codePlaceholders: string[] = [];
+  const stash = (match: string): string => {
+    const idx = codePlaceholders.push(match) - 1;
+    return `\x00QK_CODE_${idx}\x00`;
+  };
+  let protectedText = markdown.replace(
+    /^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm,
+    stash,
+  );
+  protectedText = protectedText.replace(/`+[^`\n]*`+/g, stash);
+
+  const rewritten = protectedText.replace(
+    /!\[((?:\\.|[^\]\\])*)\]\((<[^>]+>|[^)\s]+)([^)]*)\)/g,
+    (match, alt: string, rawDest: string, tail: string) => {
+      const wrapped = rawDest.startsWith('<') && rawDest.endsWith('>');
+      const inner = wrapped ? rawDest.slice(1, -1).trim() : rawDest.trim();
+      if (!inner || inner.startsWith('//') || inner.startsWith('/')) return match;
+      if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(inner)) return match;
+      const qIdx = inner.search(/[?#]/);
+      let pathPart = qIdx >= 0 ? inner.slice(0, qIdx) : inner;
+      try {
+        pathPart = decodeURIComponent(pathPart);
+      } catch {
+        // Keep raw if not percent-encoded.
+      }
+      pathPart = pathPart.replaceAll('\\', '/').trim();
+      while (pathPart.startsWith('./')) pathPart = pathPart.slice(2);
+      const segments = pathPart.split('/').filter((s) => s.length > 0 && s !== '.');
+      if (segments.length === 0 || segments.includes('..')) return match;
+      const first = (segments[0] ?? '').toLowerCase();
+      if (first === '.git' || first === '.quokka') return match;
+      const rel = segments.join('/');
+      if (!RASTER_EXT_SET.has(extname(rel).toLowerCase())) return match;
+      if (options.verifyInWorkspace) {
+        try {
+          readWorkspaceImage(options.verifyInWorkspace, rel);
+        } catch {
+          return match;
+        }
+      }
+      return `![${alt}](${taskOutputImageUrl(taskId, rel)}${tail})`;
+    },
+  );
+
+  return rewritten.replace(
+    /\x00QK_CODE_(\d+)\x00/g,
+    (_m, idx: string) => codePlaceholders[Number(idx)] ?? '',
+  );
+}
+
+/**
+ * Collect all verified raster images produced by a task turn for Conversation cards, assistant
+ * context, and channels: includes both Markdown-embedded workspace images and auto-collected
+ * unreferenced workspace images, deduplicated by path and capped at `maxCount`.
+ */
+export function collectTaskCardImages(
+  workspacePath: string,
+  markdown: string,
+  extraImages: readonly TaskOutputImage[] = [],
+  maxCount = 8,
+): TaskOutputImage[] {
+  const out: TaskOutputImage[] = [];
+  const seen = new Set<string>();
+  const add = (img: TaskOutputImage) => {
+    if (out.length >= maxCount || seen.has(img.path)) return;
+    seen.add(img.path);
+    out.push(img);
+  };
+  if (workspacePath && markdown) {
+    for (const rel of extractWorkspaceMarkdownImagePaths(markdown)) {
+      if (out.length >= maxCount) break;
+      if (seen.has(rel)) continue;
+      try {
+        const img = readWorkspaceImage(workspacePath, rel);
+        add({
+          path: img.path,
+          mimeType: img.mimeType,
+          bytes: img.bytes.length,
+          ...(img.width === undefined ? {} : { width: img.width }),
+          ...(img.height === undefined ? {} : { height: img.height }),
+        });
+      } catch {
+        // Skip missing, non-raster, or unreadable files.
+      }
+    }
+  }
+  for (const img of extraImages) add(img);
+  return out;
+}

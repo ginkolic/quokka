@@ -14,6 +14,9 @@ const CARD_SUMMARY_MAX = 100;
 
 /** Pictures and files referenced by Quokka's internal attachment route. */
 export const QUOKKA_ATTACHMENT = /(!?)\[([^\]]*)\]\(\/api\/assistant\/attachments\/([\w-]+)\)/g;
+/** Workspace raster images referenced by Quokka's first-party task image route. */
+export const QUOKKA_TASK_IMAGE =
+  /(!?)\[([^\]]*)\]\((?:\/api)?\/tasks\/([\w-]{1,64})\/image\?([^)\s]+)\)/g;
 
 const FEISHU_IMAGE_KEY = /^img_[A-Za-z0-9_-]+$/;
 const ATX_HEADING = /^#{1,6}\s+/;
@@ -184,30 +187,63 @@ export function hasMarkdownTable(markdown: string): boolean {
   return findTableLineIndices(text.split('\n')).size > 0;
 }
 
+export interface ExtractedTaskImage {
+  taskId: string;
+  path: string;
+}
+
 export interface ExtractAttachmentsResult {
   text: string;
   attachmentIds: string[];
+  taskImages: ExtractedTaskImage[];
 }
 
 /**
- * Extract `/api/assistant/attachments/<id>` Markdown references from outbound text so the channel
- * can upload and deliver them natively via Feishu image/file APIs while removing broken local URLs.
+ * Extract `/api/assistant/attachments/<id>` and `/api/tasks/<taskId>/image?path=...` Markdown
+ * references from outbound text so the channel can upload and deliver them natively via Feishu
+ * image/file APIs while removing broken local URLs.
  */
 export function extractQuokkaAttachments(markdown: string): ExtractAttachmentsResult {
   const cleaned = markdown.replace(/\r\n?/g, '\n').replace(/\x00/g, '');
   const { text: withoutFences, blocks } = protectFencedCodeBlocks(cleaned);
   const { text: withoutInline, spans } = protectInlineCode(withoutFences);
   const ids = new Set<string>();
-  const rewritten = withoutInline.replace(
+  const taskImages: ExtractedTaskImage[] = [];
+  const seenTaskImg = new Set<string>();
+  let rewritten = withoutInline.replace(
     QUOKKA_ATTACHMENT,
     (_all, image: string, label: string, id: string) => {
       ids.add(id);
       return image ? '' : label.trim();
     },
   );
+  rewritten = rewritten.replace(
+    QUOKKA_TASK_IMAGE,
+    (all, image: string, label: string, taskId: string, query: string) => {
+      const rawPath = new URLSearchParams(query).get('path')?.trim() ?? '';
+      const norm = rawPath.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
+      const segments = norm.split('/').filter((s) => s.length > 0 && s !== '.');
+      if (
+        segments.length === 0 ||
+        segments.includes('..') ||
+        segments[0]?.toLowerCase() === '.git' ||
+        segments[0]?.toLowerCase() === '.quokka'
+      ) {
+        return all;
+      }
+      const safePath = segments.join('/');
+      const key = `${taskId}\0${safePath}`;
+      if (!seenTaskImg.has(key)) {
+        seenTaskImg.add(key);
+        taskImages.push({ taskId, path: safePath });
+      }
+      return image ? '' : label.trim();
+    },
+  );
   return {
     text: restorePlaceholders(rewritten, blocks, spans).trim(),
     attachmentIds: [...ids],
+    taskImages,
   };
 }
 

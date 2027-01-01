@@ -175,11 +175,11 @@ export function AssistantComposer({
     ensureSkills();
   }, [active, client, offline, ensureSkills]);
 
-  const visionBlocked = vision === false && !instructTarget;
+  const visionNoteNeeded = vision === false && !instructTarget;
   const imageDraft = useMobileImageDraft({
     client,
     offline,
-    disabled: visionBlocked || sending,
+    disabled: sending,
   });
   const replaceDraftImages = imageDraft.replaceImages;
 
@@ -781,13 +781,25 @@ export function AssistantComposer({
             onRemove={imageDraft.removeImage}
             onRetry={(key) => void imageDraft.retryImage(key)}
           />
+          {visionNoteNeeded && imageDraft.images.length > 0 && (
+            <Text
+              style={[
+                textStyle(theme, 'caption', 'regular'),
+                {
+                  color: theme.color['text.muted'],
+                  paddingHorizontal: theme.space['3'],
+                  paddingTop: theme.space['1'],
+                },
+              ]}
+            >
+              {t('assistant.visionTaskOnlyHint')}
+            </Text>
+          )}
           <View style={[styles.composerRow, { gap: theme.space['1'] }]}>
             {instructTarget ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={
-                  visionBlocked ? t('assistant.visionHint') : t('assistant.addImage')
-                }
+                accessibilityLabel={t('assistant.addImage')}
                 disabled={!canAddMore}
                 onPress={imageDraft.openPicker}
                 style={[

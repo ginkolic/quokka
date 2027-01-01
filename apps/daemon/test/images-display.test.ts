@@ -9,6 +9,7 @@ import {
   fauxText,
   fauxToolCall,
 } from '@earendil-works/pi-ai';
+import { definePlugin, type Plugin } from '@quokka/plugin-sdk';
 import type { ChatAttachment, ChatMessage, Task, TaskTurn } from '@quokka/protocol';
 import type { AssistantRuntime } from '../src/assistant/config.ts';
 import { AttachmentStore } from '../src/assistant/attachments.ts';
@@ -17,10 +18,13 @@ import { Ledger } from '../src/platform/ledger.ts';
 import type { WorkerRuntime, WorkerTurn } from '../src/tasks/worker.ts';
 import {
   collectNewWorkspaceImages,
+  collectTaskCardImages,
   extractWorkspaceMarkdownImagePaths,
   readWorkspaceImage,
   rewriteWorkspaceMarkdownImagePaths,
+  rewriteWorkspaceMarkdownImagesToTaskUrls,
   snapshotWorkspaceImages,
+  taskOutputImageUrl,
 } from '../src/tasks/workspace.ts';
 import { tempDir } from './helpers.ts';
 
@@ -302,4 +306,210 @@ test('daemon serves task workspace images inline, records turn attachments/outpu
   assert.ok(withImage, 'expected assistant turn to carry attached image from read_task_file');
   assert.equal(withImage!.attachments![0]!.mimeType, 'image/png');
   assert.equal(withImage!.attachments![0]!.filename, 'auto.png');
+
+  // 5. Task-level outputImages aggregates BOTH Markdown-embedded and auto-collected raster images
+  assert.deepEqual(settled.outputImages?.map((img) => img.path).sort(), [
+    'plots/auto.png',
+    'plots/embedded.png',
+  ]);
+
+  // 6. read_task surfaces outputImages with renderable URLs and rewrites summary image links
+  let readTaskToolOutput = '';
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall('read_task', { id: created.id })], {
+      stopReason: 'toolUse',
+    }),
+    (context) => {
+      readTaskToolOutput = JSON.stringify(context.messages);
+      // Even if the model echoes a bare relative workspace path, verified single-task rescue rewrites it.
+      return fauxAssistantMessage([fauxText('看这张图：![Chart](plots/embedded.png)')]);
+    },
+  ]);
+  const msgRes2 = await fetch(`${daemon.url}/api/assistant/messages`, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: '读取这个任务的结果' }),
+  });
+  assert.equal(msgRes2.status, 200);
+  const deadline2 = Date.now() + 5_000;
+  let afterRead: ChatMessage[] = [];
+  while (Date.now() < deadline2) {
+    const r = await fetch(`${daemon.url}/api/assistant`, { headers });
+    const body = (await r.json()) as { replying: boolean; messages: ChatMessage[] };
+    afterRead = body.messages;
+    if (!body.replying && afterRead.some((m) => m.text.includes('看这张图'))) break;
+    await new Promise((res) => setTimeout(res, 25));
+  }
+  assert.match(readTaskToolOutput, /\/api\/tasks\/[^"]+\/image\?path=plots%2Fembedded\.png/);
+  assert.match(readTaskToolOutput, /\/api\/tasks\/[^"]+\/image\?path=plots%2Fauto\.png/);
+  const rescued = afterRead.find((m) => m.role === 'assistant' && m.text.includes('看这张图'));
+  assert.ok(rescued);
+  assert.equal(
+    rescued!.text,
+    `看这张图：![Chart](${taskOutputImageUrl(created.id, 'plots/embedded.png')})`,
+  );
+});
+
+test('rewriteWorkspaceMarkdownImagesToTaskUrls rewrites relative raster paths outside code blocks', () => {
+  const input = [
+    '![Chart](plots/rev.png)',
+    'Inline `![Code](plots/rev.png)` stays literal.',
+    '```md',
+    '![Fenced](plots/rev.png)',
+    '```',
+    '![External](https://example.com/a.png)',
+    '![Bad](../secret.png)',
+  ].join('\n');
+  const out = rewriteWorkspaceMarkdownImagesToTaskUrls(input, 'task-7');
+  assert.match(out, /^!\[Chart\]\(\/api\/tasks\/task-7\/image\?path=plots%2Frev\.png\)/);
+  assert.match(out, /`!\[Code\]\(plots\/rev\.png\)`/);
+  assert.match(out, /```md\n!\[Fenced\]\(plots\/rev\.png\)\n```/);
+  assert.match(out, /!\[External\]\(https:\/\/example\.com\/a\.png\)/);
+  assert.match(out, /!\[Bad\]\(\.\.\/secret\.png\)/);
+});
+
+test('synthesizeTaskResult binds read_task_file image attachments onto the synthesized message', async (t) => {
+  const stateDir = join(tempDir(t), 'state');
+  const { faux, runtime } = makeFauxRuntime();
+  const stubWorker: WorkerRuntime = {
+    name: 'stub',
+    async run(turn: WorkerTurn) {
+      mkdirSync(join(turn.cwd, 'charts'), { recursive: true });
+      writeFileSync(join(turn.cwd, 'charts', 'out.png'), ONE_PX_PNG);
+      return { text: 'Done: ![Out](charts/out.png)', stopReason: 'end_turn' };
+    },
+  };
+  const daemon = await startDaemon({
+    stateDir,
+    port: 0,
+    assistantRuntime: async () => runtime,
+    plugins: [],
+    runtimes: { stub: stubWorker },
+  });
+  t.after(() => daemon.stop());
+
+  const task = daemon.tasks.start({
+    title: 'Generate chart',
+    goal: 'Create out.png',
+    runtime: 'stub',
+    reportBack: 'synthesize',
+  });
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const cur = daemon.ledger.tasks.get(task.id);
+    if (cur && cur.status !== 'queued' && cur.status !== 'running') break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+
+  faux.setResponses([
+    fauxAssistantMessage(
+      [fauxToolCall('read_task_file', { id: task.id, path: 'charts/out.png' })],
+      {
+        stopReason: 'toolUse',
+      },
+    ),
+    fauxAssistantMessage([fauxText('汇总完成，图表见下方。')]),
+  ]);
+  const ok = await daemon.assistant.synthesizeTaskResult(task.id);
+  assert.equal(ok, true);
+  const messages = daemon.assistant.view().messages;
+  const synth = messages.find((m) => m.role === 'assistant' && m.text.includes('汇总完成'));
+  assert.ok(synth, 'expected synthesized assistant message');
+  assert.equal(synth!.attachments?.length, 1);
+  assert.equal(synth!.attachments![0]!.filename, 'out.png');
+});
+
+test('approved write/generation plugin tools deliver returned images into Conversation notices', async (t) => {
+  const stateDir = join(tempDir(t), 'state');
+  const { faux, runtime } = makeFauxRuntime();
+  const imageGenPlugin: Plugin = definePlugin({
+    manifest: {
+      id: 'img-gen',
+      name: 'Image Gen',
+      summary: 'Test image generator',
+      services: ['img-gen'],
+      effects: ['external-write'],
+      programs: [],
+    },
+    activate: () => ({
+      tools: [
+        {
+          name: 'generate_chart',
+          description: 'Generate a raster PNG image',
+          parameters: { type: 'object', properties: {} },
+          activity: () => '生成图表',
+          plan: () => ({
+            op: {
+              tool: 'img-gen.generate_chart',
+              effect: 'external-write',
+              what: '生成图表',
+              where: 'img-gen',
+              preview: 'generate_chart()',
+              reversible: true,
+            },
+            run: async () => ({
+              said: '已生成图表',
+              images: [
+                {
+                  data: ONE_PX_PNG.toString('base64'),
+                  mimeType: 'image/png',
+                  filename: 'generated.png',
+                },
+              ],
+            }),
+          }),
+        },
+      ],
+    }),
+  });
+
+  const daemon = await startDaemon({
+    stateDir,
+    port: 0,
+    assistantRuntime: async () => runtime,
+    plugins: [imageGenPlugin],
+  });
+  t.after(() => daemon.stop());
+  await daemon.plugins.turn('img-gen', true);
+  daemon.gate.setMode('ask');
+
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall('generate_chart', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('已发出确认卡片。')]),
+  ]);
+
+  await daemon.assistant.send('帮我生成一张图');
+  await daemon.assistant.whenIdle();
+
+  const waiting = daemon.gate.list();
+  assert.equal(waiting.length, 1);
+  daemon.gate.decide(waiting[0]!.id, 'once');
+
+  const deadline = Date.now() + 5_000;
+  let noticeMsg: ChatMessage | undefined;
+  while (Date.now() < deadline) {
+    noticeMsg = daemon.assistant
+      .view()
+      .messages.find((m) => m.role === 'notice' && m.text.includes('已生成图表'));
+    if (noticeMsg) break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.ok(noticeMsg, 'expected notice message after approving image-generating plugin tool');
+  assert.equal(noticeMsg!.attachments?.length, 1);
+  assert.equal(noticeMsg!.attachments![0]!.mimeType, 'image/png');
+  assert.equal(noticeMsg!.attachments![0]!.filename, 'generated.png');
+
+  // Verify collectTaskCardImages helper directly with both embedded and extra images
+  const ws = tempDir(t);
+  mkdirSync(join(ws, 'plots'), { recursive: true });
+  writeFileSync(join(ws, 'plots', 'a.png'), ONE_PX_PNG);
+  writeFileSync(join(ws, 'plots', 'b.png'), ONE_PX_PNG);
+  const bImg = readWorkspaceImage(ws, 'plots/b.png');
+  const cards = collectTaskCardImages(ws, '![A](plots/a.png)', [
+    { path: bImg.path, mimeType: bImg.mimeType, bytes: bImg.bytes.length },
+  ]);
+  assert.deepEqual(
+    cards.map((c) => c.path),
+    ['plots/a.png', 'plots/b.png'],
+  );
 });

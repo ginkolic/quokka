@@ -750,6 +750,15 @@ function AssistantForm({
   );
   const [model, setModel] = useState(setup.model ?? '');
   const [thinking, setThinking] = useState<ThinkingLevel | undefined>(setup.thinking);
+  const [visionOverride, setVisionOverride] = useState<boolean | undefined>(() => {
+    const match = setup.saved.find(
+      (entry) =>
+        authOf(entry) === initialAuth &&
+        entry.provider === initialProvider &&
+        entry.model === (setup.model ?? ''),
+    );
+    return match?.vision;
+  });
   const [key, setKey] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [choices, setChoices] = useState<ModelChoice[]>([]);
@@ -778,7 +787,8 @@ function AssistantForm({
   const signedIn = setup.signedIn.includes(provider);
   // Unknown until the model is one the provider lists; keep the saved level visible while loading
   // to avoid layout flicker on initial render.
-  const listedLevels = choices.find((choice) => choice.id === model.trim())?.thinking ?? [];
+  const selectedChoice = choices.find((choice) => choice.id === model.trim());
+  const listedLevels = selectedChoice?.thinking ?? [];
   const levels =
     listedLevels.length > 0
       ? listedLevels
@@ -789,6 +799,16 @@ function AssistantForm({
           : [];
   // A level the model lacks falls to its lowest, as the daemon would.
   const level = thinking && levels.includes(thinking) ? thinking : levels[0];
+  const savedMatch = setup.saved.find(
+    (entry) =>
+      authOf(entry) === auth && entry.provider === provider && entry.model === model.trim(),
+  );
+  const effectiveVision =
+    visionOverride ??
+    savedMatch?.vision ??
+    selectedChoice?.vision ??
+    (provider === setup.provider && model.trim() === setup.model ? setup.vision : undefined) ??
+    false;
 
   const authOptions = useMemo(
     () => [
@@ -829,7 +849,14 @@ function AssistantForm({
     }
     if (setup.model) setModel(setup.model);
     if (setup.thinking) setThinking(setup.thinking);
-  }, [setup.provider, setup.model, setup.thinking, setup.auth, setup.baseUrl]);
+    const savedCurrent = setup.saved.find(
+      (entry) =>
+        authOf(entry) === nextAuth &&
+        entry.provider === setup.provider &&
+        entry.model === setup.model,
+    );
+    setVisionOverride(savedCurrent?.vision);
+  }, [setup.provider, setup.model, setup.thinking, setup.auth, setup.baseUrl, setup.saved]);
 
   // Refetch built-in models whenever provider/auth changes; for gateways, probe when switching
   // gateway or when the user presses Refresh (avoiding a request on every keystroke in baseUrl).
@@ -907,6 +934,7 @@ function AssistantForm({
           ...((auth === 'key' || auth === 'gateway') && key && !clearKey ? { key } : {}),
           ...(auth === 'gateway' && clearKey ? { clearKey: true } : {}),
           ...(level ? { thinking: level } : {}),
+          ...(visionOverride !== undefined ? { vision: visionOverride } : {}),
         }).then((result) => {
           setSaving(false);
           setError(problem(result));
@@ -941,6 +969,7 @@ function AssistantForm({
             if (nextProvider !== provider) {
               setProvider(nextProvider);
               setModel('');
+              setVisionOverride(undefined);
             }
             if (nextAuth === 'gateway') {
               const nextUrl = gatewayUrlFor(setup, nextProvider);
@@ -975,6 +1004,7 @@ function AssistantForm({
             onValueChange={(next) => {
               setProvider(next);
               setModel('');
+              setVisionOverride(undefined);
               if (auth === 'gateway') {
                 const nextUrl = gatewayUrlFor(setup, next);
                 probeUrlRef.current = nextUrl;
@@ -1061,6 +1091,7 @@ function AssistantForm({
             placeholder={t('settings.assistant.modelPlaceholder')}
             onChange={(next) => {
               setModel(next);
+              setVisionOverride(undefined);
             }}
           />
           {loadingModels ? (
@@ -1100,6 +1131,21 @@ function AssistantForm({
             onValueChange={(next) => {
               setThinking(next as ThinkingLevel);
             }}
+          />
+        </div>
+      )}
+      {(auth === 'gateway' || model.trim().length > 0) && (
+        <div className="flex min-h-11 items-center justify-between gap-4 rounded-card border border-line bg-surface-sunken px-4 py-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-secondary font-medium text-text-primary">
+              {t('settings.assistant.visionOverride')}
+            </span>
+            <span className={noteClass}>{t('settings.assistant.visionOverrideHint')}</span>
+          </div>
+          <Switch
+            checked={effectiveVision}
+            onCheckedChange={(checked) => setVisionOverride(checked)}
+            aria-label={t('settings.assistant.visionOverride')}
           />
         </div>
       )}

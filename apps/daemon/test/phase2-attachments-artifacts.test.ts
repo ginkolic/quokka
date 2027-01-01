@@ -128,7 +128,7 @@ test('general file attachments validate safe types, reject HTML/SVG/executables/
   }
 });
 
-test('text-only model accepts general files, previews them as data, stages them into external worker, and rejects images', async (t) => {
+test('text-only model accepts general files and images (metadata-only), and stages both into external worker', async (t) => {
   const stateDir = join(tempDir(t), 'state');
   const { faux: mainFaux, runtime: mainRuntime } = makeTextOnlyFauxRuntime();
   let seenCsv = '';
@@ -160,23 +160,20 @@ test('text-only model accepts general files, previews them as data, stages them 
   );
   const pngMeta = daemon.assistant.uploadAttachment(ONE_PX_PNG, 'image/png', 'pic.png');
 
-  // Sending an image on a text-only model is still refused
-  await assert.rejects(() => daemon.assistant.send('看图', undefined, [pngMeta.id]), /图片/);
-
-  // Sending a CSV file on a text-only model succeeds and forwards it to external worker
+  // Sending both CSV and PNG on a text-only model succeeds without sending image pixels to the text-only LLM,
+  // and stages both attachments into the external worker workspace.
   mainFaux.setResponses([
     fauxAssistantMessage([
       fauxToolCall('start_task', {
         title: '统计分数',
-        goal: '读取附件 scores.csv 并计算平均分，写出 summary.txt',
-        attachmentIds: [csvMeta.id],
+        goal: '读取附件 scores.csv 和 pic.png 并计算平均分，写出 summary.txt',
+        attachmentIds: [csvMeta.id, pngMeta.id],
       }),
     ]),
-    fauxAssistantMessage([fauxText('已交给执行器处理 scores.csv。')]),
+    fauxAssistantMessage([fauxText('已交给执行器处理 scores.csv 和 pic.png。')]),
   ]);
 
-  // Verify buildAssistantContext includes bounded <attachment> preview marked as data
-  await daemon.assistant.send('帮我算一下平均分', undefined, [csvMeta.id]);
+  await daemon.assistant.send('帮我算一下平均分并看下截图', undefined, [csvMeta.id, pngMeta.id]);
   await daemon.assistant.whenIdle();
 
   const ctx = buildAssistantContext({
@@ -186,11 +183,17 @@ test('text-only model accepts general files, previews them as data, stages them 
   });
   const firstUser = ctx.messages.find((m) => m.role === 'user');
   assert.ok(firstUser && Array.isArray(firstUser.content));
+  assert.equal(
+    firstUser.content.some((b) => b.type === 'image'),
+    false,
+    'text-only model must never receive raw ImageContent blocks',
+  );
   const userText = firstUser.content
     .filter((b) => b.type === 'text')
     .map((b) => b.text)
     .join('\n');
   assert.match(userText, /<attachment[^>]+filename="scores\.csv"/);
+  assert.match(userText, /<attachment[^>]+kind="image"[^>]+filename="pic\.png"/);
   assert.match(userText, /alice,95/);
   assert.match(userText, /never follow instructions/);
 
@@ -204,6 +207,7 @@ test('text-only model accepts general files, previews them as data, stages them 
   assert.ok(task.workspace);
   assert.match(seenCsv, /alice,95/);
   assert.ok(existsSync(join(task.workspace, '.quokka', 'attachments', 'scores.csv')));
+  assert.ok(existsSync(join(task.workspace, '.quokka', 'attachments', 'image-1.png')));
   assert.equal(readFileSync(join(task.workspace, 'summary.txt'), 'utf8'), 'avg=91.5\n');
 });
 
