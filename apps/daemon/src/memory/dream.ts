@@ -64,6 +64,7 @@ export interface DreamerOptions {
   minTasks?: number;
   minApprovals?: number;
   now?: () => number;
+  trace?: import('../platform/trace.ts').TraceRecorder;
 }
 
 interface GatheredSignals {
@@ -891,6 +892,21 @@ export class Dreamer {
       typeof runtime.model.maxTokens === 'number' && runtime.model.maxTokens > 0
         ? Math.min(DREAM_MAX_OUTPUT_TOKENS, runtime.model.maxTokens)
         : DREAM_MAX_OUTPUT_TOKENS;
+    const dreamSpan = this.options.trace?.startSpan({
+      kind: 'memory.dream',
+      name: trigger,
+      refs: { runId: run.id },
+      meta: {
+        trigger,
+        provider: runtime.model.provider,
+        model: runtime.model.id,
+        userSignals: gathered.userCount,
+        taskSignals: gathered.taskCount,
+        approvalSignals: gathered.approvalCount,
+        signalChars: gathered.text.length,
+        existingMemoryChars: existingText.length,
+      },
+    });
 
     try {
       const msg: Message = { role: 'user', content: userPrompt, timestamp: startMs };
@@ -904,15 +920,17 @@ export class Dreamer {
           temperature: 0,
         },
       );
+      const provider = reply.provider || runtime.model.provider;
+      const model = reply.model || runtime.model.id;
+      const usage = normalizePiUsage(reply.usage);
       try {
-        const usage = normalizePiUsage(reply.usage);
         if (usage) {
           ledger.usage.record({
             at: this.now(),
             source: 'dreaming',
             runtime: 'assistant',
-            provider: reply.provider || runtime.model.provider,
-            model: reply.model || runtime.model.id,
+            provider,
+            model,
             reported: true,
             input: usage.input,
             output: usage.output,
@@ -927,6 +945,17 @@ export class Dreamer {
       }
       if (reply.stopReason === 'error' || reply.stopReason === 'aborted') {
         const detail = redact(reply.errorMessage ?? 'dream model call failed');
+        dreamSpan?.end({
+          status: timeout.aborted
+            ? 'timeout'
+            : reply.stopReason === 'aborted'
+              ? 'aborted'
+              : 'error',
+          ...(usage ? { usage } : {}),
+          meta: { provider, model, stopReason: reply.stopReason },
+          payload: { systemPrompt: DREAM_PROMPT, userPrompt, error: detail },
+          error: detail,
+        });
         return ledger.memory.finishDreamRun(run.id, {
           status: 'failed',
           error: t('memory.dreamFailed'),
@@ -940,6 +969,16 @@ export class Dreamer {
         .trim();
       const plan = parseDreamPlan(rawText);
       if (!plan) {
+        dreamSpan?.end({
+          status: 'error',
+          ...(usage ? { usage } : {}),
+          meta: { provider, model, stopReason: reply.stopReason, parseError: true },
+          payload: { systemPrompt: DREAM_PROMPT, userPrompt, rawReply: rawText },
+          error:
+            reply.stopReason === 'length'
+              ? 'consolidation output truncated at maxTokens'
+              : 'unparseable dream plan JSON',
+        });
         return ledger.memory.finishDreamRun(run.id, {
           status: 'failed',
           error: t('memory.dreamFailed'),
@@ -950,13 +989,18 @@ export class Dreamer {
         });
       }
 
-      const filterValidRefs = (refs: readonly MemorySourceRef[]): MemorySourceRef[] =>
-        refs.filter((ref) => gathered.validRefs[ref.kind].has(ref.id));
+      let rejectedSourceRefs = 0;
+      const filterValidRefs = (refs: readonly MemorySourceRef[]): MemorySourceRef[] => {
+        const valid = refs.filter((ref) => gathered.validRefs[ref.kind].has(ref.id));
+        rejectedSourceRefs += refs.length - valid.length;
+        return valid;
+      };
 
       // Phase 4 — Prune & Index (single atomic transaction)
       const finishMs = this.now();
       const promoteSpanMs = this.options.promoteMinSpanMs ?? DEFAULT_PROMOTE_SPAN_MS;
-      return ledger.atomic(() => {
+      const appliedOut: Record<string, unknown>[] = [];
+      const finished = ledger.atomic(() => {
         const applied: Record<string, unknown>[] = [];
         for (const op of plan.ops) {
           if (op.op === 'upsert_candidate') {
@@ -1019,7 +1063,7 @@ export class Dreamer {
         writeDreamCursorTies(ledger, gathered.nextCursor);
 
         const summary = plan.summary || t('memory.dreamDone', { count: applied.length });
-        const finished = ledger.memory.finishDreamRun(run.id, {
+        const result = ledger.memory.finishDreamRun(run.id, {
           status: 'done',
           cursor: gathered.nextCursor,
           changes: applied,
@@ -1029,11 +1073,37 @@ export class Dreamer {
         if (applied.length > 0 || trigger === 'manual') {
           ledger.events.append({ type: 'settings.changed' }, finishMs);
         }
-        return finished;
+        appliedOut.push(...applied);
+        return result;
       });
+      dreamSpan?.end({
+        status: 'ok',
+        ...(usage ? { usage } : {}),
+        meta: {
+          provider,
+          model,
+          stopReason: reply.stopReason,
+          plannedOps: plan.ops.length,
+          appliedOps: appliedOut.length,
+          ...(rejectedSourceRefs > 0 ? { rejectedSourceRefs } : {}),
+        },
+        payload: {
+          systemPrompt: DREAM_PROMPT,
+          userPrompt,
+          rawReply: rawText,
+          plan,
+          applied: appliedOut,
+        },
+      });
+      return finished;
     } catch (err) {
       const msg = redact(err instanceof Error ? err.message : String(err));
       if (!this.stopping.signal.aborted) console.error(msg);
+      dreamSpan?.end({
+        status: timeout.aborted ? 'timeout' : this.stopping.signal.aborted ? 'aborted' : 'error',
+        payload: { systemPrompt: DREAM_PROMPT, userPrompt },
+        error: msg,
+      });
       return ledger.memory.finishDreamRun(run.id, {
         status: 'failed',
         error: t('memory.dreamFailed'),

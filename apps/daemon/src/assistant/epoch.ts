@@ -154,8 +154,9 @@ export async function maybeSummarizeEpoch(options: {
   minTokens?: number;
   nowMs?: number;
   maxChunks?: number;
+  trace?: import('../platform/trace.ts').TraceRecorder;
 }): Promise<ChatEpoch | undefined> {
-  const { ledger, runtime } = options;
+  const { ledger, runtime, trace } = options;
   const rawStart = ledger.setting(WINDOW_START_KEY);
   const windowStartId = rawStart ? Number.parseInt(rawStart, 10) : 0;
   if (!Number.isFinite(windowStartId) || windowStartId <= 1) return undefined;
@@ -206,11 +207,24 @@ export async function maybeSummarizeEpoch(options: {
     const toId = lastIncluded.id;
     const timeout = AbortSignal.timeout(EPOCH_TIMEOUT_MS);
     const combined = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    const span = trace?.startSpan({
+      kind: 'context.epoch',
+      name: `${fromId}-${toId}`,
+      meta: {
+        fromMessageId: fromId,
+        toMessageId: toId,
+        rowCount: lines.length,
+        transcriptChars: transcript.length,
+        provider: runtime.model.provider,
+        model: runtime.model.id,
+      },
+    });
 
     try {
+      const userContent = `<transcript>\n${escapeTranscript(transcript)}\n</transcript>`;
       const userMessage: Message = {
         role: 'user',
-        content: `<transcript>\n${escapeTranscript(transcript)}\n</transcript>`,
+        content: userContent,
         timestamp: options.nowMs ?? Date.now(),
       };
       const reply: AssistantMessage = await runtime.models.completeSimple(
@@ -223,8 +237,8 @@ export async function maybeSummarizeEpoch(options: {
           temperature: 0,
         },
       );
+      const usage = normalizePiUsage(reply.usage);
       try {
-        const usage = normalizePiUsage(reply.usage);
         if (usage) {
           ledger.usage.record({
             at: options.nowMs ?? Date.now(),
@@ -245,7 +259,19 @@ export async function maybeSummarizeEpoch(options: {
         // Usage recording must never block context summarization.
       }
       if (reply.stopReason === 'error' || reply.stopReason === 'aborted') {
-        console.error(redact(reply.errorMessage ?? 'epoch summary failed'));
+        const errText = redact(reply.errorMessage ?? 'epoch summary failed');
+        console.error(errText);
+        span?.end({
+          status: reply.stopReason === 'aborted' ? 'aborted' : 'error',
+          ...(usage ? { usage } : {}),
+          meta: {
+            provider: reply.provider || runtime.model.provider,
+            model: reply.model || runtime.model.id,
+            stopReason: reply.stopReason,
+          },
+          payload: { systemPrompt: EPOCH_PROMPT, userPrompt: userContent, error: errText },
+          error: errText,
+        });
         break;
       }
       const summary = reply.content
@@ -253,7 +279,20 @@ export async function maybeSummarizeEpoch(options: {
         .join('')
         .trim()
         .slice(0, SUMMARY_MAX_CHARS);
-      if (!summary) break;
+      if (!summary) {
+        span?.end({
+          status: 'error',
+          ...(usage ? { usage } : {}),
+          meta: {
+            provider: reply.provider || runtime.model.provider,
+            model: reply.model || runtime.model.id,
+            stopReason: reply.stopReason,
+          },
+          payload: { systemPrompt: EPOCH_PROMPT, userPrompt: userContent, summary: '' },
+          error: 'empty epoch summary',
+        });
+        break;
+      }
 
       const now = options.nowMs ?? Date.now();
       const tokenEstimate = estimateTextTokens(summary);
@@ -273,11 +312,27 @@ export async function maybeSummarizeEpoch(options: {
         tokenEstimate,
         createdAt: now,
       };
+      span?.end({
+        status: 'ok',
+        ...(usage ? { usage } : {}),
+        meta: {
+          provider: reply.provider || runtime.model.provider,
+          model: reply.model || runtime.model.id,
+          stopReason: reply.stopReason,
+          summaryChars: summary.length,
+          tokenEstimate,
+        },
+        payload: { systemPrompt: EPOCH_PROMPT, userPrompt: userContent, summary },
+      });
       if (toId >= rows.at(-1)!.id && rows.length < 120) break;
     } catch (err) {
       if (!options.signal?.aborted) {
         console.error(redact(err instanceof Error ? err.message : String(err)));
       }
+      span?.end({
+        status: timeout.aborted ? 'timeout' : options.signal?.aborted ? 'aborted' : 'error',
+        error: err,
+      });
       break;
     }
   }

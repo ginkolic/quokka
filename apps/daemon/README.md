@@ -9,6 +9,7 @@ node src/cli.ts assistant [--provider openrouter --model deepseek/deepseek-v4.1-
                                       # sets the main assistant's model; the API key is read from stdin
                                       # also takes --thinking LEVEL, and --base-url URL for a gateway
 node src/cli.ts devices [remove ID | issue-ssh] [--port 4747]
+node src/cli.ts trace [list | show ID | cache | export ID -o FILE]
 node src/cli.ts stop | backup -o FILE [--with-workspaces] | restore FILE
 ```
 
@@ -38,6 +39,7 @@ node src/cli.ts stop | backup -o FILE [--with-workspaces] | restore FILE
 - `src/devices/`: paired devices and remote access (PRODUCT 6). `store.ts` keeps only hashes of device credentials, `tailscale.ts` and `cloudflare.ts` handle the connections, and `control.ts` serves Settings → Devices.
 - `src/api/mobile-updates.ts`: serves phone app (OTA) updates to the phone from this daemon.
 - `src/platform/state.ts`: the state directory (`~/.quokka`): `config.toml`, `ledger.sqlite`, `secrets/`, `workspaces/`, `attachments/`, `skills/`, `repos/`, `logs/`, and what a backup holds.
+- `src/platform/trace.ts`, `src/platform/trace-reader.ts`: local tiered interaction traces (ARCHITECTURE 11) under `logs/traces/` (`off` / `meta` / `payload` / `wire` via `QUOKKA_TRACE` or `config.toml` `[trace]`), recording Router/LLM Prompt Cache prefix hashes, Approval/Closure/Dreaming/Epoch judge calls, Worker lifecycle & wire frames, and `/mcp` calls, queried offline via `quokka trace`.
 - `src/platform/ledger.ts`: the SQLite ledger (`node:sqlite`). An append-only audit trail of every action with an effect, using the protocol's effect kinds; Needs you; and the event log.
 
 It also holds the cross-platform security and platform modules:

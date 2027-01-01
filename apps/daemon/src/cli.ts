@@ -45,16 +45,19 @@ async function readKey(optional = false): Promise<string> {
   }
 }
 
-type Command = 'start' | 'stop' | 'web' | 'assistant' | 'devices' | 'backup' | 'restore';
+type Command = 'start' | 'stop' | 'web' | 'assistant' | 'devices' | 'trace' | 'backup' | 'restore';
 const COMMANDS: readonly Command[] = [
   'start',
   'stop',
   'web',
   'assistant',
   'devices',
+  'trace',
   'backup',
   'restore',
 ];
+
+type TraceAction = 'list' | 'show' | 'cache' | 'export';
 
 /** Where the API listens unless --port says otherwise. */
 const DEFAULT_PORT = 4747;
@@ -83,9 +86,37 @@ export function parseCliArgs(args: string[]) {
         name: { type: 'string' },
         json: { type: 'boolean' },
         stdin: { type: 'boolean' },
+        since: { type: 'string' },
+        kind: { type: 'string' },
+        task: { type: 'string' },
+        scope: { type: 'string' },
+        limit: { type: 'string' },
+        failed: { type: 'boolean' },
+        payload: { type: 'boolean' },
+        wire: { type: 'boolean' },
+        'meta-only': { type: 'boolean' },
       },
     });
-    const wantsOutput = command === 'backup';
+    const isTrace = command === 'trace';
+    let traceAction: TraceAction | undefined;
+    let traceTarget: string | undefined;
+    if (isTrace) {
+      const sub = positionals[0] ?? 'list';
+      if (sub === 'list' && positionals.length <= 1) {
+        traceAction = 'list';
+      } else if (sub === 'cache' && positionals.length === 1) {
+        traceAction = 'cache';
+      } else if (sub === 'show' && positionals.length === 2) {
+        traceAction = 'show';
+        traceTarget = positionals[1];
+      } else if (sub === 'export' && positionals.length === 2) {
+        traceAction = 'export';
+        traceTarget = positionals[1];
+      } else {
+        throw usage();
+      }
+    }
+    const wantsOutput = command === 'backup' || (isTrace && traceAction === 'export');
     const wantsArchive = command === 'restore';
     const issueSsh =
       command === 'devices' && positionals.length === 1 && positionals[0] === 'issue-ssh';
@@ -95,12 +126,39 @@ export function parseCliArgs(args: string[]) {
       (positionals.length === 0 ||
         (positionals.length === 2 && positionals[0] === 'remove') ||
         issueSsh);
+    const traceOnlyUsed =
+      values.since !== undefined ||
+      values.kind !== undefined ||
+      values.task !== undefined ||
+      values.scope !== undefined ||
+      values.limit !== undefined ||
+      values.failed !== undefined ||
+      values.payload !== undefined ||
+      values.wire !== undefined ||
+      values['meta-only'] !== undefined;
+    const jsonAllowed =
+      issueSsh ||
+      (isTrace && (traceAction === 'list' || traceAction === 'show' || traceAction === 'cache'));
     if (
       (values.output !== undefined) !== wantsOutput ||
-      (values['with-workspaces'] !== undefined && !wantsOutput) ||
-      (command === 'devices' ? !devicesArgs : positionals.length !== (wantsArchive ? 1 : 0)) ||
-      ((values.name !== undefined || values.json !== undefined || values.stdin !== undefined) &&
-        !issueSsh) ||
+      (values['with-workspaces'] !== undefined && command !== 'backup') ||
+      (traceOnlyUsed && !isTrace) ||
+      (isTrace &&
+        (values.kind !== undefined || values.task !== undefined || values.failed !== undefined) &&
+        traceAction !== 'list') ||
+      (isTrace && values.scope !== undefined && traceAction !== 'cache') ||
+      (isTrace &&
+        (values.since !== undefined || values.limit !== undefined) &&
+        traceAction !== 'list' &&
+        traceAction !== 'cache') ||
+      (isTrace &&
+        (values.payload !== undefined || values.wire !== undefined) &&
+        traceAction !== 'show') ||
+      (isTrace && values['meta-only'] !== undefined && traceAction !== 'export') ||
+      (!isTrace &&
+        (command === 'devices' ? !devicesArgs : positionals.length !== (wantsArchive ? 1 : 0))) ||
+      ((values.name !== undefined || values.stdin !== undefined) && !issueSsh) ||
+      (values.json !== undefined && !jsonAllowed) ||
       (values.port !== undefined &&
         (!['start', 'web', 'devices', 'assistant'].includes(command!) ||
           !/^\d{1,5}$/.test(values.port))) ||
@@ -115,6 +173,13 @@ export function parseCliArgs(args: string[]) {
         values.provider === undefined)
     )
       throw usage();
+    let traceLimit: number | undefined;
+    if (values.limit !== undefined) {
+      if (!/^\d+$/.test(values.limit) || Number(values.limit) <= 0) {
+        throw new UserError(t('cli.trace.badLimit'));
+      }
+      traceLimit = Number(values.limit);
+    }
     return {
       command: command as Command,
       stateDir: values.state ?? defaultStateDir(),
@@ -132,6 +197,17 @@ export function parseCliArgs(args: string[]) {
       model: values.model,
       thinking: values.thinking,
       baseUrl: values['base-url'],
+      traceAction,
+      traceTarget,
+      traceSince: values.since,
+      traceKind: values.kind,
+      traceTask: values.task,
+      traceScope: values.scope,
+      traceLimit,
+      traceFailed: values.failed === true,
+      tracePayload: values.payload === true,
+      traceWire: values.wire === true,
+      traceMetaOnly: values['meta-only'] === true,
     };
   } catch (err) {
     if (err instanceof UserError) throw err;
@@ -190,6 +266,10 @@ async function main(args: string[]): Promise<void> {
         return;
       }
       await devicesCommand(paths, options.port, options.removeDevice);
+      return;
+    }
+    case 'trace': {
+      await traceCommand(paths, options);
       return;
     }
     case 'backup': {
@@ -465,6 +545,104 @@ async function devicesCommand(
       ? t('cli.devices.none')
       : setup.devices.map(describeDevice).join('\n'),
   );
+}
+
+/**
+ * Inspect and export local interaction traces under `<stateDir>/logs/traces/` without requiring a
+ * running daemon (ARCHITECTURE 11).
+ */
+async function traceCommand(
+  paths: ReturnType<typeof statePaths>,
+  options: ReturnType<typeof parseCliArgs>,
+): Promise<void> {
+  const {
+    analyzePromptCache,
+    exportTraceBundle,
+    findTraceSpans,
+    formatCacheReport,
+    formatTraceList,
+    formatTraceTree,
+    parseSinceDuration,
+    readTraceSpans,
+    summarizeTraces,
+  } = await import('./platform/trace-reader.ts');
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { dirname } = await import('node:path');
+
+  let sinceMs: number | undefined;
+  if (options.traceSince !== undefined) {
+    const dur = parseSinceDuration(options.traceSince);
+    if (dur === undefined) {
+      throw new UserError(t('cli.trace.badSince', { since: options.traceSince }));
+    }
+    sinceMs = Date.now() - dur;
+  }
+
+  switch (options.traceAction) {
+    case 'list': {
+      const spans = readTraceSpans(paths.traces, {
+        ...(sinceMs === undefined ? {} : { sinceMs }),
+        ...(options.traceTask ? { taskId: options.traceTask } : {}),
+      });
+      const summaries = summarizeTraces(spans, {
+        ...(options.traceKind ? { kind: options.traceKind } : {}),
+        failedOnly: options.traceFailed,
+        limit: options.traceLimit ?? 30,
+      });
+      console.log(
+        options.jsonOutput ? JSON.stringify(summaries, null, 2) : formatTraceList(summaries),
+      );
+      return;
+    }
+    case 'show': {
+      const target = options.traceTarget!;
+      const found = findTraceSpans(paths.traces, target);
+      if (found.spans.length === 0) {
+        throw new UserError(t('cli.trace.notFound', { id: target }));
+      }
+      if (options.jsonOutput) {
+        const bundle = exportTraceBundle(paths.traces, target, {
+          includePayloads: options.tracePayload,
+          includeWire: options.traceWire,
+        });
+        console.log(JSON.stringify(bundle, null, 2));
+      } else {
+        console.log(
+          formatTraceTree(paths.traces, found.spans, {
+            showPayload: options.tracePayload,
+            showWire: options.traceWire,
+          }),
+        );
+      }
+      return;
+    }
+    case 'cache': {
+      const spans = readTraceSpans(paths.traces, {
+        ...(sinceMs === undefined ? {} : { sinceMs }),
+      });
+      const rows = analyzePromptCache(spans, {
+        ...(options.traceScope ? { scope: options.traceScope } : {}),
+        limit: options.traceLimit ?? 30,
+      });
+      console.log(options.jsonOutput ? JSON.stringify(rows, null, 2) : formatCacheReport(rows));
+      return;
+    }
+    case 'export': {
+      const target = options.traceTarget!;
+      const bundle = exportTraceBundle(paths.traces, target, {
+        includePayloads: !options.traceMetaOnly,
+        includeWire: !options.traceMetaOnly,
+      });
+      if (!bundle) {
+        throw new UserError(t('cli.trace.notFound', { id: target }));
+      }
+      const outPath = resolve(options.output!);
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, `${JSON.stringify(bundle, null, 2)}\n`, { mode: 0o600 });
+      console.log(t('cli.trace.exported', { spans: bundle.spans.length, path: outPath }));
+      return;
+    }
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

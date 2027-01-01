@@ -37,6 +37,10 @@ export interface GatewayTaskGrant {
   onDeny?: (reason: 'denied' | 'expired' | 'blocked') => void;
   /** Tools that belong to this turn only. They go through the approval gate by themselves. */
   own?: readonly GatewayOwnTool[];
+  /** Optional trace correlation from the enclosing `worker.turn` span. */
+  traceId?: string;
+  parentSpanId?: string;
+  turnNum?: number;
 }
 
 export interface GatewayOwnTool {
@@ -64,6 +68,8 @@ export interface McpGatewayOptions {
   skills?: SkillRegistry;
   /** Returns the local daemon origin (e.g. `http://127.0.0.1:4747`) once listening. */
   localOrigin: () => string | undefined;
+  /** Optional local trace recorder for `mcp.gateway` spans. */
+  trace?: import('../platform/trace.ts').TraceRecorder;
 }
 
 interface ActiveGrant extends GatewayTaskGrant {
@@ -141,6 +147,7 @@ export class QuokkaMcpGateway {
   private readonly gate: ApprovalGate;
   private readonly skills: SkillRegistry | undefined;
   private readonly localOrigin: () => string | undefined;
+  private readonly trace: import('../platform/trace.ts').TraceRecorder | undefined;
   private readonly grants = new Map<string, ActiveGrant>();
 
   constructor(options: McpGatewayOptions) {
@@ -148,6 +155,7 @@ export class QuokkaMcpGateway {
     this.gate = options.gate;
     this.skills = options.skills;
     this.localOrigin = options.localOrigin;
+    this.trace = options.trace;
   }
 
   /**
@@ -238,129 +246,167 @@ export class QuokkaMcpGateway {
     name: string,
     rawArgs: Record<string, unknown>,
   ): Promise<{ content: { type: 'text'; text: string }[]; isError?: boolean }> {
-    const own = grant.own?.find((one) => one.descriptor.name === name);
-    if (own) {
-      try {
-        return { content: [{ type: 'text', text: await own.call(rawArgs) }] };
-      } catch (err) {
-        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
-      }
-    }
-    if (name === 'quokka_list_skills' && this.skills) {
-      const enabled = this.skills.list().filter((s) => s.enabled);
-      return { content: [{ type: 'text', text: serializeToolResult(enabled) }] };
-    }
-    if (name === 'quokka_read_skill' && this.skills) {
-      const id = typeof rawArgs['id'] === 'string' ? rawArgs['id'].trim() : '';
-      const file = typeof rawArgs['file'] === 'string' ? rawArgs['file'].trim() : '';
-      if (!id) {
-        return {
-          content: [{ type: 'text', text: 'Missing required argument: id' }],
-          isError: true,
-        };
-      }
-      const detail = this.skills.get(id);
-      if (!detail || !detail.enabled) {
-        return {
-          content: [{ type: 'text', text: `Skill not found or not enabled: ${id}` }],
-          isError: true,
-        };
-      }
-      if (file) {
+    const span = this.trace?.startSpan({
+      kind: 'mcp.gateway',
+      name,
+      ...(grant.traceId ? { traceId: grant.traceId } : {}),
+      ...(grant.parentSpanId ? { parentSpanId: grant.parentSpanId } : {}),
+      refs: {
+        taskId: grant.taskId,
+        ...(grant.turnNum !== undefined ? { turnNum: grant.turnNum } : {}),
+      },
+      meta: {
+        tool: name,
+        runtime: grant.runtime,
+        capability: grant.capability ?? 'standard',
+      },
+    });
+    const run = async (): Promise<{
+      content: { type: 'text'; text: string }[];
+      isError?: boolean;
+    }> => {
+      const own = grant.own?.find((one) => one.descriptor.name === name);
+      if (own) {
         try {
-          const read = this.skills.readFile(id, file);
-          return { content: [{ type: 'text', text: serializeToolResult(read) }] };
+          return { content: [{ type: 'text', text: await own.call(rawArgs) }] };
         } catch (err) {
           return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
         }
       }
-      return { content: [{ type: 'text', text: serializeToolResult(detail) }] };
-    }
+      if (name === 'quokka_list_skills' && this.skills) {
+        const enabled = this.skills.list().filter((s) => s.enabled);
+        return { content: [{ type: 'text', text: serializeToolResult(enabled) }] };
+      }
+      if (name === 'quokka_read_skill' && this.skills) {
+        const id = typeof rawArgs['id'] === 'string' ? rawArgs['id'].trim() : '';
+        const file = typeof rawArgs['file'] === 'string' ? rawArgs['file'].trim() : '';
+        if (!id) {
+          return {
+            content: [{ type: 'text', text: 'Missing required argument: id' }],
+            isError: true,
+          };
+        }
+        const detail = this.skills.get(id);
+        if (!detail || !detail.enabled) {
+          return {
+            content: [{ type: 'text', text: `Skill not found or not enabled: ${id}` }],
+            isError: true,
+          };
+        }
+        if (file) {
+          try {
+            const read = this.skills.readFile(id, file);
+            return { content: [{ type: 'text', text: serializeToolResult(read) }] };
+          } catch (err) {
+            return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+          }
+        }
+        return { content: [{ type: 'text', text: serializeToolResult(detail) }] };
+      }
 
-    const found = this.plugins.tools().find(({ tool }) => tool.name === name);
-    if (!found) {
-      return {
-        content: [{ type: 'text', text: `Unknown or disabled tool: ${name}` }],
-        isError: true,
-      };
-    }
-    const { plugin, tool } = found;
-    let plan;
-    try {
-      plan = await this.plugins.guard(plugin, () => tool.plan(rawArgs));
-    } catch (err) {
-      return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
-    }
-    if (!plan.op.tool.startsWith(`${plugin}.`)) {
-      return {
-        content: [{ type: 'text', text: `Plugin ${plugin} returned invalid tool id` }],
-        isError: true,
-      };
-    }
+      const found = this.plugins.tools().find(({ tool }) => tool.name === name);
+      if (!found) {
+        return {
+          content: [{ type: 'text', text: `Unknown or disabled tool: ${name}` }],
+          isError: true,
+        };
+      }
+      const { plugin, tool } = found;
+      let plan;
+      try {
+        plan = await this.plugins.guard(plugin, () => tool.plan(rawArgs));
+      } catch (err) {
+        return { content: [{ type: 'text', text: (err as Error).message }], isError: true };
+      }
+      if (!plan.op.tool.startsWith(`${plugin}.`)) {
+        return {
+          content: [{ type: 'text', text: `Plugin ${plugin} returned invalid tool id` }],
+          isError: true,
+        };
+      }
 
-    if (grant.capability === 'read-only' && (!('read' in plan) || plan.op.effect !== 'read-only')) {
-      const reason = t('proactivity.camel.readOnlyRefused', { tool: plan.op.tool });
-      this.gate.recordBlocked(
+      if (
+        grant.capability === 'read-only' &&
+        (!('read' in plan) || plan.op.effect !== 'read-only')
+      ) {
+        const reason = t('proactivity.camel.readOnlyRefused', { tool: plan.op.tool });
+        this.gate.recordBlocked(
+          {
+            ...plan.op,
+            taskId: grant.taskId,
+            runtime: grant.runtime,
+            actor: `worker:${grant.runtime}`,
+          },
+          reason,
+        );
+        grant.onDeny?.('blocked');
+        return {
+          content: [{ type: 'text', text: reason }],
+          isError: true,
+        };
+      }
+
+      const outcome = await this.gate.request(
         {
           ...plan.op,
           taskId: grant.taskId,
           runtime: grant.runtime,
           actor: `worker:${grant.runtime}`,
         },
-        reason,
+        {
+          watched: grant.watched,
+          signal: grant.signal,
+          ...(grant.onAsk ? { onAsk: () => grant.onAsk!(plan.op.what) } : {}),
+        },
       );
-      grant.onDeny?.('blocked');
-      return {
-        content: [{ type: 'text', text: reason }],
-        isError: true,
-      };
-    }
-
-    const outcome = await this.gate.request(
-      {
-        ...plan.op,
-        taskId: grant.taskId,
-        runtime: grant.runtime,
-        actor: `worker:${grant.runtime}`,
-      },
-      {
-        watched: grant.watched,
-        signal: grant.signal,
-        ...(grant.onAsk ? { onAsk: () => grant.onAsk!(plan.op.what) } : {}),
-      },
-    );
-    grant.onAskEnd?.();
-    if (!outcome.run) {
-      if (
-        outcome.reason === 'denied' ||
-        outcome.reason === 'expired' ||
-        outcome.reason === 'blocked'
-      ) {
-        grant.onDeny?.(outcome.reason);
+      grant.onAskEnd?.();
+      if (!outcome.run) {
+        if (
+          outcome.reason === 'denied' ||
+          outcome.reason === 'expired' ||
+          outcome.reason === 'blocked'
+        ) {
+          grant.onDeny?.(outcome.reason);
+        }
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Not allowed by Quokka approval gate (${outcome.reason}): ${plan.op.what}`,
+            },
+          ],
+          isError: true,
+        };
       }
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Not allowed by Quokka approval gate (${outcome.reason}): ${plan.op.what}`,
-          },
-        ],
-        isError: true,
-      };
-    }
 
-    try {
-      const value =
-        'read' in plan
-          ? await this.plugins.guard(plugin, () => plan.read())
-          : await this.plugins.guard(plugin, () => plan.run(outcome.content));
-      this.gate.settle(outcome.auditId, 'done');
-      return { content: [{ type: 'text', text: serializeToolResult(value) }] };
-    } catch (err) {
-      const msg = (err as Error).message;
-      this.gate.settle(outcome.auditId, 'failed', msg);
-      return { content: [{ type: 'text', text: msg }], isError: true };
-    }
+      try {
+        const value =
+          'read' in plan
+            ? await this.plugins.guard(plugin, () => plan.read())
+            : await this.plugins.guard(plugin, () => plan.run(outcome.content));
+        this.gate.settle(outcome.auditId, 'done');
+        return { content: [{ type: 'text', text: serializeToolResult(value) }] };
+      } catch (err) {
+        const msg = (err as Error).message;
+        this.gate.settle(outcome.auditId, 'failed', msg);
+        return { content: [{ type: 'text', text: msg }], isError: true };
+      }
+    };
+    const res = span ? await span.run(run) : await run();
+    const resultText = res.content.map((c) => c.text).join('\n');
+    span?.end({
+      status: res.isError ? 'error' : 'ok',
+      meta: {
+        isError: res.isError === true,
+        resultBytes: Buffer.byteLength(resultText, 'utf8'),
+      },
+      payload: {
+        args: rawArgs,
+        result: resultText,
+      },
+      ...(res.isError ? { error: resultText.slice(0, 400) } : {}),
+    });
+    return res;
   }
 
   /** Handle an incoming loopback HTTP request to `/mcp`. */

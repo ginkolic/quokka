@@ -550,6 +550,20 @@ export interface BuiltContext {
   estimatedTokens: number;
   foldWatermarkId: number;
   windowStartId: number;
+  /** Number of raw main-scope rows fetched from SQLite before window/folding. */
+  rawRowCount: number;
+  /** True when this call advanced `foldWatermarkId` (batch toolResult folding). */
+  foldAdvanced: boolean;
+  /** True when this call advanced `windowStartId` (dropped older turns into epochs). */
+  windowAdvanced: boolean;
+  /** True when the idle prompt-cache gap threshold elapsed since the prior row. */
+  idleExpired: boolean;
+  /** True when the raw fetch hit `MAX_FETCH_ROWS` and triggered chunk window advancement. */
+  hitRowCap: boolean;
+  /** Number of leaf epoch summaries prepended at `messages[0]`. */
+  epochCount: number;
+  /** Estimated tokens of the prepended epoch summary block (0 when omitted). */
+  epochTokens: number;
 }
 
 /**
@@ -564,6 +578,8 @@ export function buildAssistantContext(options: BuildContextOptions): BuiltContex
 
   let windowStartId = readIntSetting(ledger, WINDOW_START_KEY);
   let foldWatermarkId = readIntSetting(ledger, FOLD_WATERMARK_KEY);
+  const initialFoldWatermarkId = foldWatermarkId;
+  const initialWindowStartId = windowStartId;
 
   const allMain = ledger.chat.mainContext({ limit: MAX_FETCH_ROWS });
   if (allMain.length === 0) {
@@ -573,6 +589,13 @@ export function buildAssistantContext(options: BuildContextOptions): BuiltContex
       estimatedTokens: 0,
       foldWatermarkId,
       windowStartId,
+      rawRowCount: 0,
+      foldAdvanced: false,
+      windowAdvanced: false,
+      idleExpired: false,
+      hitRowCap: false,
+      epochCount: 0,
+      epochTokens: 0,
     };
   }
 
@@ -655,7 +678,7 @@ export function buildAssistantContext(options: BuildContextOptions): BuiltContex
   const epochMaxBudget = Math.floor(budgetTokens * 0.15);
   const buildEpochMessage = (
     beforeId: number,
-  ): { message: Message; tokens: number } | undefined => {
+  ): { message: Message; tokens: number; count: number } | undefined => {
     if (beforeId <= 0 || epochMaxBudget < 64) return undefined;
     const epochs = listEpochs(ledger, { beforeMessageId: beforeId, limit: 8 });
     const formatted = formatEpochsForContext(epochs, epochMaxBudget);
@@ -665,7 +688,7 @@ export function buildAssistantContext(options: BuildContextOptions): BuiltContex
       content: formatted.text,
       timestamp: formatted.oldestTimestamp,
     };
-    return { message, tokens: estimateMessageTokens(message) };
+    return { message, tokens: estimateMessageTokens(message), count: epochs.length };
   };
 
   let epochBlock = buildEpochMessage(windowStartId);
@@ -732,9 +755,13 @@ export function buildAssistantContext(options: BuildContextOptions): BuiltContex
     }
   }
 
+  let includedEpochCount = 0;
+  let includedEpochTokens = 0;
   if (epochBlock && estimatedTokens + epochBlock.tokens <= budgetTokens) {
     messages = [epochBlock.message, ...messages];
     estimatedTokens += epochBlock.tokens;
+    includedEpochCount = epochBlock.count;
+    includedEpochTokens = epochBlock.tokens;
   }
 
   return {
@@ -743,6 +770,13 @@ export function buildAssistantContext(options: BuildContextOptions): BuiltContex
     estimatedTokens,
     foldWatermarkId,
     windowStartId,
+    rawRowCount: allMain.length,
+    foldAdvanced: foldWatermarkId > initialFoldWatermarkId,
+    windowAdvanced: windowStartId > initialWindowStartId,
+    idleExpired,
+    hitRowCap,
+    epochCount: includedEpochCount,
+    epochTokens: includedEpochTokens,
   };
 }
 
@@ -753,21 +787,34 @@ export function buildAssistantContext(options: BuildContextOptions): BuiltContex
  */
 export function createTransformContext(
   budgetTokens: number,
+  onPruned?: (info: { beforeTokens: number; afterTokens: number; foldedCount: number }) => void,
 ): (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]> {
   const trigger = Math.floor(budgetTokens * 0.85);
   return async (messages) => {
     try {
-      if (estimateMessagesTokens(messages) <= trigger) return messages;
+      const beforeTokens = estimateMessagesTokens(messages);
+      if (beforeTokens <= trigger) return messages;
       const toolIndices: number[] = [];
       for (let i = 0; i < messages.length; i++) {
         if ((messages[i] as Message).role === 'toolResult') toolIndices.push(i);
       }
       if (toolIndices.length <= 2) return messages;
       const foldable = new Set(toolIndices.slice(0, -2));
-      return messages.map((msg, i) => {
+      let foldedCount = 0;
+      const next = messages.map((msg, i) => {
         if (!foldable.has(i)) return msg;
-        return maybeFoldToolResult(undefined, msg as ToolResultMessage);
+        const folded = maybeFoldToolResult(undefined, msg as ToolResultMessage);
+        if (folded !== msg) foldedCount += 1;
+        return folded;
       });
+      if (foldedCount > 0) {
+        onPruned?.({
+          beforeTokens,
+          afterTokens: estimateMessagesTokens(next),
+          foldedCount,
+        });
+      }
+      return next;
     } catch {
       return messages;
     }

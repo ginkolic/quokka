@@ -153,6 +153,8 @@ function openSession(
     args?: readonly string[];
     env?: NodeJS.ProcessEnv;
     trackPid?: WorkerTurn['trackPid'];
+    onWireFrame?: WorkerTurn['onWireFrame'];
+    onDiagnostics?: WorkerTurn['onDiagnostics'];
     onMessage: (message: Json) => void;
     onStderr?: (chunk: string, full: string) => void;
     onEnd: (error: Error) => void;
@@ -183,6 +185,15 @@ function openSession(
   child.stderr.on('data', (chunk: Buffer) => {
     const text = chunk.toString('utf8');
     stderr = (stderr + text).slice(-8000);
+    if (text) {
+      options.onWireFrame?.({
+        dir: 'stderr',
+        type: 'stderr',
+        data: text,
+        deltaKey: 'stderr',
+        deltaText: text,
+      });
+    }
     options.onStderr?.(text, stderr);
   });
 
@@ -196,7 +207,40 @@ function openSession(
     } catch {
       return; // Not JSON: stray output.
     }
-    if (message) options.onMessage(message);
+    if (message) {
+      if (options.onWireFrame) {
+        const type = asString(message['type']) ?? 'message';
+        if (type === 'stream_event') {
+          const ev = asObject(message['event']);
+          const delta = ev?.['type'] === 'content_block_delta' ? asObject(ev['delta']) : undefined;
+          const deltaText = asString(delta?.['text']) ?? asString(delta?.['thinking']);
+          if (deltaText !== undefined) {
+            const kind = asString(delta?.['type']) ?? 'delta';
+            options.onWireFrame({
+              dir: 'in',
+              type: `stream_event:${kind}`,
+              data: message,
+              deltaKey: `${String(message['parent_tool_use_id'] ?? '')}:${String(ev?.['index'] ?? '')}:${kind}`,
+              deltaText,
+            });
+          } else {
+            options.onWireFrame({
+              dir: 'in',
+              type: `stream_event:${asString(ev?.['type']) ?? 'other'}`,
+              data: message,
+            });
+          }
+        } else {
+          const subtype = asString(message['subtype']);
+          options.onWireFrame({
+            dir: 'in',
+            type: subtype ? `${type}:${subtype}` : type,
+            data: message,
+          });
+        }
+      }
+      options.onMessage(message);
+    }
   };
   child.stdout.on('data', (chunk: Buffer) => {
     buffer += decoder.write(chunk);
@@ -219,6 +263,12 @@ function openSession(
       untrackPid?.();
       readLine(buffer + decoder.end());
       const diag = classifyWorkerFailure(stderr);
+      if (diag.detail || diag.category !== 'unknown') {
+        options.onDiagnostics?.({
+          ...(diag.category !== 'unknown' ? { failureCategory: diag.category } : {}),
+          ...(diag.detail ? { stderrTail: diag.detail } : {}),
+        });
+      }
       const detail = formatWorkerDiagnostic(diag.category, diag.detail);
       options.onEnd(new Error(t('worker.exited', { code: String(code), detail })));
       resolve();
@@ -234,6 +284,10 @@ function openSession(
 
   return {
     send: (message) => {
+      if (options.onWireFrame) {
+        const type = asString(message['type']) ?? 'message';
+        options.onWireFrame({ dir: 'out', type, data: message });
+      }
       if (child.stdin.writable) child.stdin.write(`${JSON.stringify(message)}\n`);
     },
     close: async () => {
@@ -546,7 +600,8 @@ export async function runClaudeTurn(
       });
     // An account or model without a mode gets another one; say so instead of drifting quietly.
     const effective = asString(message['permissionMode']);
-    if (effective && effective !== mode && !(mode === 'default' && effective === 'manual'))
+    if (effective && effective !== mode && !(mode === 'default' && effective === 'manual')) {
+      turn.onDiagnostics?.({ modeDegraded: `requested=${mode}, effective=${effective}` });
       turn.recordWorkspaceAudit?.({
         tool: 'claude.mode_degraded',
         effect: 'read-only',
@@ -554,6 +609,7 @@ export async function runClaudeTurn(
         where: context.runtime,
         outcome: 'failed',
       });
+    }
   };
 
   const onStream = (message: Json) => {
@@ -692,6 +748,8 @@ export async function runClaudeTurn(
   const session = openSession(config, {
     cwd: turn.cwd,
     ...(turn.trackPid ? { trackPid: turn.trackPid } : {}),
+    ...(turn.onWireFrame ? { onWireFrame: turn.onWireFrame } : {}),
+    ...(turn.onDiagnostics ? { onDiagnostics: turn.onDiagnostics } : {}),
     args: [
       '--include-partial-messages',
       '--permission-prompt-tool',
@@ -778,6 +836,10 @@ export async function runClaudeTurn(
       if (started) return;
       session.endNow();
       const diag = classifyWorkerFailure(stderrSeen, { timedOut: true });
+      turn.onDiagnostics?.({
+        ...(diag.category !== 'unknown' ? { failureCategory: diag.category } : {}),
+        ...(diag.detail ? { stderrTail: diag.detail } : {}),
+      });
       const detail = formatWorkerDiagnostic(
         diag.category,
         diag.detail || 'Claude CLI timed out waiting to initialize',

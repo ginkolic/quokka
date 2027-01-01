@@ -495,11 +495,25 @@ async function runPiSession(
 
   let stderr = '';
   child.stderr.on('data', (chunk: Buffer) => {
-    stderr = (stderr + chunk.toString('utf8')).slice(-8000);
+    const text = chunk.toString('utf8');
+    stderr = (stderr + text).slice(-8000);
+    if (text) {
+      turn.onWireFrame?.({
+        dir: 'stderr',
+        type: 'stderr',
+        data: text,
+        deltaKey: 'stderr',
+        deltaText: text,
+      });
+    }
   });
 
   const writeRecord = (record: Record<string, unknown>) => {
     if (child.stdin.destroyed || !child.stdin.writable) return;
+    if (turn.onWireFrame) {
+      const type = typeof record['type'] === 'string' ? record['type'] : 'rpc';
+      turn.onWireFrame({ dir: 'out', type, data: record });
+    }
     try {
       child.stdin.write(`${JSON.stringify(record)}\n`);
     } catch {
@@ -518,6 +532,10 @@ async function runPiSession(
       const timer = setTimeout(() => {
         pendingRpc.delete(id);
         const diag = classifyWorkerFailure(stderr, { timedOut: true });
+        turn.onDiagnostics?.({
+          ...(diag.category !== 'unknown' ? { failureCategory: diag.category } : {}),
+          ...(diag.detail ? { stderrTail: diag.detail } : {}),
+        });
         const detail = formatWorkerDiagnostic(
           diag.category,
           diag.detail || `pi RPC command ${String(command['type'])} timed out`,
@@ -578,6 +596,12 @@ async function runPiSession(
       return;
     }
     const diag = classifyWorkerFailure(stderr);
+    if (diag.detail || diag.category !== 'unknown') {
+      turn.onDiagnostics?.({
+        ...(diag.category !== 'unknown' ? { failureCategory: diag.category } : {}),
+        ...(diag.detail ? { stderrTail: diag.detail } : {}),
+      });
+    }
     const detail = formatWorkerDiagnostic(diag.category, diag.detail);
     const err =
       options.resumeSessionFile && !prompted
@@ -873,7 +897,36 @@ async function runPiSession(
     try {
       const parsed = JSON.parse(line) as unknown;
       if (parsed && typeof parsed === 'object') {
-        handleRecord(parsed as Record<string, unknown>);
+        const rec = parsed as Record<string, unknown>;
+        if (turn.onWireFrame) {
+          const type = typeof rec['type'] === 'string' ? rec['type'] : 'event';
+          if (type === 'message_update') {
+            const ev = rec['assistantMessageEvent'] as Record<string, unknown> | undefined;
+            const evType = typeof ev?.['type'] === 'string' ? ev['type'] : '';
+            const deltaText = typeof ev?.['delta'] === 'string' ? ev['delta'] : undefined;
+            if (
+              deltaText !== undefined &&
+              (evType === 'text_delta' || evType === 'thinking_delta')
+            ) {
+              turn.onWireFrame({
+                dir: 'in',
+                type: `message_update:${evType}`,
+                data: rec,
+                deltaKey: `${evType}:${String(ev?.['contentIndex'] ?? '')}`,
+                deltaText,
+              });
+            } else {
+              turn.onWireFrame({
+                dir: 'in',
+                type: evType ? `message_update:${evType}` : type,
+                data: rec,
+              });
+            }
+          } else {
+            turn.onWireFrame({ dir: 'in', type, data: rec });
+          }
+        }
+        handleRecord(rec);
       }
     } catch {
       // Ignore non-JSON noise on stdout if any third-party extension prints accidentally.

@@ -66,10 +66,18 @@ import { CloudflareTunnel, ledgerStore, type CloudflaredCommand } from './device
 import { TailscaleServe, type CheckReach, type RunTailscale } from './devices/tailscale.ts';
 import { InboxWorker } from './proactivity/inbox.ts';
 import { DeferredCallManager, registerBuiltinDeferredHandlers } from './proactivity/deferred.ts';
+import {
+  loadTraceConfig,
+  TraceRecorder,
+  type TraceConfig,
+  type TraceLevel,
+} from './platform/trace.ts';
 
 export interface Daemon {
   readonly paths: StatePaths;
   readonly ledger: Ledger;
+  /** Local interaction trace recorder under `<stateDir>/logs/traces/`. */
+  readonly trace: TraceRecorder;
   /** Every action with an effect asks here first. */
   readonly gate: ApprovalGate;
   readonly tasks: TaskRunner;
@@ -171,6 +179,8 @@ export interface DaemonOptions {
   };
   /** How often a live event stream sends a comment line; 25 seconds by default. */
   heartbeatMs?: number;
+  /** Override local interaction trace recorder or level (`off` | `meta` | `payload` | `wire`). */
+  trace?: TraceRecorder | Partial<TraceConfig> | TraceLevel;
 }
 
 /**
@@ -250,6 +260,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     for (const id of options.pluginsOn ?? []) ledger.setSetting(pluginKey(id), 'on');
     const apiToken = ensureApiToken(paths);
     const opened = ledger;
+    const baseTraceConfig = loadTraceConfig(paths.config);
+    const trace =
+      options.trace instanceof TraceRecorder
+        ? options.trace
+        : typeof options.trace === 'string'
+          ? new TraceRecorder({
+              tracesDir: paths.traces,
+              config: { ...baseTraceConfig, level: options.trace },
+            })
+          : new TraceRecorder({
+              tracesDir: paths.traces,
+              config: { ...baseTraceConfig, ...(options.trace ?? {}) },
+            });
     const assistantRuntime = options.assistantRuntime ?? (() => loadRuntime(opened, paths.secrets));
     const fastRuntime = options.fastRuntime ?? (() => loadFastRuntime(opened, paths.secrets));
     const judgeRuntime =
@@ -271,6 +294,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
             runtime: judgeRuntime,
             ready: judgeReady,
             failed: t('approval.why.judgeFailed'),
+            trace,
             onUsage: ({ provider, model, usage: rawUsage }) => {
               const usage = normalizePiUsage(rawUsage);
               if (!usage) return;
@@ -291,6 +315,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           }));
     const gate = new ApprovalGate(ledger, {
       ...(judge ? { judge } : {}),
+      trace,
       ...options.gate,
       blockRules: [
         ...(options.gate?.blockRules ?? []),
@@ -327,6 +352,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               options.fastRuntime !== undefined ||
               (options.assistantRuntime === undefined &&
                 readyFastLabel(opened, paths.secrets) !== undefined),
+            trace,
             onUsage: ({ provider, model, usage: rawUsage }) => {
               const sample = normalizePiUsage(rawUsage);
               if (!sample) return;
@@ -349,6 +375,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const tasks = new TaskRunner({
       ledger,
       gate,
+      trace,
       workspaces: paths.workspaces,
       reposDir: paths.repos,
       attachments,
@@ -478,6 +505,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const assistant = new MainAssistant({
       ledger,
       gate,
+      trace,
       tasks,
       actions,
       repoTasks,
@@ -556,6 +584,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       ledger,
       runtime: assistantRuntime,
       isBusy: () => assistant.isWorking(),
+      trace,
       ...options.dream,
     });
     const deferredCalls = new DeferredCallManager({
@@ -568,44 +597,66 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const inboxWorker = new InboxWorker({
       inbox: ledger.inbox,
       handlers: {
-        approval_resolved: (event) => deferredCalls.handleApprovalResolved(event),
+        approval_resolved: (event) =>
+          trace.withSpan(
+            {
+              kind: 'inbox.event',
+              name: 'approval_resolved',
+              refs: {
+                ...(typeof (event.payload as { approvalId?: unknown }).approvalId === 'string'
+                  ? { approvalId: String((event.payload as { approvalId?: unknown }).approvalId) }
+                  : {}),
+              },
+            },
+            () => deferredCalls.handleApprovalResolved(event),
+          ),
         task_ended: async (event) => {
           const payload = event.payload as { taskId?: unknown };
           const taskId = typeof payload.taskId === 'string' ? payload.taskId : undefined;
           if (!taskId) return;
-          const task = opened.tasks.get(taskId);
-          if (!task) return;
-          if (!task.prUrl && task.branch && task.pushState === 'pushed') {
-            const provider = pluginsRef?.repositories();
-            if (provider?.findPullRequestForBranch) {
-              let repoSlug: string | undefined;
-              if (
-                task.repoName &&
-                !task.repoName.startsWith('mount:') &&
-                /^[^/\s]+\/[^/\s]+$/.test(task.repoName)
-              ) {
-                repoSlug = task.repoName;
-              } else if (task.workspace && existsSync(task.workspace)) {
-                const origin = await originRepoName(task.workspace).catch(() => undefined);
-                if (origin && /^[^/\s]+\/[^/\s]+$/.test(origin)) repoSlug = origin;
-              }
-              if (repoSlug) {
-                const foundUrl = await provider
-                  .findPullRequestForBranch({ repository: repoSlug, head: task.branch })
-                  .catch(() => undefined);
-                if (foundUrl) {
-                  const latest = opened.tasks.get(taskId);
-                  if (latest && !latest.prUrl) {
-                    opened.tasks.update(taskId, { prUrl: foundUrl });
+          await trace.withSpan(
+            {
+              kind: 'inbox.event',
+              name: 'task_ended',
+              traceId: trace.taskTraceId(taskId),
+              refs: { taskId },
+            },
+            async () => {
+              const task = opened.tasks.get(taskId);
+              if (!task) return;
+              if (!task.prUrl && task.branch && task.pushState === 'pushed') {
+                const provider = pluginsRef?.repositories();
+                if (provider?.findPullRequestForBranch) {
+                  let repoSlug: string | undefined;
+                  if (
+                    task.repoName &&
+                    !task.repoName.startsWith('mount:') &&
+                    /^[^/\s]+\/[^/\s]+$/.test(task.repoName)
+                  ) {
+                    repoSlug = task.repoName;
+                  } else if (task.workspace && existsSync(task.workspace)) {
+                    const origin = await originRepoName(task.workspace).catch(() => undefined);
+                    if (origin && /^[^/\s]+\/[^/\s]+$/.test(origin)) repoSlug = origin;
+                  }
+                  if (repoSlug) {
+                    const foundUrl = await provider
+                      .findPullRequestForBranch({ repository: repoSlug, head: task.branch })
+                      .catch(() => undefined);
+                    if (foundUrl) {
+                      const latest = opened.tasks.get(taskId);
+                      if (latest && !latest.prUrl) {
+                        opened.tasks.update(taskId, { prUrl: foundUrl });
+                      }
+                    }
                   }
                 }
               }
-            }
-          }
-          const latestTask = opened.tasks.get(taskId);
-          if (latestTask?.reportBack === 'synthesize') {
-            await assistantRef?.synthesizeTaskResult(taskId);
-          }
+              const latestTask = opened.tasks.get(taskId);
+              if (latestTask?.reportBack === 'synthesize') {
+                await assistantRef?.synthesizeTaskResult(taskId);
+              }
+            },
+          );
         },
       },
     });
@@ -616,6 +667,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       gate,
       skills,
       localOrigin: () => apiUrl,
+      trace,
     });
     mcpGatewayRef = mcpGateway;
     const mobileUpdatesDir = join(paths.root, 'mobile-updates');
@@ -667,6 +719,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       workspaceDays: () => workspaceDays(opened, CLEANUP_KEY),
       workspacesRoot: paths.workspaces,
       pruneAttachments: (beforeMs) => attachments.pruneOrphans(beforeMs),
+      pruneTraces: () => {
+        trace.prune();
+      },
       ...(options.housekeepingFirstMs === undefined
         ? {}
         : { firstMs: options.housekeepingFirstMs }),
@@ -712,6 +767,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         settings.close();
         await assistant.close();
         await tasks.close();
+        trace.close();
         await api.close();
         await devices.close();
         open.close();
@@ -731,6 +787,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     return {
       paths,
       ledger,
+      trace,
       gate,
       tasks,
       plugins,
