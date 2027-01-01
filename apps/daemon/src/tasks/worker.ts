@@ -155,6 +155,21 @@ export interface WorkerTurn {
   onUsage?(usage: WorkerUsageSample): void;
   /** Register a spawned external CLI child PID for crash-orphan cleanup; returns an untrack callback. */
   trackPid?(pid: number, command?: string): () => void;
+  /** Optional Level 3 wire protocol logger (populated only when `QUOKKA_TRACE=wire`). */
+  onWireFrame?(frame: {
+    dir: 'in' | 'out' | 'stderr';
+    type?: string;
+    data: unknown;
+    deltaKey?: string;
+    deltaText?: string;
+  }): void;
+  /** Optional structured diagnostics hook for `worker.turn` trace spans. */
+  onDiagnostics?(diag: {
+    startupMs?: number;
+    modeDegraded?: string;
+    failureCategory?: string;
+    stderrTail?: string;
+  }): void;
 }
 
 export interface TurnResult {

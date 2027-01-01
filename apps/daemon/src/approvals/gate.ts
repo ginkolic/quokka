@@ -370,6 +370,8 @@ export interface GateOptions {
   deferredExpireMs?: number;
   /** The approval model for Auto; without one, Auto cannot be picked and counts as Ask. */
   judge?: ApprovalJudge;
+  /** Optional local trace recorder for gate.decision spans. */
+  trace?: import('../platform/trace.ts').TraceRecorder;
 }
 
 type Settled = { row: Row; auditId: number; feedback?: string };
@@ -380,6 +382,7 @@ export class ApprovalGate {
   private readonly expireMs: number;
   private readonly deferredExpireMs: number;
   private readonly judge: ApprovalJudge | undefined;
+  private readonly trace: import('../platform/trace.ts').TraceRecorder | undefined;
   /** Requests waiting on a card, by approval id. */
   private readonly waiting = new Map<string, (settled: Settled) => void>();
   /** Post-decision settlement work for task proposals (creating task / forwarding revision). */
@@ -393,6 +396,7 @@ export class ApprovalGate {
     this.expireMs = options.expireMs ?? 15 * 60_000;
     this.deferredExpireMs = options.deferredExpireMs ?? DEFAULT_DEFERRED_EXPIRE_MS;
     this.judge = options.judge;
+    this.trace = options.trace;
     this.voidLeftovers();
   }
 
@@ -770,6 +774,60 @@ export class ApprovalGate {
     const approvalMode = this.mode();
     const undoSpec = deriveUndoSpec(op, this.ledger, floor);
     const isProposal = op.proposal !== undefined;
+    const gateSpan = this.trace?.startSpan({
+      kind: 'gate.decision',
+      name: op.tool,
+      refs: {
+        ...(op.taskId && op.taskId !== 'assistant' ? { taskId: op.taskId } : {}),
+        ...(op.routineId ? { routineId: op.routineId } : {}),
+      },
+      meta: {
+        actor: op.actor,
+        runtime: op.runtime,
+        tool: op.tool,
+        effect: op.effect,
+        reversible: op.reversible,
+        confirmFloor: floor,
+        approvalMode,
+        watched: options.watched,
+        ...(isProposal ? { isProposal: true } : {}),
+        ...(op.nativeApproval ? { nativeApproval: true } : {}),
+        ...(op.readOutside !== undefined ? { readOutside: op.readOutside } : {}),
+      },
+    });
+    const finishGate = (
+      outcome: Outcome,
+      step: string,
+      extra?: { reasonCode?: string; approvalId?: string; waitMs?: number },
+    ): Outcome => {
+      const status = outcome.run
+        ? 'ok'
+        : outcome.reason === 'cancelled'
+          ? 'aborted'
+          : outcome.reason === 'expired'
+            ? 'timeout'
+            : outcome.reason === 'deferred' || outcome.reason === 'revised'
+              ? 'ok'
+              : 'denied';
+      gateSpan?.end({
+        status,
+        ...(extra?.approvalId ? { refs: { approvalId: extra.approvalId } } : {}),
+        meta: {
+          step,
+          outcome: outcome.run ? 'allowed' : outcome.reason,
+          ...(outcome.run ? { decidedBy: outcome.decidedBy } : {}),
+          ...(extra?.reasonCode ? { reasonCode: extra.reasonCode } : {}),
+          ...(extra?.waitMs !== undefined ? { waitMs: extra.waitMs } : {}),
+        },
+        payload: {
+          what: op.what,
+          where: op.where,
+          preview: op.preview,
+          ...(op.intent ? { intent: op.intent } : {}),
+        },
+      });
+      return outcome;
+    };
     const record = (
       decision: 'allowed' | 'denied',
       decidedBy: AuditDecider,
@@ -808,11 +866,15 @@ export class ApprovalGate {
 
     for (const rule of this.blockRules)
       if (rule(op) !== undefined)
-        return {
-          run: false,
-          reason: 'blocked',
-          auditId: record('denied', 'rule', { reasonCode: 'blocked_by_rule' }),
-        };
+        return finishGate(
+          {
+            run: false,
+            reason: 'blocked',
+            auditId: record('denied', 'rule', { reasonCode: 'blocked_by_rule' }),
+          },
+          'block_rule',
+          { reasonCode: 'blocked_by_rule' },
+        );
     // Unwatched task proposals (e.g. scheduled `check` routines) fail closed so routines never
     // silently launch workspace-write workers; watched proposals follow the unified approval gate
     // (askRule -> mode / approval model) unless `alwaysAsk` explicitly requests a card (e.g. after "改一下").
@@ -834,86 +896,114 @@ export class ApprovalGate {
           op.readOutside === false &&
           options.watched
         )
-          return {
-            run: true,
-            auditId: record('allowed', 'request', { reasonCode: 'auto_allowed_user_request' }),
-            decidedBy: 'request',
-          };
+          return finishGate(
+            {
+              run: true,
+              auditId: record('allowed', 'request', { reasonCode: 'auto_allowed_user_request' }),
+              decidedBy: 'request',
+            },
+            'user_request',
+            { reasonCode: 'auto_allowed_user_request' },
+          );
         if (!isProposal) {
           const insideWorkspace =
             op.boundary === 'inside' && (op.effect === 'read-only' || op.effect === 'local-write');
           const freeReadOnly = op.effect === 'read-only' && op.boundary !== 'outside';
           if (insideWorkspace)
-            return {
-              run: true,
-              auditId: record('allowed', 'mode', {
-                reason: 'workspace',
-                reasonCode: 'auto_allowed_workspace',
-              }),
-              decidedBy: 'mode',
-            };
+            return finishGate(
+              {
+                run: true,
+                auditId: record('allowed', 'mode', {
+                  reason: 'workspace',
+                  reasonCode: 'auto_allowed_workspace',
+                }),
+                decidedBy: 'mode',
+              },
+              'workspace_inside',
+              { reasonCode: 'auto_allowed_workspace' },
+            );
           if (freeReadOnly)
-            return {
-              run: true,
-              auditId: record('allowed', 'mode', {
-                reason: 'mode',
-                reasonCode: 'auto_allowed_read_only',
-              }),
-              decidedBy: 'mode',
-            };
+            return finishGate(
+              {
+                run: true,
+                auditId: record('allowed', 'mode', {
+                  reason: 'mode',
+                  reasonCode: 'auto_allowed_read_only',
+                }),
+                decidedBy: 'mode',
+              },
+              'read_only',
+              { reasonCode: 'auto_allowed_read_only' },
+            );
           if (!op.noStandingGrant) {
             const grantId = this.matchingGrantId(scope, op.taskId);
             if (grantId !== undefined)
-              return {
-                run: true,
-                auditId: record('allowed', 'grant', {
-                  reason: 'grant',
-                  reasonCode: 'auto_allowed_grant',
-                  grantId,
-                }),
-                decidedBy: 'grant',
-              };
+              return finishGate(
+                {
+                  run: true,
+                  auditId: record('allowed', 'grant', {
+                    reason: 'grant',
+                    reasonCode: 'auto_allowed_grant',
+                    grantId,
+                  }),
+                  decidedBy: 'grant',
+                },
+                'standing_grant',
+                { reasonCode: 'auto_allowed_grant' },
+              );
           }
         }
         if (approvalMode === 'full')
-          return {
-            run: true,
-            auditId: record('allowed', 'mode', {
-              reason: 'mode',
-              reasonCode: 'auto_allowed_full_access',
-              ...(isProposal ? { proposalOutcome: 'auto_started' } : {}),
-            }),
-            decidedBy: 'mode',
-          };
+          return finishGate(
+            {
+              run: true,
+              auditId: record('allowed', 'mode', {
+                reason: 'mode',
+                reasonCode: 'auto_allowed_full_access',
+                ...(isProposal ? { proposalOutcome: 'auto_started' } : {}),
+              }),
+              decidedBy: 'mode',
+            },
+            'mode_full',
+            { reasonCode: 'auto_allowed_full_access' },
+          );
         if (approvalMode === 'auto' && this.judge) {
           const intent = op.intent ?? this.taskIntent(op.taskId);
           if (intent) {
-            const judgement = await this.judge.judge(
-              {
-                request: intent,
-                tool: op.tool,
-                effect: op.effect,
-                what: op.what,
-                where: op.where,
-                preview: op.preview,
-                reversible: op.reversible,
-                readOutside: op.readOutside ?? true,
-                sendsOut: sendsOut(op),
-                ...(op.shellCommand ? { shellCommand: true } : {}),
-              },
-              options.signal,
-            );
-            if (options.signal?.aborted) return { run: false, reason: 'cancelled' };
+            const runJudge = () =>
+              this.judge!.judge(
+                {
+                  request: intent,
+                  tool: op.tool,
+                  effect: op.effect,
+                  what: op.what,
+                  where: op.where,
+                  preview: op.preview,
+                  reversible: op.reversible,
+                  readOutside: op.readOutside ?? true,
+                  sendsOut: sendsOut(op),
+                  ...(op.shellCommand ? { shellCommand: true } : {}),
+                },
+                options.signal,
+              );
+            const judgement = gateSpan ? await gateSpan.run(runJudge) : await runJudge();
+            if (options.signal?.aborted) {
+              return finishGate({ run: false, reason: 'cancelled' }, 'auto_judge_aborted');
+            }
             if (judgement.fits)
-              return {
-                run: true,
-                auditId: record('allowed', 'approval-model', {
-                  reason: 'approval-model',
-                  reasonCode: 'auto_allowed_judge',
-                  ...(isProposal ? { proposalOutcome: 'auto_started' } : {}),
-                }),
-                decidedBy: 'approval-model',
-              };
+              return finishGate(
+                {
+                  run: true,
+                  auditId: record('allowed', 'approval-model', {
+                    reason: 'approval-model',
+                    reasonCode: 'auto_allowed_judge',
+                    ...(isProposal ? { proposalOutcome: 'auto_started' } : {}),
+                  }),
+                  decidedBy: 'approval-model',
+                },
+                'auto_judge_allow',
+                { reasonCode: 'auto_allowed_judge' },
+              );
             judgeDeclined = {
               reason: judgement.reason,
               ...(isFailedJudgement(judgement) ? { failed: true } : {}),
@@ -924,7 +1014,9 @@ export class ApprovalGate {
         }
       }
     }
-    if (options.signal?.aborted) return { run: false, reason: 'cancelled' };
+    if (options.signal?.aborted) {
+      return finishGate({ run: false, reason: 'cancelled' }, 'aborted_before_card');
+    }
 
     const hasConcurrentRepoTask = op.proposal?.repository
       ? this.hasActiveTaskForRepo(op.proposal.repository)
@@ -1095,44 +1187,69 @@ export class ApprovalGate {
     options.onAsk?.(id);
     if (defer) {
       if (expiresAt !== null) this.armDeferredExpiry(id, expiresAt - now);
-      return { run: false, reason: 'deferred', approvalId: id };
+      return finishGate({ run: false, reason: 'deferred', approvalId: id }, 'deferred_card', {
+        reasonCode,
+        approvalId: id,
+      });
     }
+    const waitStartedAt = Date.now();
     const timer =
       expiresAt === null ? undefined : setTimeout(() => this.expire(id), expiresAt - now);
     const abort = () => this.close(id, 'void', 'cancelled');
     options.signal?.addEventListener('abort', abort, { once: true });
     const { row, auditId, feedback } = await settled!;
+    const waitMs = Math.max(0, Date.now() - waitStartedAt);
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', abort);
 
     if (row.state === 'approved') {
       if (options.signal?.aborted || (options.stillCurrent && !(await options.stillCurrent()))) {
         this.voidApproved(id, auditId);
-        return { run: false, reason: 'void', auditId, approvalId: id };
+        return finishGate({ run: false, reason: 'void', auditId, approvalId: id }, 'void_stale', {
+          reasonCode,
+          approvalId: id,
+          waitMs,
+        });
       }
       if (options.signal?.aborted) {
         this.voidApproved(id, auditId);
-        return { run: false, reason: 'void', auditId, approvalId: id };
+        return finishGate({ run: false, reason: 'void', auditId, approvalId: id }, 'void_stale', {
+          reasonCode,
+          approvalId: id,
+          waitMs,
+        });
       }
-      return {
-        run: true,
-        auditId,
-        decidedBy: 'user',
-        approvalId: id,
-        ...(row.edited_content === null ? {} : { content: row.edited_content }),
-      };
+      return finishGate(
+        {
+          run: true,
+          auditId,
+          decidedBy: 'user',
+          approvalId: id,
+          ...(row.edited_content === null ? {} : { content: row.edited_content }),
+        },
+        'ask_card',
+        { reasonCode, approvalId: id, waitMs },
+      );
     }
     if (row.state === 'void' && row.answer === 'revise') {
-      return {
-        run: false,
-        reason: 'revised',
-        approvalId: id,
-        ...(feedback ? { feedback } : {}),
-      };
+      return finishGate(
+        {
+          run: false,
+          reason: 'revised',
+          approvalId: id,
+          ...(feedback ? { feedback } : {}),
+        },
+        'ask_card',
+        { reasonCode, approvalId: id, waitMs },
+      );
     }
     const reason =
       row.state === 'void' ? 'cancelled' : row.state === 'expired' ? 'expired' : 'denied';
-    return { run: false, reason, auditId, approvalId: id };
+    return finishGate({ run: false, reason, auditId, approvalId: id }, 'ask_card', {
+      reasonCode,
+      approvalId: id,
+      waitMs,
+    });
   }
 
   /** Record what came of an action the gate let through. */

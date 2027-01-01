@@ -37,6 +37,8 @@ export interface StatePaths {
   /** Local copies of GitHub repositories for tasks; never backed up, cloned again when needed. */
   repos: string;
   logs: string;
+  /** Local interaction traces (JSONL spans, optional payloads and worker wire logs). */
+  traces: string;
 }
 
 export function statePaths(root: string): StatePaths {
@@ -53,6 +55,7 @@ export function statePaths(root: string): StatePaths {
     skills: join(abs, 'skills'),
     repos: join(abs, 'repos'),
     logs: join(abs, 'logs'),
+    traces: join(abs, 'logs', 'traces'),
   };
 }
 

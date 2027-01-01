@@ -13,7 +13,9 @@
 //   degrades to `done` (unless Condition 1 physical isolation trap fired).
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
 import type { AssistantRuntime } from '../assistant/config.ts';
+import type { TraceRecorder } from '../platform/trace.ts';
 import { redact } from '../shared/redact.ts';
+import { normalizePiUsage } from '../usage/store.ts';
 import {
   sanitizeDynamicNextActions,
   sanitizePendingChecks,
@@ -259,16 +261,46 @@ export function createClosureJudge(options: {
   ready: () => boolean;
   timeoutMs?: number;
   onUsage?: (entry: { provider?: string; model?: string; usage: unknown }) => void;
+  trace?: TraceRecorder;
 }): (input: ClosureJudgeInput) => Promise<ClosureJudgment | undefined> {
   return async (input) => {
     if (!options.ready()) return undefined;
     const signal = AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS);
+    const userPrompt = buildClosureJudgePrompt(input);
+    const wf = input.workspaceFacts;
+    const vf = input.verificationFacts;
+    const span = options.trace?.startSpan({
+      kind: 'judge.closure',
+      name: `turn-${input.turnNum}`,
+      refs: { turnNum: input.turnNum },
+      meta: {
+        workspaceKind: wf.kind,
+        physicalTrap: input.physicalTrap,
+        ...(wf.dirty !== undefined ? { dirty: wf.dirty } : {}),
+        ...(wf.unpushedCommits !== undefined ? { unpushedCommits: wf.unpushedCommits } : {}),
+        ...(wf.hasRemote !== undefined ? { hasRemote: wf.hasRemote } : {}),
+        ...(vf
+          ? {
+              failedSteps: vf.failedSteps,
+              checksCount: vf.checks.length,
+              editedAfterLastPass: vf.editedAfterLastPass,
+            }
+          : {}),
+        hasReceipt: Boolean(input.submittedReceipt),
+      },
+    });
     try {
       const runtime = await options.runtime();
-      if (!runtime) return undefined;
+      if (!runtime) {
+        span?.end({
+          status: 'skipped',
+          meta: { fallback: 'no_runtime' },
+        });
+        return undefined;
+      }
       const message: Message = {
         role: 'user',
-        content: buildClosureJudgePrompt(input),
+        content: userPrompt,
         timestamp: Date.now(),
       };
       const reply: AssistantMessage = await runtime.models.completeSimple(
@@ -281,24 +313,75 @@ export function createClosureJudge(options: {
           temperature: 0,
         },
       );
+      const provider = reply.provider || runtime.model.provider;
+      const model = reply.model || runtime.model.id;
+      const usage = normalizePiUsage(reply.usage);
       try {
         options.onUsage?.({
-          provider: reply.provider || runtime.model.provider,
-          model: reply.model || runtime.model.id,
+          provider,
+          model,
           usage: reply.usage,
         });
       } catch {
         // Usage tracking must never break closure evaluation.
       }
       if (reply.stopReason === 'error' || reply.stopReason === 'aborted') {
+        span?.end({
+          status: signal.aborted ? 'timeout' : reply.stopReason === 'aborted' ? 'aborted' : 'error',
+          ...(usage ? { usage } : {}),
+          meta: {
+            provider,
+            model,
+            stopReason: reply.stopReason,
+            fallback: signal.aborted ? 'timeout' : 'model_error',
+          },
+          payload: { systemPrompt: CLOSURE_JUDGE_PROMPT, userPrompt, error: reply.errorMessage },
+          error: reply.errorMessage ?? 'closure judge model failed',
+        });
         return undefined;
       }
       const text = reply.content
         .flatMap((block) => (block.type === 'text' ? [block.text] : []))
         .join('');
-      return parseClosureJudgment(text, input);
+      const parsed = parseClosureJudgment(text, input);
+      if (!parsed) {
+        span?.end({
+          status: 'error',
+          ...(usage ? { usage } : {}),
+          meta: {
+            provider,
+            model,
+            stopReason: reply.stopReason,
+            parseError: true,
+            fallback: 'parse_error',
+          },
+          payload: { systemPrompt: CLOSURE_JUDGE_PROMPT, userPrompt, rawReply: text },
+          error: 'unparseable closure judge JSON',
+        });
+        return undefined;
+      }
+      span?.end({
+        status: 'ok',
+        ...(usage ? { usage } : {}),
+        meta: {
+          provider,
+          model,
+          stopReason: reply.stopReason,
+          verdict: parsed.verdict,
+          nextActionCount: parsed.nextActions.length,
+          ...(parsed.reasonLabel ? { reasonLabel: parsed.reasonLabel } : {}),
+        },
+        payload: { systemPrompt: CLOSURE_JUDGE_PROMPT, userPrompt, rawReply: text, parsed },
+      });
+      return parsed;
     } catch (err) {
       console.error(redact(err instanceof Error ? err.message : String(err)));
+      span?.end({
+        status: signal.aborted ? 'timeout' : 'error',
+        meta: { fallback: signal.aborted ? 'timeout' : 'exception' },
+        payload: { systemPrompt: CLOSURE_JUDGE_PROMPT, userPrompt },
+        error: err,
+      });
       return undefined;
     }
   };

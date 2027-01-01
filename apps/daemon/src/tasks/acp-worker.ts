@@ -408,6 +408,8 @@ export async function runAcpTurn(
     }) => void;
     onUsage?: WorkerTurn['onUsage'];
     trackPid?: WorkerTurn['trackPid'];
+    onWireFrame?: WorkerTurn['onWireFrame'];
+    onDiagnostics?: WorkerTurn['onDiagnostics'];
     mcpGateway?: WorkerMcpGatewayInfo;
     signal: AbortSignal;
     hooks: TurnHooks;
@@ -431,7 +433,19 @@ export async function runAcpTurn(
     killTree(child.pid);
   };
   let stderr = '';
-  child.stderr.on('data', (data) => (stderr = (stderr + String(data)).slice(-4000)));
+  child.stderr.on('data', (data) => {
+    const text = String(data);
+    stderr = (stderr + text).slice(-4000);
+    if (text) {
+      options.onWireFrame?.({
+        dir: 'stderr',
+        type: 'stderr',
+        data: text,
+        deltaKey: 'stderr',
+        deltaText: text,
+      });
+    }
+  });
   const exited = new Promise<never>((_, reject) => {
     child.once('error', (err) => {
       untrackPid?.();
@@ -439,6 +453,7 @@ export async function runAcpTurn(
     });
     child.once('exit', (code) => {
       untrackPid?.();
+      if (stderr.trim()) options.onDiagnostics?.({ stderrTail: stderr.trim().slice(-1200) });
       const last = stderr.trim().split('\n').at(-1) ?? '';
       reject(new Error(t('worker.exited', { code: String(code), detail: last })));
     });
@@ -446,10 +461,71 @@ export async function runAcpTurn(
   // Nothing waits on this rejection once the turn has settled.
   exited.catch(() => {});
 
-  const stream = ndJsonStream(
-    Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
-    Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
-  );
+  const rawStdin = Writable.toWeb(child.stdin) as WritableStream<Uint8Array>;
+  const rawStdout = Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>;
+  const wireTap = (dir: 'in' | 'out') => {
+    const onWire = options.onWireFrame!;
+    const td = new TextDecoder();
+    let buf = '';
+    const emitLine = (line: string) => {
+      if (!line.trim()) return;
+      try {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        const method = typeof parsed['method'] === 'string' ? parsed['method'] : 'response';
+        if (dir === 'in' && method === 'session/update') {
+          const params = parsed['params'] as
+            { sessionId?: string; update?: Record<string, unknown> } | undefined;
+          const upd = params?.update;
+          const kind = typeof upd?.['sessionUpdate'] === 'string' ? upd['sessionUpdate'] : 'update';
+          const content = upd?.['content'] as { type?: string; text?: string } | undefined;
+          if (
+            (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') &&
+            content?.type === 'text' &&
+            typeof content.text === 'string'
+          ) {
+            onWire({
+              dir,
+              type: `session/update:${kind}`,
+              data: parsed,
+              deltaKey: `${params?.sessionId ?? ''}:${kind}`,
+              deltaText: content.text,
+            });
+            return;
+          }
+          onWire({ dir, type: `session/update:${kind}`, data: parsed });
+          return;
+        }
+        onWire({ dir, type: method, data: parsed });
+      } catch {
+        onWire({ dir, type: 'raw', data: line });
+      }
+    };
+    return new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        buf += td.decode(chunk, { stream: true });
+        for (let at = buf.indexOf('\n'); at >= 0; at = buf.indexOf('\n')) {
+          emitLine(buf.slice(0, at));
+          buf = buf.slice(at + 1);
+        }
+        controller.enqueue(chunk);
+      },
+      flush() {
+        const tail = buf + td.decode();
+        if (tail.trim()) emitLine(tail);
+      },
+    });
+  };
+
+  let acpWritable = rawStdin;
+  let acpReadable = rawStdout;
+  if (options.onWireFrame) {
+    const outTap = wireTap('out');
+    void outTap.readable.pipeTo(rawStdin).catch(() => {});
+    acpWritable = outTap.writable;
+    acpReadable = rawStdout.pipeThrough(wireTap('in'));
+  }
+
+  const stream = ndJsonStream(acpWritable, acpReadable);
   let text = '';
   let lastText = '';
   let activeSessionId: string | undefined;
@@ -906,6 +982,7 @@ export function acpRuntime(
           recordState.autonomous = info.effective !== 'default';
           const detail = `requested=${info.requested}, effective=${info.effective}, available=[${info.available.join(', ')}]`;
           console.warn(`[quokka] ${config.name} mode degraded: ${detail}`);
+          turn.onDiagnostics?.({ modeDegraded: detail });
           turn.recordWorkspaceAudit?.({
             tool: 'acp.mode_degraded',
             effect: 'read-only',
@@ -922,6 +999,8 @@ export function acpRuntime(
         },
         ...(turn.onUsage ? { onUsage: turn.onUsage } : {}),
         ...(turn.trackPid ? { trackPid: turn.trackPid } : {}),
+        ...(turn.onWireFrame ? { onWireFrame: turn.onWireFrame } : {}),
+        ...(turn.onDiagnostics ? { onDiagnostics: turn.onDiagnostics } : {}),
         ...(turn.mcpGateway ? { mcpGateway: turn.mcpGateway } : {}),
         signal: turn.signal,
         hooks: {

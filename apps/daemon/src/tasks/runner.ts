@@ -36,6 +36,7 @@ import type { ApprovalGate } from '../approvals/gate.ts';
 import { isImageAttachment } from '../assistant/attachments.ts';
 import type { QuokkaMcpGateway, WorkerMcpGatewayInfo } from '../mcp/gateway.ts';
 import type { Ledger } from '../platform/ledger.ts';
+import type { ActiveSpan, TraceRecorder, TraceUsage } from '../platform/trace.ts';
 import { UserError } from '../shared/errors.ts';
 import { redact } from '../shared/redact.ts';
 import type { SkillRegistry } from '../skills/store.ts';
@@ -265,6 +266,8 @@ export interface RunnerOptions {
   workerApprovalTimeoutMs?: number;
   /** Optional durable event inbox for enqueuing `task_ended` events on settlement. */
   inbox?: EventInboxStore;
+  /** Optional local interaction trace recorder. */
+  trace?: TraceRecorder;
 }
 
 /** Outcome of a push proposal triggered via `TaskRunner.push`. */
@@ -590,6 +593,7 @@ export class TaskRunner {
     });
     this.startTogether(task.id, { skip: 0 });
     const created = this.options.ledger.tasks.get(task.id)!;
+    this.options.trace?.bindTaskTrace(created.id);
     this.launch(
       created,
       runtime,
@@ -1953,6 +1957,212 @@ export class TaskRunner {
     }
   }
 
+  /** Execute one worker runtime turn inside a `worker.turn` trace span (with optional Level 2 payload & Level 3 wire log). */
+  private async runTracedWorkerTurn(
+    runtime: WorkerRuntime,
+    builtTurn: WorkerTurn,
+    info: {
+      taskId: string;
+      turnNum: number;
+      assignmentIdx?: number;
+      isolation?: 'shared' | 'copy';
+      span?: ActiveSpan;
+    },
+  ): Promise<Awaited<ReturnType<WorkerRuntime['run']>>> {
+    const trace = this.options.trace;
+    const span =
+      info.span ??
+      trace?.startSpan({
+        kind: 'worker.turn',
+        name: runtime.name,
+        refs: {
+          taskId: info.taskId,
+          turnNum: info.turnNum,
+          ...(info.assignmentIdx !== undefined ? { assignmentIdx: info.assignmentIdx } : {}),
+        },
+        meta: {
+          runtime: runtime.name,
+          ...(info.isolation ? { isolation: info.isolation } : {}),
+        },
+      });
+    if (!span) {
+      return runtime.run(builtTurn);
+    }
+
+    const startAt = span.startAt;
+    const wireLogger = trace?.openWireLog(info.taskId, info.turnNum, runtime.name);
+    if (wireLogger) span.setWireRef(wireLogger.relPath);
+
+    let ttftMs: number | undefined;
+    let effectiveModel: string | undefined = builtTurn.model;
+    let effectiveThinking: string | undefined = builtTurn.thinking;
+    let returnedSessionId: string | undefined;
+    let sessionState: 'resumed' | 'fresh' | undefined;
+    let nativeApprovalCount = 0;
+    let usageReported = false;
+    let usageAcc: TraceUsage | undefined;
+    const stepStatusById = new Map<string, { category: string; status: string }>();
+    const diag: {
+      startupMs?: number;
+      modeDegraded?: string;
+      failureCategory?: string;
+      stderrTail?: string;
+    } = {};
+
+    const markFirstActivity = () => {
+      if (ttftMs === undefined) ttftMs = Math.max(0, Date.now() - startAt);
+    };
+
+    const wrappedTurn: WorkerTurn = {
+      ...builtTurn,
+      onSessionId: (sid) => {
+        returnedSessionId = sid;
+        builtTurn.onSessionId?.(sid);
+      },
+      onSessionState: (state) => {
+        sessionState = state;
+        builtTurn.onSessionState?.(state);
+      },
+      onRuntimeMeta: (meta) => {
+        if (meta.model) effectiveModel = meta.model;
+        if (meta.thinking) effectiveThinking = meta.thinking;
+        builtTurn.onRuntimeMeta?.(meta);
+      },
+      onDelta: (delta) => {
+        markFirstActivity();
+        builtTurn.onDelta?.(delta);
+      },
+      step: (step) => {
+        markFirstActivity();
+        stepStatusById.set(step.id, {
+          category: step.category ?? step.kind ?? 'step',
+          status: step.status,
+        });
+        builtTurn.step(step);
+      },
+      ask: async (action) => {
+        if (action.nativeApproval) nativeApprovalCount += 1;
+        return builtTurn.ask(action);
+      },
+      onUsage: (sample) => {
+        const input = Math.max(0, sample.input || 0);
+        const output = Math.max(0, sample.output || 0);
+        const cacheRead = Math.max(0, sample.cacheRead ?? 0);
+        const cacheWrite = Math.max(0, sample.cacheWrite ?? 0);
+        const sum = input + output + cacheRead + cacheWrite;
+        const total = sum > 0 ? sum : Math.max(0, sample.total ?? 0);
+        if (total > 0) {
+          usageReported = true;
+          usageAcc = usageAcc
+            ? {
+                input: usageAcc.input + input,
+                output: usageAcc.output + output,
+                cacheRead: usageAcc.cacheRead + cacheRead,
+                cacheWrite: usageAcc.cacheWrite + cacheWrite,
+                total: usageAcc.total + total,
+                calls: (usageAcc.calls ?? 0) + (sample.calls ?? 1),
+              }
+            : { input, output, cacheRead, cacheWrite, total, calls: sample.calls ?? 1 };
+        }
+        builtTurn.onUsage?.(sample);
+      },
+      onDiagnostics: (next) => {
+        if (next.startupMs !== undefined) diag.startupMs = next.startupMs;
+        if (next.modeDegraded) diag.modeDegraded = next.modeDegraded;
+        if (next.failureCategory) diag.failureCategory = next.failureCategory;
+        if (next.stderrTail) diag.stderrTail = next.stderrTail;
+        builtTurn.onDiagnostics?.(next);
+      },
+      ...(wireLogger
+        ? {
+            onWireFrame: (frame) => {
+              wireLogger.record(frame);
+            },
+          }
+        : {}),
+    };
+
+    const buildSummaryMeta = (stopReason?: string): Record<string, unknown> => {
+      const stepCounts: Record<string, number> = {};
+      let failedSteps = 0;
+      for (const entry of stepStatusById.values()) {
+        stepCounts[entry.category] = (stepCounts[entry.category] ?? 0) + 1;
+        if (entry.status === 'failed') failedSteps += 1;
+      }
+      return {
+        runtime: runtime.name,
+        ...(info.isolation ? { isolation: info.isolation } : {}),
+        ...(builtTurn.model ? { requestedModel: builtTurn.model } : {}),
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        ...(builtTurn.thinking ? { requestedThinking: builtTurn.thinking } : {}),
+        ...(effectiveThinking ? { thinking: effectiveThinking } : {}),
+        ...(builtTurn.workerApprovalMode
+          ? { workerApprovalMode: builtTurn.workerApprovalMode }
+          : {}),
+        ...(builtTurn.readOnly ? { readOnly: true } : {}),
+        ...(builtTurn.sessionId ? { requestedSessionId: builtTurn.sessionId } : {}),
+        ...(returnedSessionId ? { returnedSessionId } : {}),
+        ...(sessionState ? { sessionState } : {}),
+        briefChars: builtTurn.prompt.length,
+        ...(builtTurn.followUpPrompt ? { followUpChars: builtTurn.followUpPrompt.length } : {}),
+        hasQfs: Boolean(builtTurn.brief?.currentStateYaml || builtTurn.brief?.contextIndexMd),
+        ...(ttftMs !== undefined ? { ttftMs } : {}),
+        ...(diag.startupMs !== undefined ? { startupMs: diag.startupMs } : {}),
+        ...(stopReason ? { stopReason } : {}),
+        stepCount: stepStatusById.size,
+        ...(Object.keys(stepCounts).length > 0 ? { stepCounts } : {}),
+        ...(failedSteps > 0 ? { failedSteps } : {}),
+        ...(nativeApprovalCount > 0 ? { nativeApprovalCount } : {}),
+        usageReported,
+        ...(diag.modeDegraded ? { modeDegraded: diag.modeDegraded } : {}),
+        ...(diag.failureCategory ? { failureCategory: diag.failureCategory } : {}),
+      };
+    };
+
+    try {
+      const result = await span.run(() => runtime.run(wrappedTurn));
+      span.end({
+        status:
+          result.stopReason === 'cancelled'
+            ? 'aborted'
+            : result.stopReason === 'refusal'
+              ? 'denied'
+              : 'ok',
+        ...(usageAcc ? { usage: usageAcc } : {}),
+        meta: buildSummaryMeta(result.stopReason),
+        payload: {
+          prompt: builtTurn.prompt,
+          ...(builtTurn.followUpPrompt ? { followUpPrompt: builtTurn.followUpPrompt } : {}),
+          ...(builtTurn.brief?.currentStateYaml
+            ? { qfsStateYaml: builtTurn.brief.currentStateYaml }
+            : {}),
+          reply: result.text,
+          ...(diag.stderrTail ? { stderrTail: diag.stderrTail } : {}),
+        },
+      });
+      return result;
+    } catch (err) {
+      const aborted = builtTurn.signal.aborted;
+      span.end({
+        status: aborted ? 'aborted' : 'error',
+        ...(usageAcc ? { usage: usageAcc } : {}),
+        meta: buildSummaryMeta(),
+        payload: {
+          prompt: builtTurn.prompt,
+          ...(builtTurn.followUpPrompt ? { followUpPrompt: builtTurn.followUpPrompt } : {}),
+          ...(builtTurn.brief?.currentStateYaml
+            ? { qfsStateYaml: builtTurn.brief.currentStateYaml }
+            : {}),
+          ...(diag.stderrTail ? { stderrTail: diag.stderrTail } : {}),
+        },
+        error: err,
+      });
+      throw err;
+    } finally {
+      wireLogger?.close();
+    }
+  }
+
   private launch(
     task: TaskRecord,
     runtime: WorkerRuntime,
@@ -1980,23 +2190,51 @@ export class TaskRunner {
     const releaseRunning = () => {
       if (this.running.get(task.id) === entry) this.running.delete(task.id);
     };
-    entry.done = this.run(
-      task,
-      runtime,
-      watched,
-      stop.signal,
-      control,
-      releaseRunning,
-      prepare,
-      again,
-      initialTurnNum,
-      initialFollowUp,
-      attachments,
-      contextTaskIds,
-      mount,
-      references,
-      skillIds,
-    ).finally(() => {
+    const trace = this.options.trace;
+    const lifecycleSpan = trace?.startSpan({
+      kind: 'task.lifecycle',
+      name: runtime.name,
+      traceId: trace.taskTraceId(task.id),
+      refs: { taskId: task.id, turnNum: initialTurnNum },
+      meta: {
+        runtime: runtime.name,
+        watched,
+        again,
+        ...(task.repoName ? { repoName: task.repoName } : {}),
+        ...(task.assignments ? { assignmentCount: task.assignments.length } : {}),
+      },
+    });
+    const runTask = () =>
+      this.run(
+        task,
+        runtime,
+        watched,
+        stop.signal,
+        control,
+        releaseRunning,
+        prepare,
+        again,
+        initialTurnNum,
+        initialFollowUp,
+        attachments,
+        contextTaskIds,
+        mount,
+        references,
+        skillIds,
+      );
+    entry.done = (lifecycleSpan ? lifecycleSpan.run(runTask) : runTask()).finally(() => {
+      const latest = this.options.ledger.tasks.get(task.id);
+      lifecycleSpan?.end({
+        status:
+          latest?.status === 'failed' ? 'error' : latest?.status === 'stopped' ? 'aborted' : 'ok',
+        meta: {
+          ...(latest?.status ? { finalStatus: latest.status } : {}),
+          ...(latest?.closure?.stage ? { closureStage: latest.closure.stage } : {}),
+          ...(latest?.durationMs !== undefined ? { totalDurationMs: latest.durationMs } : {}),
+          ...(latest?.branch ? { branch: latest.branch } : {}),
+        },
+        ...(latest?.error ? { error: latest.error } : {}),
+      });
       releaseRunning();
       if (watched) {
         queueMicrotask(() => this.maybeTriggerDirectNext(task.id, watched));
@@ -2153,20 +2391,26 @@ export class TaskRunner {
     let releaseDirLease = () => {};
 
     try {
+      const prepStart = Date.now();
+      const slotStart = Date.now();
       releaseSlot = await this.slotLimiter.acquire({
         signal,
         onWait: () => {
           set({ status: 'running', currentStep: t('task.step.waitingSlot') });
         },
       });
+      const slotWaitMs = Math.max(0, Date.now() - slotStart);
       if (signal.aborted) throw new Stopped();
+      let repoPrepareMs = 0;
       if (prepare) {
+        const repoPrepStart = Date.now();
         set({
           status: 'running',
           currentStep: t('task.step.fetchingRepo'),
           startedAt: turnStartedAt,
         });
         const found = await prepare({ id: task.id, signal });
+        repoPrepareMs = Math.max(0, Date.now() - repoPrepStart);
         task = set({
           repository: found.repository,
           ...(found.base === undefined ? {} : { base: found.base }),
@@ -2178,8 +2422,10 @@ export class TaskRunner {
         }
         if (signal.aborted) throw new Stopped();
       }
+      const wsStart = Date.now();
       set({ status: 'running', currentStep: t('task.step.preparing'), startedAt: turnStartedAt });
       const workspace = await this.workspace(task, again, mount);
+      const workspacePrepMs = Math.max(0, Date.now() - wsStart);
       const isInPlaceWorkspace =
         !workspace.repos &&
         !workspace.baseCommit &&
@@ -2195,17 +2441,38 @@ export class TaskRunner {
           }
         }
       }
+      let dirLeaseWaitMs = 0;
       if (inPlaceLeasePaths.length > 0) {
+        const leaseStart = Date.now();
         releaseDirLease = await this.dirLeases.acquire(inPlaceLeasePaths, {
           signal,
           onWait: () => {
             set({ status: 'running', currentStep: t('task.step.waitingWorkspace') });
           },
         });
+        dirLeaseWaitMs = Math.max(0, Date.now() - leaseStart);
         if (signal.aborted) throw new Stopped();
         set({ status: 'running', currentStep: t('task.step.preparing'), startedAt: turnStartedAt });
       }
       await ensureQuokkaGitExcluded(workspace);
+      this.options.trace?.recordInstant({
+        kind: 'task.prepare',
+        name: runtime.name,
+        startAt: prepStart,
+        durationMs: Math.max(0, Date.now() - prepStart),
+        refs: { taskId: task.id, turnNum },
+        meta: {
+          runtime: runtime.name,
+          slotWaitMs,
+          ...(repoPrepareMs > 0 ? { repoPrepareMs } : {}),
+          workspacePrepMs,
+          ...(dirLeaseWaitMs > 0 ? { dirLeaseWaitMs } : {}),
+          workspaceKind: workspace.repos ? 'repos' : workspace.baseCommit ? 'git' : 'standalone',
+          inPlace: isInPlaceWorkspace,
+          ...(workspace.branch ? { branch: workspace.branch } : {}),
+          ...(task.repoName ? { repoName: task.repoName } : {}),
+        },
+      });
       const storedResearch = tasks.storedResearch(task.id);
       const research = new ResearchTracker({
         workspacePath: workspace.path,
@@ -2340,6 +2607,17 @@ export class TaskRunner {
           ...(workspace.branch ? { branch: workspace.branch } : {}),
         };
         if (part.stage.some((one) => one.pauseAfter)) {
+          this.options.trace?.recordInstant({
+            kind: 'task.handoff',
+            name: `${runtime.name}->pause`,
+            refs: { taskId: task.id, turnNum, assignmentIdx: part.idx },
+            meta: {
+              fromIdx: part.idx,
+              fromRuntime: runtime.name,
+              nextRuntimes: part.next.map((n) => n.runtime),
+              pauseAfter: true,
+            },
+          });
           const waiting = this.waitForHandover(task.id, {
             ...changes,
             resultSummary: resultSummary ?? null,
@@ -2349,7 +2627,21 @@ export class TaskRunner {
           return 'waits';
         }
         set(changes);
+        const prevRuntime = runtime.name;
         const started = this.startAssignment(task.id, said?.text, said?.attachments);
+        this.options.trace?.recordInstant({
+          kind: 'task.handoff',
+          name: `${prevRuntime}->${started.task.runtime}`,
+          refs: { taskId: task.id, turnNum: started.turnNum, assignmentIdx: part.idx },
+          meta: {
+            fromIdx: part.idx,
+            fromRuntime: prevRuntime,
+            toRuntime: started.task.runtime,
+            nextRuntimes: part.next.map((n) => n.runtime),
+            pauseAfter: false,
+            withUserNote: Boolean(said?.text),
+          },
+        });
         control.broughtIn = 0;
         turnNum = started.turnNum;
         followUpPrompt = undefined;
@@ -2714,6 +3006,19 @@ export class TaskRunner {
             includeContextTools: willHaveQfs,
           });
           const ownTools = [...(handOver ? [handOver.tool] : []), ...turnContextTools.tools];
+          const workerSpan = this.options.trace?.startSpan({
+            kind: 'worker.turn',
+            name: runtime.name,
+            refs: {
+              taskId: task.id,
+              turnNum,
+              ...(activePart ? { assignmentIdx: activePart.idx } : {}),
+            },
+            meta: {
+              runtime: runtime.name,
+              isolation: singleCopyMode ? 'copy' : 'shared',
+            },
+          });
           grantedMcp = this.options.mcpGateway?.grantTask({
             taskId: task.id,
             runtime: runtime.name,
@@ -2722,6 +3027,9 @@ export class TaskRunner {
             ...asks,
             ...(ownTools.length > 0 ? { own: ownTools } : {}),
             onDeny: noteDenial,
+            ...(workerSpan
+              ? { traceId: workerSpan.traceId, parentSpanId: workerSpan.spanId, turnNum }
+              : {}),
           });
           beforeImages = snapshotWorkspaceImages(turnWorkspace.path);
           const builtTurn = await this.turn(
@@ -2752,18 +3060,26 @@ export class TaskRunner {
           turnNewImages = [];
           turnNewFiles = [];
           if (signal.aborted) {
+            workerSpan?.end({ status: 'aborted' });
             grantedMcp?.revoke();
             throw new Stopped();
           }
           const beforeRun = phase.signal.aborted ? control.inbox.nextInterrupt() : undefined;
           if (beforeRun) {
+            workerSpan?.end({ status: 'aborted', meta: { interruptedBeforeRun: true } });
             control.phase = undefined;
             grantedMcp?.revoke();
             await startPending(beforeRun, { cutShort: true });
             shouldContinueLoop = true;
           } else {
             try {
-              turn = await runtime.run(builtTurn);
+              turn = await this.runTracedWorkerTurn(runtime, builtTurn, {
+                taskId: task.id,
+                turnNum,
+                ...(activePart ? { assignmentIdx: activePart.idx } : {}),
+                isolation: singleCopyMode ? 'copy' : 'shared',
+                ...(workerSpan ? { span: workerSpan } : {}),
+              });
               if (turn.stopReason !== 'end_turn') handOver?.cancel();
               await handOver?.settled();
             } catch (err) {
@@ -3209,6 +3525,12 @@ export class TaskRunner {
         includeContextTools: part.idx > 0 || existsSync(join(copy.path, '.quokka', 'context')),
       });
       const ownTools = [...(handOver ? [handOver.tool] : []), ...copyContextTools.tools];
+      const workerSpan = this.options.trace?.startSpan({
+        kind: 'worker.turn',
+        name: runtime.name,
+        refs: { taskId: task.id, turnNum, assignmentIdx: part.idx },
+        meta: { runtime: runtime.name, isolation: 'copy', together: true },
+      });
       const grant = this.options.mcpGateway?.grantTask({
         taskId: task.id,
         runtime: runtime.name,
@@ -3217,6 +3539,9 @@ export class TaskRunner {
         ...asks,
         ...(ownTools.length > 0 ? { own: ownTools } : {}),
         onDeny,
+        ...(workerSpan
+          ? { traceId: workerSpan.traceId, parentSpanId: workerSpan.spanId, turnNum }
+          : {}),
       });
       let reported = false;
       const onUsage: NonNullable<WorkerTurn['onUsage']> = (sample) => {
@@ -3251,35 +3576,41 @@ export class TaskRunner {
       };
       let result: Awaited<ReturnType<WorkerRuntime['run']>>;
       try {
-        result = await runtime.run(
-          await this.turn(
-            task.id,
-            runtime,
-            copy,
-            run.watched,
-            signal,
-            false,
-            turnNum,
-            undefined,
-            listStagedWorkspaceImages(copy.path),
-            listStagedWorkspaceFiles(copy.path),
-            readStagedBriefReferences(copy.path),
-            run.contextTaskIds,
-            run.stagedContextFiles,
-            run.stagedSkills,
-            run.skillIds,
-            [],
-            [],
-            grant,
-            run.research,
-            onDeny,
-            onUsage,
-            { idx: part.idx, ...hooks },
-          ),
+        const builtParallelTurn = await this.turn(
+          task.id,
+          runtime,
+          copy,
+          run.watched,
+          signal,
+          false,
+          turnNum,
+          undefined,
+          listStagedWorkspaceImages(copy.path),
+          listStagedWorkspaceFiles(copy.path),
+          readStagedBriefReferences(copy.path),
+          run.contextTaskIds,
+          run.stagedContextFiles,
+          run.stagedSkills,
+          run.skillIds,
+          [],
+          [],
+          grant,
+          run.research,
+          onDeny,
+          onUsage,
+          { idx: part.idx, ...hooks },
         );
+        result = await this.runTracedWorkerTurn(runtime, builtParallelTurn, {
+          taskId: task.id,
+          turnNum,
+          assignmentIdx: part.idx,
+          isolation: 'copy',
+          ...(workerSpan ? { span: workerSpan } : {}),
+        });
         if (result.stopReason !== 'end_turn') handOver?.cancel();
         await handOver?.settled();
       } finally {
+        workerSpan?.end({ status: signal.aborted ? 'aborted' : 'error' });
         handOver?.cancel();
         hooks.answered();
         grant?.revoke();

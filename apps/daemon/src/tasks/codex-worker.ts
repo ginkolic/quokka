@@ -125,6 +125,8 @@ function openCodexSession(
     cwd: string;
     mcpGateway?: WorkerMcpGatewayInfo;
     trackPid?: WorkerTurn['trackPid'];
+    onWireFrame?: WorkerTurn['onWireFrame'];
+    onDiagnostics?: WorkerTurn['onDiagnostics'];
     onNotification?: (method: string, params: Record<string, unknown>) => void;
     onRequest?: (id: string | number, method: string, params: Record<string, unknown>) => void;
     onExit?: (code: number | null, stderr: string) => void;
@@ -159,7 +161,17 @@ function openCodexSession(
 
   let stderr = '';
   child.stderr.on('data', (chunk: Buffer) => {
-    stderr = (stderr + chunk.toString('utf8')).slice(-8000);
+    const text = chunk.toString('utf8');
+    stderr = (stderr + text).slice(-8000);
+    if (text) {
+      options.onWireFrame?.({
+        dir: 'stderr',
+        type: 'stderr',
+        data: text,
+        deltaKey: 'stderr',
+        deltaText: text,
+      });
+    }
   });
 
   let reqSeq = 0;
@@ -170,6 +182,10 @@ function openCodexSession(
 
   const writeRecord = (record: Record<string, unknown>) => {
     if (child.stdin.destroyed || !child.stdin.writable) return;
+    if (options.onWireFrame) {
+      const method = typeof record['method'] === 'string' ? record['method'] : 'response';
+      options.onWireFrame({ dir: 'out', type: method, data: record });
+    }
     try {
       child.stdin.write(`${JSON.stringify(record)}\n`);
     } catch {
@@ -192,12 +208,36 @@ function openCodexSession(
   child.once('exit', (code) => {
     untrackPid?.();
     const diag = classifyWorkerFailure(stderr);
+    if (diag.detail || diag.category !== 'unknown') {
+      options.onDiagnostics?.({
+        ...(diag.category !== 'unknown' ? { failureCategory: diag.category } : {}),
+        ...(diag.detail ? { stderrTail: diag.detail } : {}),
+      });
+    }
     const detail = formatWorkerDiagnostic(diag.category, diag.detail);
     failPending(new Error(t('worker.exited', { code: String(code), detail })));
     options.onExit?.(code, stderr);
   });
 
   const handleMessage = (msg: JsonRpcMessage) => {
+    if (options.onWireFrame) {
+      const method = typeof msg.method === 'string' ? msg.method : 'response';
+      const params = msg.params;
+      const deltaText =
+        params && typeof params['delta'] === 'string' ? (params['delta'] as string) : undefined;
+      if (deltaText !== undefined && method.toLowerCase().includes('delta')) {
+        const itemKey = String(params?.['itemId'] ?? params?.['threadId'] ?? '');
+        options.onWireFrame({
+          dir: 'in',
+          type: method,
+          data: msg,
+          deltaKey: `${method}:${itemKey}`,
+          deltaText,
+        });
+      } else {
+        options.onWireFrame({ dir: 'in', type: method, data: msg });
+      }
+    }
     // Response to one of our outgoing requests.
     if (msg.method === undefined && msg.id !== undefined) {
       const id = typeof msg.id === 'number' ? msg.id : Number(msg.id);
@@ -1001,6 +1041,8 @@ export async function runCodexTurn(config: CodexCliConfig, turn: WorkerTurn): Pr
     cwd: turn.cwd,
     ...(turn.mcpGateway ? { mcpGateway: turn.mcpGateway } : {}),
     ...(turn.trackPid ? { trackPid: turn.trackPid } : {}),
+    ...(turn.onWireFrame ? { onWireFrame: turn.onWireFrame } : {}),
+    ...(turn.onDiagnostics ? { onDiagnostics: turn.onDiagnostics } : {}),
     onNotification: (method, params) => {
       // `codex app-server` auto-subscribes this stdio connection to child threads spawned by
       // subagents (`spawn_agent`). Keep turn lifecycle, plan, and assistant text/thought streams

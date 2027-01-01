@@ -6,7 +6,9 @@
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
 import type { EffectKind } from '@quokka/protocol';
 import type { AssistantRuntime } from '../assistant/config.ts';
+import type { TraceRecorder } from '../platform/trace.ts';
 import { redact } from '../shared/redact.ts';
+import { normalizePiUsage } from '../usage/store.ts';
 
 export interface JudgeInput {
   /** What the user asked for, in their words: a task's title and goal, or their latest messages. */
@@ -160,6 +162,8 @@ export function piJudge(options: {
   timeoutMs?: number;
   /** Optional hook invoked after each judge model call with raw pi-ai usage. */
   onUsage?: (entry: { provider?: string; model?: string; usage: unknown }) => void;
+  /** Optional local trace recorder for diagnosing Auto approval decisions. */
+  trace?: TraceRecorder;
 }): ApprovalJudge {
   const unsure = (): Judgement => {
     const result: Judgement = { fits: false, reason: options.failed };
@@ -171,12 +175,32 @@ export function piJudge(options: {
     async judge(input, signal) {
       const timeout = AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS);
       const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      const userPrompt = judgePrompt(input);
+      const span = options.trace?.startSpan({
+        kind: 'judge.approval',
+        name: input.tool,
+        meta: {
+          tool: input.tool,
+          effect: input.effect,
+          reversible: input.reversible,
+          readOutside: input.readOutside,
+          sendsOut: input.sendsOut,
+          ...(input.shellCommand ? { shellCommand: true } : {}),
+        },
+      });
       try {
         const runtime = await options.runtime();
-        if (!runtime) return unsure();
+        if (!runtime) {
+          span?.end({
+            status: 'skipped',
+            meta: { fits: false, failed: true, noRuntime: true },
+            error: 'approval judge runtime unavailable',
+          });
+          return unsure();
+        }
         const message: Message = {
           role: 'user',
-          content: judgePrompt(input),
+          content: userPrompt,
           timestamp: Date.now(),
         };
         // No reasoning option: the approval model answers in a few tokens, whatever level the
@@ -191,25 +215,87 @@ export function piJudge(options: {
             temperature: 0,
           },
         );
+        const provider = reply.provider || runtime.model.provider;
+        const model = reply.model || runtime.model.id;
+        const usage = normalizePiUsage(reply.usage);
         try {
           options.onUsage?.({
-            provider: reply.provider || runtime.model.provider,
-            model: reply.model || runtime.model.id,
+            provider,
+            model,
             usage: reply.usage,
           });
         } catch {
           // Usage recording must never affect approval decisions.
         }
         if (reply.stopReason === 'error' || reply.stopReason === 'aborted') {
-          console.error(redact(reply.errorMessage ?? 'approval model failed'));
+          const errMsg = redact(reply.errorMessage ?? 'approval model failed');
+          console.error(errMsg);
+          span?.end({
+            status: timeout.aborted
+              ? 'timeout'
+              : reply.stopReason === 'aborted'
+                ? 'aborted'
+                : 'error',
+            ...(usage ? { usage } : {}),
+            meta: {
+              provider,
+              model,
+              stopReason: reply.stopReason,
+              fits: false,
+              failed: true,
+              ...(timeout.aborted ? { timedOut: true } : {}),
+            },
+            payload: { systemPrompt: JUDGE_PROMPT, userPrompt, error: errMsg },
+            error: errMsg,
+          });
           return unsure();
         }
         const text = reply.content
           .flatMap((block) => (block.type === 'text' ? [block.text] : []))
           .join('');
-        return readJudgement(text) ?? unsure();
+        const parsed = readJudgement(text);
+        if (!parsed) {
+          span?.end({
+            status: 'error',
+            ...(usage ? { usage } : {}),
+            meta: {
+              provider,
+              model,
+              stopReason: reply.stopReason,
+              fits: false,
+              failed: true,
+              parseError: true,
+            },
+            payload: { systemPrompt: JUDGE_PROMPT, userPrompt, rawReply: text },
+            error: 'unparseable approval judge JSON',
+          });
+          return unsure();
+        }
+        span?.end({
+          status: 'ok',
+          ...(usage ? { usage } : {}),
+          meta: {
+            provider,
+            model,
+            stopReason: reply.stopReason,
+            fits: parsed.fits,
+            reason: parsed.reason,
+          },
+          payload: { systemPrompt: JUDGE_PROMPT, userPrompt, rawReply: text, parsed },
+        });
+        return parsed;
       } catch (err) {
         console.error(redact(err instanceof Error ? err.message : String(err)));
+        span?.end({
+          status: timeout.aborted ? 'timeout' : signal?.aborted ? 'aborted' : 'error',
+          meta: {
+            fits: false,
+            failed: true,
+            ...(timeout.aborted ? { timedOut: true } : {}),
+          },
+          payload: { systemPrompt: JUDGE_PROMPT, userPrompt },
+          error: err,
+        });
         return unsure();
       }
     },

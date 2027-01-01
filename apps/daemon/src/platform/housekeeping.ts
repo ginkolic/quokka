@@ -24,6 +24,8 @@ export interface HousekeepingOptions {
   /** Prune unbound conversation attachments older than the cutoff. */
   pruneAttachments?: (beforeMs: number) => void;
   orphanAttachmentKeepMs?: number;
+  /** Prune expired or oversized local interaction traces under `logs/traces`. */
+  pruneTraces?: () => void;
 }
 
 export class Housekeeping {
@@ -86,6 +88,7 @@ export class Housekeeping {
         this.options.pruneAttachments?.(
           now - (this.options.orphanAttachmentKeepMs ?? ORPHAN_ATTACHMENT_KEEP_MS),
         );
+        this.options.pruneTraces?.();
       }
     } catch (err) {
       console.error(err);

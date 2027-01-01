@@ -2,8 +2,14 @@
 // user set up, uses only the product's tools, and keeps one conversation in the ledger. A reply
 // streams to clients as drafts that are never stored; each finished message is kept and sent as an
 // event. Only one reply runs at a time; routine checks run beside it, out of sight.
-import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core';
-import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
+import { Agent, type AgentMessage, type StreamFn } from '@earendil-works/pi-agent-core';
+import type {
+  AssistantMessage,
+  AssistantMessageEvent,
+  Message,
+  SystemMessage,
+  TranscriptContext,
+} from '@earendil-works/pi-ai';
 import type {
   AssistantState,
   ChatAbout,
@@ -20,6 +26,7 @@ import type { CheckRunContext, RoutineOutcome } from '../routines/scheduler.ts';
 import { localNow } from '../routines/schedule.ts';
 import { t } from '@quokka/strings';
 import type { Ledger } from '../platform/ledger.ts';
+import { computeLlmPrefixHashes, type ActiveSpan, type TraceRecorder } from '../platform/trace.ts';
 import { redact } from '../shared/redact.ts';
 import { normalizePiUsage } from '../usage/store.ts';
 import { awaitsHandover, type TaskRecord } from '../tasks/store.ts';
@@ -88,6 +95,8 @@ export interface AssistantOptions extends Omit<
   onUserMessage?: () => void;
   /** Called after a user message referencing a Needs you item (`about.itemId`) is accepted. */
   onEngageNeedsYouItem?: (itemId: string) => void;
+  /** Optional local interaction trace recorder. */
+  trace?: TraceRecorder;
 }
 
 /** Hard cap on consecutive tool-calling turns in one assistant reply to prevent runaway loops. */
@@ -429,6 +438,203 @@ interface ReplyLane {
   agent?: Agent | undefined;
   abort?: AbortController | undefined;
   running?: Promise<void> | undefined;
+}
+
+function systemMessageText(msg: SystemMessage): string {
+  const base =
+    typeof msg.content === 'string'
+      ? msg.content
+      : msg.content.map((block) => block.text).join('\n');
+  if (!msg.sections) return base;
+  const sections = Object.entries(msg.sections)
+    .filter(([, value]) => value !== null)
+    .map(([key, value]) => `[section:${key}]\n${value}`)
+    .join('\n\n');
+  return sections ? `${base}\n\n${sections}` : base;
+}
+
+function extractTranscriptParts(
+  context: TranscriptContext,
+  fallbackTools: readonly unknown[],
+): { systemPrompt: string; tools: unknown[]; messages: Message[] } {
+  const systemChunks: string[] = [];
+  const toolMap = new Map<string, unknown>();
+  let sawToolDecl = false;
+  const messages: Message[] = [];
+
+  for (const msg of context.messages) {
+    if (msg.role === 'system') {
+      const sys = msg as SystemMessage;
+      const text = systemMessageText(sys);
+      if (text) systemChunks.push(text);
+      if (sys.toolsAdded && sys.toolsAdded.length > 0) {
+        sawToolDecl = true;
+        for (const tool of sys.toolsAdded) toolMap.set(tool.name, tool);
+      }
+      if (sys.toolsRemoved && sys.toolsRemoved.length > 0) {
+        sawToolDecl = true;
+        for (const ref of sys.toolsRemoved) {
+          const name = typeof ref === 'string' ? ref : (ref as { name?: string }).name;
+          if (name) toolMap.delete(name);
+        }
+      }
+    } else {
+      messages.push(msg);
+    }
+  }
+  const tools = sawToolDecl ? [...toolMap.values()] : [...fallbackTools];
+  return { systemPrompt: systemChunks.join('\n\n'), tools, messages };
+}
+
+function createTracedStreamFn(options: {
+  runtime: AssistantRuntime;
+  trace?: TraceRecorder;
+  scope: 'main' | 'routine' | 'synthesize';
+  fallbackTools: () => readonly unknown[];
+  consumeInTurnPruned?: () =>
+    { beforeTokens: number; afterTokens: number; foldedCount: number } | undefined;
+}): StreamFn {
+  const baseStreamFn: StreamFn = options.runtime.models.streamSimple.bind(options.runtime.models);
+  const { trace } = options;
+  if (!trace || !trace.enabled('meta')) return baseStreamFn;
+
+  let callIndex = 0;
+  return async (model, context, streamOptions) => {
+    callIndex += 1;
+    const idx = callIndex;
+    const parts = extractTranscriptParts(context, options.fallbackTools());
+    const hashes = computeLlmPrefixHashes(parts.systemPrompt, parts.tools, parts.messages);
+    const pruneInfo = options.consumeInTurnPruned?.();
+    const startAt = Date.now();
+    const span = trace.startSpan({
+      kind: 'assistant.llm',
+      name: `${options.scope}#${idx}`,
+      startAt,
+      meta: {
+        scope: options.scope,
+        callIndex: idx,
+        provider: model.provider,
+        model: model.id,
+        thinking: options.runtime.thinking,
+        toolCount: parts.tools.length,
+        systemChars: parts.systemPrompt.length,
+        systemHash: hashes.systemHash,
+        toolsHash: hashes.toolsHash,
+        ...(hashes.epochHash ? { epochHash: hashes.epochHash } : {}),
+        prefixHash: hashes.prefixHash,
+        messageCount: hashes.messageCount,
+        ...(pruneInfo
+          ? {
+              inTurnPruned: true,
+              prunedBeforeTokens: pruneInfo.beforeTokens,
+              prunedAfterTokens: pruneInfo.afterTokens,
+              prunedFoldedCount: pruneInfo.foldedCount,
+            }
+          : {}),
+      },
+    });
+
+    let ttftMs: number | undefined;
+    let finished = false;
+    const finalize = (finalMessage?: AssistantMessage, err?: unknown) => {
+      if (finished) return;
+      finished = true;
+      const usage = finalMessage ? normalizePiUsage(finalMessage.usage) : undefined;
+      const stopReason = finalMessage?.stopReason;
+      const status =
+        err !== undefined
+          ? 'error'
+          : stopReason === 'error'
+            ? 'error'
+            : stopReason === 'aborted'
+              ? 'aborted'
+              : 'ok';
+      const errText =
+        err !== undefined
+          ? err
+          : stopReason === 'error'
+            ? finalMessage?.errorMessage || 'assistant llm error'
+            : undefined;
+      const toolNames = parts.tools
+        .map((tItem) =>
+          tItem && typeof tItem === 'object' ? (tItem as { name?: unknown }).name : undefined,
+        )
+        .filter((n): n is string => typeof n === 'string');
+      span.end({
+        status,
+        ...(usage ? { usage } : {}),
+        meta: {
+          ...(finalMessage?.provider ? { provider: finalMessage.provider } : {}),
+          ...(finalMessage?.model ? { model: finalMessage.model } : {}),
+          ...(ttftMs !== undefined ? { ttftMs } : {}),
+          ...(stopReason ? { stopReason } : {}),
+        },
+        ...(trace.enabled('payload')
+          ? {
+              payload: {
+                systemPrompt: parts.systemPrompt,
+                tools: toolNames,
+                messages: parts.messages,
+                ...(finalMessage
+                  ? {
+                      response: {
+                        stopReason: finalMessage.stopReason,
+                        content: finalMessage.content,
+                        ...(finalMessage.errorMessage
+                          ? { errorMessage: finalMessage.errorMessage }
+                          : {}),
+                      },
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+        ...(errText !== undefined ? { error: errText } : {}),
+      });
+    };
+
+    try {
+      const inner = await baseStreamFn(model, context, streamOptions);
+      void inner.result().then(
+        (msg) => finalize(msg),
+        (err) => finalize(undefined, err),
+      );
+      return new Proxy(inner, {
+        get(target, prop) {
+          if (prop === Symbol.asyncIterator) {
+            return async function* (): AsyncGenerator<AssistantMessageEvent> {
+              let lastFinal: AssistantMessage | undefined;
+              try {
+                for await (const ev of target) {
+                  if (
+                    ttftMs === undefined &&
+                    (ev.type === 'text_delta' ||
+                      ev.type === 'thinking_delta' ||
+                      ev.type === 'toolcall_start' ||
+                      ev.type === 'toolcall_delta')
+                  ) {
+                    ttftMs = Math.max(0, Date.now() - startAt);
+                  }
+                  if (ev.type === 'done') lastFinal = ev.message;
+                  else if (ev.type === 'error') lastFinal = ev.error;
+                  yield ev;
+                }
+                finalize(lastFinal);
+              } catch (err) {
+                finalize(lastFinal, err);
+                throw err;
+              }
+            };
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    } catch (err) {
+      finalize(undefined, err);
+      throw err;
+    }
+  };
 }
 
 export class MainAssistant {
@@ -1256,6 +1462,19 @@ export class MainAssistant {
       let finalMessage: AssistantMessage | undefined;
       const synthesisAttachmentIds = new Set<string>();
 
+      const synthSpan = this.options.trace?.startSpan({
+        kind: 'assistant.synthesize',
+        name: task.id,
+        traceId: this.options.trace.taskTraceId(task.id),
+        refs: { taskId: task.id },
+        meta: {
+          provider: runtime.model.provider,
+          model: runtime.model.id,
+          thinking: runtime.thinking,
+          taskStatus: task.status,
+          toolCount: readOnlyTools.length,
+        },
+      });
       const agent = new Agent({
         initialState: {
           systemPrompt: [
@@ -1277,7 +1496,12 @@ export class MainAssistant {
           ],
         },
         sessionId: `${deviceId(ledger)}:synth:${task.id}`,
-        streamFn: runtime.models.streamSimple.bind(runtime.models),
+        streamFn: createTracedStreamFn({
+          runtime,
+          ...(this.options.trace ? { trace: this.options.trace } : {}),
+          scope: 'synthesize',
+          fallbackTools: () => readOnlyTools,
+        }),
         getApiKey: () => runtime.apiKey,
         identity: { userAgent: 'short', attribution: null },
         toolExecution: 'parallel',
@@ -1309,7 +1533,13 @@ export class MainAssistant {
         }
       });
 
-      await agent.continue();
+      try {
+        if (synthSpan) await synthSpan.run(() => agent.continue());
+        else await agent.continue();
+      } catch (err) {
+        synthSpan?.end({ status: 'error', error: err });
+        throw err;
+      }
       this.setDraft({ text: '' });
 
       if (
@@ -1317,6 +1547,14 @@ export class MainAssistant {
         finalMessage.stopReason === 'error' ||
         finalMessage.stopReason === 'aborted'
       ) {
+        synthSpan?.end({
+          status: finalMessage?.stopReason === 'aborted' ? 'aborted' : 'error',
+          meta: {
+            toolTurns,
+            ...(finalMessage?.stopReason ? { stopReason: finalMessage.stopReason } : {}),
+          },
+          ...(finalMessage?.errorMessage ? { error: finalMessage.errorMessage } : {}),
+        });
         return false;
       }
       const rawSynthesizedText = textOf(finalMessage);
@@ -1326,7 +1564,10 @@ export class MainAssistant {
           })
         : rawSynthesizedText;
       const attachedIds = [...synthesisAttachmentIds].slice(0, ATTACHMENTS_PER_MESSAGE * 2);
-      if (!synthesizedText && attachedIds.length === 0) return false;
+      if (!synthesizedText && attachedIds.length === 0) {
+        synthSpan?.end({ status: 'skipped', meta: { toolTurns, empty: true } });
+        return false;
+      }
       const usage = normalizePiUsage(finalMessage.usage);
       ledger.atomic(() => {
         ledger.chat.append({
@@ -1354,6 +1595,15 @@ export class MainAssistant {
             calls: usage.calls,
           });
         }
+      });
+      synthSpan?.end({
+        status: 'ok',
+        meta: {
+          toolTurns,
+          stopReason: finalMessage.stopReason,
+          replyChars: synthesizedText.length,
+          attachedCount: attachedIds.length,
+        },
       });
       return true;
     } catch (err) {
@@ -1448,6 +1698,7 @@ export class MainAssistant {
               ledger,
               runtime: epochRuntime,
               signal: this.closing.signal,
+              ...(this.options.trace ? { trace: this.options.trace } : {}),
             });
           })()
             .catch((err: unknown) => {
@@ -1536,14 +1787,32 @@ export class MainAssistant {
       triggerAttachmentIds?: readonly string[];
     } = {},
   ): Promise<ReplyOutcome> {
-    const { ledger } = this.options;
+    const { ledger, trace } = this.options;
     const contextScope: ChatContextScope = mode.contextScope ?? 'main';
     // A routine check runs out of sight: no drafts, and its messages are for the record only.
     const silentChat = contextScope === 'routine';
     const lane = silentChat ? this.checks : this.chat;
+    const turnSpan = trace?.startSpan({
+      kind: 'assistant.turn',
+      name: contextScope === 'routine' ? (mode.routine?.id ?? 'routine') : 'main',
+      refs: {
+        ...(mode.triggerMessageId !== undefined ? { messageId: mode.triggerMessageId } : {}),
+        ...(mode.routine?.id ? { routineId: mode.routine.id } : {}),
+      },
+      meta: {
+        scope: contextScope,
+        watched,
+        provider: runtime.model.provider,
+        model: runtime.model.id,
+        thinking: runtime.thinking,
+        ...(mode.revisingProposal ? { revisingProposal: true } : {}),
+      },
+    });
     const nowLabel = localNow();
+    const ctxBuildStart = Date.now();
     let messages: Message[];
     let budgetTokens: number;
+    let builtContext: ReturnType<typeof buildAssistantContext> | undefined;
     if (contextScope === 'routine' && mode.routinePrompt) {
       budgetTokens = contextBudget(runtime.model, this.options.maxContextTokens);
       const prior = mode.routine?.lastResult
@@ -1557,7 +1826,7 @@ export class MainAssistant {
         },
       ];
     } else {
-      const built = buildAssistantContext({
+      builtContext = buildAssistantContext({
         ledger,
         model: runtime.model,
         ...(this.options.attachments ? { attachments: this.options.attachments } : {}),
@@ -1566,9 +1835,10 @@ export class MainAssistant {
           ? {}
           : { maxTokens: this.options.maxContextTokens }),
       });
-      messages = built.messages;
-      budgetTokens = built.budgetTokens;
+      messages = builtContext.messages;
+      budgetTokens = builtContext.budgetTokens;
     }
+    const ctxBuildMs = Math.max(0, Date.now() - ctxBuildStart);
     const replyAbort = new AbortController();
     lane.abort = replyAbort;
     let updateToolProgress: ((toolCallId: string, label: string) => void) | undefined;
@@ -1612,9 +1882,43 @@ export class MainAssistant {
     );
     const tools = toolset.activeTools();
     const deferredDirectory = toolset.deferredDirectory();
+    if (trace && turnSpan) {
+      trace.recordInstant({
+        kind: 'assistant.context',
+        name: contextScope,
+        traceId: turnSpan.traceId,
+        parentSpanId: turnSpan.spanId,
+        startAt: ctxBuildStart,
+        durationMs: ctxBuildMs,
+        meta: {
+          scope: contextScope,
+          budgetTokens,
+          messageCount: messages.length,
+          activeToolCount: tools.length,
+          hasDeferredTools: Boolean(deferredDirectory),
+          ...(builtContext
+            ? {
+                estimatedTokens: builtContext.estimatedTokens,
+                rawRowCount: builtContext.rawRowCount,
+                foldWatermarkId: builtContext.foldWatermarkId,
+                foldAdvanced: builtContext.foldAdvanced,
+                windowStartId: builtContext.windowStartId,
+                windowAdvanced: builtContext.windowAdvanced,
+                idleExpired: builtContext.idleExpired,
+                hitRowCap: builtContext.hitRowCap,
+                epochCount: builtContext.epochCount,
+                epochTokens: builtContext.epochTokens,
+              }
+            : {}),
+        },
+      });
+    }
     const maxToolTurns = Math.max(1, this.options.maxToolTurns ?? MAX_ASSISTANT_TOOL_TURNS);
     let toolTurns = 0;
     let hitTurnCap = false;
+    let deferredActivations = 0;
+    let pendingPrune:
+      { beforeTokens: number; afterTokens: number; foldedCount: number } | undefined;
     const frozenMemory =
       contextScope === 'main'
         ? ledger.memory.frozenIndex()
@@ -1682,10 +1986,22 @@ export class MainAssistant {
         tools,
         messages: messages as AgentMessage[],
       },
-      transformContext: createTransformContext(budgetTokens),
+      transformContext: createTransformContext(budgetTokens, (info) => {
+        pendingPrune = info;
+      }),
       sessionId:
         contextScope === 'routine' ? `routine:${mode.routine?.id ?? 'check'}` : deviceId(ledger),
-      streamFn: runtime.models.streamSimple.bind(runtime.models),
+      streamFn: createTracedStreamFn({
+        runtime,
+        ...(trace ? { trace } : {}),
+        scope: contextScope === 'routine' ? 'routine' : 'main',
+        fallbackTools: () => toolset.activeTools(),
+        consumeInTurnPruned: () => {
+          const cur = pendingPrune;
+          pendingPrune = undefined;
+          return cur;
+        },
+      }),
       getApiKey: () => runtime.apiKey,
       // Requests name neither pi nor this machine.
       identity: { userAgent: 'short', attribution: null },
@@ -1704,6 +2020,7 @@ export class MainAssistant {
       },
       prepareNextTurnWithContext: (ctx) => {
         if (!toolset.consumeActivated()) return undefined;
+        deferredActivations += 1;
         return { context: { ...ctx.context, tools: toolset.activeTools() } };
       },
     });
@@ -1715,6 +2032,7 @@ export class MainAssistant {
     const startedAt = new Map<string, number>();
     const durations = new Map<string, number>();
     const liveArgs = new Map<string, { name: string; args: Record<string, unknown> }>();
+    const toolSpans = new Map<string, ActiveSpan>();
     let liveSteps: { id: string; activity: ChatActivity }[] = [];
     const sendDraft = () => {
       timer = undefined;
@@ -1807,9 +2125,12 @@ export class MainAssistant {
     let kept = false;
     const returned = new Set<string>();
     const referencedTaskIds = new Set<string>();
+    const startedTaskIds = new Set<string>();
+    const raisedProposalIds = new Set<string>();
     if (mode.triggerAboutTaskId) referencedTaskIds.add(mode.triggerAboutTaskId);
     let pendingProposalIds: string[] = [];
     let last: ReplyOutcome = { ok: false, text: '' };
+    let lastStopReason: string | undefined;
     // A turn is kept whole once its tools have run: the assistant's message, linking the tasks its
     // tools started, then the tool results, which only the model sees.
     const keep = (
@@ -1817,12 +2138,16 @@ export class MainAssistant {
       results: Extract<Message, { role: 'toolResult' }>[],
     ) => {
       kept = true;
+      lastStopReason = message.stopReason;
       const failed = message.stopReason === 'error';
       const reason = failed ? redact(message.errorMessage ?? '').trim() : '';
       const taskIds = results.flatMap(
         (r) => (r as { details?: ToolResultDetails }).details?.taskIds ?? [],
       );
-      for (const tid of taskIds) referencedTaskIds.add(tid);
+      for (const tid of taskIds) {
+        referencedTaskIds.add(tid);
+        startedTaskIds.add(tid);
+      }
       for (const r of results) {
         const target = (r as { details?: ToolResultDetails }).details?.activity?.target;
         if (target?.kind === 'task' && target.id) referencedTaskIds.add(target.id);
@@ -1851,6 +2176,7 @@ export class MainAssistant {
           ),
         ]),
       ];
+      for (const pid of proposalIds) raisedProposalIds.add(pid);
       pendingProposalIds = [];
       const attachmentIds = [
         ...new Set(
@@ -1928,6 +2254,19 @@ export class MainAssistant {
         const toolStart = Date.now();
         startedAt.set(event.toolCallId, toolStart);
         liveArgs.set(event.toolCallId, { name: event.toolName, args });
+        if (trace && turnSpan) {
+          toolSpans.set(
+            event.toolCallId,
+            trace.startSpan({
+              kind: 'assistant.tool',
+              name: event.toolName,
+              traceId: turnSpan.traceId,
+              parentSpanId: turnSpan.spanId,
+              startAt: toolStart,
+              meta: { tool: event.toolName },
+            }),
+          );
+        }
         const label = runningActivity(ledger, event.toolName, args, this.options.plugins);
         const base = activity(ledger, event.toolName, args, this.options.plugins);
         const step: ChatActivity = {
@@ -1969,6 +2308,35 @@ export class MainAssistant {
           },
           durationMs,
         );
+        const toolSpan = toolSpans.get(event.toolCallId);
+        if (toolSpan) {
+          toolSpans.delete(event.toolCallId);
+          const toolTaskId =
+            resultDetails?.taskIds?.[0] ??
+            (finished.target?.kind === 'task' ? finished.target.id : undefined);
+          toolSpan.end({
+            status: event.isError ? 'error' : 'ok',
+            refs: {
+              ...(toolTaskId ? { taskId: toolTaskId } : {}),
+              ...(finished.approvalId ? { approvalId: finished.approvalId } : {}),
+            },
+            meta: {
+              tool: recorded?.name ?? event.toolName,
+              activityStatus: finished.status,
+              ...(resultDetails?.taskIds && resultDetails.taskIds.length > 0
+                ? { taskIds: resultDetails.taskIds }
+                : {}),
+              ...(resultDetails?.proposalIds && resultDetails.proposalIds.length > 0
+                ? { proposalIds: resultDetails.proposalIds }
+                : {}),
+            },
+            payload: {
+              args: recorded?.args ?? {},
+              result: (event.result as { content?: unknown } | undefined)?.content,
+            },
+            ...(event.isError && finished.detail ? { error: finished.detail } : {}),
+          });
+        }
         const at = liveSteps.findIndex((s) => s.id === event.toolCallId);
         if (at < 0) liveSteps = [...liveSteps, { id: event.toolCallId, activity: finished }];
         else liveSteps = liveSteps.map((s, i) => (i === at ? { id: s.id, activity: finished } : s));
@@ -1991,7 +2359,8 @@ export class MainAssistant {
         keep(event.message as AssistantMessage, event.toolResults);
     });
     try {
-      await agent.continue();
+      if (turnSpan) await turnSpan.run(() => agent.continue());
+      else await agent.continue();
       clearDraft();
       if (kept) {
         if (hitTurnCap && !last.text) {
@@ -2028,6 +2397,17 @@ export class MainAssistant {
             error: capText,
             ...(last.attachmentIds ? { attachmentIds: last.attachmentIds } : {}),
           };
+          turnSpan?.end({
+            status: 'error',
+            meta: {
+              toolTurns,
+              hitTurnCap: true,
+              ...(deferredActivations > 0 ? { deferredActivations } : {}),
+              ...(startedTaskIds.size > 0 ? { startedTaskIds: [...startedTaskIds] } : {}),
+              ...(raisedProposalIds.size > 0 ? { proposalIds: [...raisedProposalIds] } : {}),
+            },
+            error: capText,
+          });
           return last;
         }
         if (pendingProposalIds.length > 0) {
@@ -2042,6 +2422,18 @@ export class MainAssistant {
             proposalIds: unbound,
           });
         }
+        turnSpan?.end({
+          status: last.ok ? 'ok' : lastStopReason === 'aborted' ? 'aborted' : 'error',
+          meta: {
+            toolTurns,
+            ...(hitTurnCap ? { hitTurnCap: true } : {}),
+            ...(lastStopReason ? { stopReason: lastStopReason } : {}),
+            ...(deferredActivations > 0 ? { deferredActivations } : {}),
+            ...(startedTaskIds.size > 0 ? { startedTaskIds: [...startedTaskIds] } : {}),
+            ...(raisedProposalIds.size > 0 ? { proposalIds: [...raisedProposalIds] } : {}),
+          },
+          ...(last.error ? { error: last.error } : {}),
+        });
         return last;
       }
       throw new Error('the reply ended without a message');
@@ -2059,8 +2451,22 @@ export class MainAssistant {
         ...(unbound.length > 0 ? { proposalIds: unbound } : {}),
         error: t('assistant.error.failed'),
       });
+      turnSpan?.end({
+        status: replyAbort.signal.aborted ? 'aborted' : 'error',
+        meta: {
+          toolTurns,
+          ...(hitTurnCap ? { hitTurnCap: true } : {}),
+          ...(deferredActivations > 0 ? { deferredActivations } : {}),
+        },
+        error: err,
+      });
       return { ok: false, text: '' };
     } finally {
+      for (const openTool of toolSpans.values()) {
+        openTool.end({ status: 'aborted' });
+      }
+      toolSpans.clear();
+      turnSpan?.end({ status: replyAbort.signal.aborted ? 'aborted' : 'error' });
       if (lane.abort === replyAbort) lane.abort = undefined;
     }
   }
